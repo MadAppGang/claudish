@@ -10,6 +10,7 @@
 
 import { select } from "@inquirer/prompts";
 import { museCredentialStatusFromFiles } from "../providers/meta-muse/muse-credentials.js";
+import { LoginCancelledError } from "./accounts/errors.js";
 import { AntigravityOAuth } from "./antigravity-oauth.js";
 import { hasSharedAntigravityToken } from "./antigravity-token.js";
 import { CodexOAuth } from "./codex-oauth.js";
@@ -154,6 +155,12 @@ export async function loginCommand(providerArg?: string): Promise<void> {
     console.log(`You can now use: claudish --model ${provider.prefix.split(",")[0].trim()}<model>`);
     process.exit(0);
   } catch (error) {
+    if (error instanceof LoginCancelledError) {
+      // Nothing was logged in: no model-list reset, no success line, not a failure.
+      console.log(error.message);
+      process.exit(0);
+      return;
+    }
     console.error(
       `\n❌ ${provider.displayName} OAuth login failed:`,
       error instanceof Error ? error.message : error

@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   hasQuotaExhaustionWording,
   isQuotaExhaustionError,
 } from "../../handlers/shared/quota-exhaustion.js";
+import * as logger from "../../logger.js";
 import { AccountPool } from "./pool.js";
 import { AccountRegistry } from "./registry.js";
 import { StateStore } from "./state-store.js";
@@ -265,5 +266,56 @@ describe("AccountPool.acquire credential failover", () => {
     // Mutation caught: propagate the first per-account failure, retry an account
     // more than once, or classify a zero-success pass as quota exhaustion instead
     // of transient unavailability.
+  });
+});
+
+describe("AccountPool: a failed Keychain read keeps its cause", () => {
+  test("the unavailable blocker and the lease log line carry the security detail, and no state mark is written", async () => {
+    const detail = "security killed by a signal / timed out";
+    const pool = new AccountPool("openai-codex", {
+      registry: accountList(),
+      state: new StateStore({ path: statePath, lockPath, now: () => NOW }),
+      now: () => NOW,
+      storeFactory: () =>
+        fakeStore(async () => {
+          throw new TokenStoreReadError("keychain", detail);
+        }),
+    });
+    const lines: string[] = [];
+    const logged = spyOn(logger, "log").mockImplementation((message: string) => {
+      lines.push(String(message));
+    });
+    let thrown: unknown;
+    try {
+      await pool.acquire();
+    } catch (error) {
+      thrown = error;
+    } finally {
+      logged.mockRestore();
+    }
+
+    expect(thrown).toBeInstanceOf(RefreshUnavailableError);
+    const blockers = (thrown as RefreshUnavailableError).blockers as Array<Record<string, unknown>>;
+    expect(blockers).toHaveLength(2);
+    for (const blocker of blockers) {
+      expect(blocker.kind).toBe("unavailable");
+      expect(String(blocker.detail ?? "")).toContain(detail);
+    }
+    const leased = lines.filter((line) => line.includes("could not be leased"));
+    expect(leased.length).toBeGreaterThan(0);
+    expect(leased.some((line) => line.includes(detail))).toBe(true);
+
+    // One failed read is request-scoped: nothing is persisted for either account.
+    if (existsSync(statePath)) {
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      for (const node of Object.values(state.providers?.["openai-codex"]?.accounts ?? {})) {
+        const account = node as Record<string, unknown>;
+        expect(account.exhaustedUntil).toBeUndefined();
+        expect(account.needsReauth).toBeUndefined();
+      }
+    }
+
+    // Mutation caught: drop the RefreshUnavailableError detail when building the
+    // blocker, or log only the blocker kind on the "could not be leased" line.
   });
 });

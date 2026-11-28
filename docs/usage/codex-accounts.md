@@ -41,14 +41,15 @@ claudish account status
 
 ```
 codex
-  ○ default         7d 41%
-  ● jack@example.com  team  5h 3% · 7d 1%  active
+  ○ default me@example.com plus  7d 41%
+  ● jack@example.com team  5h 3% · 7d 1%  active
   switch at 90%
   strategy: sticky
 ```
 
-Each account shows the usage of its windows (the 5-hour and weekly limits the vendor reports) and when it was last
-seen. `●` is the account in use.
+Each account shows the email it signs in with (or its ChatGPT account id, when no email is known) unless the label
+already is that email, the usage of its windows (the 5-hour and weekly limits the vendor reports) and when it was
+last seen. `●` is the account in use.
 
 ## How claudish picks an account
 
@@ -99,6 +100,13 @@ claudish account enable codex jack@example.com
 claudish account remove codex jack@example.com
 claudish account rename codex jack@example.com work   # change only the name
 ```
+
+Signing an account in again resets its recorded usage and its "spent until" mark: claudish reads its windows as
+unknown until the next request reports them. This holds for `claudish login codex` without the Keychain too, where
+the login file is the account. With two or more accounts, `claudish login codex` in a terminal asks which account to
+sign in, or whether to add a new one; without a terminal it asks you to name one with
+`claudish account login codex <label>`. Choosing Cancel, pressing Ctrl+C, or declining the notice when adding, prints
+`Cancelled; nothing was logged in.` and changes nothing.
 
 Every command takes the label or the login's email. An exact label wins. Otherwise the email must match exactly one
 account; if two accounts share it, the command fails and lists each label with its id, and you pass `--id <id>` to

@@ -43,6 +43,7 @@ import { resolveUpstreamUrl } from "../test-upstream.js";
 import { atomicWriteFileSync } from "./accounts/atomic-write.js";
 import { EXCHANGE_TIMEOUT_MS } from "./accounts/exchange.js";
 import type { LockHandle } from "./accounts/file-lock.js";
+import type { AccountManagementDeps } from "./accounts/management.js";
 import { accountLockPath, legacyCodexCredentialsPath } from "./accounts/paths.js";
 import {
   type AcquireGateOptions,
@@ -332,6 +333,11 @@ export class CodexOAuth {
   private tokenRefreshMargin = 5 * 60 * 1000; // Refresh 5 minutes before expiry
   /** Test seam: clock/sleep/liveness/path overrides for the refresh gate. */
   private gateOverrides: Pick<AcquireGateOptions, "deps" | "path"> = {};
+  /** Test seam: the account question's prompts for the Keychain login. */
+  private accountLoginDeps: Pick<
+    AccountManagementDeps,
+    "interactive" | "chooseAccount" | "confirm"
+  > = {};
 
   /**
    * TEST SEAM. Reset in place and re-read the credential file from the current
@@ -348,6 +354,7 @@ export class CodexOAuth {
     instance.refreshPromise = null;
     instance.tokenRefreshMargin = 5 * 60 * 1000;
     instance.gateOverrides = {};
+    instance.accountLoginDeps = {};
     instance.loadCredentials();
   }
 
@@ -358,6 +365,16 @@ export class CodexOAuth {
    */
   _setRefreshGateOptionsForTests(opts: Pick<AcquireGateOptions, "deps" | "path">): void {
     this.gateOverrides = { ...opts };
+  }
+
+  /**
+   * TEST SEAM. Answer the Keychain login's account question and notice without
+   * a terminal. Production passes nothing: the prompts read stdin.
+   */
+  _setAccountLoginDepsForTests(
+    deps: Pick<AccountManagementDeps, "interactive" | "chooseAccount" | "confirm"> | null
+  ): void {
+    this.accountLoginDeps = { ...(deps ?? {}) };
   }
 
   /**
@@ -471,15 +488,22 @@ export class CodexOAuth {
       assertLegacyCodexLoginPermitted,
       codexLoginUsesKeychain,
       loginCodexAccount,
+      loginStarted,
+      resetAfterLogin,
       saveLegacyCodexLogin,
     } = await import("./accounts/management.js");
 
     // A Keychain platform (MTL-372): the login is a `keychain` account row and
     // this file is never written. An existing file is moved into the Keychain
     // first; then the active config's single account is logged in again, or
-    // the first one is added. See `CodexAccountManagement.loginCodex`.
+    // the first one is added. See `CodexAccountManagement.loginCodex`. A
+    // cancelled account question throws `LoginCancelledError` past this facade:
+    // nothing was saved, so nothing is reloaded or logged as saved.
     if (codexLoginUsesKeychain()) {
-      const lines = await loginCodexAccount({ pkce: () => loginCodexPkce(deps) });
+      const lines = await loginCodexAccount({
+        ...this.accountLoginDeps,
+        pkce: () => loginCodexPkce(deps),
+      });
       for (const line of lines) console.log(line);
       // The file this facade read may be gone now; drop the stale snapshot.
       this.reloadCredentials();
@@ -490,6 +514,16 @@ export class CodexOAuth {
     // No Keychain here: the legacy login. Managed or suppressed: refused BEFORE
     // the browser, naming the account verbs.
     assertLegacyCodexLoginPermitted();
+    // The file is the synthesized legacy account's credential: its usage and
+    // exhaustion mark are reset after the save, as for a Keychain login.
+    const { getStateStore } = await import("./accounts/state-store.js");
+    const { LEGACY_CODEX_LABEL } = await import("./accounts/registry.js");
+    const legacyRef = {
+      provider: "openai-codex" as const,
+      id: LEGACY_CODEX_ACCOUNT_ID,
+      label: LEGACY_CODEX_LABEL,
+    };
+    const began = loginStarted(getStateStore(), legacyRef, Date.now());
     const { credentials } = await loginCodexPkce(deps);
     const accountId = credentials.account_id;
 
@@ -510,6 +544,7 @@ export class CodexOAuth {
       this.saveCredentials(credentials);
       this.setCredentials(credentials);
     });
+    console.log(await resetAfterLogin(getStateStore(), legacyRef, began, "The Codex login's"));
 
     log("[CodexOAuth] Login successful");
     if (accountId) {

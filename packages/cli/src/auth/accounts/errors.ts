@@ -80,7 +80,14 @@ export type AccountBlocker =
    * `AccountPool.acquire` for an account it tried and could not lease, never by
    * the pure policy.
    */
-  | { kind: "unavailable"; ref: AccountRef; reason: string; upstreamStatus?: number };
+  | {
+      kind: "unavailable";
+      ref: AccountRef;
+      reason: string;
+      upstreamStatus?: number;
+      /** The cause behind `reason` (a token store's own failure text), already filtered. */
+      detail?: string;
+    };
 
 /** What `needsReauth` records, and the baseline its self-healing compares against. */
 export interface NeedsReauthRecord {
@@ -253,6 +260,8 @@ export class RefreshUnavailableError extends AccountsError {
   readonly transient = true;
   readonly upstreamStatus: number;
   readonly reason: string;
+  /** The cause behind `reason`, when one was given. */
+  readonly detail: string | undefined;
   /** Per-account blockers, when the pool raised this for every account it tried. */
   readonly blockers: AccountBlocker[];
 
@@ -265,6 +274,7 @@ export class RefreshUnavailableError extends AccountsError {
     super(`Account refresh unavailable: ${reason}${detail ? ` (${detail})` : ""}`);
     this.upstreamStatus = validateTransientStatus(upstreamStatus);
     this.reason = reason;
+    this.detail = detail;
     this.blockers = blockers;
   }
 }
@@ -395,4 +405,17 @@ export class MeteredEscapeError extends AccountsError {
 /** Is this one of ours? The single test every call site's catch uses. */
 export function isAccountsError(err: unknown): err is AccountsError {
   return err instanceof AccountsError;
+}
+
+/**
+ * The user cancelled a login (the account question, or the owned-accounts
+ * notice) before anything was written. Not a failure and not part of the pool
+ * taxonomy: `claudish login` prints the message and exits 0, and nothing that
+ * follows a login (the model-list reset, the success line) runs.
+ */
+export class LoginCancelledError extends Error {
+  constructor(message = "Cancelled; nothing was logged in.") {
+    super(message);
+    this.name = "LoginCancelledError";
+  }
 }

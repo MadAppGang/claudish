@@ -309,7 +309,13 @@ function leaseFailureBlocker(ref: AccountRef, err: unknown): AccountBlocker | nu
     };
   }
   if (err instanceof RefreshUnavailableError) {
-    return { kind: "unavailable", ref, reason: err.reason, upstreamStatus: err.upstreamStatus };
+    return {
+      kind: "unavailable",
+      ref,
+      reason: err.reason,
+      upstreamStatus: err.upstreamStatus,
+      ...(err.detail ? { detail: err.detail } : {}),
+    };
   }
   if (err instanceof PersistOutcomeUnknownError) {
     return {
@@ -849,8 +855,12 @@ export class AccountPool {
       context.leaseFailures.set(record.id, evidence);
       context.failed.set(record.id, blocker);
       if (reason === "pinned") throw err;
+      const cause =
+        blocker.kind === "unavailable" && blocker.detail
+          ? `: ${blocker.reason} (${blocker.detail})`
+          : "";
       log(
-        `[accounts] ${this.provider}: ${record.label} could not be leased (${blocker.kind}); trying the next account`
+        `[accounts] ${this.provider}: ${record.label} could not be leased (${blocker.kind}${cause}); trying the next account`
       );
       return null;
     }

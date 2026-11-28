@@ -41,6 +41,7 @@ import {
   type AccountProvider,
   formatReset,
   isAccountsError,
+  printable,
 } from "./auth/accounts/types.js";
 import { cliAnsi } from "./theme/ansi.js";
 
@@ -110,9 +111,12 @@ function renderRow(row: AccountDescription, pool: PoolDescription, now: number):
   const marker = row.isActive ? ok("●") : dim("○");
   const legacy = row.record.legacy ? dim(" (legacy file)") : "";
   const disabled = row.record.enabled ? "" : dim(" disabled");
-  const plan = row.record.identity.plan ? dim(` ${row.record.identity.plan}`) : "";
+  const plan = row.record.identity.plan ? dim(` ${printable(row.record.identity.plan)}`) : "";
+  const who = row.record.identity.email ?? row.record.identity.chatgptAccountId;
+  const identity =
+    who && who.toLowerCase() !== row.record.label.toLowerCase() ? dim(` ${printable(who)}`) : "";
   lines.push(
-    `  ${marker} ${strong(row.record.label)}${legacy}${plan}${disabled}  ${renderWindows(row, pool, now)}` +
+    `  ${marker} ${strong(row.record.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(row, pool, now)}` +
       (row.isActive ? dim("  active") : "")
   );
 

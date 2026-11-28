@@ -225,6 +225,27 @@ interface AlertsFile {
   providers: Record<string, { memory: AlertMemory; announced: string[] }>;
 }
 
+/**
+ * Drop, in place, every window reading taken at or before its account's login:
+ * those readings describe the credential the login replaced. Run after each
+ * load and fold, so the forecast, the alerts, the label, the strategy's
+ * decisions and the report all read the same post-login windows, and a
+ * pre-login row folded late is dropped too. The ledger is not changed.
+ * Readings are ascending, so an account with nothing to drop costs one compare
+ * per window.
+ */
+function dropReadingsBeforeLogin(s: AllowanceState, loginAt: Record<string, number>): void {
+  for (const [id, at] of Object.entries(loginAt)) {
+    const track = s.accounts[id];
+    if (!track) continue;
+    for (const w of Object.values(track.windows)) {
+      if ((w.readings[0]?.at ?? Number.POSITIVE_INFINITY) <= at) {
+        w.readings = w.readings.filter((r) => r.at > at);
+      }
+    }
+  }
+}
+
 /** The pure core's cost table: Codex is priced as itself, everything else as Anthropic. */
 function costProviderOf(provider: AccountProvider): AllowanceConfig["provider"] {
   return provider === "openai-codex" ? "openai-codex" : "anthropic";
@@ -629,6 +650,7 @@ export class AllowanceService {
     await this.evaluate(provider, false);
     const m = this.modelFor(provider);
     const now = this.clock();
+    // The evaluation above dropped every reading taken before an account's login.
     const s = m.state ?? initialState();
     const labels = new Map<string, string>();
     try {
@@ -665,6 +687,25 @@ export class AllowanceService {
       return read.state.providers[provider]?.active ?? null;
     } catch {
       return s.poolActive ?? null;
+    }
+  }
+
+  /**
+   * Each account's `loginAt` from `state.json`, read as {@link activeNow} reads
+   * `active`. An unreadable file answers none: the model then keeps the ledger.
+   */
+  private loginTimes(provider: AccountProvider): Record<string, number> {
+    try {
+      this.reportStateStore ??= new StateStore({ path: statePath(this.env) });
+      const read = this.reportStateStore.read();
+      if (read.kind === "failed") return {};
+      const out: Record<string, number> = {};
+      for (const [id, st] of Object.entries(read.state.providers[provider]?.accounts ?? {})) {
+        if (typeof st.loginAt === "number" && Number.isFinite(st.loginAt)) out[id] = st.loginAt;
+      }
+      return out;
+    } catch {
+      return {};
     }
   }
 
@@ -821,6 +862,7 @@ export class AllowanceService {
       events.push(this.accountsEvent(provider, now, [...older.rows, ...recent.rows]));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
+      dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
       m.lastTailAt = now;
       m.loadFailures = 0;
@@ -904,6 +946,7 @@ export class AllowanceService {
       events.sort((a, b) => eventTime(a) - eventTime(b));
       m.state = observeAllInPlace(m.state, events, m.cfg);
     }
+    dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
   }
 
   /**

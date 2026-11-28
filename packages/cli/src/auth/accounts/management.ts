@@ -24,7 +24,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { accessSync, constants as fsConstants, lstatSync, readFileSync } from "node:fs";
-import { confirm } from "@inquirer/prompts";
+import { join } from "node:path";
+import { confirm, select } from "@inquirer/prompts";
 import { log } from "../../logger.js";
 import { activeConfigFile } from "../../profile-config.js";
 import { redactSecrets } from "../../redact.js";
@@ -37,9 +38,10 @@ import {
   shellWord,
 } from "./account-label.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { LoginCancelledError } from "./errors.js";
 import { FileLockUnavailableError } from "./file-lock.js";
 import { isDefaultConfigPath, legacyMoveKeychainBlocked } from "./legacy-move.js";
-import { accountRefreshLockPath, legacyCodexCredentialsPath } from "./paths.js";
+import { accountRefreshLockPath, claudishHome, legacyCodexCredentialsPath } from "./paths.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { AccountRegistry, LEGACY_CODEX_LABEL, getAccountRegistry } from "./registry.js";
 import { type StateStore, getStateStore } from "./state-store.js";
@@ -63,6 +65,7 @@ import {
   LEGACY_CODEX_ACCOUNT_ID,
   RefreshUnavailableError,
   type SubscriptionAccountsEntry,
+  printable,
 } from "./types.js";
 
 const PROVIDER = "openai-codex";
@@ -101,6 +104,14 @@ export interface LegacyMoveHooks {
   beforeDelete?: () => Promise<void> | void;
 }
 
+/** One answer to `claudish login codex`'s account question. */
+export type CodexLoginChoice = { kind: "row"; id: string } | { kind: "add" } | { kind: "cancel" };
+
+export interface CodexLoginChoiceConfig {
+  message: string;
+  choices: { name: string; value: CodexLoginChoice }[];
+}
+
 export interface AccountManagementDeps {
   configPath?: () => string;
   env?: NodeJS.ProcessEnv;
@@ -108,6 +119,10 @@ export interface AccountManagementDeps {
   newId?: () => string;
   pkce?: () => Promise<CodexPkceResult>;
   confirm?: (message: string) => Promise<boolean>;
+  /** Can the user be asked? Default: stdin and stdout are both a terminal. */
+  interactive?: () => boolean;
+  /** Ask which account `claudish login codex` logs in. Default: an `@inquirer/prompts` select. */
+  chooseAccount?: (config: CodexLoginChoiceConfig) => Promise<CodexLoginChoice>;
   print?: (message: string) => void;
   store?: (kind: AccountStoreKind) => TokenStore;
   newStore?: () => TokenStore;
@@ -249,14 +264,51 @@ function refuseManagedLegacyLogin(raw: Record<string, unknown>): void {
 }
 
 /**
+ * `codex-oauth.json` belongs to the default config. Under any other config the
+ * legacy login is refused when the default config enrolled that file as a
+ * `legacy-codex-file` row or removed it: the write would replace that row's
+ * material, or revive a file the default config durably ignores.
+ */
+function refuseDefaultConfigLegacyOwner(raw: Record<string, unknown>, defaultConfig: string): void {
+  const entry = codexEntry(raw);
+  const enrolled = entry?.accounts.find((row) => row.store === "legacy-codex-file");
+  if (enrolled) {
+    throw new Error(
+      `The legacy Codex login file is account ${enrolled.label} of the default config ` +
+        `(${defaultConfig}). Log it in with \`claudish account login codex ` +
+        `${shellWord(enrolled.label)}\`, run without --config.`
+    );
+  }
+  if (entry?.legacyCodexSuppressed) {
+    throw new Error(
+      `The default config (${defaultConfig}) removed the legacy Codex login. Run ` +
+        "`claudish account add codex` or `claudish account login codex <label>` without --config."
+    );
+  }
+}
+
+/** The default config when `configPath` is another one, else undefined. */
+function otherDefaultConfig(configPath: string): string | undefined {
+  return isDefaultConfigPath(configPath) ? undefined : join(claudishHome(), "config.json");
+}
+
+/**
  * Before the browser: `claudish login codex` is the legacy login only while no
  * Codex row is configured and the legacy file was never removed. Otherwise its
  * write would overwrite an enrolled row's material, or land in a file the
  * registry durably ignores. A legacy-only user passes with nothing written.
+ * Under an alternate config the default config, which owns the file, is read
+ * too; one that cannot be read refuses.
  */
 export function assertLegacyCodexLoginPermitted(configPath = activeConfigFile()): void {
   withRawConfigTransaction(configPath, (raw) => {
     refuseManagedLegacyLogin(raw);
+    return { config: raw, result: undefined };
+  });
+  const defaultConfig = otherDefaultConfig(configPath);
+  if (defaultConfig === undefined) return;
+  withRawConfigTransaction(defaultConfig, (raw) => {
+    refuseDefaultConfigLegacyOwner(raw, defaultConfig);
     return { config: raw, result: undefined };
   });
 }
@@ -287,21 +339,31 @@ export function assertLegacyCodexLogoutPermitted(configPath = activeConfigFile()
 /**
  * After the browser: re-check and run the legacy merge write under the config
  * lock, so an `account add` enrolling the file or a remove suppressing it is
- * ordered against this write. A busy lock is waited out (bounded): a completed
- * browser login is not discarded because a TUI save held the lock for a moment.
+ * ordered against this write. Under an alternate config the default config's
+ * lock is taken inside the active one's, and its check repeated there. A busy
+ * lock is waited out (bounded): a completed browser login is not discarded
+ * because a TUI save held the lock for a moment.
  */
 export async function saveLegacyCodexLogin(
   write: () => void,
   opts: { configPath?: string; waitMs?: number; sleep?: (ms: number) => Promise<void> } = {}
 ): Promise<void> {
   const configPath = opts.configPath ?? activeConfigFile();
+  const defaultConfig = otherDefaultConfig(configPath);
   const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const deadline = Date.now() + (opts.waitMs ?? LEGACY_SAVE_WAIT_MS);
   for (;;) {
     try {
       withRawConfigTransaction(configPath, (raw) => {
         refuseManagedLegacyLogin(raw);
-        write();
+        if (defaultConfig === undefined) write();
+        else {
+          withRawConfigTransaction(defaultConfig, (owner) => {
+            refuseDefaultConfigLegacyOwner(owner, defaultConfig);
+            write();
+            return { config: owner, result: undefined };
+          });
+        }
         return { config: raw, result: undefined };
       });
       return;
@@ -318,24 +380,75 @@ export async function saveLegacyCodexLogin(
 // ---------------------------------------------------------------------------
 
 function display(identity: AccountIdentity, label: string): string {
-  const raw = identity.email || identity.chatgptAccountId || "identity unavailable";
-  // Vendor claims reach a terminal: drop C0 control bytes, DEL and C1 (0x7f-0x9f).
-  const shown = [...raw]
-    .filter((ch) => {
-      const code = ch.charCodeAt(0);
-      return code > 0x1f && !(code >= 0x7f && code <= 0x9f);
-    })
-    .join("");
+  const shown = printable(identity.email || identity.chatgptAccountId || "identity unavailable");
   // A label that is the email already says it; only the plan is news.
   const text = identity.email && label.toLowerCase() === identity.email.toLowerCase() ? "" : shown;
-  if (!identity.plan) return text;
-  return text ? `${text}, ${identity.plan}` : identity.plan;
+  const plan = identity.plan ? printable(identity.plan) : "";
+  if (!plan) return text;
+  return text ? `${text}, ${plan}` : plan;
 }
 
 /** ` (identity)` after a label, or nothing when there is nothing to add. */
 function note(identity: AccountIdentity, label: string): string {
   const text = display(identity, label);
   return text ? ` (${text})` : "";
+}
+
+/** When a login began, and the exhaustion mark seen then. */
+export interface LoginStart {
+  at: number;
+  exhaustedUntil?: number;
+}
+
+/** Read before the browser opens: the login's start and the exhaustion mark seen then. */
+export function loginStarted(state: StateStore, ref: AccountRef, now: number): LoginStart {
+  try {
+    const exhaustedUntil = state.stateFor(ref).state.exhaustedUntil;
+    return exhaustedUntil === undefined ? { at: now } : { at: now, exhaustedUntil };
+  } catch {
+    return { at: now };
+  }
+}
+
+/**
+ * After a login's token write: one `state.json` write records the login
+ * (`loginAt`, the login's start) and clears the exhaustion mark seen before the
+ * browser opened, so evidence about the replaced credential never selects
+ * against the new one, and evidence recorded while the browser was open
+ * survives. A state write that fails never fails the login; the sentence says so.
+ * `subject` starts the sentence ("Its", or the account it names).
+ */
+export async function resetAfterLogin(
+  state: StateStore,
+  ref: AccountRef,
+  began: LoginStart,
+  subject = "Its"
+): Promise<string> {
+  let written = false;
+  try {
+    written = await state.recordLogin(ref, { at: began.at, exhaustedSeen: began.exhaustedUntil });
+  } catch {
+    written = false;
+  }
+  return written
+    ? `${subject} usage and exhaustion mark were reset.`
+    : `${subject} usage and exhaustion mark were not reset: state.json could not be written. ` +
+        "The exhaustion mark stays until its reset time; log in again to retry the reset.";
+}
+
+/** Ctrl+C in an `@inquirer/prompts` prompt rejects with this error name. */
+function isPromptExit(err: unknown): boolean {
+  return err instanceof Error && err.name === "ExitPromptError";
+}
+
+/** A prompt the user left with Ctrl+C is a cancel, like choosing Cancel. */
+async function answerOrCancel<T>(prompt: Promise<T>, cancelled: string): Promise<T> {
+  try {
+    return await prompt;
+  } catch (err) {
+    if (isPromptExit(err)) throw new LoginCancelledError(cancelled);
+    throw err;
+  }
 }
 
 /** The label with the id a `--id` can take, so a selector by email shows what it resolved to. */
@@ -398,6 +511,8 @@ export class CodexAccountManagement {
   private readonly now: () => number;
   private readonly ask: (message: string) => Promise<boolean>;
   private readonly print: (message: string) => void;
+  private readonly interactive: () => boolean;
+  private readonly chooseAccount: (config: CodexLoginChoiceConfig) => Promise<CodexLoginChoice>;
 
   constructor(private readonly deps: AccountManagementDeps = {}) {
     this.env = deps.env ?? process.env;
@@ -405,6 +520,9 @@ export class CodexAccountManagement {
     this.now = deps.now ?? Date.now;
     this.ask = deps.confirm ?? ((message) => confirm({ message, default: false }));
     this.print = deps.print ?? console.log;
+    this.interactive =
+      deps.interactive ?? (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
+    this.chooseAccount = deps.chooseAccount ?? ((config) => select(config));
   }
 
   /**
@@ -634,7 +752,12 @@ export class CodexAccountManagement {
     if (command.verb === "add") {
       if (command.label !== undefined) validLabel(command.label);
       await this.moveBeforeMutation();
-      return this.add({ label: command.label });
+      try {
+        return await this.add({ label: command.label });
+      } catch (err) {
+        if (err instanceof LoginCancelledError) return [err.message];
+        throw err;
+      }
     }
     if (command.verb === "rename") validLabel(command.newLabel);
     if (command.id !== undefined && !ACCOUNT_ID_PATTERN.test(command.id)) {
@@ -690,8 +813,13 @@ export class CodexAccountManagement {
       }
       return { notice: entry.noticeAcceptedAt, legacy, id: this.newId(entry) };
     });
-    if (askNotice && !initial.notice && !(await this.ask(OWNED_ACCOUNTS_NOTICE))) {
-      return ["Cancelled; no account was added."];
+    const noticeCancel = "Cancelled; no account was added.";
+    if (
+      askNotice &&
+      !initial.notice &&
+      !(await answerOrCancel(this.ask(OWNED_ACCOUNTS_NOTICE), noticeCancel))
+    ) {
+      throw new LoginCancelledError(noticeCancel);
     }
     const acceptedAt = new Date(this.now()).toISOString();
     if (initial.legacy) {
@@ -832,13 +960,14 @@ export class CodexAccountManagement {
       // shared legacy file, which an alternate config does not own (MTL-371).
       if (codexLoginUsesKeychain(this.env)) return this.loginCodex();
       // No Keychain: the unsuppressed synthesized default, with no configured
-      // pool: the legacy login, unchanged.
+      // pool: the legacy login, which also resets the account's state.
       if (this.deps.legacyLogin) await this.deps.legacyLogin();
       else await (await import("../codex-oauth.js")).CodexOAuth.getInstance().login();
       await this.invalidate();
       return [`Codex account ${named(target)}: login saved.`];
     }
     this.print(`Logging in Codex account ${named(target)}; store: ${target.store}.`);
+    const began = loginStarted(this.stateStore(), target, this.now());
     const result = await (this.deps.pkce ?? loginCodexPkce)();
     const stable = stableIdentity(result.identity);
     // A row with no recorded identity (an enrolled legacy login that never had
@@ -870,11 +999,16 @@ export class CodexAccountManagement {
         if (row) row.identity = result.identity;
       });
     });
+    const reset = await resetAfterLogin(this.stateStore(), target, began);
     await this.invalidate();
     return [
       `Codex account ${named(target)}${note(result.identity, target.label)}: login saved; store: ` +
-        `${target.store}. A recorded needs-login mark clears on the account's next use.`,
+        `${target.store}. ${reset} A recorded needs-login mark clears on the account's next use.`,
     ];
+  }
+
+  private stateStore(): StateStore {
+    return this.deps.state ?? getStateStore();
   }
 
   // -- enable / disable ----------------------------------------------------
@@ -1115,7 +1249,10 @@ export class CodexAccountManagement {
    *    - 0: a new account labelled `default`, store `keychain`, with no
    *      owned-accounts notice (one account never switches);
    *    - 1: that row is logged in again (same identity, or a refusal);
-   *    - 2 or more: refused before the browser.
+   *    - 2 or more: on a terminal, the user picks a row (logged in again as
+   *      for one), "Add a new account" (the normal add, with its notice) or
+   *      cancel; without a terminal, refused before the browser. Cancel, and
+   *      a declined notice under add, throw `LoginCancelledError`.
    */
   async loginCodex(): Promise<string[]> {
     await this.moveBeforeMutation();
@@ -1123,8 +1260,7 @@ export class CodexAccountManagement {
     if (rows.length === 0) {
       return this.add({ label: LEGACY_CODEX_LABEL, notice: false, enrollLegacy: false });
     }
-    if (rows.length === 1) {
-      const [row] = rows;
+    const relogin = (row: AccountRecord) => {
       const remove =
         `claudish account remove codex ${shellWord(row.label)}` +
         (row.store === "legacy-codex-file" ? " --delete-file" : "");
@@ -1134,10 +1270,39 @@ export class CodexAccountManagement {
           `\`claudish account add codex\` to add it, or \`${remove}\` and then ` +
           "`claudish login codex` to replace it.",
       });
+    };
+    if (rows.length === 1) return relogin(rows[0] as AccountRecord);
+    if (!this.interactive()) {
+      throw new Error(
+        `Codex has ${rows.length} accounts; log one in with \`claudish account login codex <label>\`.`
+      );
     }
-    throw new Error(
-      `Codex has ${rows.length} accounts; log one in with \`claudish account login codex <label>\`.`
+    const choice = await answerOrCancel(
+      this.chooseAccount({
+        message: "Which Codex account do you want to log in?",
+        choices: [
+          ...rows.map((row) => ({
+            name: `${row.label}${note(row.identity, row.label)}`,
+            value: { kind: "row", id: row.id } as CodexLoginChoice,
+          })),
+          { name: "Add a new account", value: { kind: "add" } },
+          { name: "Cancel", value: { kind: "cancel" } },
+        ],
+      }),
+      "Cancelled; nothing was logged in."
     );
+    if (choice.kind === "cancel") throw new LoginCancelledError();
+    if (choice.kind === "add") {
+      try {
+        return await this.add();
+      } catch (err) {
+        if (err instanceof LoginCancelledError) throw new LoginCancelledError();
+        throw err;
+      }
+    }
+    const chosen = rows.find((row) => row.id === choice.id);
+    if (!chosen) throw new Error("No such Codex account; run `claudish account list`.");
+    return relogin(chosen);
   }
 
   // -- the legacy file move into the Keychain (MTL-372) --------------------
