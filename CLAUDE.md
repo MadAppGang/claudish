@@ -347,6 +347,8 @@ exactly one Linear ticket that links it.
   **Canceled** with the reason, never left In Progress. A ticket that tracks a GitHub issue closes
   together with that issue.
 
+Session procedure (merge rule, release gates, shared environments, the user's standing rules): `.claude/orchestrator/workbook.md`.
+
 ## Session artifacts
 
 `ai-docs/` is TRACKED; `ai-docs/sessions/{task-slug}-{YYYYMMDD-HHMMSS}-{hash}/` is GITIGNORED and
