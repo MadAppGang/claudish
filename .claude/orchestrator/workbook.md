@@ -36,6 +36,8 @@ All three on the release commit (`CLAUDE.md`, "Releasing"):
 - `bun scripts/weekly-macos-tests.ts --check`: every nightly part green within 7 days
 - `bun run review:routing`: a PASS verdict
 
+The boot canary inside `test:macos` runs the PINNED Claude Code (`.github/claude-code.version`), not the Mac's own. A canary run by hand on the installed Claude Code can pass while `test:macos` fails.
+
 ## Status script
 
 `python3 -I ~/.claude/scripts/claudish-triage/status.py`. Triage runs it.
