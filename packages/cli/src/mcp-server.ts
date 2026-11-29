@@ -3069,7 +3069,11 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         },
         work_dir: {
           type: "string",
-          description: "Working directory for the session (default: current directory)",
+          description:
+            "Working directory for the session (default: current directory). A folder Claude " +
+            "Code has not trusted yet is marked trusted in your Claude Code config " +
+            "(.claude.json) before the session starts, so the session does not stop at the " +
+            "trust dialog.",
         },
         setup_from: {
           type: ["string", "null"],

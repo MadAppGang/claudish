@@ -9,6 +9,9 @@
  * booted a valid agent. This boots each shape on macOS in `bun run test:macos` (the pinned
  * release).
  *
+ * The `trustwrite` scenario is `trust` after claudish's folder trust write
+ * (`ensureWorkDirTrust`): the pane must reach the REPL with no trust dialog.
+ *
  * The `pluginresolve` scenario boots no pane: it checks that claudish's plugin resolver names
  * the plugin copies this Claude Code loads in a main checkout, a subfolder, a linked worktree
  * and a folder outside Git (`boot-canary.plugin-resolve.ts`).
@@ -40,6 +43,7 @@ import {
   CLAUDISH_PLACEHOLDER_AUTH_TOKEN,
   buildClaudishSettingsOverlay,
 } from "../packages/cli/src/claude-runner.js";
+import { ensureWorkDirTrust } from "../packages/cli/src/mcp-session/work-dir-trust.js";
 import { MagmuxClient } from "../packages/cli/src/pane/magmux-client.js";
 import {
   agentRejectedLine,
@@ -67,7 +71,7 @@ import { runPool } from "./run-pool.js";
 /**
  * What one boot read as. `boot` is `repl`, `booting`, `dialog:<name>`, `choice`, `exited`, or
  * `no-paint` when the pane drew nothing before MAX_MS. The `pluginresolve` check boots no pane
- * and has its own fields (`PluginResolveReading`).
+ * and has its own fields (`PluginResolveReading`); `trustwrite` adds the trust write's outcome.
  */
 type Reading =
   | {
@@ -75,6 +79,7 @@ type Reading =
       agentRejected: boolean;
       /** the registry record's status, `absent` when no live record matched the session id */
       registry: string;
+      trustWrite?: string;
     }
   | PluginResolveReading;
 
@@ -124,7 +129,8 @@ function readingText(r: Reading): string {
   if ("resolver" in r) {
     return `boot=${r.boot} resolver=${r.resolver} rows=${r.rows} dependency=${r.dependency} modelRequests=${r.modelRequests} exit=${r.exit}`;
   }
-  return `boot=${r.boot} registry=${r.registry}${r.agentRejected ? " agent-rejected" : ""}`;
+  const trust = r.trustWrite ? ` trustWrite=${r.trustWrite}` : "";
+  return `boot=${r.boot} registry=${r.registry}${trust}${r.agentRejected ? " agent-rejected" : ""}`;
 }
 
 /** This process's environment without Claude Code's, magmux's and Anthropic's variables. */
@@ -193,6 +199,7 @@ function shapeFor(
       delete claudeJson.lastOnboardingVersion;
       break;
     case "trust":
+    case "trustwrite":
       claudeJson.projects = {};
       break;
     case "apikey":
@@ -251,6 +258,11 @@ async function runScenario(
   const cwd = realpathSync(join(world, "cwd"));
   const shape = shapeFor(scenario, version, cwd);
   writeFileSync(join(cfg, ".claude.json"), JSON.stringify(shape.claudeJson, null, 2));
+  // claudish's own write, with the world's config dir and a home that is not the cwd
+  const trustWrite =
+    scenario === "trustwrite"
+      ? await ensureWorkDirTrust({ workDir: cwd, env: { CLAUDE_CONFIG_DIR: cfg, HOME: world } })
+      : undefined;
   const overlayPath = join(world, "overlay.json");
   writeFileSync(overlayPath, JSON.stringify(shape.overlay));
   // magmux treats a `-e` string that names claude specially: go through a wrapper
@@ -340,6 +352,7 @@ async function runScenario(
     boot: bootLabel(b, exited, clock),
     agentRejected: agentRejectedLine(text) !== null,
     registry: registryStatus,
+    ...(trustWrite ? { trustWrite } : {}),
   };
   writeFileSync(join(outDir, `${scenario}.screen.txt`), `${screen.lines.join("\n")}\n`);
   rmSync(world, { recursive: true, force: true });

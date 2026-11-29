@@ -146,6 +146,7 @@ import type {
   SessionInfo,
   SessionManagerOptions,
 } from "./types.js";
+import { type WorkDirTrustOutcome, ensureWorkDirTrust } from "./work-dir-trust.js";
 
 /** One record of the session's own event log, as `get_diagnostics` returns it. */
 export interface DiagnosticEvent {
@@ -1018,6 +1019,7 @@ export class SessionManager {
       inheritedMcpServers?: string[];
       inheritedPlugins?: Array<{ id: string; version?: string }>;
       pluginHandover?: PluginHandoverOutcome;
+      workDirTrust?: WorkDirTrustOutcome;
       agentRequested?: string;
       taskType?: string;
     }
@@ -1104,7 +1106,7 @@ export class SessionManager {
       if (counted) this.starting--;
       counted = false;
     };
-    // Tracked from here, so a shutdown waits for the start.
+    // Tracked from here, so a shutdown waits for the start, the trust write included.
     let releaseStart: () => void = () => {};
     const tracked = new Promise<void>((done) => {
       releaseStart = done;
@@ -1116,7 +1118,22 @@ export class SessionManager {
       reservePanes(1, sockRootFor(parentEnv));
       let entry: SessionEntry;
       try {
-        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins);
+        // The work_dir the caller named gets Claude Code's folder trust, so the child does not
+        // stop at the trust dialog claudish never answers. Only that folder, only when not
+        // trusted yet, and only once the pane is reserved, so a refused session writes none;
+        // a config claudish cannot read or lock is left as it is.
+        const workDirTrust =
+          opts.cwd !== undefined
+            ? await ensureWorkDirTrust({
+                workDir: opts.cwd,
+                env: parentEnv,
+                childFlags: callerFlags,
+                // a shutdown that begins while the lock is waited for stops the write
+                shouldStop: () => this.shuttingDown,
+              })
+            : undefined;
+        this.refuseWhileShuttingDown();
+        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins, workDirTrust);
       } catch (err) {
         releasePaneReservations(1);
         throw err;
@@ -1151,6 +1168,7 @@ export class SessionManager {
     inheritedLayer: Record<string, unknown> | null,
     inheritedMcp: InheritedMcpConfig | null,
     plugins: PluginHandover | null,
+    workDirTrust: WorkDirTrustOutcome | undefined
   ): SessionEntry {
     const sessionId = opts.sessionId ?? randomUUID().slice(0, 8);
     // Minted here: it is the child's transcript basename, known BEFORE the pane starts.
@@ -1178,6 +1196,7 @@ export class SessionManager {
       // Names only: a definition can carry headers, env and tokens.
       inheritedMcpServers: inheritedMcp ? Object.keys(inheritedMcp.mcpServers) : undefined,
       ...pluginRecordOf(plugins),
+      ...(workDirTrust ? { workDirTrust } : {}),
       ...(agentRequested ? { agentRequested } : {}),
       // undefined is left out of spawn.json by JSON.stringify
       taskType: opts.taskType,

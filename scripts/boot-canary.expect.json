@@ -9,6 +9,7 @@
   "mcp": { "boot": "choice", "registry": "absent" },
   "settingserr": { "boot": "choice", "registry": "absent" },
   "nokey": { "boot": "repl", "registry": "idle" },
+  "trustwrite": { "boot": "repl", "registry": "idle", "trustWrite": "written" },
   "pluginresolve": {
     "boot": "init",
     "resolver": "matches",

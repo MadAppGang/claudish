@@ -13,6 +13,13 @@ import {
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 
+import { sockRootFor } from "../pane/pane-launch.js";
+import {
+  MAX_LIVE_PANES,
+  livePaneCount,
+  releasePaneReservations,
+  reservePanes,
+} from "../pane/pane-registry.js";
 import {
   MAGMUX,
   NO_MAGMUX_MESSAGE,
@@ -654,6 +661,97 @@ describe.skipIf(!MAGMUX)(
         expect(spawnRecord(sessionDir).inheritedPlugins).toEqual([
           { id: "beta@m", version: "1.0.0" },
         ]);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    /* ───────────── the work_dir's folder trust ───────────── */
+
+    test(
+      "records folder trust for an untrusted work_dir in the child's .claude.json before the child starts, and leaves every other key",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { numStartups: 7, projects: { "/elsewhere": { allowedTools: ["Read"] } } });
+        const manager = makeManager();
+
+        const { sessionDir } = await startChild(manager, { cwd: work, claudishFlags: [] });
+
+        expect(spawnRecord(sessionDir).workDirTrust).toBe("written");
+        const after = JSON.parse(readFileSync(config, "utf-8")) as {
+          numStartups: number;
+          projects: Record<string, Record<string, unknown>>;
+        };
+        expect(after.numStartups).toBe(7);
+        expect(after.projects["/elsewhere"]).toEqual({ allowedTools: ["Read"] });
+        expect(after.projects[realpathSync(work)]?.hasTrustDialogAccepted).toBe(true);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "a session refused at the pane limit writes no folder trust",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const before = readFileSync(config, "utf-8");
+        const manager = makeManager();
+        const root = sockRootFor({ ...t.env, FAKE_PROBE_FILE: probe });
+        const fill = MAX_LIVE_PANES - livePaneCount(root);
+        reservePanes(fill, root);
+        try {
+          await expect(
+            manager.createSession({ model: "fake-env_probe", cwd: work, claudishFlags: [] })
+          ).rejects.toThrow("pane_limit");
+        } finally {
+          releasePaneReservations(fill);
+        }
+        expect(readFileSync(config, "utf-8")).toBe(before);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "a child passed --ignore-persisted-trust gets no folder trust record",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const before = readFileSync(config, "utf-8");
+        const manager = makeManager();
+        const { sessionDir } = await startChild(manager, {
+          cwd: work,
+          claudishFlags: ["--ignore-persisted-trust"],
+        });
+        expect(spawnRecord(sessionDir).workDirTrust).toBe("ignored_trust");
+        expect(readFileSync(config, "utf-8")).toBe(before);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "leaves a work_dir already trusted as it is, and starts the session when the config cannot be read",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: { [realpathSync(work)]: { hasTrustDialogAccepted: true } } });
+        const manager = makeManager();
+        const trusted = await startChild(manager, { cwd: work, claudishFlags: [] });
+        expect(spawnRecord(trusted.sessionDir).workDirTrust).toBe("already_trusted");
+
+        put(config, "{not json");
+        const unreadable = await startChild(manager, { cwd: work, claudishFlags: [] });
+        expect(spawnRecord(unreadable.sessionDir).workDirTrust).toBe("config_unreadable");
+        expect(readFileSync(config, "utf-8")).toBe("{not json");
         await manager.shutdownAll();
       },
       T_PANE

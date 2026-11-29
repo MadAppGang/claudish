@@ -19,6 +19,7 @@ export const SCENARIOS = [
   "mcp",
   "settingserr",
   "nokey",
+  "trustwrite",
   "pluginresolve",
 ] as const;
 export type Scenario = (typeof SCENARIOS)[number];

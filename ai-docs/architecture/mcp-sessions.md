@@ -196,7 +196,8 @@ every runtime file (`output.log`, `events.jsonl`, `tokens.json`, `waits.jsonl`, 
   "setupFrom": "/abs/caller/project", // OPTIONAL — present only when the child inherits a settings layer
   "inheritedMcpServers": ["linear"],  // OPTIONAL — server NAMES in inherited-mcp.json, never their definitions
   "inheritedPlugins": [{ "id": "dev@magus", "version": "9.8.2" }], // OPTIONAL — plugins handed over with --plugin-dir: ids and versions, never paths
-  "pluginHandover": "ok"              // OPTIONAL — present when a plugin hand-over was due: ok, or why nothing was handed over (see "The caller's plugin copies")
+  "pluginHandover": "ok",             // OPTIONAL — present when a plugin hand-over was due: ok, or why nothing was handed over (see "The caller's plugin copies")
+  "workDirTrust": "written"           // OPTIONAL — present when work_dir was given: the folder trust write's outcome (see "A work_dir child's folder trust")
 }
 ```
 
@@ -774,7 +775,39 @@ schema text in 2.1.332):
 3. For each id whose merged value is exactly `true`, the row of
    `installed_plugins.json` (version 2; `<config dir>/plugins`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`
    when set, `cowork_plugins` in cowork mode) that `applicableInstall` picks. A list of versions,
-   `false` or anything else leaves it off.
+   `false` or anything else leaves it off. `CLAUDE_CODE_PLUGIN_CACHE_DIR` and
+   `CLAUDE_CODE_USE_COWORK_PLUGINS` are read from the server's environment overlaid by the `env`
+   block of the user settings, then of the `--settings` layer (later wins), because Claude Code
+   applies those blocks before it loads plugins. A project or local `env` block does not move the
+   install file. Measured on 2.1.296 and 2.1.332 in an isolated world whose default cache lists
+   alpha 1.0.0 and a second cache alpha 9.0.0, the second named by `CLAUDE_CODE_PLUGIN_CACHE_DIR`
+   in one settings layer per boot: the user `env` and the `--settings` `env` load 9.0.0, the
+   project and the local `env` load 1.0.0. Both switches are parsed booleans (`uD=L.bool()`, `yi=L.bool()`), so `0` is off.
+4. Each plugin whose manifest `dependencies` names one that does not load is dropped, repeated
+   until nothing changes, as Claude Code demotes it. The 2.1.332 rule: a dependency with no
+   marketplace takes its dependant's
+   (`XM(e,n){if(Xn(e).marketplace)return e;let o=Xn(n).marketplace;if(!o||n_(o))return e;return`${e}@${o}`}`);
+   it is met when it is enabled and loaded, or when a `--plugin-dir` copy of its name loads
+   (`P=`${Xn(p).name}@${mm}``, `mm="inline"`); otherwise the dependant gets
+   `{type:"dependency-unsatisfied",…reason:"not-enabled"|"not-found"}` and `s.delete(i.source)`.
+   An install row with `auto: true` (pulled in as a dependency) does NOT meet it alone: measured on
+   2.1.296 and 2.1.332, eps with an `auto` zeta row that is not enabled loads in no folder, and
+   loads (with `zeta@inline`) once zeta is a `--plugin-dir`. `optionalDependencies`
+   (`M5t`) never demote, so they are not read. A `{name, version}` entry's range is checked
+   against the loaded dependency's version, the install row's else its manifest's, with
+   `Bun.semver.satisfies`; a version that cannot be read meets no range. The check is skipped
+   when the dependency is met by a `--plugin-dir` copy:
+
+   ```js
+   else if(!h&&!w){let y=i.depConstraints?.get(m)?.version;if(y!==void 0){let b=I?S:p,T=d.get(b),
+     D=T?.resolvedVersion??T?.manifest.version;if(!(I&&D===void 0)&&!X5n(D,y))
+     M={type:"dependency-version-unsatisfied",source:i.source,plugin:i.name,dependency:b,required:y,installed:D}}}
+   function X5n(e,n){let o=DO(e)??mj(e)?.version;return o!==void 0&&CDe(o,n)}
+   ```
+
+   Every settings file, `installed_plugins.json` and plugin manifest is read by `bounded-read.ts`
+   (non-blocking open, the descriptor checked for a regular file, 16 MiB cap during the read), so
+   a FIFO in place of one answers at once.
 
 **The row choice**, from the 2.1.332 bundle:
 
@@ -791,19 +824,35 @@ repository: a row keyed by a LINKED WORKTREE applies in the main checkout and in
 worktree (measured on this Mac: Claude Code writes `projectPath` as the folder it ran
 `/plugin install` in, worktrees included, and lists project rows before the user row). Rows are
 taken in file order, so a user row listed before a project row wins there too. Outside Git a
-project row applies only to its exact folder, not to a subfolder. When no row applies the plugin
+project row applies only to its exact folder, not to a subfolder; claudish compares the row's
+`projectPath` by its NFC real path as well, so a row recorded under a symlinked spelling of the
+folder applies. When no row applies the plugin
 does not load on that boot; 2.1.332 then adds a user row for a user-enabled plugin to
 `installed_plugins.json` (measured by the canary below), which the NEXT launch loads.
 
 **What is handed over** (`inheritedPluginsFor`), for each plugin the caller's answer loads, sorted
 by id:
 
-- not when the child's answer loads the same folder;
+- not when the child's answer finds the same folder (before demotion: a copy the child holds but
+  demotes for a missing dependency loads once that dependency is handed over, so handing it too
+  would load it twice). A caller plugin demoted at setup_from is not in the caller's answer and is
+  never handed over. A dependency is handed over like any other plugin, because the caller loads
+  it: since only an enabled dependency meets a requirement, the caller's answer already holds
+  every dependency of every copy it loads, transitively, each once;
+- not when, after the filters below, a dependency it requires does not load in the child: the
+  dependencies are weighed again on the child's own final set (what it finds at work_dir, each
+  candidate in place of its id, its own inline names), and only candidates that survive are
+  handed over, with a log line for each that does not (work_dir turning zeta off keeps eps back
+  too);
+- the child's inline names are one set, resolved once in `pluginsLoadedAt` from its flags and
+  the environment its settings `env` blocks give it (`CLAUDE_CODE_PLUGIN_DIRS` from the user
+  settings or the `--settings` layer counts), and used by every filter;
 - not when the child's merged value is defined and not `true` (work_dir's own settings, the layer
   or the managed policy turn it off), with a log line: a `--plugin-dir` copy loads as
   `<name>@inline`, which that `false` would not match;
 - not when the child's own `--plugin-dir`, `--plugin-dir-no-mcp` or `CLAUDE_CODE_PLUGIN_DIRS` names
-  a copy of the same name (its manifest name, else its folder name without `.zip`), with a log
+  a copy of the same name (its manifest name, else its folder name without `.zip`; a leading `~`
+  read as the home folder), with a log
   line: the child chose that copy, and two `--plugin-dir` copies of one name both load;
 - not when the folder does not exist, or its `.claude-plugin/plugin.json` names another plugin, with
   a log line: a `--plugin-dir` takes its name from its manifest, else its folder
@@ -830,8 +879,8 @@ the file (never a value):
 | `plugins_off` | safe or bare mode (`--safe-mode`, `--bare`, `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_SIMPLE`) | the child loads no installed plugin, and a `--plugin-dir` would turn one on |
 | `registry_policy_unread` | a Windows policy key holds a `Settings` value, or its query cannot say | claudish does not read that value, so whether it sets `disableSideloadFlags` or `enabledPlugins` is not known |
 | `managed_settings_oversize` | a managed settings file over the read cap | the same, for that file |
-| `sideload_flags_disabled` | a managed source sets `disableSideloadFlags: true` | Claude Code exits at startup on a `--plugin-dir` |
-| `marketplace_policy` | a managed source sets `strictKnownMarketplaces` or `blockedMarketplaces` | their source patterns (host, path, owner wildcards) are not modelled, and a `--plugin-dir` copy is not held to them |
+| `sideload_flags_disabled` | a managed source, or the child's `--managed-settings`, sets `disableSideloadFlags: true` | Claude Code exits at startup on a `--plugin-dir` |
+| `marketplace_policy` | a managed source sets `strictKnownMarketplaces`, its managed spelling `allowedMarketplaces`, or `blockedMarketplaces` | their source patterns (host, path, owner wildcards) are not modelled, and a `--plugin-dir` copy is not held to them |
 | `installed_plugins_unreadable` | `installed_plugins.json` is not a readable version 2 file (a missing one reads as no rows) | no rows to compare |
 | `settings_unreadable` | a user, project or local settings file cannot be read or parsed | it may turn a plugin off |
 
@@ -845,14 +894,16 @@ Code (`scripts/boot-canary.plugin-resolve.ts`, `test:macos` only: no GitHub work
 Code). Its isolated world (own `HOME` and `CLAUDE_CONFIG_DIR`, a directory marketplace, manifest-only
 copies, a Git main checkout and a linked worktree made by `git` under its own environment, a folder
 outside Git) lists alpha as a project row keyed by the linked worktree at 2.0.0 before a user row at
-1.0.0, and beta as a project row of the main checkout only. Each folder (outside first, then the
+1.0.0, beta as a project row of the main checkout only, and eps (a user row, enabled) whose
+manifest requires zeta, which has an `auto` user row and is not enabled. Each folder (outside first, then the
 main checkout, a subfolder and the worktree) gets one quiet `claude -p /effort` boot with stream-json
 output; claudish's answer for that folder is read just before its boot, because a boot can rewrite
 `installed_plugins.json`. Readings: `resolver: matches` (every folder's init `plugins` equals
 `pluginsLoadedAt`, folder for folder), `rows: exercised` (Claude Code itself loaded alpha 2.0.0 in
-the main checkout, alpha 1.0.0 and no beta outside), `modelRequests: 0`, `exit: 0`. Measured on
-2.1.296 (the pin) and 2.1.332: all four folders match, and the boots rewrite the install file (the
-outside boot adds beta's user row).
+the main checkout, alpha 1.0.0 and no beta outside), `dependency: demoted` (Claude Code loaded eps
+in no folder), `modelRequests: 0`, `exit: 0`. Measured on 2.1.296 (the pin) and 2.1.332: all four
+folders match, eps is demoted in each, and the boots rewrite the install file (the outside boot
+adds beta's user row).
 
 **Known limits, not closed.**
 
@@ -874,12 +925,107 @@ outside boot adds beta's user row).
 - The answer is for a fresh boot of setup_from now, not the running caller: a plugin installed,
   updated or removed after the caller started is handed over as it is on disk.
 - Not modelled: `--plugin-dir` copies the caller itself was launched with (the caller's argv is not
-  read), the Windows-only path spelling fallback (`Pjo`), and a plugin whose marketplace dropped
-  it while its row and cache remain (Claude Code may skip it; claudish would hand it over).
+  read), and the Windows-only path spelling fallback (`Pjo`).
+- The caller's own launch is not read, only the child's flags and the server's environment: a
+  plugin the caller turned off only with its own launch `--settings` flag can still reach the
+  child.
+- The marketplace listing is not checked: a plugin removed from its marketplace but still in the
+  cache, with its install row, can be handed over, and loads as `<name>@inline` with its hooks.
+- Policy in the hybrid sign-in cache, and the Windows policy sources Claude Code reads from WSL,
+  is not read: a plugin those sources turn off, or a `disableSideloadFlags` they set, is not seen.
+- The managed sources are combined by claudish's own rule (any managed value but `true` turns a
+  plugin off, a `true` in any source turns it on), not by Claude Code's first-source and merge
+  rules: a `true` in a lower-priority source that Claude Code ignores can still turn on a plugin
+  the child's own settings turn off.
+- Two config paths that are symlinks to one `.claude.json` take separate locks, because claudish
+  locks the configured path as Claude Code does, so writers through the two paths are not kept
+  apart.
 
 Open questions, not measured: whether state keyed by plugin id (the plugin's data folder,
 `pluginConfigs` and user config for `<name>@<marketplace>`, `/plugin` actions, auto-update) follows
 an `@inline` copy.
+
+#### A work_dir child's folder trust
+
+A pane child in a folder Claude Code has not trusted stops at its trust dialog ("Do you trust the
+files in this folder?"), which claudish never answers (`pane-session.md` § boot dialogs), and the
+session ended `first_run_dialog`. The MCP caller named that work_dir, so before the pane starts
+`ensureWorkDirTrust` (`mcp-session/work-dir-trust.ts`) records the trust Claude Code records when
+its dialog is accepted. claudish writes the trust; it never presses the dialog. `spawn.json`
+records the outcome as `workDirTrust`.
+
+What Claude Code reads (2.1.332):
+
+```js
+function nD(){if(s.CLAUDE_CODE_SANDBOXED)return!0;…let e=la(),n=RSe();
+  if(e.projects?.[n]?.hasTrustDialogAccepted)return!0;return Th(e,Ee())!==null}
+// RSe(): the project key, HD(cwd) (the real main checkout) inside Git, else NFC(resolve(cwd))
+// Th/Oh: walk up from the cwd to its git root (outside Git, to "/"), accepting any record on the way
+function Ih(e){…projects:{...n.projects,[e]:{...n.projects?.[e]??WBe,hasTrustDialogAccepted:!0}}}
+```
+
+So a folder is trusted by its own record, by its main checkout's record, or by a trusted folder
+between it and its repository root (outside Git, any trusted parent). `trustedBy` repeats that
+check; only when it finds none is anything written.
+
+The write, under every condition at once:
+
+- **Only the work_dir the caller named**, keyed by its NFC real path, and only when that is an
+  existing folder (`not_a_directory` for an empty, missing or non-folder path: a record for a
+  typo would trust a folder created there later). Not setup_from, not a parent.
+- **Only for a session that starts**: the write runs after the pane is reserved, so a session
+  refused at the pane limit (or by any earlier check) writes nothing.
+- **Never the home folder** (Claude Code keeps its trust "never recorded (session only)") and never
+  `/` (a record there would trust every folder outside Git); nothing under `CLAUDE_CODE_SANDBOXED`
+  (a parsed boolean, `yi=L.bool()`), where every folder is trusted.
+- **Nothing when the child reads no record** (`ignored_trust`): `CLAUDE_CODE_IGNORE_PERSISTED_TRUST`
+  on, or `--ignore-persisted-trust` in the child's flags
+  (`pqs(){return Cme(()=>s.CLAUDE_CODE_IGNORE_PERSISTED_TRUST)||process.argv.includes(GSa)}`,
+  `GSa="--ignore-persisted-trust"`). The bundle gates it as `kR(){return ge()&&pqs()}`; which
+  `ge` that is was not settled from the bundle, so claudish skips the write whenever either is
+  set, the one cost being a dialog the child might have been spared.
+- **The file Claude Code reads**: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`
+  (`.claude-custom-oauth.json` under `CLAUDE_CODE_CUSTOM_OAUTH_URL`, as `AQt()` names it), the
+  child's environment deciding. When the config dir holds a legacy `.config.json`, which Claude
+  Code may read instead, nothing is written (`legacy_config`).
+- **Claude Code's lock.** Claude Code saves the file under a `proper-lockfile` lock
+  (`tc(y,{lockfilePath:`${y}.lock`,…})`: a `mkdir`ed `<file>.lock` folder, stale after 10 s by
+  mtime) and re-reads the file under it. claudish takes the same folder with `mkdir` and waits up
+  to 3 s for any lock already there, of any age (`lock_busy`, nothing written; the deadline is
+  checked and a short sleep taken on every pass). A `mkdir` that fails for want of the config
+  folder is `config_missing`, any other failure `config_unreadable`.
+- **No takeover, a lease, and a release that checks ownership.** claudish never removes or
+  renames a lock it did not make, however old: Claude Code's `proper-lockfile` clears a stale one
+  itself, and a takeover by path cannot be made safe (a lock folder made again can reuse an
+  inode, so "is this still the stale one" has no sure answer; moving a lock back can replace
+  another holder's empty folder). Those races are gone by design. Just before the write the
+  lock's mtime is set to now (`lease`), so a holder that waited on the file is not judged stale
+  by Claude Code mid-write. The release removes the lock only while it is still the folder taken
+  and last leased (device, inode and mtime).
+- **Checked again under the lock**: work_dir must still be an existing folder
+  (`not_a_directory`), and a server shutdown that began while the lock was waited for stops the
+  write (`cancelled`, asked just before it; `session-manager` then refuses the session as before).
+- **Read-modify-write of one key**, under the lock: the file is read again (through a symlink to its
+  target), parsed, and only `projects[<real path>].hasTrustDialogAccepted` is set. An entry that
+  exists keeps every other key; a new one gets the defaults Claude Code gives it (`WBe`). Every
+  unknown key of the file stays.
+- **Atomic, same directory, same permission bits**: a temp file beside the target (`wx`, every
+  byte written, since `writeSync` may take fewer than it is given; fsync; chmod to the old mode
+  masked with `0o777`), then `rename`.
+- **A file claudish cannot use is left alone**: missing (`config_missing`); unreadable, not a
+  regular file (a FIFO answers at once), not JSON, or larger than 64 MiB (`config_unreadable`,
+  read by `bounded-read.ts`: opened `O_RDONLY | O_NONBLOCK`, the descriptor checked for a regular
+  file, the cap enforced during the read, not only from the size); not an object or
+  `projects` not one (`config_not_object`), a failed write or anything else that throws
+  (`write_failed`: `ensureWorkDirTrust` never throws). The session starts as before and stops at
+  the dialog.
+- **One log line**, the outcome and the paths; never the file's content.
+
+`work-dir-trust.test.ts` pins each of these in a temp `HOME` and `CLAUDE_CONFIG_DIR`;
+`session-setup-inherit.test.ts` pins `workDirTrust` in `spawn.json` and the file after a real pane
+start. The canary's `trustwrite` scenario is `trust` (an empty `projects`) after
+`ensureWorkDirTrust`: on 2.1.296 and 2.1.332 the pane reaches the REPL (`boot=repl`), where `trust`
+stops at `dialog:trust`.
 
 Known gaps, not carried: project `.claude/skills` and `.claude/commands`; project hooks with
 relative paths, which resolve against `work_dir`. `team` needs none of this: its slots run in
