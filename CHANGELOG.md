@@ -2,6 +2,26 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.30.0] - 2026-11-29
+
+### ⚠ BREAKING CHANGES
+
+- `claudish account login codex <label>` is removed. Use `claudish login codex [label]`. *(accounts)* ([`e3c90be`](https://github.com/MadAppGang/claudish/commit/e3c90be675a56aa9af7e9b035c8d302c672afda1))
+
+### Bug Fixes
+
+- ask which Codex account `claudish login codex` logs in *(accounts)* ([`560a19d`](https://github.com/MadAppGang/claudish/commit/560a19d1467e78ad65fb7006791b37b94dce716e))
+
+### Documentation
+
+- note that the boot canary runs the pinned Claude Code *(orchestrator)* ([`73a24ec`](https://github.com/MadAppGang/claudish/commit/73a24ecbcf499be4c8f486289a6790bbb6cca0ba))
+- add the claudish workbook *(orchestrator)* ([`6eaf1fb`](https://github.com/MadAppGang/claudish/commit/6eaf1fb09248a227408443db3d4f2f1fba3b4b80))
+- update CHANGELOG.md for v14.29.3([`2652dad`](https://github.com/MadAppGang/claudish/commit/2652dad67b6c6d48bbfa686ea1d97a1247a87a87))
+
+### New Features
+
+- show and manage Codex accounts in `claudish config` *(accounts)* ([`e3c90be`](https://github.com/MadAppGang/claudish/commit/e3c90be675a56aa9af7e9b035c8d302c672afda1))
+
 ## [14.29.3] - 2026-11-28
 
 ### Bug Fixes
