@@ -9,11 +9,9 @@
  * booted a valid agent. This boots each shape on macOS in `bun run test:macos` (the pinned
  * release).
  *
- * The `pluginprobe` scenario boots no pane: it runs claudish's plugin probe for a `setup_from`
- * child (`boot-canary.plugin-probe.ts`) in an isolated config holding a placeholder Claude
- * subscription login, and checks that the quiet `/effort` boot still prints an init event with a
- * `plugins` list, answers with `/effort`'s usage line, makes no model request, and runs no plugin
- * hook or MCP server.
+ * The `pluginresolve` scenario boots no pane: it checks that claudish's plugin resolver names
+ * the plugin copies this Claude Code loads in a main checkout, a subfolder, a linked worktree
+ * and a folder outside Git (`boot-canary.plugin-resolve.ts`).
  *
  * Usage:
  *   bun scripts/boot-canary.ts [--bin <claude binary>] [--scenarios a,b] [--expect <json>] [--out <dir>]
@@ -55,7 +53,7 @@ import {
 } from "../packages/cli/src/pane/screen-model.js";
 import { SessionRegistry } from "../packages/cli/src/pane/session-registry.js";
 import { SCENARIOS, type Scenario, removeCanaryOutput } from "./boot-canary.output.js";
-import { type PluginProbeReading, runPluginProbeCheck } from "./boot-canary.plugin-probe.js";
+import { type PluginResolveReading, runPluginResolveCheck } from "./boot-canary.plugin-resolve.js";
 import {
   BOOT_CLOCK_START,
   type BootClock,
@@ -68,8 +66,8 @@ import { runPool } from "./run-pool.js";
 
 /**
  * What one boot read as. `boot` is `repl`, `booting`, `dialog:<name>`, `choice`, `exited`, or
- * `no-paint` when the pane drew nothing before MAX_MS. The `pluginprobe` check boots no pane
- * and adds its own fields (`PluginProbeReading`).
+ * `no-paint` when the pane drew nothing before MAX_MS. The `pluginresolve` check boots no pane
+ * and has its own fields (`PluginResolveReading`).
  */
 type Reading =
   | {
@@ -78,7 +76,7 @@ type Reading =
       /** the registry record's status, `absent` when no live record matched the session id */
       registry: string;
     }
-  | PluginProbeReading;
+  | PluginResolveReading;
 
 function usage(msg: string): never {
   console.error(`boot-canary: ${msg}`);
@@ -104,21 +102,29 @@ function claudeBinary(): string {
   }
 }
 
+/**
+ * `<bin> --version`, run with an environment of its own: PATH and a temp HOME and
+ * CLAUDE_CONFIG_DIR, removed after, so the call reads and writes no config of this machine.
+ */
+function claudeVersion(bin: string): string {
+  const home = mkdtempSync(join(tmpdir(), "canary-version-"));
+  try {
+    const cfg = join(home, ".claude");
+    mkdirSync(cfg);
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, CLAUDE_CONFIG_DIR: cfg };
+    const out = execFileSync(bin, ["--version"], { encoding: "utf8", env });
+    return out.trim().split(/\s/)[0] || "unknown";
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 /** One reading as the canary prints it. */
 function readingText(r: Reading): string {
-  const fields =
-    "probe" in r
-      ? `probe=${r.probe} plugins=${r.plugins} productionRequests=${r.productionRequests}` +
-        ` modelRequests=${r.modelRequests}` +
-        ` realTurns=${r.realTurns} sideEffects=${r.sideEffects} exit=${r.exit} result=${r.result}` +
-        ` policySources=${r.policySources} providerSwitches=${r.providerSwitches}` +
-        ` policyGate=${r.policyGate} answer=${r.answer} login=${r.login} probeLogin=${r.probeLogin}` +
-        ` handoff=${r.handoff} handoffControl=${r.handoffControl} unixSocket=${r.unixSocket} runnerSocket=${r.runnerSocket}` +
-        ` commandSettings=${r.commandSettings} userHelperGate=${r.userHelperGate}` +
-        ` userApiKeyHelper="${r.userApiKeyHelper}"` +
-        ` restrictedMode=${r.restrictedMode} safeMode=${r.safeMode}`
-      : `registry=${r.registry}`;
-  return `boot=${r.boot} ${fields}${r.agentRejected ? " agent-rejected" : ""}`;
+  if ("resolver" in r) {
+    return `boot=${r.boot} resolver=${r.resolver} rows=${r.rows} dependency=${r.dependency} modelRequests=${r.modelRequests} exit=${r.exit}`;
+  }
+  return `boot=${r.boot} registry=${r.registry}${r.agentRejected ? " agent-rejected" : ""}`;
 }
 
 /** This process's environment without Claude Code's, magmux's and Anthropic's variables. */
@@ -209,7 +215,7 @@ function shapeFor(
       for (const k of Object.keys(env)) delete env[k];
       delete overlay.forceLoginMethod;
       break;
-    case "pluginprobe":
+    case "pluginresolve":
       // boots no pane: see runScenario
       break;
   }
@@ -225,12 +231,11 @@ async function runScenario(
 ): Promise<Reading> {
   const world = join(sockDir, `w-${scenario}`);
   rmSync(world, { recursive: true, force: true });
-  if (scenario === "pluginprobe") {
+  if (scenario === "pluginresolve") {
     mkdirSync(world, { recursive: true });
     try {
-      const { reading, summary } = await runPluginProbeCheck(
+      const { reading, summary } = await runPluginResolveCheck(
         bin,
-        version,
         realpathSync(world),
         canaryEnv()
       );
@@ -359,8 +364,7 @@ async function main(): Promise<void> {
   // run must not stay in its place; the same holds for the screen of every scenario, named in
   // this run or not. A usage error exits above this line and removes nothing.
   removeCanaryOutput(outDir);
-  const version =
-    execFileSync(bin, ["--version"], { encoding: "utf8" }).trim().split(/\s/)[0] ?? "unknown";
+  const version = claudeVersion(bin);
   const expected = JSON.parse(readFileSync(expectPath, "utf8")) as Record<
     string,
     Record<string, unknown>
