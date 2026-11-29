@@ -142,14 +142,26 @@ import {
   isProbeProxyReady,
 } from "./probe-proxy.js";
 import {
+  accountKeyAction,
+  confirmsAccountRemoval,
+  moveProviderCursor,
+  providerListRows,
+  readProviderAccounts,
+  refreshProviderUsage,
+  selectedAccountOf,
+} from "./provider-accounts.js";
+import {
   type AuthSource,
   type ProviderDef,
   type ProviderLoginAction,
   getProviderDefs,
+  loginCommandText,
   maskKey,
+  providerAccountLoginAction,
   providerAuthCapabilities,
   providerAuthSource,
   providerCredentialNote,
+  providerHasAccountList,
   providerIsReady,
   providerIsReadyForDisplay,
   providerLoginAction,
@@ -273,7 +285,24 @@ export function App({ requestLogin }: AppProps = {}) {
   const [config, setConfig] = useState(() => loadConfig());
   const [bufStats, setBufStats] = useState(() => getBufferStats());
   const [providerIndex, setProviderIndex] = useState(0);
+  /** The account row under the cursor on the Providers tab; null on a provider row. */
+  const [accountIndex, setAccountIndex] = useState<number | null>(null);
+  /** An account removal waiting for its y/N answer (the next key on the Providers tab). */
+  const [pendingAccountRemoval, setPendingAccountRemoval] = useState<ProviderLoginAction | null>(
+    null
+  );
   const [activeTab, setActiveTab] = useState<Tab>("providers");
+  /** Bumped when a background usage read lands, so the account rows are read again. */
+  const [accountsVersion, setAccountsVersion] = useState(0);
+  const usageReadRunning = useRef(false);
+  // `providerIndex` is shared with the Routing tab, which moves it without
+  // knowing about account rows; leave any account row, and drop an unanswered
+  // removal question, when the tab changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on tab change only
+  useEffect(() => {
+    setAccountIndex(null);
+    setPendingAccountRemoval(null);
+  }, [activeTab]);
   const [mode, setMode] = useState<Mode>("browse");
   const [inputValue, setInputValue] = useState("");
   /**
@@ -457,6 +486,67 @@ export function App({ requestLogin }: AppProps = {}) {
   }, [config, localLiveness]);
 
   const selectedProvider = displayProviders[providerIndex]!;
+  // Account lists with 2+ accounts, shown as one nested level under their
+  // provider. Read from configuration and state.json only (no token material),
+  // and re-read whenever the provider list is rebuilt.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: accountsVersion re-reads after a usage read
+  const providerAccounts = useMemo(
+    () => readProviderAccounts(displayProviders),
+    [displayProviders, accountsVersion]
+  );
+
+  /**
+   * Read every account's usage from the vendor's read-only usage endpoint, off
+   * the render path, then re-read the rows. One read at a time; costs no quota.
+   */
+  const startUsageRead = useCallback((announce: boolean) => {
+    if (usageReadRunning.current) return;
+    usageReadRunning.current = true;
+    if (announce) setStatusMsg("Reading account usage…");
+    setTimeout(() => {
+      void refreshProviderUsage(getProviderDefs())
+        .then((count) => {
+          if (announce)
+            setStatusMsg(count > 0 ? "Account usage read." : "No account usage to read.");
+        })
+        .finally(() => {
+          usageReadRunning.current = false;
+          setAccountsVersion((v) => v + 1);
+        });
+    }, 0);
+  }, []);
+
+  // The Providers tab reads account usage once each time it opens.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on tab change only
+  useEffect(() => {
+    if (activeTab === "providers") startUsageRead(false);
+  }, [activeTab]);
+  const providerRows = useMemo(
+    () => providerListRows(displayProviders, providerAccounts),
+    [displayProviders, providerAccounts]
+  );
+  const selectedAccount = selectedAccountOf(selectedProvider, accountIndex, providerAccounts);
+
+  /**
+   * Run a login or account command as a child process: tell the wrapper
+   * (tui/index.tsx) which one, then destroy the renderer. The wrapper spawns it
+   * with a clean terminal (OAuth callback server, inquirer prompts), and starts
+   * a fresh TUI when it exits, which re-reads the account lists.
+   */
+  const launchAction = (action: ProviderLoginAction): void => {
+    const command = loginCommandText(action);
+    if (!requestLogin) {
+      // Fallback: the wrapper did not provide the bridge. Name the command.
+      setStatusMsg(`Run: ${command}`);
+      return;
+    }
+    setStatusMsg(`Launching: ${command}…`);
+    // Defer destroy so React commits the status message first.
+    setTimeout(() => {
+      requestLogin(action);
+      renderer.destroy();
+    }, 50);
+  };
   const selectedProviderDef = getProviderByName(selectedProvider.catalogName);
   const selectedProviderIsLocal = !!(selectedProvider.isLocal || selectedProviderDef?.isLocal);
   const selectedLocalEnabled =
@@ -2298,11 +2388,21 @@ export function App({ requestLogin }: AppProps = {}) {
     }
 
     if (activeTab === "providers") {
-      if (key.name === "up" || key.name === "k") {
-        setProviderIndex((i) => Math.max(0, i - 1));
-        setStatusMsg(null);
-      } else if (key.name === "down" || key.name === "j") {
-        setProviderIndex((i) => Math.min(displayProviders.length - 1, i + 1));
+      // A pending account removal takes the next key as its answer: only `y`
+      // removes; anything else keeps the account.
+      if (pendingAccountRemoval) {
+        const action = pendingAccountRemoval;
+        setPendingAccountRemoval(null);
+        if (confirmsAccountRemoval(key.name)) launchAction(action);
+        else setStatusMsg("Kept the account; nothing was removed.");
+        return;
+      }
+      if (key.name === "up" || key.name === "k" || key.name === "down" || key.name === "j") {
+        // Provider rows and their account rows are one list to the cursor.
+        const delta = key.name === "up" || key.name === "k" ? -1 : 1;
+        const next = moveProviderCursor(providerRows, { providerIndex, accountIndex }, delta);
+        setProviderIndex(next.providerIndex);
+        setAccountIndex(next.accountIndex);
         setStatusMsg(null);
       } else if (key.name === "s") {
         if (selectedProvider.apiKeyEnvVar) {
@@ -2446,30 +2546,31 @@ export function App({ requestLogin }: AppProps = {}) {
         // Child-process isolation avoids the ERR_CONNECTION_REFUSED
         // issue that an earlier in-process attempt hit — the child
         // gets a fresh Node runtime with no OpenTUI residue.
-        const action = providerLoginAction(selectedProvider);
+        // On an account row, log in that account; on the provider row,
+        // `claudish login codex` asks which account on its own terminal.
+        const action = selectedAccount
+          ? providerAccountLoginAction(selectedProvider, selectedAccount.label)
+          : providerLoginAction(selectedProvider);
         const setLabel =
           providerSetLabel(selectedProvider) === "project" ? "a project" : "an API key";
-        const command =
-          action?.kind === "gcloud-adc"
-            ? "gcloud auth application-default login"
-            : action
-              ? `claudish login ${action.slug}`
-              : "";
         if (!action) {
           setStatusMsg(
             `${selectedProvider.displayName} doesn't support OAuth login. Press s to set ${setLabel}.`
           );
-        } else if (!requestLogin) {
-          // Fallback: wrapper didn't provide the login bridge. Tell the
-          // user the command to run manually.
-          setStatusMsg(`Run: ${command}`);
         } else {
-          setStatusMsg(`Launching: ${command}…`);
-          // Defer destroy so React commits the status message first.
-          setTimeout(() => {
-            requestLogin(action);
-            renderer.destroy();
-          }, 50);
+          launchAction(action);
+        }
+      } else if (key.name === "r" && providerHasAccountList(selectedProvider)) {
+        startUsageRead(true);
+      } else if (key.name === "a" || key.name === "d" || key.name === "p") {
+        // Add an account (provider row or account row), or delete the
+        // selected account after a y/N question answered by the next key.
+        const outcome = accountKeyAction(key.name, selectedProvider, selectedAccount);
+        if (outcome?.kind === "run") launchAction(outcome.action);
+        else if (outcome?.kind === "status") setStatusMsg(outcome.text);
+        else if (outcome?.kind === "confirm") {
+          setPendingAccountRemoval(outcome.action);
+          setStatusMsg(outcome.question);
         }
       } else if (key.raw === "T") {
         // Test ALL credentialed providers in parallel. Each call goes through
@@ -2877,6 +2978,9 @@ export function App({ requestLogin }: AppProps = {}) {
             config={config}
             displayProviders={displayProviders}
             providerIndex={providerIndex}
+            providerAccounts={providerAccounts}
+            providerRows={providerRows}
+            accountIndex={selectedAccount ? accountIndex : null}
             testResults={testResults}
             localLiveness={localLiveness}
             contentH={contentH}
@@ -2885,6 +2989,7 @@ export function App({ requestLogin }: AppProps = {}) {
           />
           <ProviderDetail
             selectedProvider={selectedProvider}
+            selectedAccount={selectedAccount}
             mode={mode}
             inputValue={inputValue}
             setInputValue={setInputValue}
@@ -3003,6 +3108,16 @@ export function App({ requestLogin }: AppProps = {}) {
                 endpoint: !!selectedProvider.endpointEnvVar,
                 local: selectedProviderIsLocal,
                 localEnabled: selectedLocalEnabled,
+                ...(providerHasAccountList(selectedProvider)
+                  ? {
+                      accounts: {
+                        add: true,
+                        remove: selectedAccount !== null,
+                        use: selectedAccount !== null,
+                        refresh: true,
+                      },
+                    }
+                  : {}),
               }
             : undefined
         }

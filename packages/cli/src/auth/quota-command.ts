@@ -30,7 +30,7 @@
 
 import { getShortcuts } from "../providers/provider-definitions.js";
 import { cliAnsi } from "../theme/ansi.js";
-import type { QuotaAdapter } from "./quota/adapter.js";
+import type { AccountQuotaReading, QuotaAdapter } from "./quota/adapter.js";
 import { allQuotaAdapters, resolveQuotaAdapter } from "./quota/registry.js";
 import type { PlanUsage, ProbeRecord } from "./quota/types.js";
 
@@ -93,8 +93,36 @@ export async function quotaCommand(provider?: string): Promise<void> {
     process.exit(1);
   }
 
-  // The explicit path may spend quota where a provider has no cheaper reading
-  // (Codex); `poll` is the free one. Prefer whichever the adapter offers.
+  // A provider with an account pool reads each account: one box per account.
+  if (adapter.fetchAccounts) {
+    let readings: AccountQuotaReading[];
+    try {
+      readings = await adapter.fetchAccounts();
+    } catch (err: any) {
+      console.error(`\n  ${RED}Failed to fetch usage:${R} ${err?.message ?? err}\n`);
+      process.exit(1);
+    }
+    if (readings.length === 0) {
+      console.log(`\n  ${D}No ${adapter.label} accounts are configured.${R}\n`);
+      return;
+    }
+    for (const reading of readings) {
+      if (reading.plan && reading.plan.windows.length > 0) {
+        renderPlan(adapter, {
+          ...reading.plan,
+          label: `${reading.plan.label} · ${reading.account}`,
+        });
+      } else {
+        console.log(
+          `\n  ${WHT}${reading.account}${R} ${D}${reading.error ?? "No usage data returned."}${R}\n`
+        );
+      }
+    }
+    return;
+  }
+
+  // The explicit path may spend quota where a provider has no cheaper reading;
+  // `poll` is the free one. Prefer whichever the adapter offers.
   const fetch = adapter.fetchExplicit ?? adapter.poll;
   if (!fetch) {
     console.log(`\n  ${WHT}${adapter.label}${R} — no way to read usage.\n`);

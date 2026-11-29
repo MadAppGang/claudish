@@ -26,7 +26,15 @@ test("REQ-7 rename parses label and email selectors or an explicit id", () => {
   });
 });
 
-for (const verb of ["login", "enable", "disable"] as const) {
+test("`account login` is not a subcommand: one account logs in with `claudish login codex <label>`", () => {
+  expect(() => parseAccountMutation(["login", "codex", "work"])).toThrow(
+    /^Unknown account subcommand: login\n/
+  );
+  expect(ACCOUNT_HELP).not.toMatch(/account login/);
+  expect(ACCOUNT_HELP).toContain("claudish login codex <label>");
+});
+
+for (const verb of ["enable", "disable"] as const) {
   test(`REQ-4 REQ-7 ${verb} preserves the email selector and optional id`, () => {
     expect(parseAccountMutation([verb, "codex", "o'brien@x.com"])).toEqual({
       verb,
@@ -64,7 +72,9 @@ const bad = [
   ["add", "codex", "--label", "a", "--label", "b"],
   ["add", "codex", "--label"],
   ["unknown", "codex"],
-  ["use", "codex", "a"],
+  ["use", "codex", "a", "b"],
+  ["use", "codex", "a", "--yes"],
+  ["use", "claude", "a"],
   ["import", "codex", "a"],
   ["rename", "claude", "a", "b"],
 ];
@@ -94,4 +104,18 @@ test("REQ-7 help documents rename, optional add label and email selectors", () =
   expect(ACCOUNT_HELP).toMatch(/rename/);
   expect(ACCOUNT_HELP).toMatch(/\[.*--label.*\]|--label[^\n]*optional|optional[^\n]*--label/i);
   expect(ACCOUNT_HELP).toMatch(/email/i);
+});
+
+test("account use codex takes one label, or --id", () => {
+  expect(parseAccountMutation(["use", "codex", "work"])).toEqual({
+    verb: "use",
+    selector: "work",
+    id: undefined,
+  });
+  expect(parseAccountMutation(["use", "codex", "--id", "aaaaaaaaaaaa"])).toEqual({
+    verb: "use",
+    selector: undefined,
+    id: "aaaaaaaaaaaa",
+  });
+  expect(ACCOUNT_HELP).toContain("claudish account use codex <label>");
 });

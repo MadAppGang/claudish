@@ -74,7 +74,7 @@ type ConfigRow = SubscriptionAccountsEntry["accounts"][number];
 /** `selector` is a label or the account's email; `add --label` is the only `label`. */
 export type CodexManagementCommand =
   | { verb: "add"; label?: string }
-  | { verb: "login" | "enable" | "disable"; selector?: string; id?: string }
+  | { verb: "login" | "enable" | "disable" | "use"; selector?: string; id?: string }
   | { verb: "remove"; selector?: string; id?: string; yes?: boolean; deleteFile?: boolean }
   | { verb: "rename"; selector?: string; id?: string; newLabel: string };
 
@@ -85,7 +85,7 @@ export const OWNED_ACCOUNTS_NOTICE =
 const LEGACY_LOGIN_REFUSED =
   "Codex accounts are managed by `claudish account`, or the legacy login was removed. " +
   "Run `claudish account add codex` for a new account, or " +
-  "`claudish account login codex <label>` to log an existing one in again.";
+  "`claudish login codex <label>` to log an existing one in again.";
 
 /** How long a finished legacy browser login waits for a busy config lock. */
 const LEGACY_SAVE_WAIT_MS = 15_000;
@@ -235,9 +235,22 @@ export function codexLoginUsesKeychain(env: NodeJS.ProcessEnv = process.env): bo
   return !legacyMoveKeychainBlocked(env) && defaultAccountStore(env).kind === "keychain";
 }
 
-/** `claudish login codex` on a Keychain platform: `new CodexAccountManagement(deps).loginCodex()`. */
-export function loginCodexAccount(deps: AccountManagementDeps = {}): Promise<string[]> {
-  return new CodexAccountManagement(deps).loginCodex();
+/**
+ * `claudish login codex [label]`: `new CodexAccountManagement(deps).loginCodex(label)`.
+ * Without a label, only on a Keychain platform; with one, on every platform.
+ */
+export async function loginCodexAccount(
+  deps: AccountManagementDeps = {},
+  label?: string
+): Promise<{ lines: string[]; account: AccountRef | null }> {
+  const management = new CodexAccountManagement(deps);
+  const lines = await management.loginCodex(label);
+  return { lines, account: management.loggedIn };
+}
+
+/** The account reference of a record: what the pool and the state store key on. */
+function refOf(row: AccountRecord): AccountRef {
+  return { provider: PROVIDER, id: row.id, label: row.label };
 }
 
 /** What M0 found to move. */
@@ -275,14 +288,14 @@ function refuseDefaultConfigLegacyOwner(raw: Record<string, unknown>, defaultCon
   if (enrolled) {
     throw new Error(
       `The legacy Codex login file is account ${enrolled.label} of the default config ` +
-        `(${defaultConfig}). Log it in with \`claudish account login codex ` +
+        `(${defaultConfig}). Log it in with \`claudish login codex ` +
         `${shellWord(enrolled.label)}\`, run without --config.`
     );
   }
   if (entry?.legacyCodexSuppressed) {
     throw new Error(
       `The default config (${defaultConfig}) removed the legacy Codex login. Run ` +
-        "`claudish account add codex` or `claudish account login codex <label>` without --config."
+        "`claudish account add codex` or `claudish login codex <label>` without --config."
     );
   }
 }
@@ -506,6 +519,8 @@ function sameTarget(current: AccountRecord, expected: AccountRecord): void {
 }
 
 export class CodexAccountManagement {
+  /** The account the last successful login or add of this instance saved. */
+  loggedIn: AccountRef | null = null;
   private readonly env: NodeJS.ProcessEnv;
   private readonly configPath: () => string;
   private readonly now: () => number;
@@ -769,6 +784,9 @@ export class CodexAccountManagement {
       throw new Error("Name the Codex account by label or email, or with --id <generated-id>.");
     }
     if (command.selector !== undefined) validSelector(command.selector);
+    if (command.verb === "use" && command.selector !== undefined && command.id === undefined) {
+      this.refuseUnnamed(command.selector);
+    }
     // `remove` deletes rather than moves: a legacy target keeps its
     // `--delete-file` contract.
     if (command.verb !== "remove") await this.moveBeforeMutation();
@@ -776,6 +794,7 @@ export class CodexAccountManagement {
     if (command.verb === "login") return this.login(target);
     if (command.verb === "rename") return this.rename(target, command.newLabel);
     if (command.verb === "remove") return this.remove(target, command);
+    if (command.verb === "use") return this.use(target);
     return this.setEnabled(target, command.verb === "enable");
   }
 
@@ -903,6 +922,7 @@ export class CodexAccountManagement {
       }
     });
     await this.invalidate();
+    this.loggedIn = { provider: PROVIDER, id: record.id, label: finalLabel };
     return [
       `Added Codex account ${finalLabel}${note(result.identity, finalLabel)}; store: ${store.kind}.`,
     ];
@@ -945,8 +965,8 @@ export class CodexAccountManagement {
 
   /**
    * `differentIdentity` replaces the refusal's guidance when the login is a
-   * different identity than the row (`claudish login codex` names more ways
-   * forward than `claudish account login codex`).
+   * different identity than the row (an unlabelled `claudish login codex` names
+   * more ways forward than a labelled one).
    */
   private async login(
     target: AccountRecord,
@@ -964,6 +984,7 @@ export class CodexAccountManagement {
       if (this.deps.legacyLogin) await this.deps.legacyLogin();
       else await (await import("../codex-oauth.js")).CodexOAuth.getInstance().login();
       await this.invalidate();
+      this.loggedIn = refOf(target);
       return [`Codex account ${named(target)}: login saved.`];
     }
     this.print(`Logging in Codex account ${named(target)}; store: ${target.store}.`);
@@ -1001,6 +1022,7 @@ export class CodexAccountManagement {
     });
     const reset = await resetAfterLogin(this.stateStore(), target, began);
     await this.invalidate();
+    this.loggedIn = refOf(target);
     return [
       `Codex account ${named(target)}${note(result.identity, target.label)}: login saved; store: ` +
         `${target.store}. ${reset} A recorded needs-login mark clears on the account's next use.`,
@@ -1012,6 +1034,36 @@ export class CodexAccountManagement {
   }
 
   // -- enable / disable ----------------------------------------------------
+
+  /** Record the account selection tries first while it is eligible. */
+  private async use(target: AccountRecord): Promise<string[]> {
+    if (target.legacy) {
+      return [`${target.label} is the only Codex account; claudish already uses it.`];
+    }
+    if (!target.enabled) {
+      throw new Error(
+        `Codex account ${target.label} is disabled; enable it first with ` +
+          `\`claudish account enable codex ${shellWord(target.label)}\`.`
+      );
+    }
+    let changed = false;
+    await this.gate(target, async (holds) => {
+      changed = mutateAccountsConfig(this.configPath(), PROVIDER, (entry) => {
+        this.fence(holds);
+        const current = this.resolve(entry, { id: target.id });
+        sameTarget(current, target);
+        if (!current.enabled) throw new Error(`Codex account ${target.label} is disabled.`);
+        // Idempotent: an unchanged entry is not written and its generation does not move.
+        if (entry.preferred !== target.id) entry.preferred = target.id;
+      });
+    });
+    if (changed) await this.invalidate();
+    return [
+      changed
+        ? `Codex account ${named(target)} is now used first while it has allowance left.`
+        : `Codex account ${named(target)} is already used first.`,
+    ];
+  }
 
   private async setEnabled(target: AccountRecord, enabled: boolean): Promise<string[]> {
     if (target.legacy) {
@@ -1169,6 +1221,7 @@ export class CodexAccountManagement {
         );
         sameTarget(current, target);
         entry.accounts = entry.accounts.filter((row) => row.id !== target.id);
+        if (entry.preferred === target.id) delete entry.preferred;
         // The empty provider entry is kept: it carries the marker.
         if (legacyFile) entry.legacyCodexSuppressed = true;
       });
@@ -1253,8 +1306,13 @@ export class CodexAccountManagement {
    *      for one), "Add a new account" (the normal add, with its notice) or
    *      cancel; without a terminal, refused before the browser. Cancel, and
    *      a declined notice under add, throw `LoginCancelledError`.
+   *
+   * With a `label` (or an account's email), that account is logged in again
+   * whatever the row count, and nothing is asked. A label no account carries
+   * is refused before the browser, naming the labels there are.
    */
-  async loginCodex(): Promise<string[]> {
+  async loginCodex(label?: string): Promise<string[]> {
+    if (label !== undefined) return this.loginLabelled(label);
     await this.moveBeforeMutation();
     const rows = this.inspect((entry) => entry.accounts.map(asRecord));
     if (rows.length === 0) {
@@ -1274,7 +1332,7 @@ export class CodexAccountManagement {
     if (rows.length === 1) return relogin(rows[0] as AccountRecord);
     if (!this.interactive()) {
       throw new Error(
-        `Codex has ${rows.length} accounts; log one in with \`claudish account login codex <label>\`.`
+        `Codex has ${rows.length} accounts; log one in with \`claudish login codex <label>\`.`
       );
     }
     const choice = await answerOrCancel(
@@ -1303,6 +1361,31 @@ export class CodexAccountManagement {
     const chosen = rows.find((row) => row.id === choice.id);
     if (!chosen) throw new Error("No such Codex account; run `claudish account list`.");
     return relogin(chosen);
+  }
+
+  /** `claudish login codex <label>`: the per-account login, after a named refusal. */
+  private async loginLabelled(label: string): Promise<string[]> {
+    this.refuseUnnamed(label);
+    return this.run({ verb: "login", selector: label });
+  }
+
+  /** Refuse a label or email no account has, naming the labels there are. */
+  private refuseUnnamed(label: string): void {
+    validSelector(label);
+    const labels = this.inspect((entry) => {
+      const rows = this.rowsOf(entry);
+      const named = rows.some(
+        (row) => row.label === label || emailMatches(row.identity.email, label)
+      );
+      return named ? null : rows.map((row) => printable(row.label));
+    });
+    if (labels !== null) {
+      throw new Error(
+        labels.length === 0
+          ? `There is no Codex account named ${printable(label)} yet; run \`claudish login codex\` without a label.`
+          : `No Codex account is named ${printable(label)}. The accounts are: ${labels.join(", ")}.`
+      );
+    }
   }
 
   // -- the legacy file move into the Keychain (MTL-372) --------------------

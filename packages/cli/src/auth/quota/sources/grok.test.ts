@@ -146,10 +146,12 @@ describe("Grok quota adapter registration", () => {
   });
 
   test("supports free polling as well as explicit reads", () => {
-    // Grok's metadata GET spends no inference quota, unlike Codex's explicit probe.
+    // Grok's metadata GET spends no inference quota. Codex reads each account
+    // from its read-only usage endpoint instead, and has no spending probe.
     expect(typeof grokQuotaAdapter.poll).toBe("function");
     expect(typeof grokQuotaAdapter.fetchExplicit).toBe("function");
     expect(codexQuotaAdapter.poll).toBeUndefined();
-    expect(typeof codexQuotaAdapter.fetchExplicit).toBe("function");
+    expect(codexQuotaAdapter.fetchExplicit).toBeUndefined();
+    expect(typeof codexQuotaAdapter.fetchAccounts).toBe("function");
   });
 });

@@ -86,7 +86,7 @@ describe("deferral detail never quotes the credential file (E)", () => {
   child("E: a torn file's token-like fragment stays out of the outcome detail", "torn-detail");
 });
 
-describe("account login on an alternate config (F)", () => {
+describe("labelled login on an alternate config (F)", () => {
   // Mutation caught: the legacy target calls CodexOAuth.getInstance().login().
   child(
     "F: a synthesized legacy target logs in through this instance's Keychain login",

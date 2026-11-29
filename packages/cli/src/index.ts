@@ -591,10 +591,12 @@ if (isMcpMode) {
     })
   );
 } else if (isLoginCommand) {
-  // Auth login subcommand: claudish login [provider]
-  const loginProviderArg = args.find((a, i) => i > args.indexOf("login") && !a.startsWith("-"));
+  // Auth login subcommand: claudish login [provider] [account-label]
+  const [loginProviderArg, loginAccountArg] = args.filter(
+    (a, i) => i > args.indexOf("login") && !a.startsWith("-")
+  );
   import("./auth/auth-commands.js").then((m) =>
-    m.loginCommand(loginProviderArg).catch(handlePromptExit)
+    m.loginCommand(loginProviderArg, loginAccountArg).catch(handlePromptExit)
   );
 } else if (isLogoutCommand) {
   // Auth logout subcommand: claudish logout [provider]

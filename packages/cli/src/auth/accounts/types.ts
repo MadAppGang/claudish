@@ -212,6 +212,8 @@ export interface SubscriptionAccountsEntry {
   legacyCodexSuppressed?: boolean;
   /** The allowance model's selection strategy. Absent means `sticky`. */
   strategy?: StrategyName;
+  /** The id of the account selection tries first while it is eligible (`account use`). */
+  preferred?: string;
   /** Bumped by every account-list mutation, so a reader can detect one. */
   generation: number;
   accounts: Array<{

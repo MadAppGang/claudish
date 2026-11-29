@@ -1119,7 +1119,7 @@ async function run(): Promise<void> {
           assert.ok(error instanceof Error);
           assert.equal(
             error.message,
-            "Codex has 2 accounts; log one in with `claudish account login codex <label>`."
+            "Codex has 2 accounts; log one in with `claudish login codex <label>`."
           );
           return true;
         }
@@ -1404,7 +1404,7 @@ async function run(): Promise<void> {
         await assert.rejects(CodexOAuth.getInstance().login(pkceDeps), (error: unknown) => {
           assert.ok(error instanceof Error);
           assert.ok(
-            error.message.includes("claudish account login codex"),
+            error.message.includes("claudish login codex"),
             "the refusal must name the account verb: " + error.message
           );
           return true;

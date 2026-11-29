@@ -52,7 +52,7 @@ import {
 } from "./accounts/refresh-lock.js";
 // From `types.ts`, the dependency-free home `paths.ts` validates this id against,
 // so the sentinel this class locks on is the one the path builder accepts.
-import { LEGACY_CODEX_ACCOUNT_ID } from "./accounts/types.js";
+import { type AccountRef, LEGACY_CODEX_ACCOUNT_ID } from "./accounts/types.js";
 import { credentialHttpError } from "./credentials/credential-error.js";
 
 import {
@@ -481,9 +481,10 @@ export class CodexOAuth {
 
   /**
    * Start OAuth login flow
-   * Opens browser, starts local callback server, exchanges code for tokens
+   * Opens browser, starts local callback server, exchanges code for tokens.
+   * Resolves to the account the login saved, when it names one.
    */
-  async login(deps: CodexPkceDeps = {}): Promise<void> {
+  async login(deps: CodexPkceDeps = {}, label?: string): Promise<AccountRef | undefined> {
     const {
       assertLegacyCodexLoginPermitted,
       codexLoginUsesKeychain,
@@ -499,16 +500,22 @@ export class CodexOAuth {
     // the first one is added. See `CodexAccountManagement.loginCodex`. A
     // cancelled account question throws `LoginCancelledError` past this facade:
     // nothing was saved, so nothing is reloaded or logged as saved.
-    if (codexLoginUsesKeychain()) {
-      const lines = await loginCodexAccount({
-        ...this.accountLoginDeps,
-        pkce: () => loginCodexPkce(deps),
-      });
+    //
+    // A label names one account of the account list, on every platform: that
+    // account is logged in again through the per-account login.
+    if (label !== undefined || codexLoginUsesKeychain()) {
+      const { lines, account } = await loginCodexAccount(
+        {
+          ...this.accountLoginDeps,
+          pkce: () => loginCodexPkce(deps),
+        },
+        label
+      );
       for (const line of lines) console.log(line);
       // The file this facade read may be gone now; drop the stale snapshot.
       this.reloadCredentials();
       log("[CodexOAuth] Login saved to the Keychain account store");
-      return;
+      return account ?? undefined;
     }
 
     // No Keychain here: the legacy login. Managed or suppressed: refused BEFORE
@@ -550,6 +557,7 @@ export class CodexOAuth {
     if (accountId) {
       log(`[CodexOAuth] Account ID: ${accountId}`);
     }
+    return legacyRef;
   }
 
   /**

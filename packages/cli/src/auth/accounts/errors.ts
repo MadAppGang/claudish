@@ -106,7 +106,7 @@ export interface NeedsReauthRecord {
    * or the stored generation exceeds `failedGeneration` — on every token read
    * and, through `AccountPool.acquire`, before selection — and when a later
    * rotation succeeds. The clear is guarded by this pair, so it never removes a
-   * newer failure. Planned: `account login` clears it too (Phase 2).
+   * newer failure. Planned: a labelled `claudish login codex` clears it too (Phase 2).
    */
   failedGeneration: number;
   failedFingerprint: string;
@@ -142,7 +142,7 @@ export interface ExhaustedMessageInput {
  * Codex subscription usage limit reached on every account (3 of 3).
  *   work     — resets 14:32 (in 1h 12m)
  *   personal — resets 18:05 (in 4h 45m)
- *   spare    — needs login: run `claudish account login codex spare`
+ *   spare    — needs login: run `claudish login codex spare`
  * ```
  *
  * The first line is the load-bearing one: `usage limit` must survive every edit.
@@ -191,7 +191,7 @@ function blockerLines(input: ExhaustedMessageInput, includeExcluded = false): st
  * ```
  * No Codex subscription account can serve this request (0 of 2 usable).
  *   work  — disabled
- *   spare — needs login: run `claudish account login codex spare`
+ *   spare — needs login: run `claudish login codex spare`
  * ```
  *
  * **It must never carry quota wording** (`hasQuotaExhaustionWording` matches a

@@ -585,6 +585,7 @@ export class AccountRegistry {
     noticeAcceptedAt?: string;
     generation: number;
     strategy: StrategyName;
+    preferred?: string;
   } {
     const entry = this.snapshot(provider).settings[provider];
     return {
@@ -593,6 +594,7 @@ export class AccountRegistry {
       enabled: entry?.enabled !== false,
       generation: entry?.generation ?? 0,
       strategy: entry?.strategy ?? "sticky",
+      ...(entry?.preferred ? { preferred: entry.preferred } : {}),
       ...(entry?.noticeAcceptedAt ? { noticeAcceptedAt: entry.noticeAcceptedAt } : {}),
     };
   }

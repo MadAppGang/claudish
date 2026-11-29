@@ -447,7 +447,7 @@ pass for exhaustion. Beyond that:
 - **No lock is held across a browser.** `CodexOAuth.login()` takes no gate: it presents an
   authorization code, not the refresh token, and a completed browser login must never be discarded
   because a lock was busy (its config-lock check after the browser waits up to 15 s rather than
-  failing). `claudish account login codex <label>` runs PKCE with no lock, then holds the account's
+  failing). `claudish login codex <label>` runs PKCE with no lock, then holds the account's
   gate only for the final uncached, generation-aware token write and target revalidation.
 - **The refresh side re-reads before it persists**, on both paths. `TokenManager` re-reads
   uncached after the exchange: newer material (generation or fingerprint moved) wins and is not
@@ -631,7 +631,9 @@ taken before the lock, under which one process's usage write erases another's ex
 ## Selection policy
 
 `policy.ts` is pure, with no clock of its own. The order: a **pin** (the 401 re-sign of one account)
-wins; then the **active** account while under threshold; then the **first account under threshold
+wins; then the **preferred** account (`subscriptionAccounts[provider].preferred`, set by `claudish
+account use`) while it is eligible and under threshold, ahead of the allowance model's `rank`; then
+the **active** account while under threshold; then the **first account under threshold
 in config order** — the user's stated preference, stable across processes; then the **lowest
 pressure**, where pressure is the **maximum** used fraction over live windows; then none, with a
 blocker per account.
@@ -646,6 +648,11 @@ blocker per account.
   is `ebr` or `lookahead` and no pin applies: it reorders the eligible accounts after every rule
   above, and declines (this order decides) whenever its plan is stale or anything fails. The default
   `sticky` passes no `rank`. Strategies, the tournament gate and its first result: `allowance.md`.
+- **The preferred account is a position, not a pin.** Exhausted, needing login, disabled or over
+  threshold, it is skipped and the order picks as before; it is chosen again on the first request
+  after it is eligible. It is stored as the generated id, so a rename keeps it; `remove` clears it;
+  an id naming no row matches nothing. No preference: the order is unchanged. The ledger records
+  the choice with reason `preferred`.
 
 `AccountPool.acquire()` adds lease failover (B8). When the chosen account's token cannot be had, the
 account is excluded, deprioritised for 60 s, and the next one tried, in one bounded pass. A
@@ -789,7 +796,7 @@ a bare chain advances and whether the spent-allowance notice is printed. The tem
 Codex subscription usage limit reached on every account (3 of 3).
   work     — resets 14:32 (in 1h 12m)
   personal — resets 18:05 (in 4h 45m)
-  spare    — needs login: run `claudish account login codex spare`
+  spare    — needs login: run `claudish login codex spare`
 ```
 
 The non-quota message (`No Codex subscription account can serve this request (0 of 2 usable).`)
@@ -951,7 +958,9 @@ the mitigations.
 
 ```
 claudish account add codex [--label <label>]
-claudish account login|enable|disable codex <label-or-email> [--id <generated-id>]
+claudish login codex [<label-or-email>]
+claudish account enable|disable codex <label-or-email> [--id <generated-id>]
+claudish account use codex <label-or-email> [--id <generated-id>]
 claudish account rename codex <label-or-email> <new-label> [--id <generated-id>]
 claudish account remove codex <label-or-email> [--id <generated-id>] [--yes] [--delete-file]
 claudish account list|status [--json] [--refresh]
@@ -961,14 +970,15 @@ The parser (`parseAccountMutation`) is strict and runs before any prompt, browse
 duplicate, valueless, unknown or misplaced flags and extra positionals are usage errors. `--id`
 must match the generated-id pattern, so the synthesized legacy account is reachable only by its
 label `default`. `--id` may replace the selector or confirm it; for `rename`, `--id` with one
-positional makes that positional the new label. `--label` belongs to `add` alone. `use`, `import`
-and every `claude` mutation answer "not available".
+positional makes that positional the new label. `--label` belongs to `add` alone. `import` and
+every `claude` mutation answer "not available".
 
 | Verb | What it does |
 |---|---|
 | `add` | Shows the owned-accounts notice until accepted (`noticeAcceptedAt` is written only inside the publishing config write), prints the store and a plaintext warning for `file`, runs PKCE with no lock, requires a stable `chatgptAccountId`, then under the new id's gate rechecks id and identity and derives the label (`deriveAccountLabel`; exhaustion fails before any token is written), persists the token and proves it by an uncached read-back of its `writeId`, and publishes the row in **one** config write. Nothing names the account before the browser unless `--label` is given. The final config write derives the label again from the live account list, so a concurrent add that took the bare email makes this one `<email>-<plan>`. A failed publication deletes the new token item only when a locked re-read confirms the row absent. Prints `Added Codex account <label> (<identity>); store: <store>.` When the label is longer than 32 characters or holds `@` or `+`, it adds one line: older claudish builds cannot read this label |
 | `rename` | One gated config write that changes `label` and nothing else: id, order, enabled, store, usage and exhaustion stay. The same label writes nothing and leaves the generation alone; a label differing only in case writes. A label taken by another account (case-insensitive) is refused. Renaming the synthesized legacy login records it as a `legacy-codex-file` row with the new label (decision 13) and, like `add`, refuses when it records no `chatgptAccountId`. Prints `Renamed Codex account <old> to <new>.` |
-| `login` | Synthesized default with no pool: the unchanged legacy login. Otherwise PKCE, the same stable identity or a refusal pointing at `account add`, then a gated generation+1 token write. Label, id, order, enabled and store are untouched. After the write (both paths; the legacy one in `CodexOAuth.login()`, for the synthesized legacy account) one `state.json` write (`recordLogin`) clears the account's `exhaustedUntil` mark seen before the browser opened and its `usage` snapshot, and records `loginAt` = the moment the login began: evidence about the replaced credential never selects against the new one, and a mark recorded while the browser was open survives. A mark decided after the login began survives even when it carries the seen reset (a fixed window reset makes that common): the login clear skips a mark whose `exhaustedAt` is after the login's start. A failed `state.json` write never fails the login; the output line says the usage and exhaustion mark were not reset, and that logging in again retries (the pending change lives only in the login's own process, so `account status` cannot show it). The no-Keychain legacy login names its subject: "The Codex login's usage and exhaustion mark were reset." A Ctrl+C at the account question or the owned-accounts notice is a cancel, like choosing Cancel. `needsReauth` is not cleared here: the new material self-heals it on the next lease. The allowance model drops ledger readings at or before `loginAt` (`allowance.md`, "The login overlay"). On a Keychain platform with the default config the legacy file move runs first, so the synthesized default is already a `keychain` row by the time the account is selected |
+| `login codex <label>` | There is no `account login` verb: one account is logged in again with `claudish login codex <label>` (`loginCodex(label)` → `loginLabelled`), on every platform and at any row count, with no account question. A label (or email) no row carries is refused before the browser: ``No Codex account is named <label>. The accounts are: <labels>.``, or with no account at all ``There is no Codex account named <label> yet; run `claudish login codex` without a label.`` A named row then takes the per-account login, `run({verb: "login"})`, described here. Synthesized default with no pool: the unchanged legacy login. Otherwise PKCE, the same stable identity or a refusal pointing at `account add`, then a gated generation+1 token write. Label, id, order, enabled and store are untouched. After the write (both paths; the legacy one in `CodexOAuth.login()`, for the synthesized legacy account) one `state.json` write (`recordLogin`) clears the account's `exhaustedUntil` mark seen before the browser opened and its `usage` snapshot, and records `loginAt` = the moment the login began: evidence about the replaced credential never selects against the new one, and a mark recorded while the browser was open survives. A mark decided after the login began survives even when it carries the seen reset (a fixed window reset makes that common): the login clear skips a mark whose `exhaustedAt` is after the login's start. A failed `state.json` write never fails the login; the output line says the usage and exhaustion mark were not reset, and that logging in again retries (the pending change lives only in the login's own process, so `account status` cannot show it). The no-Keychain legacy login names its subject: "The Codex login's usage and exhaustion mark were reset." A Ctrl+C at the account question or the owned-accounts notice is a cancel, like choosing Cancel. `needsReauth` is not cleared here: the new material self-heals it on the next lease. The allowance model drops ledger readings at or before `loginAt` (`allowance.md`, "The login overlay"). On a Keychain platform with the default config the legacy file move runs first, so the synthesized default is already a `keychain` row by the time the account is selected |
+| `use` | One gated config write of `preferred` = the account's generated id; no token read. A label or email no row carries is refused listing the labels; a disabled account is refused, naming `account enable`; the synthesized legacy account (the only account) needs none. Idempotent like `enable`. `account list` marks the account `used first`, and `claudish config` fills its bullet |
 | `enable` / `disable` | One gated config write, no token read, delete or refresh. An idempotent call writes nothing and leaves the generation alone. Disable says configured rows still reserve OAuth |
 | `remove` | Confirmation before any lock unless `--yes`. One config write removes the row (and, for a legacy-backed one, sets the suppression marker), then registry invalidation, then `active` cleared only if it named this account, then deletion of this account's token item only. A cleanup failure is reported, never re-published. Prints the removed identity and the next credential for new requests, warning when that is `OPENAI_CODEX_API_KEY` |
 
@@ -990,7 +1000,7 @@ apply (no Keychain, an alternate config) it returns `not-applicable` and the ver
 
 | | No Keychain, or `CLAUDISH_DISABLE_KEYCHAIN=1` | Keychain platform (`codexLoginUsesKeychain()`) |
 |---|---|---|
-| `login codex` | the legacy login: refused before the browser while Codex rows exist or the marker is set; otherwise PKCE, a write to `codex-oauth.json`, then the synthesized legacy account's state reset as for `login` | `CodexAccountManagement.loginCodex()`: the move first (a deferral refuses before the browser), then by the active config's CONFIGURED rows (a synthesized login does not count). **0 rows:** `add` with label `default`, no owned-accounts notice, no legacy enrolment; it needs a stable `chatgptAccountId` like any `add`, and writes a `keychain` row. **1 row:** that row's `login` (same identity, generation + 1). A different identity is refused, naming `claudish account add codex` and `claudish account remove codex <label>` (plus `--delete-file` for a `legacy-codex-file` row) followed by `claudish login codex`. **2 or more:** on a terminal (stdin and stdout both a TTY), a select lists each row as its label with its email (or ChatGPT id), then "Add a new account" (the normal `add`, with the owned-accounts notice), then "Cancel" (no browser, no write); a row is that row's `login`, as for 1 row. Cancel, and a declined owned-accounts notice under "Add a new account", throw `LoginCancelledError`: `claudish login codex` prints ``Cancelled; nothing was logged in.`` and exits 0, with no model-list reset, no success line, and no facade reload or "saved" log. `claudish account add codex` with a declined notice still prints ``Cancelled; no account was added.`` With no terminal it is refused before the browser: ``Codex has N accounts; log one in with `claudish account login codex <label>`.`` It does not write `codex-oauth.json` (one exception below) |
+| `login codex` | the legacy login: refused before the browser while Codex rows exist or the marker is set; otherwise PKCE, a write to `codex-oauth.json`, then the synthesized legacy account's state reset as for `login` | `CodexAccountManagement.loginCodex()`: the move first (a deferral refuses before the browser), then by the active config's CONFIGURED rows (a synthesized login does not count). **0 rows:** `add` with label `default`, no owned-accounts notice, no legacy enrolment; it needs a stable `chatgptAccountId` like any `add`, and writes a `keychain` row. **1 row:** that row's `login` (same identity, generation + 1). A different identity is refused, naming `claudish account add codex` and `claudish account remove codex <label>` (plus `--delete-file` for a `legacy-codex-file` row) followed by `claudish login codex`. **2 or more:** on a terminal (stdin and stdout both a TTY), a select lists each row as its label with its email (or ChatGPT id), then "Add a new account" (the normal `add`, with the owned-accounts notice), then "Cancel" (no browser, no write); a row is that row's `login`, as for 1 row. Cancel, and a declined owned-accounts notice under "Add a new account", throw `LoginCancelledError`: `claudish login codex` prints ``Cancelled; nothing was logged in.`` and exits 0, with no model-list reset, no success line, and no facade reload or "saved" log. `claudish account add codex` with a declined notice still prints ``Cancelled; no account was added.`` With no terminal it is refused before the browser: ``Codex has N accounts; log one in with `claudish login codex <label>`.`` It does not write `codex-oauth.json` (one exception below) |
 
 `claudish logout codex` is the same on both platforms and unchanged by MTL-372. With Codex rows
 configured it refuses before unlinking: a `legacy-codex-file` row is named with ``claudish account
@@ -1006,12 +1016,12 @@ keyed by a new generated id and a row in the ACTIVE config, and the move runs on
 config. On a platform with no Keychain the legacy login writes `codex-oauth.json`, which the DEFAULT
 config owns, so under an alternate config it also reads the default config, before the browser and
 again at the save under both configs' locks (active first): a `legacy-codex-file` row or
-`legacyCodexSuppressed` there refuses, naming `claudish account login codex` run without `--config`.
+`legacyCodexSuppressed` there refuses, naming `claudish login codex` run without `--config`.
 A default config that cannot be read refuses too. With no enrolment in either config the file is
 written as before.
 
 The exception: a 1-row `login codex` whose row is `legacy-codex-file`
-re-logs that row into its own store, the file, as `account login` does. That row exists on a
+re-logs that row into its own store, the file, as a labelled `login codex <label>` does. That row exists on a
 Keychain platform only under an alternate config, where the move does not run.
 
 ### Legacy enrollment and durable removal suppression
@@ -1042,8 +1052,8 @@ behind under the marker (a failed `remove --delete-file`, or a move that stopped
 is deleted by the move's leftover branch (*The legacy file move into the Keychain*).
 
 Where there is no Keychain, with Codex rows configured or the marker set, `claudish login codex`
-refuses before opening a browser, naming `claudish account add codex` and `claudish account login
-codex <label>`. `claudish logout codex` refuses as *Managing Codex accounts* describes (F8).
+without a label refuses before opening a browser, naming `claudish account add codex` and
+`claudish login codex <label>`; with a label it is the per-account login. `claudish logout codex` refuses as *Managing Codex accounts* describes (F8).
 `credentials.logout("openai-codex")` reaches the same refusal, since `CodexPoolHalf` delegates
 `login`/`logout` to the legacy half.
 
@@ -1176,7 +1186,7 @@ build it and where `legacyMoveDeferredMessage` prints it.
   would cost a gate acquisition on every request. A failed dynamic import of `management.ts` is
   recorded as `deferred/config-unavailable` and starts the cooldown too. Outcomes go to the debug
   log only: a background stderr line would interleave with Claude Code's TUI.
-- **`claudish login codex` and `account add|login|enable|disable|rename codex`**, awaited. They
+- **`claudish login codex [label]` and `account add|enable|disable|rename codex`**, awaited. They
   ignore the cooldown, and a `deferred` outcome refuses before any browser or lock.
 - **Not at startup and not on reads.** A process that never signs Codex never spawns `security`.
 
@@ -1389,7 +1399,7 @@ is the conservative reading. Decisions 12 and 13 were taken by Jack on 2026-10-2
    *Planned*; the usage parser already records which window rejected.
 5. **`needsReauth` replaces quarantine**: self-healing against a recorded baseline, retried on a
    1 / 5 / 30 min schedule. *Built*, including the fingerprint and generation comparison (the
-   heal before selection, 2026-09-24). `account login` does **not** clear the mark explicitly: its
+   heal before selection, 2026-09-24). A labelled `login codex` does **not** clear the mark explicitly: its
    new material moves the baseline, and the guarded self-heal clears it on the next lease, so a
    newer failure recorded against the new material survives (C6).
 6. **The 1Password handshake lock is not touched**; `refresh-lock.ts` is a sibling with opposite
@@ -1538,12 +1548,12 @@ per request, which is why claudish owns the tokens.
 | `Account refresh unavailable: refresh disabled (…)` | the lock directory or file cannot be created | fix permissions under `~/.claudish/accounts/locks/` |
 | `state not persisted — <field> for <account>` | `state.lock` busy, or `state.json` unreadable or corrupt | clears when a later write lands; `state.json.corrupt-<ts>` keeps the evidence |
 | a Codex request says "run `claudish login codex`" although `OPENAI_CODEX_API_KEY` is set | the OAuth refresh failed, and there is no metered fall-through | log in again, or remove the OAuth login to use the key |
-| `needs login: run \`claudish account login codex <label>\`` | the token host rejected that account's refresh token (`invalid_grant`, `refresh_token_expired`, …) | run the named command |
+| `needs login: run \`claudish login codex <label>\`` | the token host rejected that account's refresh token (`invalid_grant`, `refresh_token_expired`, …) | run the named command |
 | `Could not read the OpenAI Codex credential file (<path>): …` | the legacy facade signed and `codex-oauth.json` names a refresh token beside an unusable access token or expiry | fix its contents, or run `claudish login codex` |
 | `The Codex login moved to the macOS Keychain; retry the request.` (503, transient) | a process that delegated to the legacy file refreshed after another process moved the file into the Keychain | retry; the next request leases the `keychain` row |
 | `The OpenAI Codex credential file is gone and the Codex account list could not be read. Retry the request.` (503, transient) | the same refresh found the file gone and `config.json` unreadable | retry; fix `config.json` if it persists |
 | `Could not move the existing Codex login into the macOS Keychain (<reason>: <detail>). The login was not moved; <path> was kept. <hint>` | `claudish login codex` or a mutating `account … codex` verb ran the move and it was deferred; nothing was sent to a browser | the hint: "Retry in a moment." (`gate-busy`, `target-changed`); "Retry in a moment; if this persists, repair config.json." (`config-unavailable`); "Unlock the login keychain and retry." (`keychain-*`); "Repair or remove the file, then retry." (`file-unreadable`) |
-| `Codex has N accounts; log one in with \`claudish account login codex <label>\`.` | `claudish login codex` on a Keychain platform with two or more configured rows | name the account |
+| `Codex has N accounts; log one in with \`claudish login codex <label>\`.` | `claudish login codex` on a Keychain platform with two or more configured rows | name the account |
 | `[accounts] legacy Codex move (request path): <outcome>` (debug log only) | the background move's result in this process; `deferred` and `not-applicable` start a 10-minute cooldown | read the preceding `legacy Codex move deferred (<reason>)` line; `claudish account enable codex <label>` (idempotent, no browser) retries at once and prints the cause; reads such as `account list` never move |
 
 ## Tests and seams
@@ -1575,15 +1585,40 @@ No test uses `mock.module()`: Bun's registry is process-global and has broken si
   PKCE browser and loopback listeners; the owner's real logins and Keychain are never read to
   simulate one. The real two-account run of 2026-10-22 proved threshold selection (`default` at
   `7d 41%`, `switchAt` 30%, next turn on `second`), not a live quota rejection.
-- **Idle polling.** Built on the D7-negative branch: claudish never spends quota to measure quota,
-  so an idle Codex account reads `unknown` and is eligible. D7 measured positive on 2026-10-29
-  (`GET /backend-api/wham/usage` returns the rate-limit windows with no inference), so `unknown` is
-  no longer forced and the choice reopens. The legacy
-  explicit probe (`codexQuotaAdapter.fetchExplicit`, `claudish quota`) is fenced to the legacy-only
-  population, with no replacement. Since MTL-372 that population no longer includes a moved user, so
-  on a Keychain platform with the default config the explicit probe covers no Codex user after the
-  first move. That is consistent with decision 11; D7 reopens it.
-- **The Claude pool, `account add|import claude`, `account use`** (Phases 3–4): blocked on decision 9
+- **Idle polling in a session.** No session reads usage on a timer: an account a session has not
+  used still reads `unknown` there until a response or a reading below arrives.
+
+### Usage readings from `/wham/usage`
+
+D7 positive made usage readable for free. `accounts/usage/codex-wham.ts` sends `GET
+<base>/wham/usage` (`<base>/api/codex/usage` under a base other than the ChatGPT backend), signed
+for ONE account through `OpenAICodexTransport.signRequest({pin, requireOAuth: true})`, the signing
+a pooled request uses; a pin the pool could not honour (another account signed) is never read. The
+signed values are held on a signing lease for the read. It runs:
+
+- once after every successful `claudish login codex` (labelled or not, Keychain or legacy file) and
+  after `account add` through that path, printing `Usage now: …`, `Codex reports this account still
+  spent (…); resets …`, or `Could not read usage yet; it appears after the next request.` A failed
+  read never fails the login;
+- for every account when `claudish config` opens the Providers tab and on its `r` key, after the
+  first frame (the token read is a synchronous `security` call per account);
+- for every account in `claudish quota codex`, one box per account labelled with the account, which
+  replaces the spending one-token probe (`fetchExplicit`, removed).
+
+Parsed fields: `plan_type` (a plain word, else the label is `Codex`), and per
+`rate_limit.primary_window` / `rate_limit.secondary_window`: `used_percent` (number, required),
+`limit_window_seconds` (minutes = seconds / 60; 0 = unused slot), `reset_at` (epoch seconds), else
+`reset_after_seconds` from now. Anything missing or mistyped gives no window; no window gives no
+reading. The windows take the header scrape's stable slot ids (`primary`, `secondary`), so
+`switchAtByWindow` and every reader downstream are unchanged. `credits` is ignored.
+
+Recording: usage belongs to the ChatGPT account, not the token, so a login does not reset it. A
+reading below 100 % is recorded as a response's usage (`pool.report({kind: "usage"})`) and clears an
+`exhaustedUntil` still in the future (the vendor reset the window early). A window at 100 % reports
+`codexQuotaOutcome(null, usage)`: `exhaustedUntil` = that window's reset, decided after `loginAt`, so
+a genuinely spent account reads `exhausted` right after its login. No usage-ledger row is written: the
+ledger counts request attempts, and a reading is not one.
+- **The Claude pool, `account add|import claude`, `account use claude`** (Phases 3–4): blocked on decision 9
   and C6. The handoff is no longer blocked on D1/D2: Phase V (2026-10-29) measured D2 positive
   for both locks. With Claude Code as the only refresher of the account in its item, the switch
   rule makes D1/D3 moot. `NativeHandler` is unchanged.
