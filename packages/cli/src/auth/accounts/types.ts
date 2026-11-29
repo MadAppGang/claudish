@@ -212,6 +212,8 @@ export interface SubscriptionAccountsEntry {
   legacyCodexSuppressed?: boolean;
   /** The allowance model's selection strategy. Absent means `sticky`. */
   strategy?: StrategyName;
+  /** The id of the account selection tries first while it is eligible (`account use`). */
+  preferred?: string;
   /** Bumped by every account-list mutation, so a reader can detect one. */
   generation: number;
   accounts: Array<{
@@ -255,3 +257,16 @@ export const LEGACY_CODEX_ACCOUNT_ID = "legacy-codex";
 
 /** User-facing, unique per vendor; defined once in `account-label.ts`. */
 export { ACCOUNT_LABEL_PATTERN } from "./account-label.js";
+
+/**
+ * A vendor claim (an email, an account id, a plan) as it may reach a terminal:
+ * C0 control bytes, DEL and C1 (0x7f-0x9f) are dropped.
+ */
+export function printable(text: string): string {
+  return [...text]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code > 0x1f && !(code >= 0x7f && code <= 0x9f);
+    })
+    .join("");
+}

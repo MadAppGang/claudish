@@ -309,7 +309,13 @@ function leaseFailureBlocker(ref: AccountRef, err: unknown): AccountBlocker | nu
     };
   }
   if (err instanceof RefreshUnavailableError) {
-    return { kind: "unavailable", ref, reason: err.reason, upstreamStatus: err.upstreamStatus };
+    return {
+      kind: "unavailable",
+      ref,
+      reason: err.reason,
+      upstreamStatus: err.upstreamStatus,
+      ...(err.detail ? { detail: err.detail } : {}),
+    };
   }
   if (err instanceof PersistOutcomeUnknownError) {
     return {
@@ -344,6 +350,8 @@ export interface PoolDescription {
   switchAtByWindow: Record<string, number>;
   /** The selection strategy in config (`sticky` when unset), allowance §2.5. */
   strategy: StrategyName;
+  /** The id of the account selection tries first (`account use`), when one is set. */
+  preferred?: string;
   poolEnabled: boolean;
   /** Selection-relevant state updates this process could not persist. */
   dropped: readonly { field: string; account: string; reason: string }[];
@@ -368,7 +376,7 @@ function vendorName(provider: AccountProvider): string {
 /** The command that re-logs in one account, named in the pinned message. */
 function loginCommandFor(ref: AccountRef): string {
   const vendor = ref.provider === "openai-codex" ? "codex" : "claude";
-  return `claudish account login ${vendor} ${shellWord(ref.label)}`;
+  return `claudish login ${vendor} ${shellWord(ref.label)}`;
 }
 
 /** Selection-observation bugs are never a newly metered unknown auth failure. */
@@ -493,6 +501,7 @@ export class AccountPool {
         switchAtByWindow: settings?.switchAtByWindow ?? {},
         exclude: [...(opts.exclude ?? []), ...Array.from(context.failed.values(), (b) => b.ref)],
         ...(opts.pin ? { pin: opts.pin } : {}),
+        ...(settings?.preferred && !opts.pin ? { preferred: settings.preferred } : {}),
       };
       // The allowance model (§2.3). Absent `strategy` or `sticky` adds nothing,
       // so `selectAccount` runs the same code path as before the model existed.
@@ -849,8 +858,12 @@ export class AccountPool {
       context.leaseFailures.set(record.id, evidence);
       context.failed.set(record.id, blocker);
       if (reason === "pinned") throw err;
+      const cause =
+        blocker.kind === "unavailable" && blocker.detail
+          ? `: ${blocker.reason} (${blocker.detail})`
+          : "";
       log(
-        `[accounts] ${this.provider}: ${record.label} could not be leased (${blocker.kind}); trying the next account`
+        `[accounts] ${this.provider}: ${record.label} could not be leased (${blocker.kind}${cause}); trying the next account`
       );
       return null;
     }
@@ -1080,6 +1093,11 @@ export class AccountPool {
     this.state.noteOutcomeFailure(ref);
   }
 
+  /** A vendor reading shows the window has room again: drop the exhaustion mark. */
+  async clearExhausted(ref: AccountRef): Promise<boolean> {
+    return this.state.clearExhausted(ref);
+  }
+
   async report(
     ref: AccountRef,
     outcome: AccountOutcome,
@@ -1178,6 +1196,7 @@ export class AccountPool {
       switchAt: settings.switchAt,
       switchAtByWindow: settings.switchAtByWindow,
       strategy: settings.strategy,
+      ...(settings.preferred ? { preferred: settings.preferred } : {}),
       poolEnabled: settings.enabled,
       dropped: this.state.dropped(),
       sources: this.registry.sources(),

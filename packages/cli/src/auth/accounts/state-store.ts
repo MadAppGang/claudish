@@ -16,6 +16,7 @@
  * |---|---|
  * | `usage` | newest `observedAt` wins |
  * | `exhaustedUntil` | `max(existing, incoming)` — a later reset is never walked back; a clear removes only marks it had SEEN |
+ * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
  * | `owner`, `handoff` | compare-and-set on the previous value |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
@@ -100,6 +101,12 @@ export interface AccountState {
   exhaustedUntil?: number;
   /** True when `exhaustedUntil` was synthesized rather than reported. */
   exhaustedEstimated?: boolean;
+  /**
+   * Epoch ms the current `exhaustedUntil` was decided. Absent = unknown (a mark
+   * an older claudish wrote): a login then removes it only through the
+   * exhaustion it saw.
+   */
+  exhaustedAt?: number;
   quotaEstimateCount?: number;
   quotaObservations?: Record<string, QuotaObservation>;
   needsReauth?: NeedsReauthRecord;
@@ -107,6 +114,12 @@ export interface AccountState {
   owner?: "claudish" | "claude-code";
   /** Epoch ms of the last outcome report, for `account status`'s "last seen". */
   lastSeenAt?: number;
+  /**
+   * Epoch ms of the last login. Usage, quota and exhaustion evidence observed
+   * at or before it describe the credential the login replaced, so no merge
+   * brings it back.
+   */
+  loginAt?: number;
 }
 
 export interface ProviderState {
@@ -286,7 +299,10 @@ interface PendingAccount {
   lastSeenAt?: number;
   /** Remove any exhaustion mark whose reset is at or before this. Applied BEFORE `exhausted`. */
   clearExhaustedUpTo?: number;
-  exhausted?: { resetAt: number; estimated: boolean };
+  /** `at`: when this process decided the mark; absent = no bound applies. */
+  exhausted?: { resetAt: number; estimated: boolean; at?: number };
+  /** A login: see {@link AccountState.loginAt}. Applied BEFORE every other field. */
+  loginAt?: number;
   quota?: Map<string, QuotaObservation>;
   successfulUsageAt?: number;
   needsReauth?:
@@ -336,6 +352,7 @@ function accountNode(doc: Record<string, unknown>, ref: AccountRef): Record<stri
  * against this node — the caller decides whether that is an error.
  */
 function mergeAccount(node: Record<string, unknown>, p: PendingAccount): boolean {
+  mergeLoginAt(node, p);
   mergeUsage(node, p);
   mergeExhaustion(node, p);
   mergeQuotaObservations(node, p);
@@ -348,9 +365,45 @@ function mergeAccount(node: Record<string, unknown>, p: PendingAccount): boolean
   return true;
 }
 
-/** `usage`: newest `observedAt` wins. `lastSeenAt`: the later of the two. */
+/** The login bound on this node, or 0 when the account was never logged in. */
+function loginBound(node: Record<string, unknown>): number {
+  return numberOr(node.loginAt, 0);
+}
+
+/** Remove the exhaustion mark and its companions. */
+function dropExhaustion(node: Record<string, unknown>): void {
+  delete node.exhaustedUntil;
+  delete node.exhaustedEstimated;
+  delete node.exhaustedAt;
+}
+
+/**
+ * `loginAt`: the later of the two. Whatever the node holds from before the
+ * login (a usage snapshot, an exhaustion mark decided at or before it, quota
+ * observations, the estimate count) goes. The mark is removed here as well as
+ * refused in {@link mergeExhaustion}, so a pre-login mark another process
+ * flushed before the login's write goes too.
+ */
+function mergeLoginAt(node: Record<string, unknown>, p: PendingAccount): void {
+  if (p.loginAt !== undefined) node.loginAt = Math.max(loginBound(node), p.loginAt);
+  const bound = loginBound(node);
+  if (bound === 0) return;
+  if (isRecord(node.usage) && numberOr(node.usage.observedAt, 0) <= bound) delete node.usage;
+  if (typeof node.exhaustedAt === "number" && node.exhaustedAt <= bound) dropExhaustion(node);
+  if (p.loginAt === undefined) return;
+  delete node.quotaEstimateCount;
+  if (isRecord(node.quotaObservations)) {
+    const kept = Object.entries(node.quotaObservations).filter(
+      ([, v]) => isRecord(v) && numberOr(v.at, 0) > bound
+    );
+    if (kept.length > 0) node.quotaObservations = Object.fromEntries(kept);
+    else delete node.quotaObservations;
+  }
+}
+
+/** `usage`: newest `observedAt` wins, never one from before the login. `lastSeenAt`: the later of the two. */
 function mergeUsage(node: Record<string, unknown>, p: PendingAccount): void {
-  if (p.usage) {
+  if (p.usage && p.usage.observedAt > loginBound(node)) {
     const existing = node.usage as UsageSnapshot | undefined;
     if (!isRecord(existing) || numberOr(existing.observedAt, 0) <= p.usage.observedAt) {
       node.usage = p.usage;
@@ -365,20 +418,33 @@ function mergeUsage(node: Record<string, unknown>, p: PendingAccount): void {
 function mergeExhaustion(node: Record<string, unknown>, p: PendingAccount): void {
   if (p.clearExhaustedUpTo !== undefined) {
     const current = node.exhaustedUntil;
-    if (typeof current !== "number" || current <= p.clearExhaustedUpTo) {
-      delete node.exhaustedUntil;
-      delete node.exhaustedEstimated;
+    // A login's clear never removes a mark decided after the login began: a
+    // fixed window reset makes that mark carry the same reset as the one seen.
+    const decidedAfterLogin =
+      p.loginAt !== undefined &&
+      typeof node.exhaustedAt === "number" &&
+      node.exhaustedAt > p.loginAt;
+    if (!decidedAfterLogin && (typeof current !== "number" || current <= p.clearExhaustedUpTo)) {
+      dropExhaustion(node);
     }
   }
   if (!p.exhausted) return;
+  // A mark decided at or before the login is about the replaced credential.
+  if (p.exhausted.at !== undefined && p.exhausted.at <= loginBound(node)) return;
   const previous = numberOr(node.exhaustedUntil, 0);
   // max(): a later reset is never walked back by a staler observation. On a
   // tie, a REPORTED reset beats an estimated one.
   if (p.exhausted.resetAt > previous) {
     node.exhaustedUntil = p.exhausted.resetAt;
     node.exhaustedEstimated = p.exhausted.estimated;
+    if (p.exhausted.at !== undefined) node.exhaustedAt = p.exhausted.at;
+    else delete node.exhaustedAt;
   } else if (p.exhausted.resetAt === previous) {
     node.exhaustedEstimated = node.exhaustedEstimated === true && p.exhausted.estimated;
+    // Two decisions of one reset: the later one dates the mark; unknown stays unknown.
+    if (typeof node.exhaustedAt === "number" && p.exhausted.at !== undefined) {
+      node.exhaustedAt = Math.max(node.exhaustedAt, p.exhausted.at);
+    } else delete node.exhaustedAt;
   }
 }
 
@@ -396,7 +462,11 @@ function mergeQuotaObservations(node: Record<string, unknown>, p: PendingAccount
   ) {
     node.quotaEstimateCount = 0;
   }
+  const bound = loginBound(node);
+  let merged = false;
   for (const [requestId, observation] of p.quota ?? []) {
+    if (observation.at <= bound) continue;
+    merged = true;
     const prior = isRecord(seen[requestId]) ? seen[requestId] : undefined;
     const authoritative =
       observation.estimated !== true && numberOr(observation.resetAt, 0) > observation.at;
@@ -416,9 +486,9 @@ function mergeQuotaObservations(node: Record<string, unknown>, p: PendingAccount
     }
     const estimated = !authoritative && (!prior || prior.estimated === true);
     seen[requestId] = { at: observation.at, resetAt, estimated };
-    mergeExhaustion(node, { ref: p.ref, exhausted: { resetAt, estimated } });
+    mergeExhaustion(node, { ref: p.ref, exhausted: { resetAt, estimated, at: observation.at } });
   }
-  if (p.quota?.size) {
+  if (merged) {
     // The request-local fold deduplicates its entire lifetime; retain recent ids
     // on disk as well so concurrent/repeated publication cannot double estimates.
     node.quotaObservations = Object.fromEntries(
@@ -839,10 +909,11 @@ export class StateStore {
     const pending = this.pendingFor(ref);
     const estimated = opts.estimated === true;
     const previous = pending.exhausted;
+    const at = this.now();
     if (!previous || resetAt > previous.resetAt) {
-      pending.exhausted = { resetAt, estimated };
+      pending.exhausted = { resetAt, estimated, at };
     } else if (resetAt === previous.resetAt) {
-      pending.exhausted = { resetAt, estimated: previous.estimated && estimated };
+      pending.exhausted = { resetAt, estimated: previous.estimated && estimated, at };
     }
     if (opts.usage) pending.usage = newerUsage(pending.usage, opts.usage);
     pending.lastSeenAt = Math.max(pending.lastSeenAt ?? 0, this.now());
@@ -921,7 +992,8 @@ export class StateStore {
    *
    * Clears only what this process has SEEN: a mark with a later reset, written
    * by another process after this decision, is newer evidence and survives —
-   * including when this clear is carried by a later write.
+   * including when this clear is carried by a later write. A login uses
+   * {@link recordLogin} instead.
    */
   async clearExhausted(ref: AccountRef): Promise<boolean> {
     const seen = this.stateFor(ref).state.exhaustedUntil ?? this.now();
@@ -930,6 +1002,33 @@ export class StateStore {
     pending.exhausted = undefined;
     this.touched();
     return this.persist("exhaustedUntil", ref.label, false);
+  }
+
+  /**
+   * Record a login in ONE write: `loginAt` (`opts.at`, the moment the login
+   * began) and a clear of the exhaustion mark it saw then (`opts.exhaustedSeen`,
+   * else marks resetting by `opts.at`). Usage, quota and exhaustion evidence
+   * decided at or before `loginAt` never comes back, in whichever order another
+   * process's pending overlay reaches the file; evidence observed after the
+   * login lands as usual, including a mark decided after `loginAt` that carries
+   * the seen reset. A mark with no decision time goes by the seen reset alone.
+   */
+  async recordLogin(
+    ref: AccountRef,
+    opts: { at: number; exhaustedSeen?: number }
+  ): Promise<boolean> {
+    const pending = this.pendingFor(ref);
+    pending.loginAt = Math.max(pending.loginAt ?? 0, opts.at);
+    const seen = opts.exhaustedSeen ?? opts.at;
+    pending.clearExhaustedUpTo = Math.max(pending.clearExhaustedUpTo ?? seen, seen);
+    const mark = pending.exhausted;
+    const stale =
+      mark !== undefined &&
+      (mark.at === undefined ? mark.resetAt <= seen : mark.at <= pending.loginAt);
+    if (stale) pending.exhausted = undefined;
+    if (pending.usage && pending.usage.observedAt <= pending.loginAt) pending.usage = undefined;
+    this.touched();
+    return this.persist("loginAt", ref.label, false);
   }
 
   /**

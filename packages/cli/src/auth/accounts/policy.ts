@@ -8,6 +8,9 @@
  * 1. **A pin wins.** `acquire({pin})` is the 401 forced re-sign of the SAME
  *    account; honouring anything else there would re-sign a different account and
  *    the retry would prove nothing.
+ * 1a. **The preferred account (`account use`), if eligible and under threshold.**
+ *    The user named it; once it is spent or over threshold the order below picks
+ *    as before, and it is chosen again as soon as it is eligible.
  * 2. **The active account, if eligible and under threshold.** Stickiness is not a
  *    preference — the prompt cache belongs to one account, so every switch costs
  *    a cache rebuild.
@@ -78,10 +81,13 @@ export interface SelectOptions {
    * code path exactly.
    */
   rank?: AllowanceRank;
+  /** The id of the account to try first while it is eligible and under threshold. */
+  preferred?: string;
 }
 
 export type SelectReason =
   | "pinned"
+  | "preferred"
   | "sticky"
   | "first-under-threshold"
   | "lowest-pressure"
@@ -303,6 +309,10 @@ export function selectAccount(candidates: AccountCandidate[], opts: SelectOption
   // order runs over the rest, and only when nothing else is eligible over them.
   const preferred = eligible.filter((c) => !c.recentCredentialFailure);
   const pool = preferred.length > 0 ? preferred : eligible;
+  const chosen = opts.preferred ? pool.find((c) => c.ref.id === opts.preferred) : undefined;
+  if (chosen && !isOverThreshold(chosen, now, opts)) {
+    return { kind: "selected", candidate: chosen, reason: "preferred" };
+  }
   if (opts.rank) {
     try {
       const r = opts.rank(pool);

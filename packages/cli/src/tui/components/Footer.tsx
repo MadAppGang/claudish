@@ -20,6 +20,8 @@ interface FooterProps {
     local: boolean;
     localEnabled: boolean;
     setLabel?: "project" | "key";
+    /** Set for a provider with an account list: `remove` only on an account row. */
+    accounts?: { add: boolean; remove: boolean; use?: boolean; refresh?: boolean };
   };
 }
 
@@ -55,6 +57,10 @@ export function providerFooterKeys(
     ]);
   if (showUrl) keys.push([C.green, "u", "url"]);
   if (showLogin) keys.push([C.green, "l", "login"]);
+  if (providerCaps?.accounts?.add) keys.push([C.green, "a", "add account"]);
+  if (providerCaps?.accounts?.remove) keys.push([C.red, "d", "delete account"]);
+  if (providerCaps?.accounts?.use) keys.push([C.green, "p", "use first"]);
+  if (providerCaps?.accounts?.refresh) keys.push([C.cyan, "r", "refresh usage"]);
   keys.push([C.cyan, "t", "test"]);
   keys.push([C.cyan, "T", "test all"]);
   if (showRemove) keys.push([C.red, "x", "remove"]);

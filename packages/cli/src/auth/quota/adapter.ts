@@ -19,13 +19,13 @@
  * | `poll`           | free — a metadata call that  | a TTL timer, off the   |
  * |                  | consumes no model quota      | request path           |
  * | `fetchExplicit`  | MAY SPEND QUOTA              | `claudish quota` only  |
+ * | `fetchAccounts`  | free — one read-only usage   | `claudish quota` only  |
+ * |                  | call per configured account  |                        |
  *
  * `fetchExplicit` is the only one permitted to cost the user anything, and it
- * only ever runs because the user typed the command. Codex is the reason this
- * distinction matters: it has no usage endpoint, so the only way to force a
- * fresh reading is to issue a real inference request — spending the plan in
- * order to report on it. That is acceptable on demand and unacceptable in a
- * background loop.
+ * only ever runs because the user typed the command. `fetchAccounts` serves a
+ * provider with an account pool (Codex): one reading per account, from the
+ * vendor's read-only usage endpoint.
  */
 
 import type { PlanUsage, QuotaCapability } from "./types.js";
@@ -81,4 +81,15 @@ export interface QuotaAdapter {
    * session — only from the user-invoked command.
    */
   fetchExplicit?(ctx?: QuotaPollContext): Promise<PlanUsage | undefined>;
+
+  /**
+   * Serve `claudish quota <provider>` for a provider with an account pool: one
+   * reading per configured account, in config order. Costs no quota.
+   */
+  fetchAccounts?(): Promise<AccountQuotaReading[]>;
 }
+
+/** One account's answer to `fetchAccounts`: its plan usage, or why there is none. */
+export type AccountQuotaReading =
+  | { account: string; plan: PlanUsage; error?: undefined }
+  | { account: string; error: string; plan?: undefined };

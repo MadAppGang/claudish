@@ -1011,6 +1011,64 @@ describe("service and pool contracts", () => {
     });
     expect(renderForecast(report)).toEqual([NO_USAGE_LINE]);
   });
+
+  test("a login after the last ledger reading reports that account's windows as unknown", async () => {
+    await seedAlertLedger(0.99);
+    // `work` logged in 10 minutes after its last reading (T - 30 min); `home` did not.
+    writeFileSync(
+      join(process.env.CLAUDISH_ACCOUNTS_DIR!, "state.json"),
+      JSON.stringify({
+        version: 1,
+        providers: { "openai-codex": { accounts: { [A]: { loginAt: T - 10 * MIN } } } },
+      })
+    );
+    const svc = new M.AllowanceService({ ...process.env }, () => now);
+    const report = await svc.report("openai-codex", 24 * H);
+    expect(allowanceReportSchema.safeParse(report).success).toBe(true);
+    const work = report.accounts.find((a) => a.id === A);
+    const home = report.accounts.find((a) => a.id === B);
+    expect(home?.windows.some((w) => w.usedFraction === 0.99)).toBe(true);
+    expect(work).toBeDefined();
+    expect(work!.windows.some((w) => w.usedFraction === 0.99)).toBe(false);
+    expect(work!.windows.filter((w) => w.provenance !== "unknown")).toEqual([]);
+
+    // Mutation caught: build the report from the ledger alone, so a login keeps
+    // reporting the pre-login 99 % until the next request writes a reading.
+  });
+
+  test("a pre-login reading that raises a gap alert raises none once both accounts logged in", async () => {
+    await seedAlertLedger(0.99);
+    const statePath = join(process.env.CLAUDISH_ACCOUNTS_DIR!, "state.json");
+    const raisedBy = async () => {
+      now = T - 20 * MIN;
+      const svc = new M.AllowanceService({ ...process.env }, () => now);
+      const transitions = await svc.evaluateAlerts("openai-codex");
+      now = T;
+      transitions.push(...(await svc.evaluateAlerts("openai-codex")));
+      return transitions.filter((t) => t.to === "raised" || t.to === "escalated");
+    };
+
+    // Both accounts logged in after their readings (T - 30 min) were taken.
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        providers: {
+          "openai-codex": {
+            accounts: { [A]: { loginAt: T - 25 * MIN }, [B]: { loginAt: T - 25 * MIN } },
+          },
+        },
+      })
+    );
+    expect(await raisedBy()).toEqual([]);
+
+    // Control: the same readings with no login raise the warn alert (as C34b).
+    rmSync(statePath, { force: true });
+    expect((await raisedBy()).some((t) => t.level === "warn")).toBe(true);
+
+    // Mutation caught: filter the readings in the report only, after the alert
+    // evaluation, so the alerts still come from the readings the login replaced.
+  });
 });
 
 describe("schema and forecast surfaces", () => {

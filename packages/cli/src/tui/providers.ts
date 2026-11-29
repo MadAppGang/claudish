@@ -3,6 +3,7 @@
  * Derived from BUILTIN_PROVIDERS — single source of truth.
  */
 
+import { shellWord } from "../auth/accounts/account-label.js";
 import { hasSharedAntigravityToken } from "../auth/antigravity-token.js";
 import { credentials } from "../auth/credentials/authority.js";
 import { keychainHasAnyOf } from "../auth/credentials/keychain-source.js";
@@ -59,15 +60,82 @@ export interface ProviderDef {
   vaultKeyReadAtUse?: true;
 }
 
+/**
+ * A command the Providers tab runs as a child process, with the TUI torn down
+ * and started again afterwards (`tui/index.tsx`): a login, or adding or removing
+ * an account of a claudish provider's account list.
+ */
 export type ProviderLoginAction =
   | { kind: "claudish"; slug: NonNullable<ProviderDef["oauthSlug"]> }
+  /** `claudish login codex <label>`: one account, selected by its label. */
+  | { kind: "claudish-account-login"; vendor: "codex"; label: string }
+  /** `claudish account add codex`. */
+  | { kind: "claudish-account-add"; vendor: "codex" }
+  /** `claudish account remove codex <label> --yes`, confirmed in the TUI first. */
+  | { kind: "claudish-account-remove"; vendor: "codex"; label: string; deleteFile: boolean }
+  /** `claudish account use codex <label>`: the account selection tries first. */
+  | { kind: "claudish-account-use"; vendor: "codex"; label: string }
   | { kind: "gcloud-adc" };
+
+/** The actions that change an account list, so the TUI re-reads it afterwards. */
+export function changesAccountList(action: ProviderLoginAction): boolean {
+  return (
+    action.kind.startsWith("claudish-account-") ||
+    (action.kind === "claudish" && action.slug === "codex")
+  );
+}
 
 /** The login offered by both the Providers-tab footer and its `l` handler. */
 export function providerLoginAction(p: ProviderDef): ProviderLoginAction | undefined {
   if (p.oauthSlug) return { kind: "claudish", slug: p.oauthSlug };
   if (p.catalogName === "vertex") return { kind: "gcloud-adc" };
   return undefined;
+}
+
+/** True for the one claudish provider whose account list the TUI manages (Codex). */
+export function providerHasAccountList(p: ProviderDef): boolean {
+  return p.catalogName === "openai-codex";
+}
+
+/**
+ * The login for one account row under a provider. Only the Codex account list
+ * takes a labelled login; every other provider answers undefined.
+ */
+export function providerAccountLoginAction(
+  p: ProviderDef,
+  label: string
+): Extract<ProviderLoginAction, { kind: "claudish-account-login" }> | undefined {
+  if (!providerHasAccountList(p)) return undefined;
+  return { kind: "claudish-account-login", vendor: "codex", label };
+}
+
+/** The `claudish` arguments of a claudish command, one argv entry each (no shell). */
+export function loginArgs(action: Exclude<ProviderLoginAction, { kind: "gcloud-adc" }>): string[] {
+  switch (action.kind) {
+    case "claudish":
+      return ["login", action.slug];
+    case "claudish-account-login":
+      return ["login", action.vendor, action.label];
+    case "claudish-account-add":
+      return ["account", "add", action.vendor];
+    case "claudish-account-remove":
+      return [
+        "account",
+        "remove",
+        action.vendor,
+        action.label,
+        "--yes",
+        ...(action.deleteFile ? ["--delete-file"] : []),
+      ];
+    case "claudish-account-use":
+      return ["account", "use", action.vendor, action.label];
+  }
+}
+
+/** The command line a person would type for this action, as the TUI shows it. */
+export function loginCommandText(action: ProviderLoginAction): string {
+  if (action.kind === "gcloud-adc") return "gcloud auth application-default login";
+  return ["claudish", ...loginArgs(action).map(shellWord)].join(" ");
 }
 
 export function providerSetLabel(p: ProviderDef): "project" | "key" {

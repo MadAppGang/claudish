@@ -403,3 +403,94 @@ describe("StateStore field-wise updates", () => {
     // writeUnderLock; the stolen-from writer publishes the new active id.
   });
 });
+
+describe("StateStore login reset", () => {
+  test("a pending older usage or quota observation from another writer does not come back after the login", async () => {
+    const LOGIN_AT = NOW + 10_000;
+    const running = new StateStore({ path: statePath, lockPath, now: () => NOW });
+    const login = new StateStore({ path: statePath, lockPath, now: () => LOGIN_AT });
+
+    // Before the login: the account is spent on disk.
+    await running.markExhausted(work, NOW + 3_600_000, { usage: usage(NOW, 1) });
+    // A running process holds older evidence it has not flushed yet.
+    running.noteQuota(
+      work,
+      "request-before-login",
+      { at: NOW + 1_000, resetAt: NOW + 7_200_000 },
+      usage(NOW + 1_000, 1)
+    );
+
+    const seen = login.stateFor(work).state.exhaustedUntil;
+    expect(await login.recordLogin(work, { at: LOGIN_AT, exhaustedSeen: seen })).toBe(true);
+
+    let node = readState().providers["openai-codex"]?.accounts[work.id];
+    expect(node?.exhaustedUntil).toBeUndefined();
+    expect(node?.usage).toBeUndefined();
+
+    // The running process flushes its pending pre-login evidence.
+    await running.flush();
+    node = readState().providers["openai-codex"]?.accounts[work.id];
+    expect(node?.exhaustedUntil).toBeUndefined();
+    expect(node?.usage).toBeUndefined();
+    expect(
+      blockerFor(
+        {
+          ref: work,
+          order: 0,
+          enabled: true,
+          usage: node?.usage ?? null,
+          usageFailed: false,
+          exhaustedUntil: node?.exhaustedUntil,
+          needsReauth: null,
+          isActive: true,
+        },
+        LOGIN_AT + 1,
+        { now: LOGIN_AT + 1 }
+      )
+    ).toBeNull();
+
+    // Evidence observed after the login is new and still lands.
+    const after = new StateStore({ path: statePath, lockPath, now: () => LOGIN_AT + 5_000 });
+    await after.recordUsage(work, usage(LOGIN_AT + 5_000, 0.4));
+    await after.markExhausted(work, LOGIN_AT + 600_000);
+    node = readState().providers["openai-codex"]?.accounts[work.id];
+    expect(node?.usage?.observedAt).toBe(LOGIN_AT + 5_000);
+    expect(node?.exhaustedUntil).toBe(LOGIN_AT + 600_000);
+
+    // Mutation caught: clear the marks without persisting a login bound, so the
+    // running process's flush writes its older usage and quota reset back; or a
+    // bound that also drops evidence observed after the login.
+  });
+
+  test("a mark with the seen reset, decided while the browser was open, survives the login; the seen mark alone is cleared", async () => {
+    const LOGIN_AT = NOW + 10_000;
+    const RESET = NOW + 3_600_000;
+    for (const decidedInBrowser of [true, false]) {
+      rmSync(statePath, { force: true });
+      // Before the login: the account is spent until RESET.
+      await new StateStore({ path: statePath, lockPath, now: () => NOW }).markExhausted(
+        work,
+        RESET
+      );
+      const login = new StateStore({ path: statePath, lockPath, now: () => LOGIN_AT });
+      const seen = login.stateFor(work).state.exhaustedUntil;
+      expect(seen).toBe(RESET);
+      // While the browser is open another process gets a 429 with the same
+      // fixed window reset: evidence about the NEW credential.
+      if (decidedInBrowser) {
+        await new StateStore({
+          path: statePath,
+          lockPath,
+          now: () => LOGIN_AT + 1_000,
+        }).markExhausted(work, RESET);
+      }
+      expect(await login.recordLogin(work, { at: LOGIN_AT, exhaustedSeen: seen })).toBe(true);
+      const node = readState().providers["openai-codex"]?.accounts[work.id];
+      if (decidedInBrowser) expect(node?.exhaustedUntil).toBe(RESET);
+      else expect(node?.exhaustedUntil).toBeUndefined();
+    }
+
+    // Mutation caught: let the login's bounded clear drop every mark resetting
+    // by the seen reset, whatever its decision time.
+  });
+});

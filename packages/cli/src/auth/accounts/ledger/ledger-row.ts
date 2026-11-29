@@ -60,6 +60,7 @@ export const PLAN_CLASSES = [
 /** `SelectReason`, as a closed set the schema can check. */
 export const SELECT_REASONS = [
   "pinned",
+  "preferred",
   "sticky",
   "first-under-threshold",
   "lowest-pressure",

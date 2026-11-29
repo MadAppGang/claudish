@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { createCliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
+import { getAccountRegistry } from "../auth/accounts/registry.js";
 import { _resetAntigravityTokenState } from "../auth/antigravity-token.js";
 import { getCodexOAuth } from "../auth/codex-oauth.js";
 import { credentials } from "../auth/credentials/authority.js";
@@ -17,26 +18,31 @@ import { _clearVertexDiscoveryCache } from "../providers/transport/vertex-discov
 import { applyRendererThemeMode } from "../theme/renderer-theme.js";
 import { App } from "./App.js";
 import { invalidateProbeProxyHandlers, shutdownProbeProxy } from "./probe-proxy.js";
-import type { ProviderLoginAction } from "./providers.js";
+import {
+  type ProviderLoginAction,
+  changesAccountList,
+  loginArgs,
+  loginCommandText,
+} from "./providers.js";
 
 export function gcloudCommand(platform: NodeJS.Platform): string {
   return platform === "win32" ? "gcloud.cmd" : "gcloud";
 }
 
 /**
- * The `claudish login <slug>` child of this process. Bun runs the script with
- * `--no-env-file`, as every claudish launch does (launch-env.ts), so the working
- * directory's env files stay out and the child keeps this run's config: an active
- * `--config` is passed on as the flag. A compiled binary is its own script, takes no
- * Bun flags, and reads no env files.
+ * The `claudish login <slug>` (or `claudish login codex <label>`) child of
+ * this process. Bun runs the script with `--no-env-file`, as every claudish launch
+ * does (launch-env.ts), so the working directory's env files stay out and the
+ * child keeps this run's config: an active `--config` is passed on as the flag. A
+ * compiled binary is its own script, takes no Bun flags, and reads no env files.
  */
 export function loginCommand(
-  slug: string,
+  claudishArgs: readonly string[],
   execPath: string,
   entry: string,
   configFile: string | null
 ): { command: string; args: string[] } {
-  const tail = ["login", slug, ...(configFile ? ["--config", configFile] : [])];
+  const tail = [...claudishArgs, ...(configFile ? ["--config", configFile] : [])];
   if (isCompiledEntry(entry)) return { command: execPath, args: tail };
   return { command: execPath, args: [NO_ENV_FILE_FLAG, entry, ...tail] };
 }
@@ -110,11 +116,7 @@ export async function startConfigTui(): Promise<void> {
 
   if (loginRequest.action !== null) {
     const action = loginRequest.action;
-    const command =
-      action.kind === "gcloud-adc"
-        ? "gcloud auth application-default login"
-        : `claudish login ${action.slug}`;
-    console.log(`\nLaunching: ${command}\n`);
+    console.log(`\nLaunching: ${loginCommandText(action)}\n`);
     // stdio: "inherit" gives the child our terminal so inquirer prompts
     // and the OAuth callback server work normally.
     let result: ReturnType<typeof spawnSync>;
@@ -130,7 +132,7 @@ export async function startConfigTui(): Promise<void> {
       );
     } else {
       const login = loginCommand(
-        action.slug,
+        loginArgs(action),
         process.execPath,
         process.argv[1],
         getConfigFileOverride()
@@ -149,14 +151,14 @@ export async function startConfigTui(): Promise<void> {
         console.error(`\n❌ Failed to spawn login: ${result.error.message}\n`);
       }
     } else if (result.status !== 0) {
-      console.error(`\n❌ Login exited with status ${result.status}\n`);
+      console.error(`\n❌ ${loginCommandText(action)} exited with status ${result.status}\n`);
     } else if (action.kind === "gcloud-adc") {
       resetVertexProjectDiscovery();
       credentials.invalidate("vertex");
       _clearVertexDiscoveryCache();
       invalidateProbeProxyHandlers("vertex");
     } else {
-      const slug = action.slug;
+      const slug = action.kind === "claudish" ? action.slug : action.vendor;
       // Login succeeded IN A CHILD PROCESS, which wrote a fresh token file this
       // long-lived parent never re-reads (the OAuth singletons load once at
       // startup). Reload the relevant singleton from disk so the re-entered TUI's
@@ -185,6 +187,9 @@ export async function startConfigTui(): Promise<void> {
         invalidateProbeProxyHandlers("meta-muse-code");
       }
     }
+    // The child may have changed the account list (even a failed command can
+    // have published part of its work): the re-entered TUI reads it afresh.
+    if (changesAccountList(action)) getAccountRegistry().invalidate();
     // Re-enter the TUI regardless of login outcome — failed login should
     // still let the user retry or set an API key instead.
     console.log("\nReturning to config…\n");

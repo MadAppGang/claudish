@@ -21,7 +21,7 @@ const { CodexAccountManagement } = await import(src + "/auth/accounts/management
 const { FileTokenStore, LegacyCodexFileStore, fingerprintOf } = await import(src + "/auth/accounts/token-store.ts");
 const { AccountRegistry } = await import(src + "/auth/accounts/registry.ts");
 const { StateStore } = await import(src + "/auth/accounts/state-store.ts");
-const { accountTokenPath } = await import(src + "/auth/accounts/paths.ts");
+const { accountTokenPath, statePath } = await import(src + "/auth/accounts/paths.ts");
 let { loadConfig, saveConfig } = await import(src + "/profile-config.ts");
 if (process.env.ACCOUNTS_2A_MUTATION === "stale-global-save") {
   const original = readFileSync(src + "/profile-config.ts", "utf8");
@@ -245,10 +245,25 @@ try {
       release({ credentials: { access_token: "newer-secret", refresh_token: "newer-refresh", expires_at: Date.now() + 3600000, account_id: "owned-new" }, identity: { chatgptAccountId: "owned-new" } });
       const error = await pending;
       result = { error, config: raw(), tokenExists: existsSync(accountTokenPath(ref.provider, ref.id)) };
-    } else if (scenario === "login") {
-      await state.markExhausted(ref, Date.now() + 3600000);
-      await management.run({ verb: "login", selector: "work" });
-      result = { before: firstRecord, after: await store.read(ref), entry: entry(), original: added, exhausted: state.stateFor(ref).state.exhaustedUntil, output };
+    } else if (scenario === "login" || scenario === "login-pending-older" || scenario === "login-flush-in-browser" || scenario === "exhausted-no-login") {
+      const spentAt = Date.now() - 60000;
+      const spent = { observedAt: spentAt, windows: [{ slot: "primary", displayId: "7d", lengthMinutes: 10080, usedFraction: 1, resetAt: Date.now() + 3600000 }] };
+      await state.markExhausted(ref, Date.now() + 3600000, { usage: spent });
+      // Another process's state store, holding older evidence it has not flushed.
+      const running = new StateStore();
+      if (scenario === "login-pending-older" || scenario === "login-flush-in-browser") running.noteQuota(ref, "request-before-login", { at: Date.now() - 1000, resetAt: Date.now() + 7200000 }, { ...spent, observedAt: Date.now() - 1000 });
+      // The running process flushes its pre-login mark while the browser is open: after the login began, before its state write.
+      if (scenario === "login-flush-in-browser") await new CodexAccountManagement({ ...deps, pkce: async () => { await running.flush(); return pkce(); } }).run({ verb: "login", selector: "work" });
+      else if (scenario !== "exhausted-no-login") await management.run({ verb: "login", selector: "work" });
+      if (scenario === "login-pending-older") await running.flush();
+      // Read before the acquire: the fixed PKCE clock saves an expired token, so a lease refreshes it.
+      const afterLogin = await store.read(ref);
+      const disk = existsSync(statePath()) ? (JSON.parse(readFileSync(statePath(), "utf8")).providers?.["openai-codex"]?.accounts?.[ref.id] ?? {}) : {};
+      const { AccountPool } = await import(src + "/auth/accounts/pool.ts");
+      const pool = new AccountPool("openai-codex", { registry: registry(), state: new StateStore(), storeFactory: () => store });
+      let selected = null, selectError = null;
+      try { selected = (await pool.acquire()).account.id; } catch (err) { selectError = err.message; }
+      result = { before: firstRecord, after: afterLogin, entry: entry(), original: added, exhausted: disk.exhaustedUntil ?? null, usage: disk.usage ?? null, selected, selectError, output };
     } else {
       const tokenPath = accountTokenPath(ref.provider, ref.id);
       result = { config: raw(), record: firstRecord, fingerprint: fingerprintOf("refresh-secret-marker"), legacyUnchanged: !existsSync(legacy) || readFileSync(legacy, "utf8") === legacyBytes, beforeAccounts, readOnlyUnchanged, output, notices, exchanges, callbacks, exchangesSeen, fileMode: statSync(tokenPath).mode & 0o777, dirMode: statSync(join(process.env.CLAUDISH_ACCOUNTS_DIR, "tokens/openai-codex")).mode & 0o777 };
@@ -426,11 +441,37 @@ test("C5 disable is idempotent and removal reports the effective credential", as
   expect(JSON.stringify(result.lines)).toContain("OPENAI_CODEX_API_KEY");
 }, 30_000);
 
-test("C6 login preserves identity metadata and actual quota while advancing material generation", async () => {
+test("C6 login preserves identity metadata, clears the exhaustion mark and usage snapshot, and advances material generation", async () => {
   const result = await run("login");
   expect(result.after.generation).toBe(result.before.generation + 1);
   expect(result.entry.accounts).toEqual(result.original.accounts);
+  expect(result.exhausted).toBeNull();
+  expect(result.usage).toBeNull();
+  expect(result.selectError).toBeNull();
+  expect(result.selected).toBe(result.entry.accounts[0].id);
+}, 30_000);
+
+test("C6 a running process's pending pre-login quota evidence, flushed after the login, does not bring the exhaustion mark back", async () => {
+  const result = await run("login-pending-older");
+  expect(result.exhausted).toBeNull();
+  expect(result.usage).toBeNull();
+  expect(result.selectError).toBeNull();
+  expect(result.selected).toBe(result.entry.accounts[0].id);
+}, 30_000);
+
+test("C6 another process's pre-login exhaustion mark, flushed while the browser is open, does not survive the login", async () => {
+  const result = await run("login-flush-in-browser");
+  expect(result.exhausted).toBeNull();
+  expect(result.usage).toBeNull();
+  expect(result.selectError).toBeNull();
+  expect(result.selected).toBe(result.entry.accounts[0].id);
+}, 30_000);
+
+test("C6 control: a reported exhaustion with no login keeps the account blocked", async () => {
+  const result = await run("exhausted-no-login");
   expect(result.exhausted).toBeGreaterThan(Date.now());
+  expect(result.selected).toBeNull();
+  expect(result.selectError).toContain("work — resets");
 }, 30_000);
 
 test("C6 parked browser holds no account gate and a concurrent removal prevents resurrection", async () => {
