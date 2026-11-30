@@ -612,6 +612,26 @@ export class ClaudeAccountImport {
     removeLeftLockDirs(this.deps.grant, binding, ledger);
   }
 
+  /**
+   * The row to adopt is still configured as it was registered: the same id,
+   * store and account. Read under the gates, so a row removed or replaced
+   * while the import waited for them gets no ownership mark.
+   */
+  private requireRowUnchanged(r: ConfigRow): void {
+    let now: ConfigRow | undefined;
+    try {
+      now = this.rows().find((row) => row.id === r.id);
+    } catch (err) {
+      throw new ClaudeImportError(`${errorText(err)} ${RUN_AGAIN}`);
+    }
+    const uuid = r.identity?.accountUuid;
+    if (!now || now.store !== r.store || !uuid || !sameUuid(now.identity?.accountUuid, uuid)) {
+      throw new ClaudeImportError(
+        `Claude account ${r.label} changed or was removed while importing. ${RUN_AGAIN}`
+      );
+    }
+  }
+
   async run(opts: { label?: string } = {}): Promise<string[]> {
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
@@ -675,6 +695,7 @@ export class ClaudeAccountImport {
             );
           }
           if (!holds()) throw new ClaudeImportError(`An account gate was lost. ${RUN_AGAIN}`);
+          this.requireRowUnchanged(r);
           try {
             await this.state.commitOwnership(
               (doc) => {
