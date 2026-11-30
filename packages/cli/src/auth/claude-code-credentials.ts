@@ -481,7 +481,9 @@ export function grantClaudeCodeItemAccess(
   given?: ClaudeCodeItemDeps,
   cwd: string = process.cwd()
 ): ClaudeCodeItemGrant {
-  const deps = given ?? realClaudeCodeItemDeps(env);
+  // One copy of the environment: what the checks read is what `security` runs with.
+  const grantEnv: NodeJS.ProcessEnv = { ...env };
+  const deps = given ?? realClaudeCodeItemDeps(grantEnv);
   const backend = claudeCodeItemBackend(env, deps.platform);
   if (backend === null) {
     refuse(
@@ -505,7 +507,7 @@ export function grantClaudeCodeItemAccess(
   ) {
     refuse("A path or name of Claude Code's login holds a control character.");
   }
-  const state: GrantState = { env: { ...env }, realHome };
+  const state: GrantState = { env: grantEnv, realHome };
   if (backend === "keychain-file") {
     keychainFileTarget(env, binding, realHome);
   } else if (backend === "credentials-file") {
