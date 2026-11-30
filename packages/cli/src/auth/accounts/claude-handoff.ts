@@ -1118,13 +1118,14 @@ export class ClaudeHandoff {
 
   /**
    * Step 10's read under the locks: the item is still the one step 8 read, byte
-   * for byte. Returns the Keychain item's creation date (null on the file
-   * backend), which the read-back compares to tell an update from a creation.
+   * for byte. Returns that read, which the writer is bound to, and the Keychain
+   * item's creation date (null on the file backend), which the read-back
+   * compares to tell an update from a creation.
    */
   private async lockedRead(
     before: ClaudeCodeItem,
     hold: ClaudeCodeLockHold
-  ): Promise<string | null> {
+  ): Promise<{ read: ClaudeCodeItem; created: string | null }> {
     const dated = itemHasCreationDate(this.binding);
     let again: ClaudeCodeItem | null;
     let created: string | null = null;
@@ -1140,10 +1141,10 @@ export class ClaudeHandoff {
     } catch (err) {
       throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login was not changed.`);
     }
-    if (again?.raw !== before.raw || (dated && created === null)) {
+    if (!again || again.raw !== before.raw || (dated && created === null)) {
       throw new ClaudeHandoffError("Claude Code's login changed; retry.");
     }
-    return created;
+    return { read: again, created };
   }
 
   /** Steps 9 to 14. */
@@ -1167,13 +1168,13 @@ export class ClaudeHandoff {
     tooLate(LOCKS_BY_MS, "taking Claude Code's locks");
 
     // Step 10.
-    const itemCreated = await this.lockedRead(before, hold);
+    const { read: lockedItem, created: itemCreated } = await this.lockedRead(before, hold);
     this.revalidate(pair);
     if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
 
     // Step 11.
-    const writer = await startItemWriter(this.grant, this.binding, nextItem);
+    const writer = await startItemWriter(this.grant, this.binding, nextItem, lockedItem);
     const journal: HandoffJournal = {
       version: 1,
       id: randomBytes(8).toString("hex"),

@@ -584,6 +584,8 @@ export interface ClaudeCodeItem {
   item: Record<string, unknown>;
   /** The `claudeAiOauth` object, or null when the item has none. */
   oauth: Record<string, unknown> | null;
+  /** The credentials-file backend's file this read reached, and its directory. */
+  file?: LoginFileIdentity;
 }
 
 /** A read outside Claude Code's locks waits this long for an access dialog. */
@@ -644,6 +646,9 @@ export async function readClaudeCodeItem(
         refuse(`Claude Code's login file ${file} changed while it was opened.`);
       }
       text = readFileSync(fd, "utf8");
+      if (!sameLoginFile(loginFileIdentity(binding), identity)) {
+        refuse(`Claude Code's login file ${file} changed while it was read.`);
+      }
     } catch (err) {
       if (err instanceof ClaudeCodeItemTargetRefusedError) throw err;
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -653,7 +658,7 @@ export async function readClaudeCodeItem(
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
-    return text.trim() === "" ? null : itemOf(text);
+    return text.trim() === "" ? null : { ...itemOf(text), file: identity };
   }
   const args = readArgs(binding, "value");
   const run = await grant.deps.runSecurity(args, timeoutMs, () =>
@@ -812,22 +817,37 @@ function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void
   }
 }
 
+/** One login file, by its own identity and its directory's. */
+export interface LoginFileIdentity {
+  dev: number;
+  ino: number;
+  dirDev: number;
+  dirIno: number;
+}
+
+function sameLoginFile(a: LoginFileIdentity, b: LoginFileIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.dirDev === b.dirDev && a.dirIno === b.dirIno;
+}
+
 /**
  * The credentials-file backend's login file, as it is now: a regular file with
- * one name, never a symbolic link. A link would let a read reach one file while
- * the rename replaces another. Null when it does not exist.
+ * one name, never a symbolic link, and the directory it is in. A link would let
+ * a read reach one file while the rename replaces another; a directory replaced
+ * since would put another file at the same path.
  */
-function loginFileIdentity(binding: ItemBinding): { dev: number; ino: number } {
+function loginFileIdentity(binding: ItemBinding): LoginFileIdentity {
   const file = join(binding.configDir, ".credentials.json");
   let stat: ReturnType<typeof lstatSync>;
+  let dir: ReturnType<typeof statSync>;
   try {
+    dir = statSync(binding.configDir);
     stat = lstatSync(file);
   } catch {
     refuse("Claude Code's login file is gone; claudish only replaces a login that exists.");
   }
   if (!stat.isFile()) refuse(`Claude Code's login file ${file} is not a regular file.`);
   if (stat.nlink !== 1) refuse(`Claude Code's login file ${file} has more than one name.`);
-  return { dev: stat.dev, ino: stat.ino };
+  return { dev: stat.dev, ino: stat.ino, dirDev: dir.dev, dirIno: dir.ino };
 }
 
 /** `add-generic-password -U` of `item` into the binding's own item, every argument quoted. */
@@ -853,12 +873,15 @@ function writeLine(binding: ItemBinding, item: Record<string, unknown>): string 
  * Keychain backends: `security -i`, the line on stdin and never in argv, `-U`
  * over the item that exists. A line over {@link ITEM_LINE_LIMIT} is refused
  * before anything starts. The credentials-file backend's writer is this
- * process: `send()` writes a temporary file and renames it over the login file.
+ * process: `send()` writes a temporary file and renames it over the login file
+ * that `read`, the locked read, reached, and refuses when another file or
+ * directory is at its path now.
  */
 export async function startItemWriter(
   grant: ClaudeCodeItemGrant,
   binding: ItemBinding,
-  nextItem: Record<string, unknown>
+  nextItem: Record<string, unknown>,
+  read?: ClaudeCodeItem
 ): Promise<ItemWriter> {
   const state = checked(grant, binding);
   const bytes = itemLineBytes(binding, nextItem);
@@ -878,16 +901,20 @@ export async function startItemWriter(
       finish = resolve;
     });
     const file = join(binding.configDir, ".credentials.json");
-    // The file the locked read just read; the rename replaces only that file.
-    const identity = loginFileIdentity(binding);
+    // The file the locked read reached; the rename replaces only that file.
+    const identity = read?.file;
+    if (!identity) refuse("Claude Code's login file is written only after a read of it.");
+    const unchanged = () => {
+      if (!sameLoginFile(loginFileIdentity(binding), identity)) {
+        refuse("Claude Code's login file was replaced since it was read; nothing was written.");
+      }
+    };
+    unchanged();
     return {
       writer: { pid: process.pid, started },
       send: async () => {
         recheckWriteTarget(grant, state);
-        const now = loginFileIdentity(binding);
-        if (now.dev !== identity.dev || now.ino !== identity.ino) {
-          refuse("Claude Code's login file was replaced since it was read; nothing was written.");
-        }
+        unchanged();
         atomicWriteFileSync(file, JSON.stringify(nextItem), { mode: 0o600, mkdir: false });
         finish(0);
       },
@@ -1168,7 +1195,12 @@ export async function withClaudeCodeLocks<T>(
   // rewritten as each one is taken. A hold that takes nothing writes none, so
   // it cannot replace the record of a hold that left its directories.
   const record: ClaudeCodeLockRecord | null = ledger
-    ? { pid: process.pid, started: startOfThisProcess(deps), configDir: binding.configDir, dirs: [] }
+    ? {
+        pid: process.pid,
+        started: startOfThisProcess(deps),
+        configDir: binding.configDir,
+        dirs: [],
+      }
     : null;
   const release = () => {
     if (leave || deps.now() - firstAt > LOCK_RELEASE_WINDOW_MS) return;

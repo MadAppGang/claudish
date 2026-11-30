@@ -44,6 +44,7 @@ function fakeFile() {
 test("a login file that is a symbolic link is refused, not followed", async () => {
   const fake = fakeFile();
   const grant = fake.grant("write");
+  const read = await readClaudeCodeItem(grant, grant.binding, 1_000);
   const elsewhere = join(fake.root, "elsewhere.json");
   renameSync(fake.credentialsFile, elsewhere);
   symlinkSync(elsewhere, fake.credentialsFile);
@@ -51,30 +52,32 @@ test("a login file that is a symbolic link is refused, not followed", async () =
   await expect(readClaudeCodeItem(grant, grant.binding, 1_000)).rejects.toBeInstanceOf(
     ClaudeCodeItemTargetRefusedError
   );
-  await expect(startItemWriter(grant, grant.binding, NEXT)).rejects.toBeInstanceOf(
-    ClaudeCodeItemTargetRefusedError
-  );
+  await expect(
+    startItemWriter(grant, grant.binding, NEXT, read ?? undefined)
+  ).rejects.toBeInstanceOf(ClaudeCodeItemTargetRefusedError);
   expect(JSON.parse(readFileSync(elsewhere, "utf8"))).toEqual(HELD);
 });
 
 test("a login file with a second name is refused", async () => {
   const fake = fakeFile();
   const grant = fake.grant("write");
+  const read = await readClaudeCodeItem(grant, grant.binding, 1_000);
   linkSync(fake.credentialsFile, join(fake.root, "second-name.json"));
 
   await expect(readClaudeCodeItem(grant, grant.binding, 1_000)).rejects.toBeInstanceOf(
     ClaudeCodeItemTargetRefusedError
   );
-  await expect(startItemWriter(grant, grant.binding, NEXT)).rejects.toBeInstanceOf(
-    ClaudeCodeItemTargetRefusedError
-  );
+  await expect(
+    startItemWriter(grant, grant.binding, NEXT, read ?? undefined)
+  ).rejects.toBeInstanceOf(ClaudeCodeItemTargetRefusedError);
 });
 
 test("a login file replaced between the read and the write is not written over", async () => {
   const fake = fakeFile();
   const grant = fake.grant("write");
-  expect((await readClaudeCodeItem(grant, grant.binding, 1_000))?.item).toEqual(HELD);
-  const writer = await startItemWriter(grant, grant.binding, NEXT);
+  const read = await readClaudeCodeItem(grant, grant.binding, 1_000);
+  expect(read?.item).toEqual(HELD);
+  const writer = await startItemWriter(grant, grant.binding, NEXT, read ?? undefined);
   // Another program replaces the file (a new inode) before the send.
   const replacement = join(fake.root, "replacement.json");
   writeFileSync(replacement, JSON.stringify(HELD), { mode: 0o600 });
@@ -85,11 +88,30 @@ test("a login file replaced between the read and the write is not written over",
   expect(JSON.parse(readFileSync(fake.credentialsFile, "utf8"))).toEqual(HELD);
 });
 
+test("a login file replaced between the read and the writer's start is not written over", async () => {
+  const fake = fakeFile();
+  const grant = fake.grant("write");
+  const read = await readClaudeCodeItem(grant, grant.binding, 1_000);
+  if (!read) throw new Error("no login read");
+  // Another program replaces the file after the locked read, with other bytes.
+  const OTHER = claudeCodeItemFor({ access: "sk-ant-oat-other", refresh: "sk-ant-ort-other" });
+  const replacement = join(fake.root, "replacement.json");
+  writeFileSync(replacement, JSON.stringify(OTHER), { mode: 0o600 });
+  renameSync(replacement, fake.credentialsFile);
+
+  const started = startItemWriter(grant, grant.binding, NEXT, read).then((writer) => writer.send());
+
+  await expect(started).rejects.toBeInstanceOf(ClaudeCodeItemTargetRefusedError);
+  expect(JSON.parse(readFileSync(fake.credentialsFile, "utf8"))).toEqual(OTHER);
+});
+
 test("a regular login file with one name is read and replaced", async () => {
   const fake = fakeFile();
   const grant = fake.grant("write");
-  expect((await readClaudeCodeItem(grant, grant.binding, 1_000))?.item).toEqual(HELD);
-  const writer = await startItemWriter(grant, grant.binding, NEXT);
+  const read = await readClaudeCodeItem(grant, grant.binding, 1_000);
+  expect(read?.item).toEqual(HELD);
+  if (!read) throw new Error("no login read");
+  const writer = await startItemWriter(grant, grant.binding, NEXT, read);
   await writer.send();
   expect(await writer.exited).toBe(0);
   expect(JSON.parse(readFileSync(fake.credentialsFile, "utf8"))).toEqual(NEXT);
