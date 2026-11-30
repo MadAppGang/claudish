@@ -25,9 +25,19 @@
  * because Claude Code replaces a lock nobody renews (15 s for the write lock).
  */
 
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+} from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { MAX_STDIN_LINE, quoteForStdin, valueArgs } from "../providers/keychain.js";
+import { atomicWriteFileSync } from "./accounts/atomic-write.js";
 import type { OwnershipSnapshot } from "./accounts/claude-ownership.js";
 import { fingerprintOf } from "./accounts/token-store.js";
 import {
@@ -65,9 +75,104 @@ export interface ClaudeCodeItemDeps {
   ) => Promise<SecurityRun>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /**
+   * Start `/usr/bin/security -i`, detached, with stdin, stdout and stderr all
+   * pipes and nothing written. It is never killed. `recheck` throws when the
+   * target is no longer allowed; it runs right before the spawn.
+   */
+  startSecurityWriter: (recheck: () => void) => SecurityWriterProcess;
+  /** `kill(pid, 0)`: false only when no such process exists (ESRCH). */
+  processAlive: (pid: number) => boolean;
+  /** `/bin/ps -p <pid> -o lstart=` under `{ LC_ALL: "C", TZ: "UTC" }`; null when it fails. */
+  processStart: (pid: number) => string | null;
+}
+
+/** A started `security -i` that has been given nothing yet. */
+export interface SecurityWriterProcess {
+  pid: number;
+  /** One `write()` of `line`; resolves with the bytes the pipe took. */
+  write(line: Uint8Array): Promise<number>;
+  /** Close stdin. Sent nothing before it, the process exits without a write. */
+  closeStdin(): void;
+  /** The exit code; -1 for a signal or a spawn error. */
+  exited: Promise<number>;
+  /** Let this process end while the writer still runs. */
+  detach(): void;
 }
 
 const SECURITY_BIN = "/usr/bin/security";
+
+/** The real `security -i` writer: `detached`, so no terminal signal reaches it. */
+function spawnSecurityWriter(env: NodeJS.ProcessEnv, recheck: () => void): SecurityWriterProcess {
+  recheck();
+  const child = spawn(SECURITY_BIN, ["-i"], {
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  if (child.pid === undefined) {
+    throw new ClaudeCodeItemReadError(
+      "security could not be started to write Claude Code's login."
+    );
+  }
+  // Its output is never read into a message: `security -i` can echo part of a line.
+  child.stdout?.resume();
+  child.stderr?.resume();
+  const exited = new Promise<number>((resolve) => {
+    child.once("exit", (code) => resolve(code ?? -1));
+    child.once("error", () => resolve(-1));
+  });
+  const stdin = child.stdin;
+  return {
+    pid: child.pid,
+    write: (line) =>
+      new Promise<number>((resolve, reject) => {
+        if (!stdin) {
+          reject(new Error("the writer has no stdin"));
+          return;
+        }
+        stdin.write(line, (err) => {
+          if (err) reject(err);
+          else resolve(line.byteLength - stdin.writableLength);
+        });
+      }),
+    closeStdin: () => {
+      stdin?.end();
+    },
+    exited,
+    detach: () => {
+      child.unref();
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        (stream as unknown as { unref?: () => void } | null)?.unref?.();
+      }
+    },
+  };
+}
+
+function processAliveReal(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function processStartReal(pid: number): string | null {
+  try {
+    const res = Bun.spawnSync(["/bin/ps", "-p", String(pid), "-o", "lstart="], {
+      env: { LC_ALL: "C", TZ: "UTC" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    if (res.exitCode !== 0) return null;
+    const started = res.stdout.toString("utf8").trim();
+    return started === "" ? null : started;
+  } catch {
+    return null;
+  }
+}
 
 /** The account database's home: `/usr/bin/id -P` on macOS, `getent passwd` elsewhere. */
 function accountDatabaseHome(platform: NodeJS.Platform): string | null {
@@ -95,6 +200,9 @@ function realClaudeCodeItemDeps(env: NodeJS.ProcessEnv): ClaudeCodeItemDeps {
     realHome: () => accountDatabaseHome(platform),
     now: Date.now,
     sleep: (ms) => Bun.sleep(ms),
+    startSecurityWriter: (recheck) => spawnSecurityWriter(env, recheck),
+    processAlive: processAliveReal,
+    processStart: processStartReal,
     runSecurity: async (args, timeoutMs, recheck) => {
       recheck();
       const child = Bun.spawn([SECURITY_BIN, ...args], {
@@ -559,6 +667,174 @@ export function itemLineBytes(binding: ItemBinding, item: Record<string, unknown
     ...(binding.keychainFile ? [quoteForStdin(binding.keychainFile)] : []),
   ];
   return Buffer.byteLength(`${parts.join(" ")}\n`, "utf8");
+}
+
+/** The item would not fit one `security -i` line. Nothing was started. */
+export class ItemTooLargeError extends Error {
+  readonly bytes: number;
+  readonly limit: number;
+  constructor(bytes: number, limit: number) {
+    super(
+      `Claude Code's login would take a ${bytes}-byte security line, over the ${limit}-byte limit; ` +
+        "claudish does not change a login that large."
+    );
+    this.name = "ItemTooLargeError";
+    this.bytes = bytes;
+    this.limit = limit;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Writing the item
+// ---------------------------------------------------------------------------
+
+/** The process that can write the item, named before it is given anything. */
+export interface ItemWriterIdentity {
+  pid: number;
+  /** Its start time as `ps -o lstart=` prints it under `LC_ALL=C`, `TZ=UTC`. */
+  started: string;
+}
+
+export interface ItemWriter {
+  writer: ItemWriterIdentity;
+  /** Write the item: one `write()` of the whole line, stdin closed only when every byte was taken. */
+  send(): Promise<void>;
+  /** Close stdin with nothing sent; the writer exits without a write. */
+  abandon(): Promise<void>;
+  /** The writer's exit code; never killed. */
+  exited: Promise<number>;
+  /** Let this process end while the writer still runs. */
+  detach(): void;
+}
+
+/** Run before the writer starts and again right before the line is written. */
+function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void {
+  const { binding } = grant;
+  if (grant.mode !== "write") refuse("This grant may only read Claude Code's login.");
+  if (binding.backend === "keychain-file") {
+    let stat: ReturnType<typeof statSync> | undefined;
+    try {
+      stat = statSync(binding.keychainFile ?? "");
+    } catch {
+      stat = undefined;
+    }
+    if (stat === undefined) refuse("CLAUDISH_KEYCHAIN_FILE is gone.");
+    if (stat.dev !== state.keychainFile?.dev || stat.ino !== state.keychainFile?.ino) {
+      refuse("CLAUDISH_KEYCHAIN_FILE is no longer the file the grant was made for.");
+    }
+  } else if (binding.backend === "login-keychain") {
+    loginKeychainAllowed(state.env, binding, state.realHome);
+  } else if (!existsSync(join(binding.configDir, ".credentials.json"))) {
+    refuse("Claude Code's login file is gone; claudish only replaces a login that exists.");
+  }
+}
+
+/** `add-generic-password -U` of `item` into the binding's own item, every argument quoted. */
+function writeLine(binding: ItemBinding, item: Record<string, unknown>): string {
+  const parts = [
+    "add-generic-password",
+    "-U",
+    "-a",
+    quoteForStdin(binding.keychainAccount),
+    "-s",
+    quoteForStdin(binding.service),
+    ...valueArgs(JSON.stringify(item)),
+    ...(binding.keychainFile ? [quoteForStdin(binding.keychainFile)] : []),
+  ];
+  return `${parts.join(" ")}\n`;
+}
+
+/**
+ * Start the process that will write `nextItem` into the binding's item, and
+ * give it nothing yet. The caller records {@link ItemWriter.writer} before it
+ * calls `send()`, so recovery can always tell whether a write may still land.
+ *
+ * Keychain backends: `security -i`, the line on stdin and never in argv, `-U`
+ * over the item that exists. A line over {@link ITEM_LINE_LIMIT} is refused
+ * before anything starts. The credentials-file backend's writer is this
+ * process: `send()` writes a temporary file and renames it over the login file.
+ */
+export async function startItemWriter(
+  grant: ClaudeCodeItemGrant,
+  binding: ItemBinding,
+  nextItem: Record<string, unknown>
+): Promise<ItemWriter> {
+  const state = checked(grant, binding);
+  const bytes = itemLineBytes(binding, nextItem);
+  if (bytes > ITEM_LINE_LIMIT) throw new ItemTooLargeError(bytes, ITEM_LINE_LIMIT);
+  recheckWriteTarget(grant, state);
+  const { deps } = grant;
+
+  if (binding.backend === "credentials-file") {
+    const started = deps.processStart(process.pid);
+    if (started === null) {
+      throw new ClaudeCodeItemReadError(
+        "This process's start time could not be read; nothing was written."
+      );
+    }
+    let finish: (code: number) => void = () => {};
+    const exited = new Promise<number>((resolve) => {
+      finish = resolve;
+    });
+    const file = join(binding.configDir, ".credentials.json");
+    return {
+      writer: { pid: process.pid, started },
+      send: async () => {
+        recheckWriteTarget(grant, state);
+        atomicWriteFileSync(file, JSON.stringify(nextItem), { mode: 0o600, mkdir: false });
+        finish(0);
+      },
+      abandon: async () => finish(1),
+      exited,
+      detach: () => {},
+    };
+  }
+
+  const line = Buffer.from(writeLine(binding, nextItem), "utf8");
+  const child = deps.startSecurityWriter(() => recheckWriteTarget(grant, state));
+  const started = deps.processStart(child.pid);
+  if (started === null) {
+    child.closeStdin();
+    throw new ClaudeCodeItemReadError(
+      "The writer's start time could not be read; it was given nothing and told to exit."
+    );
+  }
+  return {
+    writer: { pid: child.pid, started },
+    send: async () => {
+      try {
+        recheckWriteTarget(grant, state);
+      } catch (err) {
+        child.closeStdin();
+        throw err;
+      }
+      const taken = await child.write(line);
+      // A partial line followed by an end of input may still run; leave stdin open.
+      if (taken !== line.byteLength) {
+        throw new ClaudeCodeItemReadError(
+          `The writer took ${taken} of ${line.byteLength} bytes; its stdin was left open.`
+        );
+      }
+      child.closeStdin();
+    },
+    abandon: async () => child.closeStdin(),
+    exited: child.exited,
+    detach: () => child.detach(),
+  };
+}
+
+/**
+ * May the writer a journal names still change the item? Stopped when no such
+ * process exists, or when the pid now belongs to a process started at another
+ * time. A `ps` that fails while the pid exists counts as running.
+ */
+export function writerRunning(grant: ClaudeCodeItemGrant, writer: ItemWriterIdentity): boolean {
+  if (!issued.has(grant)) refuse("Claude Code's login item is reached only through a grant.");
+  const { deps } = grant;
+  if (!deps.processAlive(writer.pid)) return false;
+  const started = deps.processStart(writer.pid);
+  if (started === null) return deps.processAlive(writer.pid);
+  return started === writer.started;
 }
 
 // ---------------------------------------------------------------------------

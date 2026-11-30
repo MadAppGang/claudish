@@ -33,6 +33,7 @@ import {
   type ClaudeCodeItemDeps,
   type ClaudeCodeItemGrant,
   type SecurityRun,
+  type SecurityWriterProcess,
   grantClaudeCodeItemAccess,
 } from "./claude-code-credentials.js";
 import {
@@ -219,6 +220,12 @@ export class FakeClaudeCodeItem {
     }
   }
 
+  /** The fake process table: pid to the start time `ps` would print. This process is in it. */
+  readonly processes = new Map<number, string>([[process.pid, "Mon Dec  1 00:00:00 2026"]]);
+  /** `ps` fails for every pid. */
+  psFails = false;
+  private nextPid = 70_000;
+
   readonly deps: ClaudeCodeItemDeps = {
     platform: "darwin",
     realHome: () => this.home,
@@ -227,7 +234,53 @@ export class FakeClaudeCodeItem {
       this.clock += ms;
     },
     runSecurity: (args, timeoutMs, recheck) => this.run(args, timeoutMs, recheck),
+    startSecurityWriter: (recheck) => this.startWriter(recheck),
+    processAlive: (pid) => this.processes.has(pid),
+    processStart: (pid) => (this.psFails ? null : (this.processes.get(pid) ?? null)),
   };
+
+  /** A process ends: `kill(pid, 0)` then answers ESRCH. */
+  endProcess(pid: number): void {
+    this.processes.delete(pid);
+  }
+
+  /** The pid now belongs to a process started at another time. */
+  reusePid(pid: number): void {
+    this.processes.set(pid, "Tue Dec  2 00:00:00 2026");
+  }
+
+  private startWriter(recheck: () => void): SecurityWriterProcess {
+    assert.notEqual(this.backend, "credentials-file", "no security writer on the file backend");
+    recheck();
+    const pid = this.nextPid++;
+    this.processes.set(pid, `Mon Dec  1 00:00:${String(pid % 60).padStart(2, "0")} 2026`);
+    let sent = false;
+    let finish: (code: number) => void = () => {};
+    const exited = new Promise<number>((resolve) => {
+      finish = (code) => {
+        this.processes.delete(pid);
+        resolve(code);
+      };
+    });
+    return {
+      pid,
+      write: async (line) => {
+        assert.equal(sent, false, "one write per writer");
+        sent = true;
+        const result = await this.writeLine(Buffer.from(line).toString("utf8"));
+        if (result !== "hang") finish(result.code);
+        return line.byteLength;
+      },
+      closeStdin: () => {
+        if (sent) return;
+        void this.abandon().then((result) => {
+          if (result !== "hang") finish(result.code);
+        });
+      },
+      exited,
+      detach: () => {},
+    };
+  }
 
   /** A grant for this fake's item, made by the one grant function. */
   grant(mode: "read" | "write" = "read"): ClaudeCodeItemGrant {
