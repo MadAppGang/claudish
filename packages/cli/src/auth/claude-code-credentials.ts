@@ -26,6 +26,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -35,6 +36,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmdirSync,
   statSync,
@@ -1003,11 +1005,19 @@ export interface ClaudeCodeLockRecord {
   dirs: LockDirIdentity[];
 }
 
-/** Where {@link withClaudeCodeLocks} records the directories it made. */
+/**
+ * Where {@link withClaudeCodeLocks} records the directories it made: one entry
+ * per hold, named by its config directory, pid and start time, so a hold for
+ * another config directory, or another hold of the same one, never overwrites
+ * or clears it.
+ */
 export interface ClaudeCodeLockLedger {
-  read(): ClaudeCodeLockRecord | null;
+  /** Every readable record of `configDir`. */
+  read(configDir: string): ClaudeCodeLockRecord[];
+  /** Write `record`'s own entry. */
   write(record: ClaudeCodeLockRecord): void;
-  clear(): void;
+  /** Remove `record`'s own entry, and no other. */
+  clear(record: ClaudeCodeLockRecord): void;
 }
 
 function isLockRecord(value: unknown): value is ClaudeCodeLockRecord {
@@ -1030,27 +1040,45 @@ function isLockRecord(value: unknown): value is ClaudeCodeLockRecord {
   );
 }
 
-/** A ledger in one 0600 file of claudish's (never in Claude Code's directory). */
-export function fileLockLedger(path: string): ClaudeCodeLockLedger {
+function shortHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * A ledger of 0600 files in claudish's directory `dir` (never in Claude Code's
+ * directory), one per hold.
+ */
+export function fileLockLedger(dir: string): ClaudeCodeLockLedger {
+  const prefixOf = (configDir: string) => `${shortHash(configDir)}-`;
+  const pathOf = (record: ClaudeCodeLockRecord) =>
+    join(dir, `${prefixOf(record.configDir)}${record.pid}-${shortHash(record.started)}.json`);
   return {
-    read: () => {
-      let text: string;
+    read: (configDir) => {
+      let names: string[];
       try {
-        text = readFileSync(path, "utf8");
+        names = readdirSync(dir);
       } catch {
-        return null;
+        return [];
       }
-      try {
-        const value: unknown = JSON.parse(text);
-        return isLockRecord(value) ? value : null;
-      } catch {
-        return null;
+      const records: ClaudeCodeLockRecord[] = [];
+      for (const name of names) {
+        if (!name.startsWith(prefixOf(configDir)) || !name.endsWith(".json")) continue;
+        try {
+          const value: unknown = JSON.parse(readFileSync(join(dir, name), "utf8"));
+          if (isLockRecord(value) && value.configDir === configDir) records.push(value);
+        } catch {
+          // Unreadable or partial: it names no directory that may be removed.
+        }
       }
+      return records;
     },
-    write: (record) => atomicWriteFileSync(path, JSON.stringify(record), { mode: 0o600 }),
-    clear: () => {
+    write: (record) => {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(pathOf(record), JSON.stringify(record), { mode: 0o600 });
+    },
+    clear: (record) => {
       try {
-        unlinkSync(path);
+        unlinkSync(pathOf(record));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
@@ -1076,33 +1104,45 @@ export function removeLeftLockDirs(
   ledger: ClaudeCodeLockLedger
 ): number {
   checked(grant, binding);
-  const record = ledger.read();
-  if (record === null || record.configDir !== binding.configDir) return 0;
   const { deps } = grant;
-  if (deps.processAlive(record.pid)) {
-    const started = deps.processStart(record.pid);
-    if (started === null || started === record.started) return 0;
-  }
   const lockPaths = new Set(claudeCodeLockPaths(binding.configDir));
   let removed = 0;
-  for (const dir of [...record.dirs].reverse()) {
-    if (!lockPaths.has(dir.path)) continue;
-    let now: LockDirIdentity;
-    try {
-      now = identityOf(dir.path);
-    } catch {
-      continue;
+  for (const record of ledger.read(binding.configDir)) {
+    if (deps.processAlive(record.pid)) {
+      const started = deps.processStart(record.pid);
+      if (started === null || started === record.started) continue;
     }
-    if (now.dev !== dir.dev || now.ino !== dir.ino || now.birthtimeMs !== dir.birthtimeMs) continue;
-    try {
-      rmdirSync(dir.path);
-      removed += 1;
-    } catch {
-      // Not empty, or gone: not ours to change.
+    for (const dir of [...record.dirs].reverse()) {
+      if (!lockPaths.has(dir.path)) continue;
+      let now: LockDirIdentity;
+      try {
+        now = identityOf(dir.path);
+      } catch {
+        continue;
+      }
+      if (now.dev !== dir.dev || now.ino !== dir.ino || now.birthtimeMs !== dir.birthtimeMs) {
+        continue;
+      }
+      try {
+        rmdirSync(dir.path);
+        removed += 1;
+      } catch {
+        // Not empty, or gone: not ours to change.
+      }
     }
+    ledger.clear(record);
   }
-  ledger.clear();
   return removed;
+}
+
+function startOfThisProcess(deps: ClaudeCodeItemDeps): string {
+  const started = deps.processStart(process.pid);
+  if (started === null) {
+    throw new ClaudeCodeItemReadError(
+      "This process's start time could not be read; Claude Code's locks were not taken."
+    );
+  }
+  return started;
 }
 
 /**
@@ -1124,19 +1164,12 @@ export async function withClaudeCodeLocks<T>(
   const taken: string[] = [];
   let firstAt = 0;
   let leave = false;
-  let record: ClaudeCodeLockRecord | null = null;
-  if (ledger) {
-    // Recorded before the first directory exists, so a crash at any later
-    // point leaves a record naming this process.
-    const started = deps.processStart(process.pid);
-    if (started === null) {
-      throw new ClaudeCodeItemReadError(
-        "This process's start time could not be read; Claude Code's locks were not taken."
-      );
-    }
-    record = { pid: process.pid, started, configDir: binding.configDir, dirs: [] };
-    ledger.write(record);
-  }
+  // This hold's own record, written once its first directory exists and
+  // rewritten as each one is taken. A hold that takes nothing writes none, so
+  // it cannot replace the record of a hold that left its directories.
+  const record: ClaudeCodeLockRecord | null = ledger
+    ? { pid: process.pid, started: startOfThisProcess(deps), configDir: binding.configDir, dirs: [] }
+    : null;
   const release = () => {
     if (leave || deps.now() - firstAt > LOCK_RELEASE_WINDOW_MS) return;
     for (const path of [...taken].reverse()) {
@@ -1146,7 +1179,7 @@ export async function withClaudeCodeLocks<T>(
         // Gone or not empty: it is not ours to change.
       }
     }
-    ledger?.clear();
+    if (ledger && record) ledger.clear(record);
   };
   try {
     for (const [i, path] of paths.entries()) {

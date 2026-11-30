@@ -118,7 +118,7 @@ test("leaveOpen, the writer and the claudish that made the locks end, then --res
 
   expect(outcome).toBe("completed");
   expect(paths.some((path) => existsSync(path))).toBe(false);
-  expect(ledger.read()).toBeNull();
+  expect(ledger.read(grant.binding.configDir)).toEqual([]);
 });
 
 test("a directory Claude Code made at the same path since is never removed", async () => {

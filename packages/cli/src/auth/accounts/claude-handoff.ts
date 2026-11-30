@@ -530,12 +530,15 @@ function capUntil(hold: ClaudeCodeLockHold, endMs: number): number {
 // Recovery
 // ---------------------------------------------------------------------------
 
-/** The open journal, as stored. Throws when the state cannot be read or the journal is malformed. */
-/** Where claudish records the lock directories of Claude Code's it made: beside `state.json`. */
+/**
+ * Where claudish records the lock directories of Claude Code's it made: the
+ * `claude-code-locks` directory beside `state.json`, one file per hold.
+ */
 export function claudeCodeLockLedger(state: StateStore): ClaudeCodeLockLedger {
-  return fileLockLedger(join(dirname(state.path()), "claude-code-locks.json"));
+  return fileLockLedger(join(dirname(state.path()), "claude-code-locks"));
 }
 
+/** The open journal, as stored. Throws when the state cannot be read or the journal is malformed. */
 function readJournal(state: StateStore): HandoffJournal | null {
   const snapshot = state.ownershipSnapshot({ force: true });
   if (!snapshot.readable) {
