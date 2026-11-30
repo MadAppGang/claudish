@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.30.1] - 2026-11-30
+
+### Bug Fixes
+
+- show the Sonnet and Opus baselines missing from a session *(summary)* ([`df05780`](https://github.com/MadAppGang/claudish/commit/df05780754cec5aa264bed7b940b8e2e16407526))
+- use the newest Sonnet when no model is named *(classifier)* ([`ffdb671`](https://github.com/MadAppGang/claudish/commit/ffdb671b82b8ae7a5f7a8852a224d1a51f34d5c6))
+- use the newest Sonnet, not claude-sonnet-4-6, for images *(vision)* ([`a8857b5`](https://github.com/MadAppGang/claudish/commit/a8857b53a8531d4a501d35ead72c9a979a88b8a6))
+- trust an untrusted work_dir before its child boots *(mcp)* ([`9847587`](https://github.com/MadAppGang/claudish/commit/98475876b7a8295297b9f2cf6806546373aa313d))
+- read a work_dir child's plugin rows from installed_plugins.json *(mcp)* ([`32bc594`](https://github.com/MadAppGang/claudish/commit/32bc594fcb59ed6b36aa5a33399406a27e2a8d96))
+
+### Documentation
+
+- update CHANGELOG.md for v14.30.0([`c2605b5`](https://github.com/MadAppGang/claudish/commit/c2605b54d82b45fc1b707bbbb8ec9036e0256a14))
+
 ## [14.30.0] - 2026-11-29
 
 ### ⚠ BREAKING CHANGES
