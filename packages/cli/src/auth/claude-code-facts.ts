@@ -109,8 +109,7 @@ export function claudeCodeGlobalConfigPath(
 /**
  * How each fact below was established:
  *
- * - **live**: observed on a running Claude Code
- *   (ai-docs/reports/claude-oauth-facts-2026-10-29.md), version 2.1.312.
+ * - **live**: observed on a running Claude Code, version 2.1.332.
  * - **static**: read in the binary's JavaScript, no request sent. Version 2.1.332
  *   unless the fact says otherwise.
  *
@@ -363,8 +362,9 @@ function realpathOrNull(path: string, realpath: (path: string) => string): strin
 /**
  * The lock directories Claude Code takes around a change of its login, in its
  * order: the refresh lock, the older refresh lock beside the directory, the lock
- * around every write of the item. Live: it waits on each of them and writes
- * nothing while one is held.
+ * around every write of the item. Live: it waits on each of them and writes the
+ * item never while one is younger than its stale time. A directory nobody renews
+ * is replaced after 60 s (both refresh locks) or 15 s (the write lock).
  */
 export function claudeCodeLockPaths(configDir: string): [string, string, string] {
   return [
@@ -394,12 +394,11 @@ export interface ClaudeCodeLockFacts {
 
 /**
  * SHA-256 of each window's normalized text, and how often each literal occurs in
- * the binary's JavaScript. Static. `liveVersion` and `hashedVersion` differ: the
- * windows of the live version were not hashed, so a match proves the code of
- * `hashedVersion`, not the behaviour observed on `liveVersion`.
+ * the binary's JavaScript. Static, and of the version whose lock behaviour was
+ * observed.
  */
 export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
-  liveVersion: "2.1.312",
+  liveVersion: "2.1.332",
   hashedVersion: CLAUDE_CODE_STATIC_FACTS_VERSION,
   windows: {
     "refresh lock options": "80dd7eb9c314ed956b73dcad58a903cc0cca86fbc0e9202436aec056f99856f8",
