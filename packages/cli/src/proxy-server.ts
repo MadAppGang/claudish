@@ -46,6 +46,7 @@ import {
   releaseWhenBodyEnds,
 } from "./handlers/shared/call-context.js";
 import { UNHANDLED_ERROR_HEADER } from "./handlers/shared/hop-decision.js";
+import { type NativePoolScope, setNativePoolScope } from "./handlers/shared/native-account-swap.js";
 import { clearTokenFileTotals } from "./handlers/shared/token-tracker.js";
 import type { ModelHandler } from "./handlers/types.js";
 import type { HookEngine } from "./hooks/engine.js";
@@ -228,6 +229,11 @@ export interface ProxyServerOptions {
    * credential authority, for a request that arrived with none.
    */
   nativeSigning?: NativeSigning;
+  /**
+   * The Claude account pool may sign this launch's native `/v1/messages` requests
+   * (`nativePoolScopeFor`). Absent ⇒ it never does.
+   */
+  nativeAccountPool?: NativePoolScope;
   /**
    * The Claude API launch's main model, the id Claude Code was given. Read only
    * with `launch-key` signing: the meter that records every request the launch's
@@ -1457,6 +1463,7 @@ export async function createProxyServer(
         // and on a foreign-model launch it keeps the user's own credential.
         const classifierSigning = defaultRequestSigning(body.model);
         setNativeSigning(c, classifierSigning);
+        if (options.nativeAccountPool) setNativePoolScope(c, options.nativeAccountPool);
         // Wrapped like every other request so the advisor work NativeHandler
         // used to do here still happens; not counted by the absent-tool
         // monitor, which watches the main loop.
@@ -1474,6 +1481,7 @@ export async function createProxyServer(
       );
       const signing = resolved.signing ?? defaultRequestSigning(body.model);
       setNativeSigning(c, signing);
+      if (options.nativeAccountPool) setNativePoolScope(c, options.nativeAccountPool);
       const handler = withAdvisor(withRequestHooks(resolvedHandler), signing, advisorPresence);
       if (resolved.nativeModel) body.model = resolved.nativeModel;
 

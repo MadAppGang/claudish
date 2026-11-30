@@ -1384,9 +1384,8 @@ async function runCli() {
     // API key, and a settings layer that would hand the child one refuses the
     // launch here, before spawn. A Claude API launch (`anthropic@<id>`) resolves
     // its key here, and the proxy signs every request with it.
-    const { advisorKeyLookupAllowed, claudeRowsAsPicked, prepareClaudeLaunch } = await import(
-      "./launcher/claude-launch.js"
-    );
+    const { advisorKeyLookupAllowed, claudeRowsAsPicked, nativePoolScopeFor, prepareClaudeLaunch } =
+      await import("./launcher/claude-launch.js");
     const preparedLaunch = await traceSpan("startup:claude-launch", () =>
       prepareClaudeLaunch(cliConfig)
     );
@@ -1562,6 +1561,7 @@ async function runCli() {
       await reportModelLineup(cliConfig, lineup);
     }
 
+    const nativeAccountPool = nativePoolScopeFor(cliConfig, process.env);
     const proxy = await traceSpan("startup:proxy-start", () =>
       createProxyServer(
         port,
@@ -1575,6 +1575,7 @@ async function runCli() {
         modelMap,
         {
           ...(launchSigning ? { nativeSigning: launchSigning } : {}),
+          ...(nativeAccountPool ? { nativeAccountPool } : {}),
           ...(cliConfig.claudeLaunch === "api" && cliConfig.claudeLaunchModel
             ? { claudeApiMainModel: cliConfig.claudeLaunchModel }
             : {}),

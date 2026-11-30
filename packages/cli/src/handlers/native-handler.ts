@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import { shellWord } from "../auth/accounts/account-label.js";
+import type { AccountsError } from "../auth/accounts/types.js";
+import { isUnifiedQuotaRejection } from "../auth/accounts/usage/anthropic.js";
 import { credentials } from "../auth/credentials/authority.js";
 import { requestHooksOf } from "../hooks/request-stage.js";
 import { log, maskCredential } from "../logger.js";
@@ -11,19 +15,30 @@ import {
   logAdvisorEvent,
   stripAdvisorBeta,
 } from "./native-handler-advisor.js";
-import { wrapAnthropicError } from "./shared/anthropic-error.js";
+import { statusToErrorType, wrapAnthropicError } from "./shared/anthropic-error.js";
 import {
+  type ForwardRequest,
   type NativeSigning,
   buildForwardRequest,
   inboundAuthHeaders,
   nativeSigningOf,
 } from "./shared/anthropic-forward.js";
+import { authVerdictHeaders } from "./shared/auth-failure.js";
+import { signingSecretsOf } from "./shared/call-context.js";
 import {
   type AnthropicUsage,
   type ClaudeApiMeter,
   type ClaudeApiTurn,
   mergeSseUsage,
 } from "./shared/claude-api-usage.js";
+import {
+  type NativeAccountUse,
+  bindInboundBearer,
+  nativeCapacityError,
+  reportNativeResponse,
+  retryNativeAccount,
+  selectNativeAccount,
+} from "./shared/native-account-swap.js";
 import {
   type UpstreamReaderSlot,
   cancelEndsUpstreamWork,
@@ -97,6 +112,66 @@ export function sseErrorTypeOf(lines: readonly string[]): string | undefined {
 export function redactSseErrorEvent(lines: string[]): string[] {
   if (!isSseErrorEvent(lines)) return lines;
   return lines.map((line) => (sseField(line).name === "data" ? redactForClient(line) : line));
+}
+
+/**
+ * The lines of one complete SSE event of a pooled request, which may echo the
+ * bearer of an account the client never had. Every line is redacted, and so are the
+ * event's `data:` values read together: as the JSON they form, where a bearer may be
+ * escaped, and joined, where it may be split over two lines. A match there replaces
+ * the `data:` lines by one. Nothing changes when nothing matches.
+ */
+export function redactPooledSseEvent(lines: string[]): string[] {
+  const isData = (line: string) => !line.startsWith(":") && sseField(line).name === "data";
+  const out = lines.map((line) => redactForClient(line));
+  const values = lines.filter(isData).map((line) => sseField(line).value);
+  if (values.length === 0) return out;
+  const replacement = redactedData(values);
+  if (replacement === null) return out;
+  const first = lines.findIndex(isData);
+  return out.flatMap((line, i) => {
+    if (!isData(lines[i] as string)) return [line];
+    if (i !== first) return [];
+    return [`data: ${replacement}${(lines[i] as string).endsWith("\r") ? "\r" : ""}`];
+  });
+}
+
+/** One event's `data:` values as one redacted value; null when they hold nothing to redact. */
+function redactedData(values: string[]): string | null {
+  const candidates: string[] = [];
+  try {
+    candidates.push(JSON.stringify(JSON.parse(values.join("\n"))));
+  } catch {
+    // Not JSON: only the joined text can be checked.
+  }
+  candidates.push(values.join(""));
+  for (const text of candidates) {
+    const redacted = redactForClient(text);
+    if (redacted !== text) return redacted;
+  }
+  return null;
+}
+
+/**
+ * The finished response headers of a pooled request: values redacted, and a header
+ * whose NAME carries a bearer dropped. Names arrive lower-cased.
+ */
+function redactPooledHeaders(c: Context, headers: Record<string, string>): Record<string, string> {
+  const bearers = [...signingSecretsOf(c).values]
+    .filter((value) => value.length >= 8)
+    .map((value) => value.toLowerCase());
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (bearers.some((bearer) => lower.includes(bearer))) continue;
+    out[name] = redactForClient(value);
+  }
+  return out;
+}
+
+/** Drop a response that is not the answer. */
+function discard(response: Response): void {
+  void response.body?.cancel().catch(() => {});
 }
 
 /**
@@ -275,11 +350,20 @@ export class NativeHandler implements ModelHandler {
       });
     };
     try {
-      const anthropicResponse = await fetch(url, {
-        method: "POST",
-        headers,
-        body,
-      });
+      const sent = await this.send(c, forward, () =>
+        fetch(url, {
+          method: "POST",
+          headers,
+          body,
+        })
+      );
+      if ("answer" in sent) return sent.answer;
+      const anthropicResponse = sent.response;
+      // Signed by the account pool: what it returns may echo a bearer the client
+      // never had, so all of it is redacted, not only its errors.
+      const pooled = sent.use !== undefined;
+      const redactEvent = pooled ? redactPooledSseEvent : redactSseErrorEvent;
+      const finishHeaders = (h: Record<string, string>) => (pooled ? redactPooledHeaders(c, h) : h);
 
       const contentType = anthropicResponse.headers.get("content-type") || "";
 
@@ -343,7 +427,7 @@ export class NativeHandler implements ModelHandler {
                   if (held.length === 0 && !tail) return;
                   const event = tail ? [...held, tail] : held;
                   noteEvent(event);
-                  const lines = redactSseErrorEvent(event);
+                  const lines = redactEvent(event);
                   held = [];
                   forward(lines, tail ? lines.join("\n") : `${lines.join("\n")}\n`);
                 };
@@ -368,7 +452,7 @@ export class NativeHandler implements ModelHandler {
                       held.push(line);
                       if (line === "" || line === "\r") {
                         noteEvent(held);
-                        const event = redactSseErrorEvent(held);
+                        const event = redactEvent(held);
                         held = [];
                         lines.push(...event);
                         out += `${event.join("\n")}\n`;
@@ -418,30 +502,33 @@ export class NativeHandler implements ModelHandler {
             })
           ),
           {
-            headers: {
+            headers: finishHeaders({
               "Content-Type": contentType,
               "Cache-Control": "no-cache",
               Connection: "keep-alive",
               "anthropic-version": "2023-06-01",
               ...passthrough,
-            },
+            }),
           }
         );
       }
 
       // Handle JSON. A non-success body is upstream text that may echo the
       // request's credential, so it is redacted before it is logged or returned;
-      // a success body is parsed exactly as it arrived.
+      // a success body is parsed exactly as it arrived. A pooled request's body is
+      // redacted below instead, after it was parsed and serialized, when no escape
+      // can hide a bearer.
       const raw = await anthropicResponse.text();
       // biome-ignore lint/suspicious/noExplicitAny: the Messages API response is untyped at this layer
       let data: any;
       try {
-        data = JSON.parse(anthropicResponse.ok ? raw : redactForClient(raw));
+        data = JSON.parse(anthropicResponse.ok || pooled ? raw : redactForClient(raw));
       } catch (parseError) {
         // A body that is not JSON (a gateway's HTML 502 page) keeps the status
         // that came with it.
         meterTurn(anthropicResponse.status, { error: parseError });
-        throw parseError;
+        // The parser quotes part of the text, which redaction by value cannot match.
+        throw pooled ? new Error("Anthropic's response is not JSON") : parseError;
       }
       meterTurn(anthropicResponse.status, anthropicResponse.ok ? { usage: data?.usage } : {});
       log("\n=== [NATIVE] Response ===");
@@ -455,6 +542,12 @@ export class NativeHandler implements ModelHandler {
         responseHeaders["anthropic-version"] = anthropicResponse.headers.get("anthropic-version")!;
       }
 
+      if (pooled) {
+        return c.body(redactForClient(JSON.stringify(data)), {
+          status: anthropicResponse.status as any,
+          headers: finishHeaders(responseHeaders),
+        });
+      }
       return c.json(data, { status: anthropicResponse.status as any, headers: responseHeaders });
     } catch (error) {
       const message = redactForClient(String(error));
@@ -462,6 +555,90 @@ export class NativeHandler implements ModelHandler {
       if (!metered) meterTurn(0, { error });
       return c.json(wrapAnthropicError(500, message), 500);
     }
+  }
+
+  /**
+   * Send the request, on an account of the pool when it takes part: one retry on
+   * another account after a quota rejection, the same bytes, and every response
+   * reported. `answer` is a response of claudish's own; `use` is absent when the
+   * request went out exactly as it came.
+   */
+  private async send(
+    c: Context,
+    forward: ForwardRequest,
+    post: () => Promise<Response>
+  ): Promise<{ response: Response; use?: NativeAccountUse } | { answer: Response }> {
+    const selected = await selectNativeAccount(c, forward);
+    if (selected.kind === "failed") return { answer: this.accountsAnswer(c, selected.error) };
+    if (selected.kind === "none") {
+      const response = await post();
+      void bindInboundBearer(c, forward, response.status);
+      return { response };
+    }
+    const requestId = randomUUID();
+    const report = (use: NativeAccountUse, response: Response) =>
+      reportNativeResponse(use, response.status, response.headers, {
+        requestId,
+        observedAt: Date.now(),
+      });
+    let { use } = selected;
+    log(`[Native] account ${use.lease.account.label} (${use.lease.source})`);
+    let response = await post();
+    if (isUnifiedQuotaRejection(response.status, response.headers)) {
+      await report(use, response);
+      discard(response);
+      const retried = await retryNativeAccount(c, forward, use);
+      if (retried.kind === "failed") return { answer: this.accountsAnswer(c, retried.error) };
+      use = retried.use;
+      log(`[Native] retry on account ${use.lease.account.label} (${use.lease.source})`);
+      response = await post();
+      if (isUnifiedQuotaRejection(response.status, response.headers)) {
+        await report(use, response);
+        discard(response);
+        const error = nativeCapacityError(use);
+        return { answer: error ? this.accountsAnswer(c, error) : this.capacityLeftAnswer(c) };
+      }
+    }
+    await report(use, response);
+    if (response.status === 401 && use.lease.source === "store") {
+      discard(response);
+      return { answer: this.rejectedLoginAnswer(c, use.lease.account.label) };
+    }
+    return { response, use };
+  }
+
+  /**
+   * A pool that cannot serve. Never 401: Claude Code takes one for its own token's
+   * failure and starts a login recovery of its own.
+   */
+  private accountsAnswer(c: Context, error: AccountsError): Response {
+    const message = redactForClient(error.message);
+    log(`[Native] accounts: ${message}`);
+    const status = error.upstreamStatus === 401 ? 403 : (error.upstreamStatus ?? 503);
+    const type = error.upstreamStatus === undefined ? "api_error" : statusToErrorType(status);
+    // biome-ignore lint/suspicious/noExplicitAny: the status is the error's own
+    return c.json(wrapAnthropicError(status, message, type), status as any);
+  }
+
+  /** The one retry is spent, and an account is left: the client's own retry may take it. */
+  private capacityLeftAnswer(c: Context): Response {
+    return c.json(
+      wrapAnthropicError(
+        429,
+        "Claude account retry deferred; retry this request.",
+        "rate_limit_error",
+        429
+      ),
+      429,
+      authVerdictHeaders("transient")
+    );
+  }
+
+  private rejectedLoginAnswer(c: Context, label: string): Response {
+    const message =
+      `Anthropic rejected the stored login of Claude account ${label}. ` +
+      `Run \`claudish login claude ${shellWord(label)}\`.`;
+    return c.json(wrapAnthropicError(403, redactForClient(message), "permission_error"), 403);
   }
 
   /** `inbound` with this handler's key, then the credential authority, as the fallback. */
