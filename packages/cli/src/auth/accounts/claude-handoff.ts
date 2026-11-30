@@ -484,6 +484,32 @@ async function underGates<T>(
   return take(0);
 }
 
+/**
+ * How `work` settled by `endMs` since lock 1, or null when it has not. Nothing
+ * is stopped at the deadline: the caller only stops waiting.
+ */
+async function settleBy<T>(
+  grant: ClaudeCodeItemGrant,
+  hold: ClaudeCodeLockHold,
+  work: Promise<T>,
+  endMs: number
+): Promise<{ ok: true; value: T } | { ok: false; error: unknown } | null> {
+  let settled: { ok: true; value: T } | { ok: false; error: unknown } | null = null;
+  void work.then(
+    (value) => {
+      settled = { ok: true, value };
+    },
+    (error: unknown) => {
+      settled = { ok: false, error };
+    }
+  );
+  await Promise.resolve();
+  while (settled === null && hold.elapsed() < endMs) {
+    await grant.deps.sleep(Math.max(1, Math.min(25, endMs - hold.elapsed())));
+  }
+  return settled;
+}
+
 /** The exit code, or null when `exited` has not settled by `endMs` since lock 1. */
 async function exitBy(
   grant: ClaudeCodeItemGrant,
@@ -491,17 +517,8 @@ async function exitBy(
   exited: Promise<number>,
   endMs: number
 ): Promise<number | null> {
-  let code: number | null = null;
-  let done = false;
-  void exited.then((value) => {
-    code = value;
-    done = true;
-  });
-  await Promise.resolve();
-  while (!done && hold.elapsed() < endMs) {
-    await grant.deps.sleep(Math.max(1, Math.min(25, endMs - hold.elapsed())));
-  }
-  return done ? code : null;
+  const settled = await settleBy(grant, hold, exited, endMs);
+  return settled?.ok ? settled.value : null;
 }
 
 /** The read cap that still ends by `endMs` since lock 1; at most {@link LOCKED_READ_MS}. */
@@ -1184,13 +1201,16 @@ export class ClaudeHandoff {
     if (hold.elapsed() > JOURNAL_BY_MS || !holds()) {
       return this.abandonRecorded(writer, journal, hold, "took too long");
     }
-    try {
-      await writer.send();
-    } catch (err) {
-      if (err instanceof ClaudeCodeItemTargetRefusedError) {
-        return this.abandonRecorded(writer, journal, hold, err.message);
+    // One deadline for handing over the line and for the writer's exit.
+    const sent = await settleBy(this.grant, hold, writer.send(), WRITTEN_BY_MS);
+    if (sent === null) {
+      return this.leaveOpen(writer, hold, "the writer did not take the line in time");
+    }
+    if (!sent.ok) {
+      if (sent.error instanceof ClaudeCodeItemTargetRefusedError) {
+        return this.abandonRecorded(writer, journal, hold, sent.error.message);
       }
-      return this.leaveOpen(writer, hold, `the write did not complete (${errorText(err)})`);
+      return this.leaveOpen(writer, hold, `the write did not complete (${errorText(sent.error)})`);
     }
     const code = await exitBy(this.grant, hold, writer.exited, WRITTEN_BY_MS);
     if (code === null) return this.leaveOpen(writer, hold, "the writer has not exited");

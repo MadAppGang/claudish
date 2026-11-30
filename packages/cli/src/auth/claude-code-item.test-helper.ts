@@ -51,6 +51,8 @@ export interface FakeItemKnobs {
   writeExit?: number;
   /** A write never exits. */
   writerHangs?: boolean;
+  /** The writer never takes the line: the pipe write never completes. */
+  submitHangs?: boolean;
   /** Closing the writer's stdin with nothing sent never lets it exit. */
   abandonHangs?: boolean;
   /** Exit of every read; 44 is "no such item". */
@@ -301,6 +303,7 @@ export class FakeClaudeCodeItem {
       write: async (line) => {
         assert.equal(sent, false, "one write per writer");
         sent = true;
+        if (this.knobs.submitHangs) return new Promise<number>(() => {});
         const result = await this.writeLine(Buffer.from(line).toString("utf8"));
         if (result !== "hang") finish(result.code);
         return line.byteLength;

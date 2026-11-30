@@ -1051,7 +1051,8 @@ The steps:
     changed; retry." Revalidate and check the gates, by 2.0 s.
 11. `startItemWriter` (the writer exists and is named, nothing sent), then commit the journal
     `{from: H, to: T, writer, itemCreated}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
-12. `send()` the line, then wait for the writer's exit until 4.5 s. Fault point
+12. `send()` the line, then wait for the writer's exit; one deadline, 4.5 s, covers both (a
+    writer that has not taken the line by then is waited for no longer, never killed). Fault point
     `handoff-exit-after-item-write`.
 13. Read back until 5.5 s; `acceptItem` must answer `after` (T's tokens with the other keys kept),
     and the item's creation date must still be the journal's `itemCreated`: `-U` creates an item
@@ -1069,7 +1070,7 @@ The steps:
 | step 11 commit fails | `abandonUnrecorded`: stdin closed with nothing sent | 1; 3 if the writer has not exited by 4.0 s |
 | step 12 past 3.0 s, or a gate lost | `abandonRecorded`: abandon, wait for exit until 4.0 s, `clearHandoff` | 1; 3 if the writer has not exited or the clear fails |
 | `send()` refuses the target (`ClaudeCodeItemTargetRefusedError`) | `abandonRecorded` | as above |
-| any other `send()` error, or the writer not exited by 4.5 s | `leaveOpen`: lock directories left in place, writer detached, journal open | 3 |
+| any other `send()` error, or the line not taken or the writer not exited by 4.5 s | `leaveOpen`: lock directories left in place, writer detached, journal open | 3 |
 | read-back not `after` | journal open | 3 |
 | read-back `after` in an item with another creation date | journal open; recovery answers `other-item-state` | 3 |
 | `finishHandoff` throws | journal open | 3 |
