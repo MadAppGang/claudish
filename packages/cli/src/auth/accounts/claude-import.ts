@@ -120,6 +120,36 @@ export async function installedClaudeCodeText(env: NodeJS.ProcessEnv): Promise<s
   }
 }
 
+/**
+ * The installed Claude Code matches every fact of `groups`, or a refusal that
+ * names each one that does not. A Claude Code that cannot be read is refused.
+ */
+export async function requireClaudeCodeFacts(
+  groups: readonly ("login" | "item" | "locks")[],
+  deps: {
+    env: NodeJS.ProcessEnv;
+    claudeCodeBinary?: () => Promise<string | null>;
+    checkFacts?: typeof checkClaudeCodeFacts;
+  }
+): Promise<void> {
+  const text = await (deps.claudeCodeBinary ?? (() => installedClaudeCodeText(deps.env)))();
+  if (text === null) {
+    throw new ClaudeImportError(
+      `Claude Code was not found, so its ${groups.join(", ")} code cannot be checked; ` +
+        "claudish changes Claude accounts only beside a Claude Code it has checked."
+    );
+  }
+  const mismatches = (deps.checkFacts ?? checkClaudeCodeFacts)(text).filter((m) =>
+    groups.includes(m.group)
+  );
+  if (mismatches.length > 0) {
+    throw new ClaudeImportError(
+      "The installed Claude Code does not match what claudish relies on: " +
+        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing was changed.`
+    );
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -255,22 +285,7 @@ export class ClaudeAccountImport {
 
   /** Facts groups `item` and `locks`: any difference refuses, by name. */
   private async checkFacts(): Promise<void> {
-    const text = await (this.deps.claudeCodeBinary ?? (() => installedClaudeCodeText(this.env)))();
-    if (text === null) {
-      throw new ClaudeImportError(
-        "Claude Code was not found, so its lock and login-item code cannot be checked; " +
-          "claudish imports a login only from a Claude Code it has checked."
-      );
-    }
-    const mismatches = (this.deps.checkFacts ?? checkClaudeCodeFacts)(text).filter(
-      (m) => m.group === "item" || m.group === "locks"
-    );
-    if (mismatches.length > 0) {
-      throw new ClaudeImportError(
-        "The installed Claude Code does not match what claudish relies on to change its login " +
-          `safely: ${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing was changed.`
-      );
-    }
+    await requireClaudeCodeFacts(["item", "locks"], { ...this.deps, env: this.env });
   }
 
   /** The item's login, its account and its fingerprints; every refusal of step 2. */

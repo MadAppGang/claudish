@@ -31,6 +31,10 @@
  */
 
 import { type AccountView, accountVendorOf, accountView } from "./auth/accounts/account-view.js";
+import type {
+  ClaudeAccountManagement as ClaudeAccountManagementType,
+  ClaudeManagementCommand,
+} from "./auth/accounts/claude-management.js";
 import type { CodexManagementCommand } from "./auth/accounts/management.js";
 import { getAccountPool } from "./auth/accounts/pool.js";
 import type { AccountDescription, PoolDescription } from "./auth/accounts/pool.js";
@@ -97,6 +101,12 @@ function renderRow(row: AccountDescription, pool: PoolDescription, now: number):
     for (const w of view.usage.windows) lines.push(`      ${dim(w.detail)}`);
   }
 
+  if (view.ownership) {
+    lines.push(
+      `      ${view.ownership.command ? warn(view.ownership.text) : dim(view.ownership.text)}` +
+        (view.ownership.command ? `: run \`${view.ownership.command}\`` : "")
+    );
+  }
   if (view.stateUnreadable) {
     // "Could not read" is not "nothing is there", and the difference decides
     // whether this account is ranked last or treated as fresh.
@@ -204,7 +214,8 @@ function printHuman(reports: ProviderReport[], detailed: boolean): void {
     console.log(
       dim(
         "A Codex login (`claudish login codex`) is shown here as `default (legacy file)` " +
-          "once it exists; add an account with `claudish account add codex`."
+          "once it exists; add an account with `claudish account add codex`. " +
+          "`claudish account import claude` adds the login Claude Code holds."
       )
     );
   }
@@ -238,6 +249,8 @@ function toJson(reports: ProviderReport[]): unknown {
               exhaustedUntil: row.state.exhaustedUntil ?? null,
               needsReauth: row.state.needsReauth ?? null,
               blocker: row.blocker?.kind ?? null,
+              // Claude accounts only: who may refresh it, and the item Claude Code holds it in.
+              ...(row.holder ? { holder: row.holder } : {}),
               // Identity only — never token material, and no key tails either:
               // a token has no user-facing "which one is this" problem that a
               // label does not already solve.
@@ -258,6 +271,10 @@ export const ACCOUNT_HELP = `Usage:
   claudish account rename codex <label> <new-label> [--id <generated-id>]
   claudish account remove codex <label> [--id <generated-id>] [--yes] [--delete-file]
   claudish account import claude [--label <label>]
+  claudish account add claude [--label <label>]
+  claudish account enable|disable claude <label> [--id <generated-id>]
+  claudish account rename claude <label> <new-label> [--id <generated-id>]
+  claudish account remove claude <label> [--id <generated-id>] [--yes]
 
 --label on add is optional and overrides the default, the login's email.
 A command that takes <label> also takes the account's email.
@@ -270,7 +287,9 @@ Add only accounts you own; vendor terms may restrict switching between subscript
 Log an account in again with \`claudish login codex <label>\`; with one account the label is optional.
 On macOS, \`claudish login codex\` with no label adds your first account, or asks which one on a terminal.
 \`account import claude\` adds the login Claude Code holds; it never changes Claude Code's login.
-Other Claude account mutations are not available. No token input or export.`;
+\`account add claude\` needs an imported account first, and refuses the account Claude Code is logged in to.
+Log a Claude account in again with \`claudish login claude <label>\`.
+\`account use claude\` is not available. No token input or export.`;
 
 const MUTATION_VERBS = ["add", "enable", "disable", "use", "remove", "rename"] as const;
 type MutationVerb = (typeof MUTATION_VERBS)[number];
@@ -295,7 +314,7 @@ export function parseAccountMutation(args: string[]): CodexManagementCommand {
   if (provider !== "codex") {
     throw usage(
       provider === "claude"
-        ? "Claude account mutations are not available in this build."
+        ? `\`account ${verb} claude\` is not a Codex mutation.`
         : `account ${verb} takes the claudish provider \`codex\`${provider ? `, not ${provider}` : ""}.`
     );
   }
@@ -404,6 +423,99 @@ async function importClaude(args: string[]): Promise<void> {
   }
 }
 
+const CLAUDE_VERBS = ["add", "enable", "disable", "remove", "rename"] as const;
+
+/**
+ * `account add|enable|disable|rename|remove claude …`, strictly, as for Codex:
+ * `--label` only on add, `--yes` only on remove, no `--delete-file`.
+ */
+export function parseClaudeMutation(args: string[]): ClaudeManagementCommand {
+  const [verb, provider, ...rest] = args;
+  if (verb === "use") throw usage("`account use claude` is not available.");
+  if (!(CLAUDE_VERBS as readonly string[]).includes(verb) || provider !== "claude") {
+    throw usage(`Unknown Claude account subcommand: ${verb} ${provider ?? ""}`.trim());
+  }
+  const values = new Map<string, string>();
+  let yes = false;
+  const positional: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--label" || arg === "--id") {
+      if ((arg === "--label") !== (verb === "add")) {
+        throw usage(`${arg} does not apply to account ${verb}.`);
+      }
+      const value = rest[++i];
+      if (values.has(arg) || value === undefined || value.startsWith("-")) {
+        throw usage(`${arg} needs exactly one value.`);
+      }
+      values.set(arg, value);
+    } else if (arg === "--yes") {
+      if (verb !== "remove" || yes) throw usage("--yes applies once, only to account remove.");
+      yes = true;
+    } else if (arg.startsWith("-")) {
+      throw usage(`Unknown account flag: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  const id = values.get("--id");
+  if (verb === "add") {
+    if (positional.length > 0) {
+      throw usage("account add claude takes no positional argument; use --label.");
+    }
+    const label = values.get("--label");
+    return label === undefined ? { verb } : { verb, label };
+  }
+  if (verb === "rename") {
+    if (positional.length === 2 || (positional.length === 1 && id !== undefined)) {
+      return {
+        verb,
+        selector: positional.length === 2 ? positional[0] : undefined,
+        id,
+        newLabel: positional[positional.length - 1],
+      };
+    }
+    throw usage(
+      "account rename claude needs <label> <new-label>, or --id <generated-id> <new-label>."
+    );
+  }
+  if (positional.length > 1) throw usage(`account ${verb} claude names one account.`);
+  if (positional.length === 0 && id === undefined) {
+    throw usage(`account ${verb} claude needs a label or --id <generated-id>.`);
+  }
+  const target = { selector: positional[0], id };
+  return verb === "remove"
+    ? { verb, ...target, yes }
+    : { verb: verb as "enable" | "disable", ...target };
+}
+
+/** The Claude management, with the one grant to Claude Code's item this process makes. */
+async function claudeManagement(): Promise<ClaudeAccountManagementType> {
+  const { grantClaudeCodeItemAccess } = await import("./auth/claude-code-credentials.js");
+  const { ClaudeAccountManagement } = await import("./auth/accounts/claude-management.js");
+  const { activeConfigFile } = await import("./profile-config.js");
+  return new ClaudeAccountManagement({
+    configPath: activeConfigFile,
+    grant: grantClaudeCodeItemAccess(process.env, "read"),
+  });
+}
+
+/** `account add|enable|disable|rename|remove claude`. */
+async function mutateClaude(args: string[]): Promise<void> {
+  const command = parseClaudeMutation(args);
+  for (const line of await (await claudeManagement()).run(command)) console.log(line);
+}
+
+/** `claudish login claude <label>`: a fresh login of a row claudish may refresh. */
+export async function loginClaudeAccount(label: string | undefined): Promise<string[]> {
+  if (label === undefined) {
+    throw new Error(
+      "`claudish login claude` needs the account's label: `claudish login claude <label>`."
+    );
+  }
+  return (await claudeManagement()).run({ verb: "login", selector: label });
+}
+
 const HOUR_MS = 3_600_000;
 
 /** `36h`, `3d` → ms; null when malformed or outside 1 h–7 d (§3.1). */
@@ -494,6 +606,10 @@ export async function accountCommand(args: string[]): Promise<void> {
     if (args[0] !== sub) throw usage("Put flags after `account <verb> codex`.");
     if (sub === "import") {
       await importClaude(args);
+      return;
+    }
+    if (args[1] === "claude") {
+      await mutateClaude(args);
       return;
     }
     const command = parseAccountMutation(args);
