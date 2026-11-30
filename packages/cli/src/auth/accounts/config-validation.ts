@@ -22,6 +22,24 @@ function fieldPath(segments: readonly PropertyKey[]): string {
 
 const ANTHROPIC_WINDOW_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 
+/**
+ * Claude accounts follow the one Claude Code holds: no account is used first
+ * by configuration, and selection is sticky only.
+ */
+function checkClaudeEntry(entry: SubscriptionAccountsEntry): void {
+  if (entry.preferred !== undefined) {
+    throw new Error(
+      `${fieldPath(["native-anthropic", "preferred"])}: Claude accounts have no preferred ` +
+        "account; the one Claude Code holds is used first"
+    );
+  }
+  if (entry.strategy !== undefined && entry.strategy !== "sticky") {
+    throw new Error(
+      `${fieldPath(["native-anthropic", "strategy"])}: Claude accounts take only the sticky strategy`
+    );
+  }
+}
+
 function checkEntryInvariants(provider: AccountProvider, entry: SubscriptionAccountsEntry): void {
   const ids = new Map<string, number>();
   const labels = new Map<string, number>();
@@ -56,6 +74,7 @@ function checkEntryInvariants(provider: AccountProvider, entry: SubscriptionAcco
         );
     }
   });
+  if (provider === "native-anthropic") checkClaudeEntry(entry);
   if (provider !== "openai-codex" && entry.legacyCodexSuppressed !== undefined) {
     throw new Error(
       `${fieldPath([provider, "legacyCodexSuppressed"])}: only Codex has a legacy credential file`
