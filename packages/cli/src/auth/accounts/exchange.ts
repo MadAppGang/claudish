@@ -148,6 +148,9 @@ function createTokenExchange(vendor: VendorExchange, opts: TokenExchangeOptions)
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(requestBody),
+            // A followed 307/308 resends this body, refresh token included, to
+            // wherever the Location header points.
+            redirect: "error",
             signal,
           });
         } catch (err) {
