@@ -16,6 +16,9 @@ setKeychainTestDeps({
   runAsync: noSecurity,
   spawnAsync: noSecurity,
 });
+// Restored at the end: one Bun process runs every test file.
+const ENV_KEYS = ["CLAUDISH_DISABLE_KEYCHAIN", "CLAUDISH_ACCOUNT_STORE", "CLAUDISH_ACCOUNTS_DIR"];
+const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 
@@ -37,6 +40,10 @@ afterEach(() => {
 });
 afterAll(() => {
   setKeychainTestDeps(null);
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   rmSync(scratch, { recursive: true, force: true });
 });
 
