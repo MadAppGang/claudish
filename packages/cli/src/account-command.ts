@@ -275,6 +275,8 @@ export const ACCOUNT_HELP = `Usage:
   claudish account enable|disable claude <label> [--id <generated-id>]
   claudish account rename claude <label> <new-label> [--id <generated-id>]
   claudish account remove claude <label> [--id <generated-id>] [--yes]
+  claudish account use claude <label> [--id <generated-id>] [--yes]
+  claudish account use claude --resume
 
 --label on add is optional and overrides the default, the login's email.
 A command that takes <label> also takes the account's email.
@@ -289,7 +291,9 @@ On macOS, \`claudish login codex\` with no label adds your first account, or ask
 \`account import claude\` adds the login Claude Code holds; it never changes Claude Code's login.
 \`account add claude\` needs an imported account first, and refuses the account Claude Code is logged in to.
 Log a Claude account in again with \`claudish login claude <label>\`.
-\`account use claude\` is not available. No token input or export.`;
+\`account use claude\` changes the login of every Claude Code using that config directory to a Claude
+account claudish holds, and gives claudish the one it held; \`--resume\` settles a switch that did not finish.
+Exit 3 means the outcome is unknown. No token input or export.`;
 
 const MUTATION_VERBS = ["add", "enable", "disable", "use", "remove", "rename"] as const;
 type MutationVerb = (typeof MUTATION_VERBS)[number];
@@ -431,7 +435,7 @@ const CLAUDE_VERBS = ["add", "enable", "disable", "remove", "rename"] as const;
  */
 export function parseClaudeMutation(args: string[]): ClaudeManagementCommand {
   const [verb, provider, ...rest] = args;
-  if (verb === "use") throw usage("`account use claude` is not available.");
+  if (verb === "use") throw usage("`account use claude` is parsed by parseClaudeUse.");
   if (!(CLAUDE_VERBS as readonly string[]).includes(verb) || provider !== "claude") {
     throw usage(`Unknown Claude account subcommand: ${verb} ${provider ?? ""}`.trim());
   }
@@ -500,8 +504,85 @@ async function claudeManagement(): Promise<ClaudeAccountManagementType> {
   });
 }
 
-/** `account add|enable|disable|rename|remove claude`. */
+export type ClaudeUseCommand =
+  | { resume: true }
+  | { resume: false; selector?: string; id?: string; yes: boolean };
+
+/** `account use claude <label|email> [--id <id>] [--yes]`, or `account use claude --resume` alone. */
+export function parseClaudeUse(args: string[]): ClaudeUseCommand {
+  const [verb, provider, ...rest] = args;
+  if (verb !== "use" || provider !== "claude") {
+    throw usage(`Unknown Claude account subcommand: ${verb} ${provider ?? ""}`.trim());
+  }
+  if (rest.includes("--resume")) {
+    if (rest.length !== 1) throw usage("account use claude --resume takes nothing else.");
+    return { resume: true };
+  }
+  let id: string | undefined;
+  let yes = false;
+  const positional: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--id") {
+      const value = rest[++i];
+      if (id !== undefined || value === undefined || value.startsWith("-")) {
+        throw usage("--id needs exactly one value.");
+      }
+      id = value;
+    } else if (arg === "--yes") {
+      if (yes) throw usage("--yes applies once.");
+      yes = true;
+    } else if (arg.startsWith("-")) {
+      throw usage(`Unknown account flag: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length > 1) throw usage("account use claude names one account.");
+  if (positional.length === 0 && id === undefined) {
+    throw usage("account use claude needs a label or --id <generated-id>, or --resume.");
+  }
+  return { resume: false, selector: positional[0], id, yes };
+}
+
+/** `account use claude …`: the one write grant to Claude Code's item this process makes. */
+async function useClaude(args: string[]): Promise<void> {
+  const command = parseClaudeUse(args);
+  const { grantClaudeCodeItemAccess } = await import("./auth/claude-code-credentials.js");
+  const { ClaudeHandoffError, resumeClaudeHandoff, runClaudeHandoff } = await import(
+    "./auth/accounts/claude-handoff.js"
+  );
+  const { activeConfigFile } = await import("./profile-config.js");
+  try {
+    const grant = grantClaudeCodeItemAccess(process.env, "write");
+    const deps = { configPath: activeConfigFile };
+    const lines = command.resume
+      ? await resumeClaudeHandoff({ grant, deps })
+      : await runClaudeHandoff({
+          to: {
+            ...(command.selector === undefined ? {} : { selector: command.selector }),
+            ...(command.id === undefined ? {} : { id: command.id }),
+            yes: command.yes,
+          },
+          grant,
+          deps,
+        });
+    for (const line of lines) console.log(line);
+  } catch (err) {
+    if (err instanceof ClaudeHandoffError && err.exitCode === 3) {
+      console.error(`[claudish account] ${err.message}`);
+      process.exit(3);
+    }
+    throw err;
+  }
+}
+
+/** `account add|enable|disable|rename|remove|use claude`. */
 async function mutateClaude(args: string[]): Promise<void> {
+  if (args[0] === "use") {
+    await useClaude(args);
+    return;
+  }
   const command = parseClaudeMutation(args);
   for (const line of await (await claudeManagement()).run(command)) console.log(line);
 }

@@ -1,0 +1,1227 @@
+/**
+ * `claudish account use claude <label|email>`: hand Claude Code's login to
+ * another Claude account claudish holds, and the recovery of a switch that did
+ * not finish.
+ *
+ * Two programs must never refresh one login: the vendor rotates the refresh
+ * token, and the second to present it loses the login. So the switch moves
+ * ownership with the item. Before Claude Code's locks, the account Claude Code
+ * holds now (H) is saved to claudish's store from the item, and the target (T)
+ * is refreshed. Under Claude Code's locks, the item is proven unchanged, a
+ * journal names the one process that can write it, that process writes T's
+ * login, the item is read back, and one commit makes T Claude Code's and H
+ * claudish's. Every step there has a cap; the hold ends before the 7.0 s
+ * deadline, below the time Claude Code waits on its locks.
+ *
+ * While the journal is open both accounts are `unknown` to every reader, so
+ * neither is refreshed by anyone. Recovery settles it only from evidence: the
+ * writer has stopped, and the item is exactly the login before or the login
+ * after. Anything else is left to `claudish account import claude`.
+ */
+
+import { randomBytes } from "node:crypto";
+import { confirm } from "@inquirer/prompts";
+import { log } from "../../logger.js";
+import { type HandoffFault, handoffFaultArmed } from "../../test-upstream.js";
+import {
+  type ClaudeCodeItem,
+  type ClaudeCodeItemGrant,
+  ClaudeCodeItemTargetRefusedError,
+  ClaudeCodeLockHeldError,
+  type ClaudeCodeLockHold,
+  ITEM_LINE_LIMIT,
+  ITEM_READ_TIMEOUT_MS,
+  ItemTooLargeError,
+  type ItemWriter,
+  itemAccount,
+  itemLineBytes,
+  itemTokens,
+  readClaudeCodeItem,
+  startItemWriter,
+  withClaudeCodeLocks,
+  writerRunning,
+} from "../claude-code-credentials.js";
+import type { checkClaudeCodeFacts } from "../claude-code-facts-check.js";
+import {
+  CLAUDE_ACCOUNT_BOUND_KEYS,
+  CLAUDE_CODE_OAUTH_FIELDS,
+  CLAUDE_CODE_OAUTH_ITEM_KEY,
+  type ItemBinding,
+} from "../claude-code-facts.js";
+import type { ClaudeProfile } from "../claude-oauth.js";
+import { emailMatches } from "./account-label.js";
+import { requireClaudeCodeFacts } from "./claude-import.js";
+import { CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
+import {
+  type HandoffJournal,
+  type OwnershipSnapshot,
+  claudeOwnership,
+  parseItemBinding,
+  sameItemBinding,
+} from "./claude-ownership.js";
+import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { exchangeFor } from "./exchange.js";
+import { accountRefreshLockPath } from "./paths.js";
+import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
+import { getAccountRegistry } from "./registry.js";
+import {
+  OwnershipConflictError,
+  type StateDoc,
+  type StateStore,
+  claudeAccountNode,
+  getStateStore,
+} from "./state-store.js";
+import {
+  InvalidGrantError,
+  RefreshTokenRejectedError,
+  type TokenExchange,
+  TokenManager,
+} from "./token-manager.js";
+import {
+  type StoredTokenRecord,
+  type TokenStore,
+  TokenStoreAmbiguousWriteError,
+  fingerprintOf,
+  storeFor,
+} from "./token-store.js";
+import {
+  ACCOUNT_ID_PATTERN,
+  type AccountRecord,
+  type AccountStoreKind,
+  type SubscriptionAccountsEntry,
+  printable,
+} from "./types.js";
+
+const PROVIDER = "native-anthropic";
+type ConfigRow = SubscriptionAccountsEntry["accounts"][number];
+
+/** Claude Code's refresh lock is waited for this long, before the clock starts. */
+const FIRST_LOCK_WAIT_MS = 10_000;
+/** Each later lock is waited for this long. */
+const LATER_LOCK_WAIT_MS = 500;
+/** Every step under the locks ends by these times, in ms since lock 1. */
+const LOCKS_BY_MS = 1_000;
+const VERIFIED_BY_MS = 2_000;
+const JOURNAL_BY_MS = 3_000;
+const WRITTEN_BY_MS = 4_500;
+const READ_BACK_BY_MS = 5_500;
+/** The owners' commit is refused after this; the hold's steps end 0.5 s before it. */
+const HOLD_DEADLINE_MS = 7_000;
+/** A switch stopped before its write ends its hold by this time. */
+const ABORT_DEADLINE_MS = 4_000;
+/** One read of the item under the locks. */
+const LOCKED_READ_MS = 1_000;
+/** T's access token must outlive the switch by at least this. */
+const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+/** An armed fault exits with this code, as a crash would leave things. */
+const FAULT_EXIT_CODE = 70;
+
+const RESUME = "claudish account use claude --resume";
+const IMPORT = "claudish account import claude";
+
+/** A refusal or a failure of the switch. `exitCode` 3: the outcome is unknown and a journal may be open. */
+export class ClaudeHandoffError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: 1 | 3 = 1
+  ) {
+    super(message);
+    this.name = "ClaudeHandoffError";
+  }
+}
+
+export type RecoveryOutcome =
+  | "none"
+  | "cleared"
+  | "completed"
+  | "other-item-state"
+  | "writer-running"
+  | "locks-held"
+  | "different-item";
+
+export interface ClaudeHandoffDeps {
+  configPath: () => string;
+  env?: NodeJS.ProcessEnv;
+  state?: StateStore;
+  /** The token store of one kind; the account's own by default. */
+  store?: (kind: AccountStoreKind) => TokenStore;
+  exchange?: TokenExchange;
+  /** The profile read that names the account in the item. */
+  profile?: (accessToken: string) => Promise<ClaudeProfile>;
+  confirm?: (message: string) => Promise<boolean>;
+  /** The state store's clock, for `commitOwnership`'s deadline. */
+  now?: () => number;
+  gateOptions?: Pick<AcquireGateOptions, "deps">;
+  claudeCodeBinary?: () => Promise<string | null>;
+  checkFacts?: typeof checkClaudeCodeFacts;
+  /** An armed fault ends the process here. Default: `process.exit`, no cleanup. */
+  crash?: (code: number) => Promise<never>;
+}
+
+// ---------------------------------------------------------------------------
+// The item before and after: pure
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Fingerprints of every key of the item except its login. Never values. */
+export function otherKeysOf(item: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(item)) {
+    if (key !== CLAUDE_CODE_OAUTH_ITEM_KEY) out[key] = fingerprintOf(JSON.stringify(value));
+  }
+  return out;
+}
+
+function withoutBoundKeys(keys: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(keys)) {
+    if (!CLAUDE_ACCOUNT_BOUND_KEYS.includes(key)) out[key] = value;
+  }
+  return out;
+}
+
+function sameKeys(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+function tokenFingerprints(
+  item: Record<string, unknown>
+): { access: string; refresh: string } | null {
+  const oauth = item[CLAUDE_CODE_OAUTH_ITEM_KEY];
+  if (!isRecord(oauth)) return null;
+  const { accessToken, refreshToken } = oauth;
+  return typeof accessToken === "string" &&
+    accessToken &&
+    typeof refreshToken === "string" &&
+    refreshToken
+    ? { access: fingerprintOf(accessToken), refresh: fingerprintOf(refreshToken) }
+    : null;
+}
+
+/**
+ * The one test of what the item holds against a journal. `after`: T's tokens,
+ * no account-bound key, every other key as before without the account-bound
+ * ones. `before`: everything as before. Anything else, no item included: `other`.
+ */
+export function acceptItem(
+  item: Record<string, unknown> | null,
+  journal: HandoffJournal
+): "before" | "after" | "other" {
+  if (item === null) return "other";
+  const tokens = tokenFingerprints(item);
+  if (tokens === null) return "other";
+  const others = otherKeysOf(item);
+  if (
+    tokens.access === journal.toAfter.access &&
+    tokens.refresh === journal.toAfter.refresh &&
+    !CLAUDE_ACCOUNT_BOUND_KEYS.some((key) => key in item) &&
+    sameKeys(others, withoutBoundKeys(journal.itemBefore.otherKeys))
+  ) {
+    return "after";
+  }
+  if (
+    tokens.access === journal.itemBefore.access &&
+    tokens.refresh === journal.itemBefore.refresh &&
+    sameKeys(others, journal.itemBefore.otherKeys)
+  ) {
+    return "before";
+  }
+  return "other";
+}
+
+/** The harness fields every login writes; an account missing one cannot be handed over. */
+const REQUIRED_HARNESS = CLAUDE_CODE_OAUTH_FIELDS.filter(
+  (field) => !field.optional && !["accessToken", "refreshToken", "expiresAt"].includes(field.name)
+).map((field) => field.name);
+
+export function completeHarness(harness: Record<string, unknown> | undefined): boolean {
+  return harness !== undefined && REQUIRED_HARNESS.every((name) => name in harness);
+}
+
+/** T's `claudeAiOauth` from its record, in Claude Code's field order. */
+export function oauthFromRecord(record: StoredTokenRecord): Record<string, unknown> {
+  const harness = record.harness ?? {};
+  const out: Record<string, unknown> = {
+    accessToken: record.accessToken,
+    refreshToken: record.refreshToken,
+    expiresAt: record.expiresAt,
+  };
+  for (const { name } of CLAUDE_CODE_OAUTH_FIELDS) {
+    if (!(name in out) && name in harness) out[name] = harness[name];
+  }
+  for (const [key, value] of Object.entries(harness)) {
+    if (!(key in out)) out[key] = value;
+  }
+  return out;
+}
+
+/** The item with `oauth` as its login and no account-bound key; every other key kept in place. */
+export function nextItemOf(
+  item: Record<string, unknown>,
+  oauth: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(item)) {
+    if (CLAUDE_ACCOUNT_BOUND_KEYS.includes(key)) continue;
+    out[key] = key === CLAUDE_CODE_OAUTH_ITEM_KEY ? oauth : value;
+  }
+  if (!(CLAUDE_CODE_OAUTH_ITEM_KEY in out)) out[CLAUDE_CODE_OAUTH_ITEM_KEY] = oauth;
+  return out;
+}
+
+function harnessOf(oauth: Record<string, unknown>): Record<string, unknown> {
+  const { accessToken: _a, refreshToken: _r, expiresAt: _e, ...rest } = oauth;
+  return rest;
+}
+
+/** The journal as stored, or null when any field is missing or has another type. */
+export function parseJournal(raw: unknown): HandoffJournal | null {
+  if (!isRecord(raw)) return null;
+  const { writer, target, itemBefore, toAfter } = raw;
+  const binding = parseItemBinding(target);
+  const strings = (value: unknown): value is Record<string, string> =>
+    isRecord(value) && Object.values(value).every((v) => typeof v === "string");
+  if (
+    raw.version !== 1 ||
+    typeof raw.id !== "string" ||
+    raw.provider !== PROVIDER ||
+    typeof raw.from !== "string" ||
+    typeof raw.to !== "string" ||
+    !isRecord(writer) ||
+    typeof writer.pid !== "number" ||
+    typeof writer.started !== "string" ||
+    !binding ||
+    !isRecord(itemBefore) ||
+    typeof itemBefore.refresh !== "string" ||
+    typeof itemBefore.access !== "string" ||
+    !strings(itemBefore.otherKeys) ||
+    !isRecord(toAfter) ||
+    typeof toAfter.refresh !== "string" ||
+    typeof toAfter.access !== "string"
+  ) {
+    return null;
+  }
+  return {
+    version: 1,
+    id: raw.id,
+    provider: PROVIDER,
+    from: raw.from,
+    to: raw.to,
+    writer: { pid: writer.pid, started: writer.started },
+    target: binding,
+    itemBefore: {
+      refresh: itemBefore.refresh,
+      access: itemBefore.access,
+      otherKeys: { ...itemBefore.otherKeys },
+    },
+    toAfter: { refresh: toAfter.refresh, access: toAfter.access },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The two commits that close a journal
+// ---------------------------------------------------------------------------
+
+function openJournalId(doc: StateDoc): string | undefined {
+  return isRecord(doc.handoff) && typeof doc.handoff.id === "string" ? doc.handoff.id : undefined;
+}
+
+function providerNode(doc: StateDoc): Record<string, unknown> {
+  if (!isRecord(doc.providers)) doc.providers = {};
+  const providers = doc.providers as Record<string, unknown>;
+  if (!isRecord(providers[PROVIDER])) providers[PROVIDER] = { accounts: {} };
+  return providers[PROVIDER] as Record<string, unknown>;
+}
+
+/** Commit 2: T is Claude Code's, H claudish's, `active` is T, the journal is gone. */
+async function finishHandoff(
+  state: StateStore,
+  journal: HandoffJournal,
+  deadline: number
+): Promise<void> {
+  await state.commitOwnership(
+    (doc) => {
+      if (openJournalId(doc) !== journal.id) {
+        throw new OwnershipConflictError("the switch's journal is no longer the open one");
+      }
+      const to = claudeAccountNode(doc, journal.to);
+      to.owner = "claude-code";
+      to.heldItem = { ...journal.target };
+      to.boundAccess = journal.toAfter.access;
+      delete to.needsReauth;
+      const from = claudeAccountNode(doc, journal.from);
+      from.owner = "claudish";
+      delete from.heldItem;
+      from.boundAccess = journal.itemBefore.access;
+      providerNode(doc).active = journal.to;
+      delete doc.handoff;
+    },
+    { deadline }
+  );
+}
+
+/** The switch did not write: the journal is gone and both owners are as they were. */
+async function clearHandoff(
+  state: StateStore,
+  journal: HandoffJournal,
+  deadline: number
+): Promise<void> {
+  await state.commitOwnership(
+    (doc) => {
+      if (openJournalId(doc) !== journal.id) {
+        throw new OwnershipConflictError("the switch's journal is no longer the open one");
+      }
+      delete doc.handoff;
+    },
+    { deadline }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared: rows, gates, waiting
+// ---------------------------------------------------------------------------
+
+function entryOf(raw: Record<string, unknown>): SubscriptionAccountsEntry {
+  const block = isRecord(raw.subscriptionAccounts) ? raw.subscriptionAccounts : {};
+  const entry = block[PROVIDER];
+  return isRecord(entry) && Array.isArray(entry.accounts)
+    ? (entry as unknown as SubscriptionAccountsEntry)
+    : { generation: 0, accounts: [] };
+}
+
+function asRecord(row: ConfigRow): AccountRecord {
+  return {
+    ...row,
+    provider: PROVIDER,
+    identity: row.identity ?? {},
+    enabled: row.enabled !== false,
+    legacy: false,
+  };
+}
+
+function liveEntry(configPath: string): SubscriptionAccountsEntry {
+  return withRawConfigTransaction(configPath, (raw) => ({ config: raw, result: entryOf(raw) }));
+}
+
+function sameUuid(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
+}
+
+/** Same id, store and account as the row the command decided on. */
+function sameRow(current: AccountRecord | undefined, expected: AccountRecord): boolean {
+  return (
+    current !== undefined &&
+    current.id === expected.id &&
+    current.store === expected.store &&
+    sameUuid(current.identity.accountUuid, expected.identity.accountUuid)
+  );
+}
+
+/** Take the refresh gates of `ids`, sorted by id, then run `work`. */
+async function underGates<T>(
+  ids: readonly string[],
+  rows: readonly AccountRecord[],
+  env: NodeJS.ProcessEnv,
+  gateOptions: Pick<AcquireGateOptions, "deps"> | undefined,
+  work: (holds: () => boolean) => Promise<T>
+): Promise<T> {
+  const sorted = [...new Set(ids)].sort();
+  const held: (() => boolean)[] = [];
+  const take = async (i: number): Promise<T> => {
+    if (i === sorted.length) return work(() => held.every((holds) => holds()));
+    const id = sorted[i];
+    const row = rows.find((r) => r.id === id);
+    const path = accountRefreshLockPath(
+      { provider: PROVIDER, id, store: row?.store ?? "file" },
+      env
+    );
+    return withRefreshGate(
+      PROVIDER,
+      id,
+      (handle) => {
+        held.push(() => handle.holdsLock());
+        return take(i + 1);
+      },
+      { ...gateOptions, path }
+    );
+  };
+  return take(0);
+}
+
+/** The exit code, or null when `exited` has not settled by `endMs` since lock 1. */
+async function exitBy(
+  grant: ClaudeCodeItemGrant,
+  hold: ClaudeCodeLockHold,
+  exited: Promise<number>,
+  endMs: number
+): Promise<number | null> {
+  let code: number | null = null;
+  let done = false;
+  void exited.then((value) => {
+    code = value;
+    done = true;
+  });
+  await Promise.resolve();
+  while (!done && hold.elapsed() < endMs) {
+    await grant.deps.sleep(Math.max(1, Math.min(25, endMs - hold.elapsed())));
+  }
+  return done ? code : null;
+}
+
+/** The read cap that still ends by `endMs` since lock 1; at most {@link LOCKED_READ_MS}. */
+function capUntil(hold: ClaudeCodeLockHold, endMs: number): number {
+  return Math.min(LOCKED_READ_MS, endMs - hold.elapsed());
+}
+
+// ---------------------------------------------------------------------------
+// Recovery
+// ---------------------------------------------------------------------------
+
+/** The open journal, as stored. Throws when the state cannot be read or the journal is malformed. */
+function readJournal(state: StateStore): HandoffJournal | null {
+  const snapshot = state.ownershipSnapshot({ force: true });
+  if (!snapshot.readable) {
+    throw new ClaudeHandoffError(
+      `claudish's account state (${state.path()}) could not be ${
+        snapshot.failure === "corrupt" ? "understood" : "read"
+      }, so an open switch of Claude Code's login cannot be checked. Nothing was changed.`,
+      3
+    );
+  }
+  if (!snapshot.handoff) return null;
+  const journal = parseJournal(state.read(true).state.handoff);
+  if (journal === null) {
+    throw new ClaudeHandoffError(
+      `The open switch of Claude Code's login in ${state.path()} is not complete, so whether its ` +
+        "writer has stopped cannot be told. Nothing was changed.",
+      3
+    );
+  }
+  return journal;
+}
+
+/**
+ * Settle an open switch, if there is one: `completed` when the item holds T's
+ * login, `cleared` when it holds the login from before. Waits for nothing: a
+ * writer that may still run, a lock that is taken, or another item stop it.
+ */
+export async function recoverClaudeHandoff(input: {
+  grant: ClaudeCodeItemGrant;
+  deps: ClaudeHandoffDeps;
+}): Promise<RecoveryOutcome> {
+  const { grant, deps } = input;
+  const state = deps.state ?? getStateStore();
+  const env = deps.env ?? process.env;
+  const now = deps.now ?? Date.now;
+  const journal = readJournal(state);
+  if (journal === null) return "none";
+  if (!sameItemBinding(grant.binding, journal.target)) return "different-item";
+  const rows = liveEntry(deps.configPath()).accounts.map(asRecord);
+  return underGates([journal.from, journal.to], rows, env, deps.gateOptions, async () => {
+    if (writerRunning(grant, journal.writer)) return "writer-running";
+    try {
+      return await withClaudeCodeLocks(
+        grant,
+        grant.binding,
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        async (hold): Promise<RecoveryOutcome> => {
+          const deadline = now() - hold.elapsed() + HOLD_DEADLINE_MS;
+          let item: ClaudeCodeItem | null;
+          try {
+            item = await readClaudeCodeItem(grant, grant.binding, LOCKED_READ_MS);
+          } catch {
+            item = null;
+          }
+          const answer = acceptItem(item?.item ?? null, journal);
+          if (answer === "other") return "other-item-state";
+          try {
+            if (answer === "after") await finishHandoff(state, journal, deadline);
+            else await clearHandoff(state, journal, deadline);
+          } catch (err) {
+            throw new ClaudeHandoffError(
+              `The open switch could not be settled: ${errorText(err)}. Run \`${RESUME}\` again.`,
+              3
+            );
+          }
+          getAccountRegistry().invalidate();
+          return answer === "after" ? "completed" : "cleared";
+        }
+      );
+    } catch (err) {
+      if (err instanceof ClaudeCodeLockHeldError) {
+        log(`[handoff] recovery: ${err.message}`);
+        return "locks-held";
+      }
+      throw err;
+    }
+  });
+}
+
+/** What an unsettled recovery tells the user, for exit 3. */
+export function recoveryRefusal(
+  outcome: RecoveryOutcome,
+  journal: Pick<HandoffJournal, "writer" | "target"> | null
+): string {
+  switch (outcome) {
+    case "writer-running":
+      return (
+        `A write of Claude Code's login is still pending (pid ${journal?.writer.pid ?? "?"}); ` +
+        "wait until it ends, or restart the Mac, then run " +
+        `\`${RESUME}\`.`
+      );
+    case "locks-held":
+      return (
+        "Claude Code's locks are taken, so the open switch of its login cannot be settled now. " +
+        `Run \`${RESUME}\` once Claude Code has finished with them.`
+      );
+    case "different-item":
+      return (
+        "The open switch of Claude Code's login is for the login in " +
+        `${printable(journal?.target.configDir ?? "another config directory")}; run ` +
+        `\`${RESUME}\` with CLAUDE_CONFIG_DIR set to it.`
+      );
+    case "other-item-state":
+      return (
+        "Claude Code's login is neither the one from before the switch nor the one it wrote; " +
+        `run \`${IMPORT}\` to adopt the login Claude Code holds now.`
+      );
+    default:
+      return "The open switch of Claude Code's login is settled.";
+  }
+}
+
+/** `account use claude --resume`: exit 0 when nothing is left, 3 when not settled. */
+export async function resumeClaudeHandoff(input: {
+  grant: ClaudeCodeItemGrant;
+  deps: ClaudeHandoffDeps;
+}): Promise<string[]> {
+  const state = input.deps.state ?? getStateStore();
+  await requireClaudeCodeFacts(["item", "locks"], {
+    env: input.deps.env ?? process.env,
+    ...(input.deps.claudeCodeBinary ? { claudeCodeBinary: input.deps.claudeCodeBinary } : {}),
+    ...(input.deps.checkFacts ? { checkFacts: input.deps.checkFacts } : {}),
+  });
+  const journal = readJournal(state);
+  const outcome = await recoverClaudeHandoff(input);
+  if (outcome === "none") return ["No switch of Claude Code's login is open."];
+  if (outcome === "completed") {
+    return ["The open switch of Claude Code's login is finished: the account it wrote is held."];
+  }
+  if (outcome === "cleared") {
+    return ["The open switch of Claude Code's login is undone: nothing was written."];
+  }
+  throw new ClaudeHandoffError(recoveryRefusal(outcome, journal), 3);
+}
+
+// ---------------------------------------------------------------------------
+// The switch
+// ---------------------------------------------------------------------------
+
+export interface HandoffTarget {
+  /** A label or the account's email. */
+  selector?: string;
+  id?: string;
+  yes?: boolean;
+}
+
+interface Pair {
+  h: AccountRecord;
+  t: AccountRecord;
+}
+
+function select(rows: readonly AccountRecord[], target: HandoffTarget): AccountRecord {
+  const pool = rows.filter((row) => target.id === undefined || row.id === target.id);
+  if (target.selector === undefined) {
+    if (pool.length === 1) return pool[0];
+    throw new ClaudeHandoffError("No such Claude account; run `claudish account list`.");
+  }
+  const exact = pool.filter((row) => row.label === target.selector);
+  if (exact.length === 1) return exact[0];
+  const byEmail = pool.filter((row) => emailMatches(row.identity.email, target.selector ?? ""));
+  if (exact.length === 0 && byEmail.length === 1) return byEmail[0];
+  if (exact.length === 0 && byEmail.length === 0) {
+    throw new ClaudeHandoffError("No such Claude account; run `claudish account list`.");
+  }
+  throw new ClaudeHandoffError(
+    `More than one Claude account matches ${target.selector}. Name one by label, or pass --id <generated-id>.`
+  );
+}
+
+export class ClaudeHandoff {
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly state: StateStore;
+  private readonly now: () => number;
+  private readonly ask: (message: string) => Promise<boolean>;
+  private readonly binding: ItemBinding;
+
+  constructor(
+    private readonly grant: ClaudeCodeItemGrant,
+    private readonly deps: ClaudeHandoffDeps
+  ) {
+    this.env = deps.env ?? process.env;
+    this.state = deps.state ?? getStateStore();
+    this.now = deps.now ?? Date.now;
+    this.ask = deps.confirm ?? ((message) => confirm({ message, default: false }));
+    this.binding = grant.binding;
+  }
+
+  private store(kind: AccountStoreKind): TokenStore {
+    return this.deps.store?.(kind) ?? storeFor(kind, this.env);
+  }
+
+  private async fault(name: HandoffFault): Promise<void> {
+    if (!handoffFaultArmed(name, this.env)) return;
+    log(`[handoff] fault ${name}: exiting without cleanup`);
+    await (this.deps.crash ?? ((code: number) => process.exit(code)))(FAULT_EXIT_CODE);
+  }
+
+  private rows(): AccountRecord[] {
+    return liveEntry(this.deps.configPath()).accounts.map(asRecord);
+  }
+
+  private needsReauth(id: string): boolean {
+    return this.state.read(true).state.providers[PROVIDER]?.accounts[id]?.needsReauth !== undefined;
+  }
+
+  /** The one row held for this binding; refused when there is none or several. */
+  private heldRow(rows: readonly AccountRecord[], snapshot: OwnershipSnapshot): AccountRecord {
+    const held = rows.filter((row) => {
+      const holder = claudeOwnership(snapshot, row);
+      return holder.kind === "claude-code" && sameItemBinding(holder.item, this.binding);
+    });
+    if (held.length !== 1) {
+      throw new ClaudeHandoffError(
+        `${held.length === 0 ? "No" : "More than one"} Claude account is recorded as the login ` +
+          `Claude Code holds in ${printable(this.binding.configDir)}; run \`${IMPORT}\` first.`
+      );
+    }
+    return held[0];
+  }
+
+  /** Step 3's refusals of T, from one forced snapshot. */
+  private async refuseTarget(t: AccountRecord, snapshot: OwnershipSnapshot): Promise<void> {
+    const holder = claudeOwnership(snapshot, t);
+    const login = `run \`claudish login claude ${t.label}\``;
+    if (holder.kind !== "claudish") {
+      throw new ClaudeHandoffError(
+        `Claude account ${t.label} is not one claudish holds (${
+          holder.kind === "unknown" ? holder.reason : "held by Claude Code"
+        }); ${login}.`
+      );
+    }
+    if (!t.enabled) throw new ClaudeHandoffError(`Claude account ${t.label} is disabled.`);
+    if (this.needsReauth(t.id)) {
+      throw new ClaudeHandoffError(`Claude account ${t.label} needs a login; ${login}.`);
+    }
+    const record = await this.store(t.store).read(t, { uncached: true });
+    if (!record)
+      throw new ClaudeHandoffError(`Claude account ${t.label} has no stored login; ${login}.`);
+    if (!completeHarness(record.harness)) {
+      throw new ClaudeHandoffError(
+        `Claude account ${t.label}'s stored login lacks fields Claude Code writes at a login; ${login}.`
+      );
+    }
+  }
+
+  /** Step 4: the item's account is H's. Returns the item's refresh fingerprint. */
+  private async proveHeld(h: AccountRecord, rows: readonly AccountRecord[]): Promise<string> {
+    let item: ClaudeCodeItem | null;
+    try {
+      item = await readClaudeCodeItem(this.grant, this.binding, ITEM_READ_TIMEOUT_MS);
+    } catch (err) {
+      throw new ClaudeHandoffError(`${errorText(err)} Nothing was changed.`);
+    }
+    const tokens = itemTokens(item);
+    if (!tokens) {
+      throw new ClaudeHandoffError(
+        `Claude Code has no login in ${printable(this.binding.configDir)}; run \`claude\`, use /login, ` +
+          `then \`${IMPORT}\`.`
+      );
+    }
+    await this.refuseOtherAccount(h, rows);
+    return fingerprintOf(tokens.refresh);
+  }
+
+  /** The account in the item must be H's. */
+  private async refuseOtherAccount(
+    h: AccountRecord,
+    rows: readonly AccountRecord[]
+  ): Promise<void> {
+    const account = await itemAccount(
+      this.grant,
+      this.binding,
+      this.state.ownershipSnapshot({ force: true }),
+      { rows, ...(this.deps.profile ? { profile: this.deps.profile } : {}) }
+    );
+    if (!sameUuid(account ?? undefined, h.identity.accountUuid)) {
+      const other = rows.find((row) => sameUuid(row.identity.accountUuid, account ?? undefined));
+      throw new ClaudeHandoffError(
+        `Claude Code is logged in to ${other ? other.label : "another account"}, not ${h.label}; ` +
+          `run \`${IMPORT}\`.`
+      );
+    }
+  }
+
+  /** Step 6: T refreshed through its own gate, refused before any exchange unless claudish holds it. */
+  private async refreshTarget(t: AccountRecord): Promise<void> {
+    const manager = new TokenManager({
+      store: this.store(t.store),
+      exchange: this.deps.exchange ?? exchangeFor(PROVIDER),
+      lockPathFor: () => accountRefreshLockPath(t, this.env),
+      validateAccount: (_ref, phase) => {
+        if (phase !== "before-persist") this.beforeExchange(t);
+      },
+      state: this.state,
+      env: this.env,
+    });
+    try {
+      await manager.getAccessToken(
+        { provider: PROVIDER, id: t.id, label: t.label },
+        { forceRefresh: true }
+      );
+    } catch (err) {
+      if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {
+        throw new ClaudeHandoffError(
+          `Claude account ${t.label}'s login was refused; run \`claudish login claude ${t.label}\`.`
+        );
+      }
+      throw new ClaudeHandoffError(
+        `Claude account ${t.label} could not be refreshed: ${errorText(err)}. Nothing was changed.`
+      );
+    }
+  }
+
+  /** §4.3's `before-exchange` for T: claudish holds it, no journal names it, the row is unchanged. */
+  private beforeExchange(t: AccountRecord): void {
+    const snapshot = this.state.ownershipSnapshot({ force: true });
+    if (claudeOwnership(snapshot, t).kind !== "claudish") {
+      throw new ClaudeHandoffError(`Claude account ${t.label} is no longer one claudish holds.`);
+    }
+    const current = this.rows().find((row) => row.id === t.id);
+    if (!sameRow(current, t) || !current?.enabled) {
+      throw new ClaudeHandoffError(`Claude account ${t.label} was changed, disabled or removed.`);
+    }
+  }
+
+  /** Steps 7 and 10: both live rows and both owners are still what the switch decided on. */
+  private revalidate(pair: Pair): void {
+    const rows = this.rows();
+    const h = rows.find((row) => row.id === pair.h.id);
+    const t = rows.find((row) => row.id === pair.t.id);
+    if (!sameRow(h, pair.h) || !sameRow(t, pair.t) || !t?.enabled) {
+      throw new ClaudeHandoffError(
+        "A Claude account was changed while switching. Nothing was changed."
+      );
+    }
+    const snapshot = this.state.ownershipSnapshot({ force: true });
+    const held = claudeOwnership(snapshot, pair.h);
+    if (
+      !snapshot.readable ||
+      snapshot.handoff ||
+      held.kind !== "claude-code" ||
+      !sameItemBinding(held.item, this.binding) ||
+      claudeOwnership(snapshot, pair.t).kind !== "claudish"
+    ) {
+      throw new ClaudeHandoffError(
+        "Who holds the two Claude accounts changed while switching. Nothing was changed."
+      );
+    }
+  }
+
+  /** Step 7's read of T's record under its gate. */
+  private async targetRecord(t: AccountRecord): Promise<StoredTokenRecord> {
+    const record = await this.store(t.store).read(t, { uncached: true });
+    if (!record || record.journal || this.needsReauth(t.id)) {
+      throw new ClaudeHandoffError(
+        `Claude account ${t.label}'s login changed while switching. Nothing was changed.`
+      );
+    }
+    if (record.expiresAt - this.now() < EXPIRY_MARGIN_MS || !completeHarness(record.harness)) {
+      throw new ClaudeHandoffError(
+        `Claude account ${t.label}'s stored login is about to expire. Nothing was changed.`
+      );
+    }
+    return record;
+  }
+
+  /** Step 8: H's login, as the item holds it, saved to H's store at generation + 1 and read back. */
+  private async saveHeld(
+    h: AccountRecord,
+    item: ClaudeCodeItem,
+    holds: () => boolean
+  ): Promise<void> {
+    const oauth = item.oauth ?? {};
+    const tokens = itemTokens(item);
+    if (!tokens || typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
+      throw new ClaudeHandoffError(
+        "Claude Code's login has no complete tokens. Nothing was changed."
+      );
+    }
+    const store = this.store(h.store);
+    const previous = await store.read(h, { uncached: true });
+    const record: StoredTokenRecord = {
+      accessToken: tokens.access,
+      refreshToken: tokens.refresh,
+      expiresAt: oauth.expiresAt,
+      ...(h.identity.accountUuid ? { accountId: h.identity.accountUuid } : {}),
+      harness: harnessOf(oauth),
+      generation: (previous?.generation ?? 0) + 1,
+      fingerprint: fingerprintOf(tokens.refresh),
+      journal: null,
+      updatedAt: this.now(),
+      writeId: randomBytes(16).toString("hex"),
+    };
+    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+    try {
+      await store.write(h, record);
+    } catch (err) {
+      if (!(err instanceof TokenStoreAmbiguousWriteError)) {
+        throw new ClaudeHandoffError(
+          `${h.label}'s login could not be saved: ${errorText(err)}. Nothing was changed.`
+        );
+      }
+    }
+    const proven = await store.read(h, { uncached: true });
+    if (!proven || proven.writeId !== record.writeId || proven.generation !== record.generation) {
+      throw new ClaudeHandoffError(
+        `${h.label}'s login could not be read back from its store. Claude Code's login was not changed.`
+      );
+    }
+    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+  }
+
+  async run(target: HandoffTarget): Promise<string[]> {
+    if (target.id !== undefined && !ACCOUNT_ID_PATTERN.test(target.id)) {
+      throw new ClaudeHandoffError(
+        "--id takes a generated account id, as `claudish account list --json` shows."
+      );
+    }
+    if (this.grant.mode !== "write") {
+      throw new ClaudeHandoffError(
+        "Claude Code's login can only be read here. Nothing was changed."
+      );
+    }
+    // Step 1: notice, facts.
+    if (!liveEntry(this.deps.configPath()).noticeAcceptedAt) {
+      if (!(await this.ask(CLAUDE_OWNED_ACCOUNTS_NOTICE))) {
+        return ["Cancelled; Claude Code's login was not changed."];
+      }
+      const acceptedAt = new Date(this.now()).toISOString();
+      mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
+        entry.noticeAcceptedAt ??= acceptedAt;
+      });
+    }
+    await requireClaudeCodeFacts(["item", "locks"], {
+      env: this.env,
+      ...(this.deps.claudeCodeBinary ? { claudeCodeBinary: this.deps.claudeCodeBinary } : {}),
+      ...(this.deps.checkFacts ? { checkFacts: this.deps.checkFacts } : {}),
+    });
+
+    // Step 2: an open switch is settled first.
+    const open = readJournal(this.state);
+    if (open) {
+      const outcome = await recoverClaudeHandoff({ grant: this.grant, deps: this.deps });
+      if (outcome !== "completed" && outcome !== "cleared") {
+        throw new ClaudeHandoffError(recoveryRefusal(outcome, open), 3);
+      }
+    }
+
+    // Step 3.
+    const rows = this.rows();
+    const t = select(rows, target);
+    const snapshot = this.state.ownershipSnapshot({ force: true });
+    if (!snapshot.readable) {
+      throw new ClaudeHandoffError(
+        `claudish's account state (${this.state.path()}) could not be read. Nothing was changed.`
+      );
+    }
+    const h = this.heldRow(rows, snapshot);
+    if (h.id === t.id) {
+      return [`Claude account ${t.label} is already the login Claude Code holds.`];
+    }
+    if (snapshot.handoff) {
+      throw new ClaudeHandoffError(`A switch of Claude Code's login is open; run \`${RESUME}\`.`);
+    }
+    await this.refuseTarget(t, snapshot);
+
+    // Step 4.
+    const refreshBefore = await this.proveHeld(h, rows);
+
+    // Step 5.
+    if (
+      !target.yes &&
+      !(await this.ask(
+        `This changes the login of every Claude Code on this Mac that uses ${printable(this.binding.configDir)}: ` +
+          `${h.label} -> ${t.label}. Continue?`
+      ))
+    ) {
+      return ["Cancelled; Claude Code's login was not changed."];
+    }
+
+    // Step 6.
+    await this.refreshTarget(t);
+
+    const pair: Pair = { h, t };
+    return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) =>
+      this.underAccountGates(pair, refreshBefore, rows, holds)
+    );
+  }
+
+  /** Steps 7 and 8, then the locks. */
+  private async underAccountGates(
+    pair: Pair,
+    refreshBefore: string,
+    rows: readonly AccountRecord[],
+    holds: () => boolean
+  ): Promise<string[]> {
+    const { h, t } = pair;
+    // Step 7.
+    this.revalidate(pair);
+    const record = await this.targetRecord(t);
+
+    // Step 8.
+    let item: ClaudeCodeItem | null;
+    try {
+      item = await readClaudeCodeItem(this.grant, this.binding, ITEM_READ_TIMEOUT_MS);
+    } catch (err) {
+      throw new ClaudeHandoffError(`${errorText(err)} Nothing was changed.`);
+    }
+    const tokens = itemTokens(item);
+    if (!item || !tokens) {
+      throw new ClaudeHandoffError("Claude Code's login is gone. Nothing was changed.");
+    }
+    if (fingerprintOf(tokens.refresh) !== refreshBefore) await this.refuseOtherAccount(h, rows);
+    if ("keychainOverflow" in item.item) {
+      throw new ClaudeHandoffError(
+        "Claude Code keeps part of its login in keychainOverflow; claudish does not change such a login."
+      );
+    }
+    const nextItem = nextItemOf(item.item, oauthFromRecord(record));
+    const bytes = itemLineBytes(this.binding, nextItem);
+    if (bytes > ITEM_LINE_LIMIT) {
+      throw new ClaudeHandoffError(
+        `${new ItemTooLargeError(bytes, ITEM_LINE_LIMIT).message} Nothing was changed.`
+      );
+    }
+    await this.saveHeld(h, item, holds);
+    await this.fault("handoff-exit-after-save");
+    const journalBase = {
+      itemBefore: {
+        access: fingerprintOf(tokens.access),
+        refresh: fingerprintOf(tokens.refresh),
+        otherKeys: otherKeysOf(item.item),
+      },
+      toAfter: {
+        access: fingerprintOf(record.accessToken),
+        refresh: fingerprintOf(record.refreshToken),
+      },
+    };
+
+    try {
+      return await withClaudeCodeLocks(
+        this.grant,
+        this.binding,
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        (hold) => this.underLocks(pair, item as ClaudeCodeItem, nextItem, journalBase, holds, hold)
+      );
+    } catch (err) {
+      if (err instanceof ClaudeCodeLockHeldError || err instanceof ItemTooLargeError) {
+        throw new ClaudeHandoffError(`${err.message} Nothing was changed.`);
+      }
+      throw err;
+    }
+  }
+
+  /** Steps 9 to 14. */
+  private async underLocks(
+    pair: Pair,
+    before: ClaudeCodeItem,
+    nextItem: Record<string, unknown>,
+    journalBase: Pick<HandoffJournal, "itemBefore" | "toAfter">,
+    holds: () => boolean,
+    hold: ClaudeCodeLockHold
+  ): Promise<string[]> {
+    const deadline = (byMs: number) => this.now() - hold.elapsed() + byMs;
+    const tooLate = (byMs: number, step: string) => {
+      if (hold.elapsed() > byMs) {
+        throw new ClaudeHandoffError(
+          `Switching took too long (${step}); Claude Code's login was not changed. Run it again.`
+        );
+      }
+    };
+    // Step 9.
+    tooLate(LOCKS_BY_MS, "taking Claude Code's locks");
+
+    // Step 10.
+    let again: ClaudeCodeItem | null;
+    try {
+      again = await readClaudeCodeItem(this.grant, this.binding, capUntil(hold, VERIFIED_BY_MS));
+    } catch (err) {
+      throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login was not changed.`);
+    }
+    if (again?.raw !== before.raw) {
+      throw new ClaudeHandoffError("Claude Code's login changed; retry.");
+    }
+    this.revalidate(pair);
+    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+    tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
+
+    // Step 11.
+    const writer = await startItemWriter(this.grant, this.binding, nextItem);
+    const journal: HandoffJournal = {
+      version: 1,
+      id: randomBytes(8).toString("hex"),
+      provider: PROVIDER,
+      from: pair.h.id,
+      to: pair.t.id,
+      writer: writer.writer,
+      target: { ...this.binding },
+      ...journalBase,
+    };
+    try {
+      await this.state.commitOwnership(
+        (doc) => {
+          if (doc.handoff !== undefined) {
+            throw new OwnershipConflictError("another switch of Claude Code's login is open");
+          }
+          doc.handoff = { ...journal };
+        },
+        { deadline: deadline(JOURNAL_BY_MS) }
+      );
+    } catch (err) {
+      return this.abandonUnrecorded(writer, hold, err);
+    }
+    await this.fault("handoff-exit-before-send");
+
+    // Step 12.
+    if (hold.elapsed() > JOURNAL_BY_MS || !holds()) {
+      return this.abandonRecorded(writer, journal, hold, "took too long");
+    }
+    try {
+      await writer.send();
+    } catch (err) {
+      if (err instanceof ClaudeCodeItemTargetRefusedError) {
+        return this.abandonRecorded(writer, journal, hold, err.message);
+      }
+      return this.leaveOpen(writer, hold, `the write did not complete (${errorText(err)})`);
+    }
+    const code = await exitBy(this.grant, hold, writer.exited, WRITTEN_BY_MS);
+    if (code === null) return this.leaveOpen(writer, hold, "the writer has not exited");
+    await this.fault("handoff-exit-after-item-write");
+
+    // Step 13.
+    let written: ClaudeCodeItem | null;
+    try {
+      written = await readClaudeCodeItem(
+        this.grant,
+        this.binding,
+        Math.max(1, capUntil(hold, READ_BACK_BY_MS))
+      );
+    } catch {
+      written = null;
+    }
+    if (acceptItem(written?.item ?? null, journal) !== "after") {
+      throw new ClaudeHandoffError(
+        `Claude Code's login did not read back as written (writer exit ${code}); both accounts ` +
+          `stay unknown. Run \`${RESUME}\`.`,
+        3
+      );
+    }
+    await this.fault("handoff-exit-before-finish");
+
+    // Step 14.
+    try {
+      await finishHandoff(this.state, journal, deadline(HOLD_DEADLINE_MS));
+    } catch (err) {
+      throw new ClaudeHandoffError(
+        `Claude Code's login is ${pair.t.label}'s, but recording it failed: ${errorText(err)}. ` +
+          `Run \`${RESUME}\`.`,
+        3
+      );
+    }
+    getAccountRegistry().invalidate();
+    // Step 15: the locks, then the gates, are released by the callers.
+    return [
+      `Claude Code's login in ${printable(this.binding.configDir)} is now ${pair.t.label}; ` +
+        `claudish holds ${pair.h.label}.`,
+      "Running sessions adopt it at their next request, within about 30 s.",
+    ];
+  }
+
+  /** No journal was recorded: the writer was given nothing. */
+  private async abandonUnrecorded(
+    writer: ItemWriter,
+    hold: ClaudeCodeLockHold,
+    cause: unknown
+  ): Promise<never> {
+    await writer.abandon();
+    const code = await exitBy(this.grant, hold, writer.exited, ABORT_DEADLINE_MS);
+    if (code === null) {
+      hold.leaveLocks();
+      writer.detach();
+      throw new ClaudeHandoffError(
+        `The switch could not be recorded (${errorText(cause)}), and its writer (pid ` +
+          `${writer.writer.pid}), given nothing, has not exited; Claude Code's lock directories were ` +
+          "left in place.",
+        3
+      );
+    }
+    throw new ClaudeHandoffError(
+      `The switch could not be recorded: ${errorText(cause)}. Claude Code's login was not changed.`
+    );
+  }
+
+  /** Step 12's abort: nothing sent, the journal cleared. */
+  private async abandonRecorded(
+    writer: ItemWriter,
+    journal: HandoffJournal,
+    hold: ClaudeCodeLockHold,
+    why: string
+  ): Promise<never> {
+    await writer.abandon();
+    const code = await exitBy(this.grant, hold, writer.exited, ABORT_DEADLINE_MS);
+    if (code === null)
+      return this.leaveOpen(writer, hold, "the writer, given nothing, has not exited");
+    try {
+      await clearHandoff(this.state, journal, this.now() - hold.elapsed() + ABORT_DEADLINE_MS);
+    } catch (err) {
+      throw new ClaudeHandoffError(
+        `The switch stopped before writing (${why}), but its journal could not be cleared: ` +
+          `${errorText(err)}. Run \`${RESUME}\`.`,
+        3
+      );
+    }
+    throw new ClaudeHandoffError(
+      `The switch stopped before writing (${why}); Claude Code's login was not changed. Run it again.`
+    );
+  }
+
+  /** A writer that may still write: the locks and the journal stay, exit 3. */
+  private leaveOpen(writer: ItemWriter, hold: ClaudeCodeLockHold, why: string): never {
+    hold.leaveLocks();
+    writer.detach();
+    throw new ClaudeHandoffError(
+      `The switch's outcome is unknown: ${why} (pid ${writer.writer.pid}). Claude Code's lock ` +
+        `directories were left in place and both accounts stay unknown; run \`${RESUME}\` once it ` +
+        "has ended.",
+      3
+    );
+  }
+}
+
+/** `account use claude <label|email> [--id] [--yes]`. */
+export function runClaudeHandoff(input: {
+  to: HandoffTarget;
+  grant: ClaudeCodeItemGrant;
+  deps: ClaudeHandoffDeps;
+}): Promise<string[]> {
+  return new ClaudeHandoff(input.grant, input.deps).run(input.to);
+}
