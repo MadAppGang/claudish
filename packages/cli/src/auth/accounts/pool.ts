@@ -604,6 +604,26 @@ export class AccountPool {
   }
 
   /**
+   * May a native lease still sign, right before its request goes out? A store
+   * lease was decided on who held its account when it was selected; the
+   * selection then awaited, and an ownership commit in that time (a switch of
+   * another Claude Code's login to it) leaves the copy Claude Code's. So the
+   * owners are read again from disk, and the row must still be configured as
+   * leased. An inbound lease signs with the request's own bearer: always.
+   */
+  nativeLeaseHeld(lease: NativeLease): boolean {
+    if (lease.source === "inbound") return true;
+    let rows: AccountRecord[];
+    try {
+      rows = this.accounts();
+    } catch {
+      return false;
+    }
+    const row = rows.find((record) => record.id === lease.account.id);
+    return row?.enabled === true && this.ownedByClaudish(lease.account, true);
+  }
+
+  /**
    * Should the account of this bearer be read now? True starts the attempt, which
    * `endInboundBind` ends. One per bearer, and none while a handoff is open.
    */

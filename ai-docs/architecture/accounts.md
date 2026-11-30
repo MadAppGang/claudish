@@ -951,7 +951,12 @@ own, and forwarding it unchanged is exactly the behaviour with no pool.
 `NativeHandler.send` (`native-handler.ts`) builds the request with `buildForwardRequest` first,
 then `selectNativeAccount` signs it: `applyLease` sets `forward.headers.authorization`, and a
 store bearer is registered on the request's signing lease (`addSigningSecrets`) before the fetch.
-A lease whose source is `inbound` keeps Claude Code's own bearer.
+A lease whose source is `inbound` keeps Claude Code's own bearer. Right before it signs, a store
+lease is checked once more (`pool.nativeLeaseHeld`: a forced ownership read says `claudish`, and
+the row is still configured and enabled): the selection awaited after it checked the owner
+(`setActive` takes the state lock), and a switch of another Claude Code's login to that account
+can commit in that time. A lease no longer held is dropped, and the request goes out unpooled on
+Claude Code's own login.
 
 On a quota rejection (`isUnifiedQuotaRejection`: 429 with `anthropic-ratelimit-unified-status:
 rejected`) the handler reports the outcome, discards the body and calls `retryNativeAccount` with

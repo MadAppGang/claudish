@@ -111,6 +111,13 @@ export async function selectNativeAccount(
     return pool().attributeInbound(inboundFor) ? { kind: "failed", error } : NONE;
   }
   if (!pool().attributeInbound(inboundFor)) return NONE;
+  if (!pool().nativeLeaseHeld(lease)) {
+    log(
+      `[accounts] native-anthropic: ${lease.account.label} changed owner while it was selected; ` +
+        "the request goes out on Claude Code's own login"
+    );
+    return NONE;
+  }
   applyLease(c, forward, lease);
   return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
 }
