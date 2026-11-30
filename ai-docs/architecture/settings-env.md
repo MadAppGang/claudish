@@ -76,6 +76,15 @@ host-managed and is not refused. Separately, any launch where claudish does not 
 explicit claudish spec Claude Code cannot serve. Both rules and
 their reasons: [`model-lineup.md`](model-lineup.md) R17 and R18.
 
+**The Claude account pool applies only on a launch that keeps the login.** `nativePoolScopeFor`
+(`launcher/claude-launch.ts`) gives the proxy a pool scope only when `childAuthControl` says
+claudish controls the child's auth, `CLAUDE_CODE_OAUTH_TOKEN` is not in the environment, and no
+settings layer claudish reads sets a Claude login token (`settingsClaudeLoginToken` neither `set`
+nor `unknown`): a login delivered by the environment or a settings `env` block is not the one in
+Claude Code's item, and the pool attributes requests by that item. The scope names the item
+(`claudeCodeItemBinding`); everything else about the child's environment is unchanged. See
+[`accounts.md`](accounts.md), *The Claude pool, as built*.
+
 ## The two Claude launches
 
 `--model claude@<id>` and `--model anthropic@<id>` (`a@`, `api@`) each start a monitor session

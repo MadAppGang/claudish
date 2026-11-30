@@ -590,6 +590,42 @@ refresh may write, the developer's real login. Use `setGrokOAuthPathForTesting`,
 child's environment (Bun resolves `homedir()` from the environment a process starts with, never
 from an in-process assignment), so a missed seam lands there.
 
+## Claude Code's login item: `FakeClaudeCodeItem`, never a keychain
+
+`auth/claude-code-item.test-helper.ts` gives `claude-code-credentials.ts` its deps over a real
+temporary directory and spawns nothing. The item lives in memory (on the `credentials-file`
+backend, in the directory's `.credentials.json`); every `security` call is checked against the
+binding and recorded in `calls` (`op`, service, account, keychain file, `-U`, the line's bytes, the
+outcome) instead of being run. A write arrives as the `security -i` line it would send, split by
+`securityWords` with `security`'s quoting rules, and must be `add-generic-password -U` on the
+binding's own service and account. `grant(mode)` returns a real grant over the fake's deps;
+`claudeCodeItemFor(tokens, extra)` builds an item of the shape Claude Code writes.
+
+- **Backends.** `backend: "keychain-file"` (the default) sets `CLAUDE_CONFIG_DIR` and
+  `CLAUDISH_KEYCHAIN_FILE`; `credentials-file` sets `CLAUDE_CONFIG_DIR`; `login-keychain` uses
+  `<home>/.claude` with the fake's own home as the account database's home. All but
+  `login-keychain` also set `CLAUDISH_DISABLE_KEYCHAIN=1`, so claudish's own token store built from
+  `fake.env` is a file store. On `login-keychain` that variable would select the credentials-file
+  backend, so inject the token store instead.
+- **Knobs.** `writeExit`, `writerHangs`, `abandonHangs`, `readExit` (44 is "no such item"),
+  `readHangs`, `delayMs` (on the fake clock), `truncateStored`, `dropOtherKeys`, `wrongAccess`,
+  `hexReads` (reads print hex, as `security -w` does for non-ASCII data), `targetGone`, and
+  `beforeRead(n, fake)` to change the item between steps as a Claude Code refresh or `/login`
+  would. Arm a step-specific change on observable state (the first read made while the first lock
+  directory exists), not on a read count: the count moves whenever a step adds a read.
+- **Processes.** Writer pids start at 70000 in a fake process table; `endProcess(pid)`,
+  `reusePid(pid)` (same pid, another start time) and `psFails` drive `writerRunning`.
+- **The clock** is `fake.clock`; `sleep` advances it, so a step cap is crossed without waiting.
+
+`account use claude` is crashed at its four points with `CLAUDISH_ACCOUNTS_FAULT` set to
+`handoff-exit-after-save`, `handoff-exit-before-send`, `handoff-exit-after-item-write` or
+`handoff-exit-before-finish` (`HANDOFF_FAULTS`, `test-upstream.ts`), armed only with a valid
+loopback `CLAUDISH_TEST_UPSTREAM`; the process exits 70. Recovery is then driven with
+`account use claude --resume` (rows V12b and V12c in `accounts-validation.md`).
+
+A scratch or smoke script follows the rule in `keychain.md`, *Claude Code's login item*: a throwing
+`setKeychainTestDeps` before any import, then the scratch environment.
+
 ## Pane tests: a real magmux, a fake child, nothing left behind
 
 MCP `team` slots and `create_session` run as interactive Claude Code in headless magmux panes

@@ -285,6 +285,65 @@ per request.
 is unpublished. The file is authoritative while the row names it, so the next attempt overwrites the
 item, or reuses it when it already holds the same fingerprint and generation.
 
+## Claude Code's login item
+
+Claude Code keeps its login in a generic password item: service `Claude Code-credentials` with a
+`-<sha256(configDir)[0:8]>` suffix whenever `CLAUDE_CONFIG_DIR` is set, account `$USER`, data a JSON
+object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*).
+`account import claude` reads it and `account use claude` writes it. Nothing else in claudish
+touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**.
+
+**The grant.** `grantClaudeCodeItemAccess(env, mode)` is the only way to obtain a
+`ClaudeCodeItemGrant`, and every read, write and lock function takes one; a grant is recognised by
+identity (a module-private `WeakMap`), so it cannot be forged by building the object. It is called
+only from `account-command.ts`. Mode `read` reads; only mode `write` may start a writer. The grant
+picks one of three backends from positive evidence only (`claudeCodeItemBackend`):
+
+| Backend | Chosen when | Reached through | Extra refusals |
+|---|---|---|---|
+| `keychain-file` | `CLAUDISH_KEYCHAIN_FILE` is defined, even empty | `security` with the file as the trailing argument of every call | the path must be absolute, an existing regular file with one name, inside a `CLAUDE_CONFIG_DIR` that is not the real home's `~/.claude`, not under any `Library/Keychains`, not the login keychain by `(dev, ino)`, and the service must be the config directory's own (suffixed) one |
+| `credentials-file` | `CLAUDISH_DISABLE_KEYCHAIN=1` | `<CLAUDE_CONFIG_DIR>/.credentials.json`, no `security` at all | `CLAUDE_CONFIG_DIR` must be a scratch directory, not the real home's `~/.claude` |
+| `login-keychain` | neither | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no `<configDir>/.credentials.json` beside it (Claude Code may be using that file, and the Keychain copy would be stale) |
+
+Every backend also refuses a control character in `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDISH_KEYCHAIN_FILE`, `$USER` or any binding field, and a binding that is not one certain item
+(`claudeCodeItemBinding` null). `recheckTarget` runs again before **every** `security` call: the
+arguments must be exactly the read of the binding's own item, the keychain file must still have the
+grant's `(dev, ino)`, and the login keychain's conditions must still hold. `recheckWriteTarget` does
+the same before the writer starts and again right before the line is sent.
+
+**Reads.** `find-generic-password -a <acct> -w -s <svc> [<file>]`. `security -w` prints a value with
+non-ASCII bytes as hex with nothing saying so, so output that does not start with `{` and is all
+hex is decoded as strict UTF-8 (a decoding error refuses). A read is never killed, because
+`security` may be showing the access dialog; a caller stops waiting instead
+(`ITEM_READ_TIMEOUT_MS` 60 s outside the locks, 1 s under them).
+
+**The write: one line, `-U` on an existing item only.** `startItemWriter` starts `security -i` and
+gives it nothing until the caller has recorded the writer's pid and start time in the journal. The
+line is `add-generic-password -U -a <acct> -s <svc> -w|-X <json> [<file>]`, every argument quoted
+for `security -i`, on stdin, never in argv. It carries no `-T`, `-l`, `-D` or `-j`: `-U` over the
+item that exists keeps Claude Code's ACL and attributes (D4: the ACL is byte-identical after `-U`).
+The item is never created; on the credentials-file backend `send()` refuses when the file is gone.
+A line longer than `ITEM_LINE_LIMIT` (`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte
+chunk) throws `ItemTooLargeError`, which names both numbers, before anything starts; there is no
+argv fallback, which would put the tokens in `ps`. A write that took fewer bytes than the line leaves
+stdin open, because a partial line followed by end of input may still run. The writer is never
+killed: `writerRunning` asks whether a journal's writer may still write (pid alive and `ps -o
+lstart=` under `LC_ALL=C`, `TZ=UTC` equal to the recorded start; a failing `ps` while the pid
+exists counts as running). On the credentials-file backend the writer is claudish itself: a
+temporary file renamed over `.credentials.json`, mode 0600.
+
+**Scratch and smoke scripts.** A script that exercises the accounts code installs a
+`setKeychainTestDeps` that throws on any spawn **before** it imports or builds anything else, and
+sets `CLAUDISH_DISABLE_KEYCHAIN=1`, `CLAUDISH_ACCOUNT_STORE=file`, a scratch `HOME`,
+`CLAUDISH_ACCOUNTS_DIR` and `CLAUDE_CONFIG_DIR`, and `CLAUDISH_TEST_UPSTREAM` pointing at a loopback
+listener. The reason is in the code's shape: the grant guards only Claude Code's item, and
+claudish's own token store (`KeychainTokenStore`) is chosen from the environment. A smoke run
+that built that store from a keychain-file environment with no `CLAUDISH_DISABLE_KEYCHAIN` reached
+the real `/usr/bin/security` (service `claudish-accounts`, fake tokens, scratch `HOME`), and its
+cleanup made one more call. `FakeClaudeCodeItem` now sets `CLAUDISH_DISABLE_KEYCHAIN=1` on the
+keychain-file and credentials-file backends for that reason.
+
 ## The laziness gate, and why no name index
 
 `config.json` gains ONE field:
