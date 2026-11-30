@@ -27,7 +27,7 @@ import {
   labelTaken,
 } from "./account-label.js";
 import { requireClaudeCodeFacts } from "./claude-import.js";
-import { type Holder, claudeOwnership } from "./claude-ownership.js";
+import { type Holder, claudeOwnership, parseItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { LoginCancelledError } from "./errors.js";
 import { loginStarted, resetAfterLogin } from "./management.js";
@@ -608,10 +608,16 @@ export class ClaudeAccountManagement {
             throw new OwnershipConflictError("a switch of Claude Code's login names this account");
           }
           const node = claudeAccountNode(doc, target.id);
-          if (node.owner !== undefined) {
+          // Owner-absent is also `claude-code` with no item binding; only a
+          // valid owner is someone else's now.
+          const owned =
+            node.owner === "claudish" ||
+            (node.owner === "claude-code" && parseItemBinding(node.heldItem) !== undefined);
+          if (owned) {
             throw new OwnershipConflictError(`account ${target.id} has an owner now`);
           }
           node.owner = "claudish";
+          delete node.heldItem;
         });
       }
       mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
