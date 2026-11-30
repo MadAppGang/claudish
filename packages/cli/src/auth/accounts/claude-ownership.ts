@@ -41,6 +41,12 @@ export interface HandoffJournal {
   target: ItemBinding;
   itemBefore: { refresh: string; access: string; otherKeys: Record<string, string> };
   toAfter: { refresh: string; access: string };
+  /**
+   * The Keychain item's creation date read under the locks. A write that
+   * updates the item keeps it; one that created a new item does not. Absent on
+   * the credentials-file backend.
+   */
+  itemCreated?: string;
 }
 
 export interface OwnershipSnapshot {

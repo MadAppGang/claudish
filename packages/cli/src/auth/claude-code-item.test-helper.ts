@@ -69,6 +69,8 @@ export interface FakeItemKnobs {
   hexReads?: boolean;
   /** Called before read `n` (1-based): a Claude Code refresh or `/login` between steps. */
   beforeRead?: (n: number, fake: FakeClaudeCodeItem) => void;
+  /** Called before a write line runs: the item deleted or replaced just before it. */
+  beforeWrite?: (fake: FakeClaudeCodeItem) => void;
   /** The keychain file is gone before the line is written. */
   targetGone?: boolean;
   /**
@@ -84,6 +86,8 @@ export interface FakeItemCall {
   account: string;
   keychainFile?: string;
   update?: boolean;
+  /** A read of the item's attributes (no `-w`). */
+  attributes?: boolean;
   /** The bytes of the `-i` line, newline included. */
   lineBytes?: number;
   outcome: "exited" | "waiting" | "hang";
@@ -169,6 +173,9 @@ export class FakeClaudeCodeItem {
   /** The fake clock, in epoch ms. */
   clock = 1_800_000_000_000;
   private value: string | null = null;
+  /** The item's creation date as `security` prints it; a new one each time an item is created. */
+  private created: string | null = null;
+  private creations = 0;
   private reads = 0;
 
   constructor(opts: FakeClaudeCodeItemOptions = {}) {
@@ -220,6 +227,8 @@ export class FakeClaudeCodeItem {
   setItem(item: Record<string, unknown> | null): void {
     const text = item === null ? null : JSON.stringify(item);
     if (this.backend !== "credentials-file") {
+      if (text === null) this.created = null;
+      else if (this.value === null) this.created = this.nextCreated();
       this.value = text;
       return;
     }
@@ -228,6 +237,19 @@ export class FakeClaudeCodeItem {
     } else {
       writeFileSync(this.credentialsFile, text, { mode: 0o600 });
     }
+  }
+
+  /** The `cdat` attribute of a newly created item, as `security` prints it. */
+  private nextCreated(): string {
+    this.creations += 1;
+    const stamp = `202612010000${String(this.creations).padStart(2, "0")}Z`;
+    const hex = Buffer.from(`${stamp}\0`, "latin1").toString("hex").toUpperCase();
+    return `0x${hex}  "${stamp}\\000"`;
+  }
+
+  /** The item's creation date as `security` prints it; null when there is no item. */
+  createdAt(): string | null {
+    return this.created;
   }
 
   /** The fake process table: pid to the start time `ps` would print. This process is in it. */
@@ -316,6 +338,7 @@ export class FakeClaudeCodeItem {
   ): Promise<SecurityRun> {
     assert.notEqual(this.backend, "credentials-file", "no security call on the file backend");
     recheck();
+    if (args[3] === "-s") return this.runAttributes(args, timeoutMs);
     const [op, a, account, w, s, service, keychainFile, ...more] = args;
     assert.equal(op, "find-generic-password");
     assert.deepEqual([a, w, s], ["-a", "-w", "-s"]);
@@ -350,6 +373,48 @@ export class FakeClaudeCodeItem {
     return { kind: "exited", code: 0, stdout: `${stdout}\n` };
   }
 
+  /** `find-generic-password` without `-w`: the item's attributes, never its value. */
+  private runAttributes(args: readonly string[], timeoutMs: number): SecurityRun {
+    const [op, a, account, s, service, keychainFile, ...more] = args;
+    assert.equal(op, "find-generic-password");
+    assert.deepEqual([a, s], ["-a", "-s"]);
+    assert.equal(more.length, 0);
+    assert.equal(account, this.env.USER);
+    this.expectService(service, keychainFile);
+    const call: FakeItemCall = {
+      op: "find-generic-password",
+      service,
+      account,
+      ...(keychainFile === undefined ? {} : { keychainFile }),
+      attributes: true,
+      outcome: "exited",
+    };
+    this.calls.push(call);
+    if (this.knobs.readHangs) {
+      this.clock += timeoutMs;
+      call.outcome = "waiting";
+      return { kind: "waiting" };
+    }
+    if (this.value === null || this.created === null) {
+      call.code = 44;
+      return { kind: "exited", code: 44, stdout: "" };
+    }
+    call.code = 0;
+    const stdout = [
+      `keychain: "${keychainFile ?? join(this.home, "Library/Keychains/login.keychain-db")}"`,
+      "version: 512",
+      'class: "genp"',
+      "attributes:",
+      `    0x00000007 <blob>="${service}"`,
+      `    "acct"<blob>="${account}"`,
+      `    "cdat"<timedate>=${this.created}`,
+      `    "mdat"<timedate>=${this.created}`,
+      `    "svce"<blob>="${service}"`,
+      "",
+    ].join("\n");
+    return { kind: "exited", code: 0, stdout };
+  }
+
   /**
    * One `security -i` line, as a writer would send it. Returns the exit, or
    * `"hang"` when the writer never exits.
@@ -366,7 +431,7 @@ export class FakeClaudeCodeItem {
     assert.equal(more.length, 0);
     assert.equal(account, this.env.USER);
     this.expectService(service, keychainFile);
-    assert.ok(this.value !== null, "-U writes over an item the read found");
+    this.knobs.beforeWrite?.(this);
     const call: FakeItemCall = {
       op: "add-generic-password",
       service,
@@ -402,6 +467,8 @@ export class FakeClaudeCodeItem {
       };
     }
     text = JSON.stringify(item);
+    // `-U` updates the item it finds and creates one when it finds none.
+    if (this.value === null) this.created = this.nextCreated();
     this.value = this.knobs.truncateStored ? text.slice(0, Math.floor(text.length / 2)) : text;
     if (this.knobs.replacesFile && keychainFile !== undefined) {
       const next = `${keychainFile}.sb-${this.calls.length}`;

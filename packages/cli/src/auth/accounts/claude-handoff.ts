@@ -37,9 +37,11 @@ import {
   type ItemWriter,
   fileLockLedger,
   itemAccount,
+  itemHasCreationDate,
   itemLineBytes,
   itemTokens,
   readClaudeCodeItem,
+  readClaudeCodeItemCreated,
   removeLeftLockDirs,
   startItemWriter,
   withClaudeCodeLocks,
@@ -309,7 +311,8 @@ export function parseJournal(raw: unknown): HandoffJournal | null {
     !strings(itemBefore.otherKeys) ||
     !isRecord(toAfter) ||
     typeof toAfter.refresh !== "string" ||
-    typeof toAfter.access !== "string"
+    typeof toAfter.access !== "string" ||
+    (raw.itemCreated !== undefined && typeof raw.itemCreated !== "string")
   ) {
     return null;
   }
@@ -327,7 +330,28 @@ export function parseJournal(raw: unknown): HandoffJournal | null {
       otherKeys: { ...itemBefore.otherKeys },
     },
     toAfter: { refresh: toAfter.refresh, access: toAfter.access },
+    ...(typeof raw.itemCreated === "string" ? { itemCreated: raw.itemCreated } : {}),
   };
+}
+
+/**
+ * Is the item still the one the journal's locked read found? Only a Keychain
+ * item carries a creation date; a journal without one has nothing to compare.
+ * A read that fails counts as another item.
+ */
+async function sameItemCreated(
+  grant: ClaudeCodeItemGrant,
+  journal: HandoffJournal,
+  timeoutMs: number
+): Promise<boolean> {
+  if (journal.itemCreated === undefined) return true;
+  try {
+    return (
+      (await readClaudeCodeItemCreated(grant, grant.binding, timeoutMs)) === journal.itemCreated
+    );
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +542,26 @@ function readJournal(state: StateStore): HandoffJournal | null {
 }
 
 /**
+ * Recovery's read under the locks: {@link acceptItem} of the item now, and
+ * `other` for the same login in an item created since the switch's locked
+ * read. A failed read counts as no item.
+ */
+async function itemAgainstJournal(
+  grant: ClaudeCodeItemGrant,
+  journal: HandoffJournal
+): Promise<"before" | "after" | "other"> {
+  let item: ClaudeCodeItem | null;
+  try {
+    item = await readClaudeCodeItem(grant, grant.binding, LOCKED_READ_MS);
+  } catch {
+    item = null;
+  }
+  const answer = acceptItem(item?.item ?? null, journal);
+  if (answer === "other") return "other";
+  return (await sameItemCreated(grant, journal, LOCKED_READ_MS)) ? answer : "other";
+}
+
+/**
  * Settle an open switch, if there is one: `completed` when the item holds T's
  * login, `cleared` when it holds the login from before. Waits for nothing: a
  * writer that may still run, a lock that is taken, or another item stop it.
@@ -547,13 +591,7 @@ export async function recoverClaudeHandoff(input: {
         { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS, ledger },
         async (hold): Promise<RecoveryOutcome> => {
           const deadline = now() - hold.elapsed() + HOLD_DEADLINE_MS;
-          let item: ClaudeCodeItem | null;
-          try {
-            item = await readClaudeCodeItem(grant, grant.binding, LOCKED_READ_MS);
-          } catch {
-            item = null;
-          }
-          const answer = acceptItem(item?.item ?? null, journal);
+          const answer = await itemAgainstJournal(grant, journal);
           if (answer === "other") return "other-item-state";
           try {
             if (answer === "after") await finishHandoff(state, journal, deadline);
@@ -1056,6 +1094,36 @@ export class ClaudeHandoff {
     }
   }
 
+  /**
+   * Step 10's read under the locks: the item is still the one step 8 read, byte
+   * for byte. Returns the Keychain item's creation date (null on the file
+   * backend), which the read-back compares to tell an update from a creation.
+   */
+  private async lockedRead(
+    before: ClaudeCodeItem,
+    hold: ClaudeCodeLockHold
+  ): Promise<string | null> {
+    const dated = itemHasCreationDate(this.binding);
+    let again: ClaudeCodeItem | null;
+    let created: string | null = null;
+    try {
+      if (dated) {
+        created = await readClaudeCodeItemCreated(
+          this.grant,
+          this.binding,
+          capUntil(hold, VERIFIED_BY_MS)
+        );
+      }
+      again = await readClaudeCodeItem(this.grant, this.binding, capUntil(hold, VERIFIED_BY_MS));
+    } catch (err) {
+      throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login was not changed.`);
+    }
+    if (again?.raw !== before.raw || (dated && created === null)) {
+      throw new ClaudeHandoffError("Claude Code's login changed; retry.");
+    }
+    return created;
+  }
+
   /** Steps 9 to 14. */
   private async underLocks(
     pair: Pair,
@@ -1077,15 +1145,7 @@ export class ClaudeHandoff {
     tooLate(LOCKS_BY_MS, "taking Claude Code's locks");
 
     // Step 10.
-    let again: ClaudeCodeItem | null;
-    try {
-      again = await readClaudeCodeItem(this.grant, this.binding, capUntil(hold, VERIFIED_BY_MS));
-    } catch (err) {
-      throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login was not changed.`);
-    }
-    if (again?.raw !== before.raw) {
-      throw new ClaudeHandoffError("Claude Code's login changed; retry.");
-    }
+    const itemCreated = await this.lockedRead(before, hold);
     this.revalidate(pair);
     if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
@@ -1101,6 +1161,7 @@ export class ClaudeHandoff {
       writer: writer.writer,
       target: { ...this.binding },
       ...journalBase,
+      ...(itemCreated === null ? {} : { itemCreated }),
     };
     try {
       await this.state.commitOwnership(
@@ -1148,6 +1209,17 @@ export class ClaudeHandoff {
       throw new ClaudeHandoffError(
         `Claude Code's login did not read back as written (writer exit ${code}); both accounts ` +
           `stay unknown. Run \`${RESUME}\`.`,
+        3
+      );
+    }
+    if (
+      !(await sameItemCreated(this.grant, journal, Math.max(1, capUntil(hold, READ_BACK_BY_MS))))
+    ) {
+      throw new ClaudeHandoffError(
+        `Claude Code's login reads back as ${pair.t.label}'s, but the item's creation date is not ` +
+          "the one read before the write: the item was gone, and the write created a new one, " +
+          "which may lack the access settings Claude Code gave its own. Both accounts stay " +
+          `unknown; run \`${IMPORT}\` to adopt the login Claude Code holds now.`,
         3
       );
     }

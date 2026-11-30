@@ -518,6 +518,18 @@ function checked(grant: ClaudeCodeItemGrant, binding: ItemBinding): GrantState {
   return state;
 }
 
+/**
+ * The two reads of the binding's item: its value (`-w`), or its attributes
+ * (no `-w`), which carry no part of the value.
+ */
+function readArgs(binding: ItemBinding, what: "value" | "attributes"): string[] {
+  const args = ["find-generic-password", "-a", binding.keychainAccount];
+  if (what === "value") args.push("-w");
+  args.push("-s", binding.service);
+  if (binding.backend === "keychain-file") args.push(binding.keychainFile ?? "");
+  return args;
+}
+
 /** Run before every `security` call: the target is still the one the grant allowed. */
 function recheckTarget(
   grant: ClaudeCodeItemGrant,
@@ -525,16 +537,12 @@ function recheckTarget(
   args: readonly string[]
 ): void {
   const { binding } = grant;
-  const expected = [
-    "find-generic-password",
-    "-a",
-    binding.keychainAccount,
-    "-w",
-    "-s",
-    binding.service,
-  ];
-  if (binding.backend === "keychain-file") expected.push(binding.keychainFile ?? "");
-  if (args.length !== expected.length || args.some((arg, i) => arg !== expected[i])) {
+  const allowed = [readArgs(binding, "value"), readArgs(binding, "attributes")];
+  if (
+    !allowed.some(
+      (expected) => args.length === expected.length && args.every((arg, i) => arg === expected[i])
+    )
+  ) {
     refuse("Only a read of Claude Code's own login item is allowed here.");
   }
   if (binding.backend === "keychain-file") {
@@ -626,15 +634,7 @@ export async function readClaudeCodeItem(
     }
     return text.trim() === "" ? null : itemOf(text);
   }
-  const args = [
-    "find-generic-password",
-    "-a",
-    binding.keychainAccount,
-    "-w",
-    "-s",
-    binding.service,
-  ];
-  if (binding.backend === "keychain-file") args.push(binding.keychainFile ?? "");
+  const args = readArgs(binding, "value");
   const run = await grant.deps.runSecurity(args, timeoutMs, () =>
     recheckTarget(grant, state, args)
   );
@@ -648,6 +648,53 @@ export async function readClaudeCodeItem(
   if (run.code !== 0)
     throw new ClaudeCodeItemReadError(`security exited ${run.code} reading Claude Code's login.`);
   return itemOf(run.stdout);
+}
+
+/** Does the binding's item carry a creation date? Only a Keychain item does. */
+export function itemHasCreationDate(binding: ItemBinding): boolean {
+  return binding.backend !== "credentials-file";
+}
+
+/**
+ * The Keychain item's creation date (`cdat`), as `security` prints it, or null
+ * when there is no item. An update (`add-generic-password -U` over the item)
+ * keeps it; an item deleted and created again has another. Read from the
+ * item's attributes, never its value, so no access dialog is needed.
+ */
+export async function readClaudeCodeItemCreated(
+  grant: ClaudeCodeItemGrant,
+  binding: ItemBinding,
+  timeoutMs: number
+): Promise<string | null> {
+  const state = checked(grant, binding);
+  if (!itemHasCreationDate(binding)) {
+    refuse("Claude Code's login file has no Keychain creation date.");
+  }
+  const args = readArgs(binding, "attributes");
+  const run = await grant.deps.runSecurity(args, timeoutMs, () =>
+    recheckTarget(grant, state, args)
+  );
+  if (run.kind === "waiting") {
+    throw new ClaudeCodeItemReadError(
+      `The Keychain did not answer within ${Math.round(timeoutMs / 100) / 10} s.`
+    );
+  }
+  if (run.code === 44) return null;
+  if (run.code !== 0) {
+    throw new ClaudeCodeItemReadError(
+      `security exited ${run.code} reading the attributes of Claude Code's login item.`
+    );
+  }
+  const dates = run.stdout
+    .split("\n")
+    .map((line) => /^\s*"cdat"<timedate>=(.*)$/.exec(line)?.[1]?.trim())
+    .filter((value): value is string => value !== undefined && value !== "");
+  if (dates.length !== 1) {
+    throw new ClaudeCodeItemReadError(
+      "The creation date of Claude Code's login item was not found."
+    );
+  }
+  return dates[0];
 }
 
 /** The tokens of an item's `claudeAiOauth`, when both are non-empty strings. */

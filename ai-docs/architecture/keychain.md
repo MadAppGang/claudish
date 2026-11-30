@@ -308,7 +308,8 @@ picks one of three backends from positive evidence only (`claudeCodeItemBackend`
 Every backend also refuses a control character in `HOME`, `CLAUDE_CONFIG_DIR`,
 `CLAUDISH_KEYCHAIN_FILE`, `$USER` or any binding field, and a binding that is not one certain item
 (`claudeCodeItemBinding` null). `recheckTarget` runs again before **every** `security` call: the
-arguments must be exactly the read of the binding's own item, and the backend's conditions are run
+arguments must be exactly a read of the binding's own item (its value with `-w`, or its attributes
+without), and the backend's conditions are run
 again. On the keychain-file backend that is every keychain-file condition above, on the file as it
 is at that call (`keychainFileTarget`): a new inode is allowed, and a symlink, a second name
 (`nlink` > 1) or the login keychain by `(dev, ino)` is refused. No grant-time `(dev, ino)` of the
@@ -331,7 +332,16 @@ gives it nothing until the caller has recorded the writer's pid and start time i
 line is `add-generic-password -U -a <acct> -s <svc> -w|-X <json> [<file>]`, every argument quoted
 for `security -i`, on stdin, never in argv. It carries no `-T`, `-l`, `-D` or `-j`: `-U` over the
 item that exists keeps Claude Code's ACL and attributes (D4: the ACL is byte-identical after `-U`).
-The item is never created; on the credentials-file backend `send()` refuses when the file is gone.
+`-U` updates the item it finds and creates one when it finds none (Apple's `keychain_add.c` tries
+the update, then the create), so a write cannot by itself refuse a missing item. The item's
+creation date tells the two apart: under the locks the switch reads the item's attributes
+(`find-generic-password -a <acct> -s <svc> [<file>]`, no `-w`, so no value and no dialog) and
+records the `"cdat"<timedate>` line in the journal (`itemCreated`); the read-back and recovery read
+it again. An update keeps it (D4: the `dump-keychain` attribute dump was byte-identical across a
+`-U`; the attribute output carries `cdat`, as the Muse capture of 2026-10-16 shows). A different
+date, or none, is exit 3 with no owner commit, and recovery answers `other-item-state`, which
+`import` settles. `recheckTarget` allows exactly these two reads. On the credentials-file backend
+`send()` refuses when the file is gone.
 A line longer than `ITEM_LINE_LIMIT` (`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte
 chunk) throws `ItemTooLargeError`, which names both numbers, before anything starts; there is no
 argv fallback, which would put the tokens in `ps`. A write that took fewer bytes than the line leaves

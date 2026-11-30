@@ -1034,14 +1034,17 @@ The steps:
    `saveHeld` stores H's current material as `claudish`-owned. Fault point
    `handoff-exit-after-save`.
 9. Take Claude Code's locks (`withClaudeCodeLocks`); past 1.0 s is too late.
-10. Re-read the item; its raw text must be byte-equal to step 8's, else "Claude Code's login
+10. Read the item's creation date (`cdat`, Keychain backends only) and re-read the item; its raw
+    text must be byte-equal to step 8's and the item must exist, else "Claude Code's login
     changed; retry." Revalidate and check the gates, by 2.0 s.
 11. `startItemWriter` (the writer exists and is named, nothing sent), then commit the journal
-    `{from: H, to: T, writer}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
+    `{from: H, to: T, writer, itemCreated}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
 12. `send()` the line, then wait for the writer's exit until 4.5 s. Fault point
     `handoff-exit-after-item-write`.
-13. Read back until 5.5 s; `acceptItem` must answer `after` (T's tokens with the other keys kept).
-    Fault point `handoff-exit-before-finish`.
+13. Read back until 5.5 s; `acceptItem` must answer `after` (T's tokens with the other keys kept),
+    and the item's creation date must still be the journal's `itemCreated`: `-U` creates an item
+    when it finds none, so a different date means the item was gone and the write made a new one,
+    which is exit 3 with no owner commit (`keychain.md`). Fault point `handoff-exit-before-finish`.
 14. `finishHandoff` with deadline 7.0 s: T becomes `owner: "claude-code"` with `heldItem`, H stays
     `claudish`, the journal closes. Prints "now T; claudish holds H" and "Running sessions adopt it
     at their next request, within about 30 s."
@@ -1056,6 +1059,7 @@ The steps:
 | `send()` refuses the target (`ClaudeCodeItemTargetRefusedError`) | `abandonRecorded` | as above |
 | any other `send()` error, or the writer not exited by 4.5 s | `leaveOpen`: lock directories left in place, writer detached, journal open | 3 |
 | read-back not `after` | journal open | 3 |
+| read-back `after` in an item with another creation date | journal open; recovery answers `other-item-state` | 3 |
 | `finishHandoff` throws | journal open | 3 |
 | any armed handoff fault | the process exits at once | 70 |
 
@@ -1076,8 +1080,8 @@ and by `account import`):
    made since at the same path is never touched. `account use` and `account import` run the same
    step before their own hold. Then take Claude Code's locks; one held is `locks-held`.
 5. Read the item with a 1 s cap (a failed read counts as none). T's tokens: `finishHandoff`,
-   `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else: `other-item-state`, journal
-   kept. Commits use deadline 7.0 s; a failed commit is exit 3.
+   `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else, or an item whose creation
+   date is not the journal's `itemCreated`: `other-item-state`, journal kept. Commits use deadline 7.0 s; a failed commit is exit 3.
 
 `--resume` prints "No switch of Claude Code's login is open.", "…is finished: the account it wrote
 is held." or "…is undone: nothing was written."; any other outcome is exit 3 with its reason.
