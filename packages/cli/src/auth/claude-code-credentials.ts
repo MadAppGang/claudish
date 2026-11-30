@@ -27,9 +27,13 @@
 
 import { spawn } from "node:child_process";
 import {
+  closeSync,
   existsSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmdirSync,
@@ -313,6 +317,14 @@ const ITEM_UNAVAILABLE =
   "claudish does not touch the Keychain with CLAUDISH_DISABLE_KEYCHAIN=1, and Claude Code keeps " +
   "its login there, so `import` and `use` are unavailable.";
 
+function isSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function realOrNull(path: string): string | null {
   try {
     return realpathSync(path);
@@ -590,14 +602,27 @@ export async function readClaudeCodeItem(
 ): Promise<ClaudeCodeItem | null> {
   const state = checked(grant, binding);
   if (binding.backend === "credentials-file") {
+    const file = join(binding.configDir, ".credentials.json");
+    if (!existsSync(file) && !isSymlink(file)) return null;
+    const identity = loginFileIdentity(binding);
     let text: string;
+    let fd: number | undefined;
     try {
-      text = readFileSync(join(binding.configDir, ".credentials.json"), "utf8");
+      // Never follow a link swapped in after the check above.
+      fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const opened = fstatSync(fd);
+      if (opened.dev !== identity.dev || opened.ino !== identity.ino) {
+        refuse(`Claude Code's login file ${file} changed while it was opened.`);
+      }
+      text = readFileSync(fd, "utf8");
     } catch (err) {
+      if (err instanceof ClaudeCodeItemTargetRefusedError) throw err;
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new ClaudeCodeItemReadError(
         `Claude Code's login file could not be read (${(err as NodeJS.ErrnoException).code ?? "error"}).`
       );
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
     return text.trim() === "" ? null : itemOf(text);
   }
@@ -714,9 +739,27 @@ function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void
     keychainFileTarget(state.env, binding, state.realHome);
   } else if (binding.backend === "login-keychain") {
     loginKeychainAllowed(state.env, binding, state.realHome);
-  } else if (!existsSync(join(binding.configDir, ".credentials.json"))) {
+  } else {
+    loginFileIdentity(binding);
+  }
+}
+
+/**
+ * The credentials-file backend's login file, as it is now: a regular file with
+ * one name, never a symbolic link. A link would let a read reach one file while
+ * the rename replaces another. Null when it does not exist.
+ */
+function loginFileIdentity(binding: ItemBinding): { dev: number; ino: number } {
+  const file = join(binding.configDir, ".credentials.json");
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(file);
+  } catch {
     refuse("Claude Code's login file is gone; claudish only replaces a login that exists.");
   }
+  if (!stat.isFile()) refuse(`Claude Code's login file ${file} is not a regular file.`);
+  if (stat.nlink !== 1) refuse(`Claude Code's login file ${file} has more than one name.`);
+  return { dev: stat.dev, ino: stat.ino };
 }
 
 /** `add-generic-password -U` of `item` into the binding's own item, every argument quoted. */
@@ -767,10 +810,16 @@ export async function startItemWriter(
       finish = resolve;
     });
     const file = join(binding.configDir, ".credentials.json");
+    // The file the locked read just read; the rename replaces only that file.
+    const identity = loginFileIdentity(binding);
     return {
       writer: { pid: process.pid, started },
       send: async () => {
         recheckWriteTarget(grant, state);
+        const now = loginFileIdentity(binding);
+        if (now.dev !== identity.dev || now.ino !== identity.ino) {
+          refuse("Claude Code's login file was replaced since it was read; nothing was written.");
+        }
         atomicWriteFileSync(file, JSON.stringify(nextItem), { mode: 0o600, mkdir: false });
         finish(0);
       },
