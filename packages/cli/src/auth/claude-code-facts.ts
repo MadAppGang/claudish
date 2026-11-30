@@ -16,8 +16,9 @@
  */
 
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 /** The Claude Code version these facts were measured against. */
 export const CLAUDE_CODE_FACTS_VERSION = "2.1.268";
@@ -100,3 +101,315 @@ export function claudeCodeGlobalConfigPath(
     ? resolve(claudeCodeConfigDir(env, cwd), ".claude.json")
     : resolve(env.HOME || homedir(), ".claude.json");
 }
+
+// ---------------------------------------------------------------------------
+// The login: client id, URLs, scopes
+// ---------------------------------------------------------------------------
+
+/**
+ * How each fact below was established:
+ *
+ * - **live**: observed on a running Claude Code
+ *   (ai-docs/reports/claude-oauth-facts-2026-10-29.md), version 2.1.312.
+ * - **static**: read in the binary's JavaScript, no request sent. Version 2.1.332
+ *   unless the fact says otherwise.
+ *
+ * `claude-code-facts-check.ts` compares an installed binary with them.
+ */
+export const CLAUDE_CODE_STATIC_FACTS_VERSION = "2.1.332";
+
+/** Claude Code's production OAuth client id. Static. */
+export const CLAUDE_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+
+/** The authorize page of a Claude subscription login (not the Console's). Static. */
+export const CLAUDE_OAUTH_AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize";
+
+/** Exchange and refresh, both a JSON POST. Static. */
+export const CLAUDE_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
+
+/** The redirect of a login that pastes the code instead of listening. Static. */
+export const CLAUDE_OAUTH_MANUAL_REDIRECT_URL = "https://platform.claude.com/oauth/code/callback";
+
+/**
+ * The account a token belongs to: `GET` with the bearer. Claude Code reads it
+ * only with a login whose scopes include `user:profile`, and accepts an answer
+ * that has `account.uuid`, `account.email` and `organization.uuid`. The plan
+ * fields ({@link CLAUDE_CODE_OAUTH_FIELDS}) are optional in it. Static; no
+ * answer was observed.
+ */
+export const CLAUDE_OAUTH_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+
+/** The scope the profile read needs. Static. */
+export const CLAUDE_PROFILE_SCOPE = "user:profile";
+
+/**
+ * The scopes a Claude Code login asks for, in its order. One list for a
+ * subscription and a Console login: only the authorize page differs. Static.
+ */
+export const CLAUDE_SUBSCRIPTION_SCOPES: readonly string[] = [
+  "org:create_api_key",
+  "user:profile",
+  "user:inference",
+  "user:sessions:claude_code",
+  "user:mcp_servers",
+  "user:file_upload",
+  "user:plugins",
+  "user:privacy_consents:write",
+];
+
+/** The scopes every refresh asks for. Static. */
+export const CLAUDE_REFRESH_SCOPES: readonly string[] = [
+  "user:profile",
+  "user:inference",
+  "user:sessions:claude_code",
+  "user:mcp_servers",
+  "user:file_upload",
+  "user:plugins",
+];
+
+/** A refresh also asks for each of these the stored login already has. Static. */
+export const CLAUDE_REFRESH_SCOPES_IF_GRANTED: readonly string[] = [
+  "user:projects:read",
+  "user:projects:write",
+  "user:privacy_consents:write",
+];
+
+// ---------------------------------------------------------------------------
+// The item: what a login writes, and which item it is
+// ---------------------------------------------------------------------------
+
+/** Profile `organization.organization_type` to stored `subscriptionType`; any other is null. Static. */
+export const CLAUDE_SUBSCRIPTION_TYPES: Readonly<Record<string, string>> = {
+  claude_max: "max",
+  claude_pro: "pro",
+  claude_enterprise: "enterprise",
+  claude_team: "team",
+};
+
+/** A login whose exchange names no refresh token lifetime is stored with 30 days. Static. */
+export const CLAUDE_LOGIN_REFRESH_LIFETIME_MS = 2_592_000_000;
+
+/** Where a Claude Code login takes the value of one stored field. */
+export interface ClaudeCodeOAuthField {
+  name: string;
+  source: "exchange" | "profile" | "constant";
+  from: string;
+  /** Left out of the JSON when it has no value. */
+  optional: boolean;
+}
+
+/**
+ * Every field Claude Code's login writes into `claudeAiOauth`, in its order.
+ * Static. `refreshTokenExpiresAt` falls back to
+ * {@link CLAUDE_LOGIN_REFRESH_LIFETIME_MS} at a login; a refresh never extends
+ * it. A null `subscriptionType` is written without its two companions. When the
+ * refresh token ends, Claude Code blanks the tokens in place and may add
+ * `loginEnded`, which no login writes.
+ */
+export const CLAUDE_CODE_OAUTH_FIELDS: readonly ClaudeCodeOAuthField[] = [
+  { name: "accessToken", source: "exchange", from: "access_token", optional: false },
+  { name: "refreshToken", source: "exchange", from: "refresh_token", optional: false },
+  { name: "expiresAt", source: "exchange", from: "now + expires_in * 1000", optional: false },
+  {
+    name: "refreshTokenExpiresAt",
+    source: "exchange",
+    from: "now + refresh_token_expires_in * 1000",
+    optional: false,
+  },
+  { name: "scopes", source: "exchange", from: "scope, split on spaces", optional: false },
+  {
+    name: "subscriptionType",
+    source: "profile",
+    from: "organization.organization_type, through CLAUDE_SUBSCRIPTION_TYPES; else null",
+    optional: false,
+  },
+  {
+    name: "subscriptionTypeSource",
+    source: "constant",
+    from: '"sign_in" when the profile answer had an Anthropic request-id header, else "profile"',
+    optional: true,
+  },
+  {
+    name: "subscriptionTypeVerifiedAt",
+    source: "constant",
+    from: "written by a later profile read, never by a login",
+    optional: true,
+  },
+  {
+    name: "rateLimitTier",
+    source: "profile",
+    from: "organization.rate_limit_tier; else null",
+    optional: false,
+  },
+  {
+    name: "clientId",
+    source: "constant",
+    from: "only a login with another OAuth client; absent for Claude Code's own",
+    optional: true,
+  },
+  {
+    name: "accountUuid",
+    source: "profile",
+    from: "account.uuid; else the exchange's account.uuid",
+    optional: true,
+  },
+  {
+    name: "organizationUuid",
+    source: "profile",
+    from: "organization.uuid; else the exchange's organization.uuid",
+    optional: true,
+  },
+];
+
+/**
+ * The other keys of the item that belong to the account signed in: the ones
+ * Claude Code removes together with {@link CLAUDE_CODE_OAUTH_ITEM_KEY}. The list
+ * differs between versions. Static.
+ */
+export const CLAUDE_ACCOUNT_BOUND_KEYS: readonly string[] = [
+  "organizationUuid",
+  "trustedDeviceToken",
+  "trustedDeviceEnrolledAfterRefusalAtMs",
+  "enterpriseGateway",
+  "designOauth",
+  "chatHistoryOauth",
+  "cloudSessionsOauth",
+  "cloudSessionsSignInEnded",
+  "hybridOauth",
+  "hybridGatewayAuth",
+  "hybridGatewayIdp",
+];
+
+/**
+ * One login item and the directory its locks live in. Two bindings name the same
+ * item only when every field is equal.
+ */
+export interface ItemBinding {
+  backend: "login-keychain" | "keychain-file" | "credentials-file";
+  service: string;
+  keychainAccount: string;
+  /** A realpath. */
+  configDir: string;
+  /** A realpath; `keychain-file` only. */
+  keychainFile?: string;
+}
+
+/**
+ * Where Claude Code's login item is reached. `CLAUDISH_KEYCHAIN_FILE` decides
+ * first, empty included, so a process given a keychain file never reaches the
+ * login keychain; then `CLAUDISH_DISABLE_KEYCHAIN=1`, the one backend that is
+ * not macOS only.
+ */
+export function claudeCodeItemBackend(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): ItemBinding["backend"] | null {
+  if (env.CLAUDISH_KEYCHAIN_FILE !== undefined)
+    return platform === "darwin" ? "keychain-file" : null;
+  if (env.CLAUDISH_DISABLE_KEYCHAIN === "1") return "credentials-file";
+  return platform === "darwin" ? "login-keychain" : null;
+}
+
+/** Account names Claude Code uses as they are; it replaces any other. Static. */
+const KEYCHAIN_ACCOUNT = /^[a-zA-Z0-9._-]+$/;
+
+/**
+ * The binding of the item a Claude Code started with `env` in `cwd` would use,
+ * or null when that is not one certain item: no backend, several candidate
+ * services, an empty `CLAUDE_CONFIG_DIR` (the unsuffixed item with the working
+ * directory's locks), a `CLAUDE_SECURESTORAGE_CONFIG_DIR` that is not the config
+ * directory, a path that does not exist, or a `$USER` Claude Code replaces.
+ */
+export function claudeCodeItemBinding(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+  deps: { platform?: NodeJS.Platform; realpath?: (path: string) => string } = {}
+): ItemBinding | null {
+  const backend = claudeCodeItemBackend(env, deps.platform);
+  if (backend === null || env.CLAUDE_CONFIG_DIR === "") return null;
+  const services = claudeCodeSecureStorageServices("-credentials", env, cwd);
+  if (services.length !== 1) return null;
+  const keychainAccount = env.USER;
+  if (keychainAccount === undefined || !KEYCHAIN_ACCOUNT.test(keychainAccount)) return null;
+
+  const real = (path: string) => realpathOrNull(path, deps.realpath ?? realpathSync);
+  const configDir = real(claudeCodeConfigDir(env, cwd));
+  if (configDir === null) return null;
+  const secure = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  if (secure !== undefined) {
+    if (secure === "" || real(resolve(cwd, secure.normalize("NFC"))) !== configDir) return null;
+  }
+
+  const binding: ItemBinding = { backend, service: services[0], keychainAccount, configDir };
+  if (backend !== "keychain-file") return binding;
+  // A relative path would name another file after a chdir.
+  const file = env.CLAUDISH_KEYCHAIN_FILE ?? "";
+  const keychainFile = isAbsolute(file) ? real(file) : null;
+  return keychainFile === null ? null : { ...binding, keychainFile };
+}
+
+function realpathOrNull(path: string, realpath: (path: string) => string): string | null {
+  try {
+    return realpath(path);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The locks
+// ---------------------------------------------------------------------------
+
+/**
+ * The lock directories Claude Code takes around a change of its login, in its
+ * order: the refresh lock, the older refresh lock beside the directory, the lock
+ * around every write of the item. Live: it waits on each of them and writes
+ * nothing while one is held.
+ */
+export function claudeCodeLockPaths(configDir: string): [string, string, string] {
+  return [
+    join(configDir, ".oauth_refresh.lock"),
+    // Claude Code falls back to the path as given when it has no realpath.
+    `${realpathOrNull(configDir, realpathSync) ?? configDir}.lock`,
+    join(configDir, ".storage-write.lock"),
+  ];
+}
+
+/** The code that decides how the locks behave; `claude-code-facts-check.ts` cuts it. */
+export type ClaudeCodeLockWindow =
+  | "refresh lock options"
+  | "refresh lock taker"
+  | "write lock"
+  | "write lock caller"
+  | "write lines";
+
+export interface ClaudeCodeLockFacts {
+  /** The version whose lock behaviour was observed on a running Claude Code. */
+  liveVersion: string;
+  /** The version the hashes were read from. */
+  hashedVersion: string;
+  windows: Record<ClaudeCodeLockWindow, string>;
+  counts: Record<string, number>;
+}
+
+/**
+ * SHA-256 of each window's normalized text, and how often each literal occurs in
+ * the binary's JavaScript. Static. `liveVersion` and `hashedVersion` differ: the
+ * windows of the live version were not hashed, so a match proves the code of
+ * `hashedVersion`, not the behaviour observed on `liveVersion`.
+ */
+export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
+  liveVersion: "2.1.312",
+  hashedVersion: CLAUDE_CODE_STATIC_FACTS_VERSION,
+  windows: {
+    "refresh lock options": "80dd7eb9c314ed956b73dcad58a903cc0cca86fbc0e9202436aec056f99856f8",
+    "refresh lock taker": "6128432d0a60977f4d55160354af5a9fe920e8a34ca522f3db33c9d0cde0baab",
+    "write lock": "6cbef2691fc5cfcfaffdc03a3b42432f0c3152e02147fb21a37dcab793a6d0e3",
+    "write lock caller": "10f44f19545ce24a1c7d5b22fecbdf33fad3e63dba54051d6d7e2120a83a8ccf",
+    "write lines": "38a945003d04e8cccda56ad591b0f33d6187ecea57267d275e49e410b6008ed7",
+  },
+  counts: {
+    "add-generic-password": 8,
+    ".storage-write": 2,
+  },
+};
