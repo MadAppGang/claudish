@@ -23,9 +23,12 @@ const { linkSync, mkdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } 
   "node:fs"
 );
 const { join } = await import("node:path");
-const { ClaudeCodeItemTargetRefusedError, readClaudeCodeItem, startItemWriter } = await import(
-  "./claude-code-credentials.js"
-);
+const {
+  ClaudeCodeItemTargetRefusedError,
+  grantClaudeCodeItemAccess,
+  readClaudeCodeItem,
+  startItemWriter,
+} = await import("./claude-code-credentials.js");
 const { FakeClaudeCodeItem, claudeCodeItemFor } = await import("./claude-code-item.test-helper.js");
 
 const fakes: InstanceType<typeof FakeClaudeCodeItem>[] = [];
@@ -107,5 +110,25 @@ describe("keychain-file recheck", () => {
       ClaudeCodeItemTargetRefusedError
     );
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe("keychain-file grant and HOME", () => {
+  test("the keychain-file grant refuses when HOME is this user's home", () => {
+    const fake = fakeItem();
+    const deps = { ...fake.deps, realHome: () => fake.home };
+    expect(() => grantClaudeCodeItemAccess(fake.env, "read", deps, fake.root)).toThrow(
+      /HOME set to a scratch directory/
+    );
+  });
+
+  test("the keychain-file grant is made when HOME is a scratch directory", () => {
+    const fake = fakeItem();
+    const realHome = join(fake.root, "real-home");
+    mkdirSync(realHome);
+    const deps = { ...fake.deps, realHome: () => realHome };
+    expect(grantClaudeCodeItemAccess(fake.env, "read", deps, fake.root).binding.backend).toBe(
+      "keychain-file"
+    );
   });
 });

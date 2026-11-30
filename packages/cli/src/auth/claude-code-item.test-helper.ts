@@ -159,6 +159,8 @@ const SUFFIXED = new RegExp(
 export class FakeClaudeCodeItem {
   readonly root: string;
   readonly home: string;
+  /** The home the account database names, for every backend but the login keychain. */
+  readonly accountHome: string;
   readonly configDir: string;
   readonly env: NodeJS.ProcessEnv;
   readonly backend: FakeBackend;
@@ -176,6 +178,8 @@ export class FakeClaudeCodeItem {
     this.root = realpathSync(mkdtempSync(join(tmpdir(), "claudish-fake-item-")));
     this.home = join(this.root, "home");
     mkdirSync(this.home, { recursive: true });
+    this.accountHome = join(this.root, "account-home");
+    mkdirSync(this.accountHome, { recursive: true });
     const env: NodeJS.ProcessEnv = { HOME: this.home, USER: user, PATH: "/usr/bin:/bin" };
     if (backend === "login-keychain") {
       this.configDir = join(this.home, ".claude");
@@ -234,7 +238,9 @@ export class FakeClaudeCodeItem {
 
   readonly deps: ClaudeCodeItemDeps = {
     platform: "darwin",
-    realHome: () => this.home,
+    // The login keychain is reached only under the account's own home; every
+    // other backend runs under a scratch HOME, as `security` measurements need.
+    realHome: () => (this.backend === "login-keychain" ? this.home : this.accountHome),
     now: () => this.clock,
     sleep: async (ms) => {
       this.clock += ms;

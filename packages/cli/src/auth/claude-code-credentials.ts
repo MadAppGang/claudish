@@ -399,6 +399,15 @@ function keychainFileTarget(env: NodeJS.ProcessEnv, binding: ItemBinding, realHo
   if (binding.service === claudeCodeSecureStorageServices("-credentials", {}, "/")[0]) {
     refuse(`${named} needs the config directory's own Keychain service; set CLAUDE_CONFIG_DIR.`);
   }
+  // `security` falls back to the user's search list when it cannot open the
+  // named file. Under a scratch HOME that list is empty, so a failed open can
+  // reach no other item; under the real home it holds the login keychain.
+  const home = env.HOME ? realOrNull(env.HOME) : null;
+  if (home === null || home === (realOrNull(realHome) ?? realHome)) {
+    refuse(
+      `${named} is used only with HOME set to a scratch directory, not this user's home (${realHome}).`
+    );
+  }
 }
 
 /** The login keychain's conditions: the real home, no test marker, no file login beside it. */
