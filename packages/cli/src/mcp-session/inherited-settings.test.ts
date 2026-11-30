@@ -873,7 +873,6 @@ function tempManaged(): inherited.ManagedPaths & {
       join(dir, "prefs", "com.anthropic.claudecode.plist"),
     ],
     remoteSettingsFile: join(dir, "remote", "remote-settings.json"),
-    hybridSettingsDir: join(dir, "remote", "state"),
     registryPolicyKeys: [],
     readPlist: (path) => readFileSync(path, "utf-8"),
   };
@@ -1384,7 +1383,6 @@ describe("realManagedPaths", () => {
       managedMcpFile: join(dir, "managed-mcp.json"),
       managedPreferencePlists: [],
       remoteSettingsFile: null,
-      hybridSettingsDir: null,
       registryPolicyKeys: [],
     });
   });

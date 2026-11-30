@@ -111,10 +111,10 @@ export CLAUDISH_CLASSIFIER_PROVIDER=anthropic
 
 ### `CLAUDISH_CLASSIFIER_MODEL`
 
-Native Claude model the classifier request is rewritten onto. Setting it also enables passthrough. Defaults to `claude-sonnet-5`. CLI equivalent: `--classifier-model <id>`.
+Native Claude model the classifier request is rewritten onto. Setting it also enables passthrough. Defaults to the newest Sonnet in the cloud models catalog, read for each classifier request. With no catalog and no model named, the classifier request is answered with a 400 `invalid_request_error` that names this variable and `--classifier-model`; it is never sent upstream. CLI equivalent: `--classifier-model <id>`.
 
 ```bash
-export CLAUDISH_CLASSIFIER_MODEL=claude-sonnet-5
+export CLAUDISH_CLASSIFIER_MODEL=claude-sonnet-5-5
 ```
 
 ### `CLAUDISH_CLASSIFIER_DEBUG`

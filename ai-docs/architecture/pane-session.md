@@ -289,8 +289,14 @@ until 10.4.2 claudish's own box test refused that one label and every slot given
 `registry_idle_gate_starting` comparison is the canary for the same class of miss on magmux's side.
 
 **Nothing is ever auto-accepted.** Every 2.1.290 boot dialog has `❯ No, exit` as its default, and
-accepting one on the user's behalf (trusting a folder, enabling a project's MCP servers) is a
-decision claudish has no standing to make. The bypass-permissions dialog is the one that `-y`
+pressing one on the user's behalf (enabling a project's MCP servers, accepting an API key) is a
+decision claudish has no standing to make. Folder trust is the one decision the MCP caller makes
+itself, by naming `work_dir`: before a `create_session` pane starts, claudish WRITES that folder's
+trust into Claude Code's `.claude.json` (`projects[<real path>].hasTrustDialogAccepted`, under
+Claude Code's own lock, only when the folder is not trusted yet), so the trust dialog never
+draws. It never presses the dialog: a folder it could not record (an unreadable config, a held
+lock, the home folder) still stops at `dialog:trust` and ends `first_run_dialog`
+(`mcp-sessions.md` § A work_dir child's folder trust). The bypass-permissions dialog is the one that `-y`
 itself would cause, so it is suppressed instead: a pane child's `--settings` overlay carries
 `skipDangerousModePermissionPrompt: true`, gated on `isPaneChild()` (`CLAUDISH_PANE_CHILD=1` AND
 `CLAUDISH_PANE_CWD`) so no other launch gets it (D5). The same overlay, on the same gate, carries

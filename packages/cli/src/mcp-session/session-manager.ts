@@ -124,7 +124,6 @@ import { watchTokenFile } from "../view/token-watch.js";
 import { type ClaimCaller, MCP_CALLER, type ViewClaims } from "../view/view-claims.js";
 import type { ViewFeed } from "../view/view-feed.js";
 import { sessionsDirFrom } from "./home-dir.js";
-import { type HostLaunchReader, readHostLaunch } from "./host-launch.js";
 import {
   type InheritedMcpConfig,
   type ManagedPaths,
@@ -137,12 +136,9 @@ import {
 import { hostPidFrom } from "./parent-session.js";
 import {
   type PluginHandover,
-  type PluginProbeOutcome,
-  type PluginProbeRunner,
-  type PolicyPlatform,
-  hostPolicyPlatform,
+  type PluginHandoverOutcome,
   inheritedPluginsFor,
-} from "./plugin-probe.js";
+} from "./plugin-handover.js";
 import { ScrollbackBuffer } from "./scrollback-buffer.js";
 import type {
   SessionCreateOptions,
@@ -150,6 +146,7 @@ import type {
   SessionInfo,
   SessionManagerOptions,
 } from "./types.js";
+import { type WorkDirTrustOutcome, ensureWorkDirTrust } from "./work-dir-trust.js";
 
 /** One record of the session's own event log, as `get_diagnostics` returns it. */
 export interface DiagnosticEvent {
@@ -410,11 +407,11 @@ function inheritedLayerFor(
 
 /**
  * `spawn.json`'s `inheritedPlugins` (ids and versions only, never a path; left out when
- * nothing is handed over) and `pluginProbe` (left out when no probe was due).
+ * nothing is handed over) and `pluginHandover` (left out when no hand-over was due).
  */
 function pluginRecordOf(handover: PluginHandover | null): {
   inheritedPlugins?: Array<{ id: string; version?: string }>;
-  pluginProbe?: PluginProbeOutcome;
+  pluginHandover?: PluginHandoverOutcome;
 } {
   if (!handover) return {};
   const { plugins, outcome } = handover;
@@ -422,7 +419,7 @@ function pluginRecordOf(handover: PluginHandover | null): {
     ...(plugins.length > 0
       ? { inheritedPlugins: plugins.map(({ id, version }) => ({ id, version })) }
       : {}),
-    pluginProbe: outcome,
+    pluginHandover: outcome,
   };
 }
 
@@ -839,19 +836,14 @@ export class SessionManager {
   /** createSession calls past their checks whose entry is not in the map yet. */
   private starting = 0;
   /**
-   * Session starts in flight, from the magmux check (before the plugin probes) to the pane;
-   * `shutdownAll` waits for them, so no probe or pane outlives the server unsettled.
+   * Session starts in flight, from the magmux check to the pane; `shutdownAll` waits for them,
+   * so no pane outlives the server unsettled.
    */
   private readonly pendingStarts = new Set<Promise<void>>();
   /**
-   * Aborted by `shutdownAll`, and never replaced: a start in its plugin probes kills them and
-   * starts no pane.
-   */
-  private readonly startAbort = new AbortController();
-  /**
    * Set by `shutdownAll` before it waits for the starts in flight, and never cleared: from then
    * on `createSession` refuses at entry and after each await, so a start that arrives during
-   * teardown starts no probe and no pane.
+   * teardown starts no pane.
    */
   private shuttingDown = false;
   private readonly _hostPid: number;
@@ -868,10 +860,6 @@ export class SessionManager {
   private readonly feed: ViewFeed | undefined;
   private readonly claims: ViewClaims | undefined;
   private readonly managedPaths: ManagedPaths;
-  private readonly pluginProbe: PluginProbeRunner | undefined;
-  private readonly pluginProbeTimeoutMs: number | undefined;
-  private readonly readHostLaunch: HostLaunchReader;
-  private readonly pluginPolicyPlatform: PolicyPlatform | undefined;
 
   constructor(options?: SessionManagerOptions) {
     // Computed once: the Claude Code process that launched this MCP server
@@ -897,10 +885,6 @@ export class SessionManager {
     this.feed = options?.feed;
     this.claims = options?.claims;
     this.managedPaths = options?.managedPaths ?? realManagedPaths();
-    this.pluginProbe = options?.pluginProbe;
-    this.pluginProbeTimeoutMs = options?.pluginProbeTimeoutMs;
-    this.readHostLaunch = options?.readHostLaunch ?? readHostLaunch;
-    this.pluginPolicyPlatform = options?.pluginPolicyPlatform;
   }
 
   /** The process's hook engine (§2.2), awaited before the first pane spawn. Never rejects. */
@@ -1034,7 +1018,8 @@ export class SessionManager {
       setupFrom?: string;
       inheritedMcpServers?: string[];
       inheritedPlugins?: Array<{ id: string; version?: string }>;
-      pluginProbe?: PluginProbeOutcome;
+      pluginHandover?: PluginHandoverOutcome;
+      workDirTrust?: WorkDirTrustOutcome;
       agentRequested?: string;
       taskType?: string;
     }
@@ -1090,6 +1075,17 @@ export class SessionManager {
     }
     const parentEnv = opts.parentEnv ?? this.parentEnv;
     const childCwd = opts.cwd ?? process.cwd();
+    // Also before any pane: the caller's plugin copies a child outside setup_from's
+    // repository would load at another version, or not at all, read from Claude Code's
+    // config files. Null for the same repository.
+    const plugins = inheritedPluginsFor({
+      setupReal,
+      childCwd,
+      layer: inherited.layer,
+      childFlags: callerFlags,
+      env: parentEnv,
+      managed: this.managedPaths,
+    });
     // Also before any pane. A `.mcp.json` Claude Code would skip (malformed, unreadable or
     // over its size limit) is skipped with a log line naming its path. A caller's
     // `--strict-mcp-config` already states the child's exact server set.
@@ -1110,8 +1106,7 @@ export class SessionManager {
       if (counted) this.starting--;
       counted = false;
     };
-    // Tracked from here, before the plugin probes, so a shutdown waits for (and aborts) them.
-    const { signal } = this.startAbort;
+    // Tracked from here, so a shutdown waits for the start, the trust write included.
     let releaseStart: () => void = () => {};
     const tracked = new Promise<void>((done) => {
       releaseStart = done;
@@ -1120,29 +1115,25 @@ export class SessionManager {
     try {
       await assertMagmuxAvailable(this.magmuxBinary);
       this.refuseWhileShuttingDown();
-      // Also before any pane: the caller's plugin copies a child outside setup_from's
-      // repository would load at another version, or not at all, read from two quiet Claude
-      // Code probes, the caller's with the host's own launch flags. Null (no probe) for the
-      // same repository.
-      const plugins = await inheritedPluginsFor({
-        setupReal,
-        childCwd,
-        layer: inherited.layer,
-        childFlags: callerFlags,
-        env: parentEnv,
-        managed: this.managedPaths,
-        hostPid: this._hostPid,
-        readHostLaunch: this.readHostLaunch,
-        policyPlatform: this.pluginPolicyPlatform ?? hostPolicyPlatform(parentEnv),
-        runner: this.pluginProbe,
-        timeoutMs: this.pluginProbeTimeoutMs,
-        signal,
-      });
-      this.refuseWhileShuttingDown();
       reservePanes(1, sockRootFor(parentEnv));
       let entry: SessionEntry;
       try {
-        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins);
+        // The work_dir the caller named gets Claude Code's folder trust, so the child does not
+        // stop at the trust dialog claudish never answers. Only that folder, only when not
+        // trusted yet, and only once the pane is reserved, so a refused session writes none;
+        // a config claudish cannot read or lock is left as it is.
+        const workDirTrust =
+          opts.cwd !== undefined
+            ? await ensureWorkDirTrust({
+                workDir: opts.cwd,
+                env: parentEnv,
+                childFlags: callerFlags,
+                // a shutdown that begins while the lock is waited for stops the write
+                shouldStop: () => this.shuttingDown,
+              })
+            : undefined;
+        this.refuseWhileShuttingDown();
+        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins, workDirTrust);
       } catch (err) {
         releasePaneReservations(1);
         throw err;
@@ -1152,7 +1143,7 @@ export class SessionManager {
       if (inherited.layer) {
         flags = [...inherited.restFlags, "--settings", join(entry.sessionDir, INHERITED_SETTINGS)];
       }
-      // Before the caller's flags, which the probes were given too.
+      // Before the caller's flags.
       flags = [...pluginDirFlags(plugins), ...flags];
       // First, so a caller's own `--mcp-config` comes later and wins a name clash.
       if (inheritedMcp) flags = ["--mcp-config", join(entry.sessionDir, INHERITED_MCP), ...flags];
@@ -1176,7 +1167,8 @@ export class SessionManager {
     opts: SessionCreateOptions,
     inheritedLayer: Record<string, unknown> | null,
     inheritedMcp: InheritedMcpConfig | null,
-    plugins: PluginHandover | null
+    plugins: PluginHandover | null,
+    workDirTrust: WorkDirTrustOutcome | undefined
   ): SessionEntry {
     const sessionId = opts.sessionId ?? randomUUID().slice(0, 8);
     // Minted here: it is the child's transcript basename, known BEFORE the pane starts.
@@ -1204,6 +1196,7 @@ export class SessionManager {
       // Names only: a definition can carry headers, env and tokens.
       inheritedMcpServers: inheritedMcp ? Object.keys(inheritedMcp.mcpServers) : undefined,
       ...pluginRecordOf(plugins),
+      ...(workDirTrust ? { workDirTrust } : {}),
       ...(agentRequested ? { agentRequested } : {}),
       // undefined is left out of spawn.json by JSON.stringify
       taskType: opts.taskType,
@@ -2069,11 +2062,9 @@ export class SessionManager {
    * panes gone awaits its own no-orphan check.
    */
   async shutdownAll(): Promise<void> {
-    // Set first: a start entering from here on refuses before any probe or pane. A start
-    // still in its plugin probes kills them and starts no pane; a pane still starting would
-    // otherwise be skipped here and run on unsettled.
+    // Set first: a start entering from here on refuses before any pane. A pane still
+    // starting would otherwise be skipped here and run on unsettled.
     this.shuttingDown = true;
-    this.startAbort.abort();
     await Promise.all([...this.pendingStarts]);
     const pending: Promise<unknown>[] = [];
     for (const entry of this.sessions.values()) {

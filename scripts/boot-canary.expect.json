@@ -9,29 +9,13 @@
   "mcp": { "boot": "choice", "registry": "absent" },
   "settingserr": { "boot": "choice", "registry": "absent" },
   "nokey": { "boot": "repl", "registry": "idle" },
-  "pluginprobe": {
+  "trustwrite": { "boot": "repl", "registry": "idle", "trustWrite": "written" },
+  "pluginresolve": {
     "boot": "init",
-    "probe": "ok",
-    "plugins": "installed",
-    "productionRequests": 0,
+    "resolver": "matches",
+    "rows": "exercised",
+    "dependency": "demoted",
     "modelRequests": 0,
-    "realTurns": 0,
-    "sideEffects": "none",
-    "exit": "0",
-    "result": "turns:0",
-    "policySources": "known",
-    "providerSwitches": "known",
-    "policyGate": "open",
-    "answer": "effort-usage",
-    "login": "subscription",
-    "probeLogin": "none",
-    "handoff": "unread",
-    "handoffControl": "read",
-    "unixSocket": "unused",
-    "runnerSocket": "unused",
-    "commandSettings": "known",
-    "userHelperGate": "user_command_setting",
-    "restrictedMode": "matches",
-    "safeMode": "refused"
+    "exit": "0"
   }
 }

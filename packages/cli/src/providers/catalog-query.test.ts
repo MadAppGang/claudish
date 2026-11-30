@@ -6,9 +6,8 @@
  * Covers:
  *   - findEntryByAlias: hit, miss, multi-entry cache
  *   - findEntryByModelId: hit, miss
- *   - findVisionAlias: respects `supportsVision === true`, miss when no vision entry
- *   - Cache missing (readAllModelsCache → null): all three return null without throwing
- *   - Empty entries array: all three return null
+ *   - Cache missing (readAllModelsCache → null): both return null without throwing
+ *   - Empty entries array: both return null
  *
  * Mock strategy mirrors `catalog-warm.test.ts` — `mock.module` swaps the
  * `./all-models-cache.js` module so `readAllModelsCache()` returns a synthetic
@@ -55,12 +54,7 @@ mock.module("./all-models-cache.js", () => ({
 }));
 
 // Now import the module under test. The mock above is wired in.
-import {
-  _resetMemo,
-  findEntryByAlias,
-  findEntryByModelId,
-  findVisionAlias,
-} from "./catalog-query.js";
+import { _resetMemo, findEntryByAlias, findEntryByModelId } from "./catalog-query.js";
 
 // Touch the file so `statSync(ALL_MODELS_CACHE_PATH)` resolves in the memo
 // path. The mocked `readAllModelsCache` ignores the file contents.
@@ -198,27 +192,6 @@ describe("findEntryByModelId", () => {
   });
 });
 
-describe("findVisionAlias", () => {
-  beforeEach(() => {
-    mockReadResult = diskCache(standardEntries());
-  });
-
-  test("returns the sonnet entry (supportsVision: true)", () => {
-    const result = findVisionAlias("sonnet");
-    expect(result).not.toBeNull();
-    expect(result?.modelId).toBe("claude-sonnet-4-6");
-    expect(result?.supportsVision).toBe(true);
-  });
-
-  test("haiku entry has supportsVision: false → null", () => {
-    expect(findVisionAlias("haiku")).toBeNull();
-  });
-
-  test("'nonexistent-alias' → null", () => {
-    expect(findVisionAlias("nonexistent-alias")).toBeNull();
-  });
-});
-
 describe("when readAllModelsCache returns null (cache missing)", () => {
   beforeEach(() => {
     mockReadResult = null;
@@ -233,11 +206,6 @@ describe("when readAllModelsCache returns null (cache missing)", () => {
     expect(() => findEntryByModelId("claude-opus-4-7")).not.toThrow();
     expect(findEntryByModelId("claude-opus-4-7")).toBeNull();
   });
-
-  test("findVisionAlias returns null without throwing", () => {
-    expect(() => findVisionAlias("sonnet")).not.toThrow();
-    expect(findVisionAlias("sonnet")).toBeNull();
-  });
 });
 
 describe("when cache exists but entries is empty", () => {
@@ -251,9 +219,5 @@ describe("when cache exists but entries is empty", () => {
 
   test("findEntryByModelId returns null", () => {
     expect(findEntryByModelId("claude-opus-4-7")).toBeNull();
-  });
-
-  test("findVisionAlias returns null", () => {
-    expect(findVisionAlias("sonnet")).toBeNull();
   });
 });
