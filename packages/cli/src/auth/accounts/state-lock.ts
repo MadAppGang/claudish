@@ -63,11 +63,13 @@ export interface StateLockOptions {
   deps?: FileLockOptions["deps"];
   /** Override the path (tests point it at a temp HOME). */
   path?: string;
+  /** How long to wait for the lock. Defaults to {@link STATE_LOCK_TIMEOUT_MS}. */
+  timeoutMs?: number;
 }
 
 /**
  * Run `work` under `state.lock`, or return `null` when the lock could not be
- * taken within 2 s.
+ * taken within `timeoutMs` (2 s).
  *
  * `null` — rather than a throw — is the signal the caller needs, because the
  * decision of whether a dropped update is silent or loud belongs to the FIELD
@@ -81,7 +83,7 @@ export async function withStateLock<T>(
   let handle: LockHandle;
   try {
     handle = await acquireFileLock(path, {
-      timeoutMs: STATE_LOCK_TIMEOUT_MS,
+      timeoutMs: opts.timeoutMs ?? STATE_LOCK_TIMEOUT_MS,
       pollMs: 25,
       staleMs: STATE_LOCK_STALE_MS,
       // No heartbeat: the hold is milliseconds and the TTL is 10 s.

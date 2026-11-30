@@ -11,6 +11,7 @@
  */
 
 import { shellWord } from "./account-label.js";
+import type { Holder } from "./claude-ownership.js";
 import { liveWindows } from "./policy.js";
 import type { AccountDescription, PoolDescription } from "./pool.js";
 import { type AccountProvider, formatReset, printable } from "./types.js";
@@ -63,6 +64,8 @@ export interface AccountView {
   needsLoginReason: string | null;
   /** `claudish login codex <label>`, shell-quoted. */
   loginCommand: string;
+  /** Who holds a Claude account claudish does not, and what settles an unknown holder. */
+  ownership?: { text: string; command?: string };
   /** `last seen 5 min ago · <store>` or `never contacted · <store>`. */
   lastSeen: string;
 }
@@ -159,6 +162,45 @@ function statusOf(row: AccountDescription): AccountStatus {
   }
 }
 
+/** A path as one shell word. */
+function quotedPath(path: string): string {
+  return `'${path.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The one command that settles an unknown holder. */
+function unknownHolderCommand(
+  reason: Extract<Holder, { kind: "unknown" }>["reason"],
+  label: string,
+  ownership: NonNullable<PoolDescription["ownership"]>
+): string {
+  switch (reason) {
+    case "state-unreadable":
+      return ownership.failure === "corrupt"
+        ? `mv ${quotedPath(ownership.statePath)} ${quotedPath(`${ownership.statePath}.corrupt`)}`
+        : `chmod 600 ${quotedPath(ownership.statePath)}`;
+    case "handoff-open":
+      return "claudish account use claude --resume";
+    case "owner-absent":
+      return ownership.heldHere
+        ? `claudish login claude ${shellWord(label)}`
+        : "claudish account import claude";
+  }
+}
+
+function ownershipOf(row: AccountDescription, pool: PoolDescription): AccountView["ownership"] {
+  const { holder } = row;
+  if (!holder || holder.kind === "claudish") return undefined;
+  if (holder.kind === "claude-code") {
+    return { text: `held by Claude Code (${printable(holder.item.configDir)})` };
+  }
+  return {
+    text: `ownership unknown: ${holder.reason}`,
+    ...(pool.ownership
+      ? { command: unknownHolderCommand(holder.reason, row.record.label, pool.ownership) }
+      : {}),
+  };
+}
+
 export function accountView(
   row: AccountDescription,
   pool: PoolDescription,
@@ -167,6 +209,7 @@ export function accountView(
   const { record } = row;
   const who = record.identity.email ?? record.identity.chatgptAccountId;
   const blocker = row.blocker;
+  const ownership = ownershipOf(row, pool);
   const minutes = row.state.lastSeenAt
     ? Math.max(0, Math.round((now - row.state.lastSeenAt) / 60_000))
     : null;
@@ -189,6 +232,7 @@ export function accountView(
     needsLoginReason:
       blocker?.kind === "needs-reauth" ? (row.state.needsReauth?.lastReason ?? null) : null,
     loginCommand: `claudish login ${accountVendorOf(row.ref.provider)} ${shellWord(record.label)}`,
+    ...(ownership ? { ownership } : {}),
     lastSeen:
       minutes !== null
         ? `last seen ${minutes} min ago · ${row.store}`

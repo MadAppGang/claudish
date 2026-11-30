@@ -65,6 +65,12 @@ export interface AccountCandidate {
    * wedged account costs one request its wait, not every request.
    */
   recentCredentialFailure?: boolean;
+  /** Claude Code holds this Claude account, so claudish's copy of it is not used. */
+  heldByClaudeCode?: boolean;
+  /** Set when who holds this Claude account is not known: why. Treated as held. */
+  ownershipUnknown?: string;
+  /** The request's own bearer is this held account's, so it can serve without a token. */
+  servableByInbound?: boolean;
 }
 
 export interface SelectOptions {
@@ -216,6 +222,20 @@ function isExcluded(candidate: AccountCandidate, opts: SelectOptions): boolean {
   );
 }
 
+/** The blocker of an account claudish does not hold and the request cannot serve. */
+function heldBlocker(candidate: AccountCandidate): AccountBlocker | null {
+  if (candidate.servableByInbound) return null;
+  if (candidate.heldByClaudeCode) {
+    return { kind: "unavailable", ref: candidate.ref, reason: "held by Claude Code" };
+  }
+  if (candidate.ownershipUnknown === undefined) return null;
+  return {
+    kind: "unavailable",
+    ref: candidate.ref,
+    reason: `ownership unknown: ${candidate.ownershipUnknown}`,
+  };
+}
+
 /**
  * Why this account cannot serve, or null when it can.
  *
@@ -240,7 +260,10 @@ export function blockerFor(
       ...(candidate.exhaustedEstimated ? { estimated: true } : {}),
     };
   }
-  if (candidate.needsReauth) {
+  const held = heldBlocker(candidate);
+  if (held) return held;
+  // A servable one is signed with the request's own bearer, not the stored login.
+  if (candidate.needsReauth && !candidate.servableByInbound) {
     return {
       kind: "needs-reauth",
       ref: candidate.ref,
@@ -293,6 +316,8 @@ export function selectAccount(candidates: AccountCandidate[], opts: SelectOption
     if (!pinned.enabled) return { kind: "none", blockers: [{ kind: "disabled", ref: pinned.ref }] };
     if (isExcluded(pinned, opts))
       return { kind: "none", blockers: [{ kind: "excluded", ref: pinned.ref }] };
+    const held = heldBlocker(pinned);
+    if (held) return { kind: "none", blockers: [held] };
     return { kind: "selected", candidate: pinned, reason: "pinned" };
   }
 
@@ -307,7 +332,7 @@ export function selectAccount(candidates: AccountCandidate[], opts: SelectOption
 
   // Accounts this process just failed to lease are a last resort: the normal
   // order runs over the rest, and only when nothing else is eligible over them.
-  const preferred = eligible.filter((c) => !c.recentCredentialFailure);
+  const preferred = eligible.filter((c) => !c.recentCredentialFailure || c.servableByInbound);
   const pool = preferred.length > 0 ? preferred : eligible;
   const chosen = opts.preferred ? pool.find((c) => c.ref.id === opts.preferred) : undefined;
   if (chosen && !isOverThreshold(chosen, now, opts)) {
