@@ -32,6 +32,12 @@ import {
 } from "../claude-code-facts.js";
 import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken, shellWord } from "./account-label.js";
+import {
+  type RecoveryOutcome,
+  parseJournal,
+  recoverClaudeHandoff,
+  recoveryRefusal,
+} from "./claude-handoff.js";
 import { parseItemBinding, sameItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { accountRefreshLockPath } from "./paths.js";
@@ -230,22 +236,36 @@ function importableLogin(item: ClaudeCodeItem | null): {
   return { oauth, tokens };
 }
 
+/** An open switch recovery could not settle, which this import closes. */
+interface KeptJournal {
+  id: string;
+  from: string;
+  to: string;
+}
+
 /**
  * The import's commit: `rId` held for `binding`, every other row held for it
- * displaced. Compare-and-set: no journal, and every displaced row in `gateSet`.
- * Returns the displaced ids.
+ * displaced, and so are the rows of the `kept` journal, which is deleted.
+ * Compare-and-set: the open journal is `kept` (or none, without one), and every
+ * displaced row is in `gateSet`. Returns the displaced ids.
  */
 function adoptItem(
   doc: StateDoc,
   binding: ItemBinding,
   rId: string,
   gateSet: ReadonlySet<string>,
-  boundAccess: string
+  boundAccess: string,
+  kept?: KeptJournal
 ): string[] {
-  if (doc.handoff !== undefined) {
+  const openId = isRecord(doc.handoff) ? doc.handoff.id : undefined;
+  if (kept === undefined ? doc.handoff !== undefined : openId !== undefined && openId !== kept.id) {
     throw new OwnershipConflictError("a switch of Claude Code's login began");
   }
-  const displaced = heldFor(doc, binding).filter((id) => id !== rId);
+  const journalRows = kept ? [kept.from, kept.to] : [];
+  const displaced = [...new Set([...heldFor(doc, binding), ...journalRows])].filter(
+    (id) => id !== rId
+  );
+  delete doc.handoff;
   const outside = displaced.find((id) => !gateSet.has(id));
   if (outside !== undefined) {
     throw new OwnershipConflictError(`account ${outside} became held meanwhile`);
@@ -510,6 +530,35 @@ export class ClaudeAccountImport {
     return take(0);
   }
 
+  /**
+   * Step 1's recovery of an open switch. Settled: nothing is kept. Neither the
+   * login before nor the one written: the journal is returned, for this import's
+   * commit to close. Anything else stops with exit 3.
+   */
+  private async recover(): Promise<KeptJournal | undefined> {
+    const journal = parseJournal(this.state.read(true).state.handoff);
+    let outcome: RecoveryOutcome;
+    try {
+      outcome = await recoverClaudeHandoff({
+        grant: this.deps.grant,
+        deps: {
+          configPath: this.deps.configPath,
+          env: this.env,
+          state: this.state,
+          now: this.now,
+          ...(this.deps.gateOptions ? { gateOptions: this.deps.gateOptions } : {}),
+        },
+      });
+    } catch (err) {
+      throw new ClaudeImportError(errorText(err), 3);
+    }
+    if (outcome === "none" || outcome === "completed" || outcome === "cleared") return undefined;
+    if (outcome === "other-item-state" && journal) {
+      return { id: journal.id, from: journal.from, to: journal.to };
+    }
+    throw new ClaudeImportError(recoveryRefusal(outcome, journal), 3);
+  }
+
   async run(opts: { label?: string } = {}): Promise<string[]> {
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
@@ -526,13 +575,7 @@ export class ClaudeAccountImport {
         }. Nothing was changed.`
       );
     }
-    if (before.handoff) {
-      throw new ClaudeImportError(
-        `A switch of Claude Code's login from ${before.handoff.from} to ${before.handoff.to} is ` +
-          "not settled, so whose login the item holds is unknown. Nothing was changed.",
-        3
-      );
-    }
+    const kept = before.handoff ? await this.recover() : undefined;
 
     const login = await this.readLogin(binding);
     const { row: r } = await this.register(login, opts.label);
@@ -541,7 +584,12 @@ export class ClaudeAccountImport {
 
     const rows = this.rows();
     const snapshot = this.state.ownershipSnapshot({ force: true });
-    if (!snapshot.readable || snapshot.handoff) {
+    const sameJournal =
+      snapshot.handoff === undefined ||
+      (kept !== undefined &&
+        snapshot.handoff.from === kept.from &&
+        snapshot.handoff.to === kept.to);
+    if (!snapshot.readable || !sameJournal) {
       throw new ClaudeImportError(`claudish's account state changed while importing. ${RUN_AGAIN}`);
     }
     const heldNow = Object.entries(snapshot.accounts)
@@ -549,7 +597,7 @@ export class ClaudeAccountImport {
         ([, f]) => f.owner === "claude-code" && f.heldItem && sameItemBinding(f.heldItem, binding)
       )
       .map(([id]) => id);
-    const gateSet = new Set([r.id, ...heldNow]);
+    const gateSet = new Set([r.id, ...heldNow, ...(kept ? [kept.from, kept.to] : [])]);
     const displaced: string[] = [];
 
     await this.underGates([...gateSet], rows, async (holds) => {
@@ -578,7 +626,7 @@ export class ClaudeAccountImport {
                 displaced.splice(
                   0,
                   displaced.length,
-                  ...adoptItem(doc, binding, r.id, gateSet, fingerprints.access)
+                  ...adoptItem(doc, binding, r.id, gateSet, fingerprints.access, kept)
                 );
               },
               { deadline }
