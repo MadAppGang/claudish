@@ -1097,7 +1097,8 @@ and by `account import`):
    and the record write has no record; Claude Code replaces it as stale (60 s, 15 s). A directory is removed only when
    the recording process is gone and the directory still has that identity, so one Claude Code
    made since at the same path is never touched. `account use` and `account import` run the same
-   step before their own hold. Then take Claude Code's locks; one held is `locks-held`.
+   step before their own hold; import first reads the state again under its gates and refuses when
+   a switch opened since its own check, or when the writer of the journal it kept still runs. Then take Claude Code's locks; one held is `locks-held`.
 5. Read the item with a 1 s cap (a failed read counts as none). T's tokens: `finishHandoff`,
    `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else, or an item whose creation
    date is not the journal's `itemCreated`: `other-item-state`, journal kept. Commits use deadline 7.0 s; a failed commit is exit 3.

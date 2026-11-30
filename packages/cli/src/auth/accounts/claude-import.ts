@@ -24,6 +24,7 @@ import {
   readClaudeCodeItem,
   removeLeftLockDirs,
   withClaudeCodeLocks,
+  writerRunning,
 } from "../claude-code-credentials.js";
 import { checkClaudeCodeFacts } from "../claude-code-facts-check.js";
 import {
@@ -579,6 +580,38 @@ export class ClaudeAccountImport {
     throw new ClaudeImportError(recoveryRefusal(outcome, journal), 3);
   }
 
+  /**
+   * Remove the lock directories a claudish that has ended left behind, under
+   * the conditions recovery removes them: the state read again now shows no
+   * open switch, or only the `kept` one, and no writer of it still runs. A
+   * switch opened since this import's own check refuses.
+   */
+  private removeLeftLocks(
+    binding: ItemBinding,
+    ledger: ReturnType<typeof claudeCodeLockLedger>,
+    kept: KeptJournal | undefined
+  ): void {
+    const snapshot = this.state.ownershipSnapshot({ force: true });
+    if (!snapshot.readable) {
+      throw new ClaudeImportError(`claudish's account state changed while importing. ${RUN_AGAIN}`);
+    }
+    if (snapshot.handoff) {
+      const journal = parseJournal(this.state.read(true).state.handoff);
+      if (kept === undefined || journal === null || journal.id !== kept.id) {
+        throw new ClaudeImportError(
+          `A switch of Claude Code's login began while importing. ${RUN_AGAIN}`
+        );
+      }
+      if (writerRunning(this.deps.grant, journal.writer)) {
+        throw new ClaudeImportError(
+          `The writer of the open switch (pid ${journal.writer.pid}) is still running. ${RUN_AGAIN}`,
+          3
+        );
+      }
+    }
+    removeLeftLockDirs(this.deps.grant, binding, ledger);
+  }
+
   async run(opts: { label?: string } = {}): Promise<string[]> {
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
@@ -621,9 +654,8 @@ export class ClaudeAccountImport {
     const displaced: string[] = [];
 
     await this.underGates([...gateSet], rows, async (holds) => {
-      // Recovery above settled any open switch, so no writer of ours can still write.
       const ledger = claudeCodeLockLedger(this.state);
-      removeLeftLockDirs(this.deps.grant, binding, ledger);
+      this.removeLeftLocks(binding, ledger, kept);
       await withClaudeCodeLocks(
         this.deps.grant,
         binding,
