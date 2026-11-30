@@ -1750,7 +1750,10 @@ installed binary in groups. `login` and `item` cover what `import`, `add` and `l
 on; `locks` covers the five lock and write windows in `CLAUDE_CODE_LOCK_FACTS` (hashed and measured
 on 2.1.332). A mismatch refuses the verb that needs the group, by name; the request path never
 checks facts. `account use claude` needs both `item` and `locks`, so it refuses on any Claude Code
-whose write lines differ from 2.1.332's, which today means 2.1.326 to 2.1.330.
+whose write lines differ from 2.1.332's, which today means 2.1.326 to 2.1.330. The check reads
+one binary, the one `findClaudeBinary` picks (`CLAUDE_PATH`, then `~/.claude/local/claude`, then
+the common install paths); a Mac with several Claude Code builds may run another one, so the
+refusal names the checked binary's resolved path.
 
 Reported by outside sources, unverified here: Anthropic's `GET /api/oauth/usage` needs
 `user:profile` (a setup-token with only `user:inference` gets 403).

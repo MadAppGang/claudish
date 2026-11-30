@@ -64,6 +64,7 @@ import {
   ACCOUNT_LABEL_PATTERN,
   type AccountRecord,
   type SubscriptionAccountsEntry,
+  printable,
 } from "./types.js";
 
 const PROVIDER = "native-anthropic";
@@ -116,15 +117,22 @@ export interface ClaudeImportDeps {
   print?: (line: string) => void;
 }
 
-/** The installed Claude Code's bytes as latin1 text, read as data; nothing is run. */
-export async function installedClaudeCodeText(env: NodeJS.ProcessEnv): Promise<string | null> {
+/**
+ * The installed Claude Code that `findClaudeBinary` picks: its resolved path,
+ * and its bytes as latin1 text when they can be read. Read as data; nothing is
+ * run. Only this one binary is checked, so a refusal names its path.
+ */
+export async function installedClaudeCode(
+  env: NodeJS.ProcessEnv
+): Promise<{ path: string | null; text: string | null }> {
   const { findClaudeBinary } = await import("../../claude-runner.js");
   const found = await findClaudeBinary(env);
-  if (found === null) return null;
+  if (found === null) return { path: null, text: null };
   try {
-    return readFileSync(realpathSync(found)).toString("latin1");
+    const path = realpathSync(found);
+    return { path, text: readFileSync(path).toString("latin1") };
   } catch {
-    return null;
+    return { path: found, text: null };
   }
 }
 
@@ -140,10 +148,14 @@ export async function requireClaudeCodeFacts(
     checkFacts?: typeof checkClaudeCodeFacts;
   }
 ): Promise<void> {
-  const text = await (deps.claudeCodeBinary ?? (() => installedClaudeCodeText(deps.env)))();
+  const { path, text } = deps.claudeCodeBinary
+    ? { path: null, text: await deps.claudeCodeBinary() }
+    : await installedClaudeCode(deps.env);
+  const which = path === null ? "The installed Claude Code" : `Claude Code at ${printable(path)}`;
   if (text === null) {
     throw new ClaudeImportError(
-      `Claude Code was not found, so its ${groups.join(", ")} code cannot be checked; ` +
+      `${path === null ? "Claude Code was not found" : `${which} could not be read`}, ` +
+        `so its ${groups.join(", ")} code cannot be checked; ` +
         "claudish changes Claude accounts only beside a Claude Code it has checked."
     );
   }
@@ -152,7 +164,7 @@ export async function requireClaudeCodeFacts(
   );
   if (mismatches.length > 0) {
     throw new ClaudeImportError(
-      "The installed Claude Code does not match what claudish relies on: " +
+      `${which} does not match what claudish relies on: ` +
         `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing was changed.`
     );
   }
