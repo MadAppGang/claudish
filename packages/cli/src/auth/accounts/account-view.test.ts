@@ -66,6 +66,12 @@ describe("accountView", () => {
     expect(accountView(r, pool, NOW).identity).toBeNull();
   });
 
+  test("a Claude account's uuid stands in when no email is known", () => {
+    const r = row();
+    r.record.identity = { accountUuid: "11111111-2222-3333-4444-555555555555" };
+    expect(accountView(r, pool, NOW).identity).toBe("11111111-2222-3333-4444-555555555555");
+  });
+
   test("the ChatGPT account id stands in when no email is known", () => {
     const r = row();
     r.record.identity = { chatgptAccountId: "chatgpt-1" };

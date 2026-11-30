@@ -207,7 +207,8 @@ export function accountView(
   now: number
 ): AccountView {
   const { record } = row;
-  const who = record.identity.email ?? record.identity.chatgptAccountId;
+  const who =
+    record.identity.email ?? record.identity.accountUuid ?? record.identity.chatgptAccountId;
   const blocker = row.blocker;
   const ownership = ownershipOf(row, pool);
   const minutes = row.state.lastSeenAt
