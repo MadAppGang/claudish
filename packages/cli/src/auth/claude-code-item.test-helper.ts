@@ -23,6 +23,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -70,6 +71,11 @@ export interface FakeItemKnobs {
   beforeRead?: (n: number, fake: FakeClaudeCodeItem) => void;
   /** The keychain file is gone before the line is written. */
   targetGone?: boolean;
+  /**
+   * A write replaces the keychain file with a new inode (a temporary file renamed
+   * over it), as the real `security` does on every write to a keychain file.
+   */
+  replacesFile?: boolean;
 }
 
 export interface FakeItemCall {
@@ -391,6 +397,11 @@ export class FakeClaudeCodeItem {
     }
     text = JSON.stringify(item);
     this.value = this.knobs.truncateStored ? text.slice(0, Math.floor(text.length / 2)) : text;
+    if (this.knobs.replacesFile && keychainFile !== undefined) {
+      const next = `${keychainFile}.sb-${this.calls.length}`;
+      writeFileSync(next, "");
+      renameSync(next, keychainFile);
+    }
     return { code: 0 };
   }
 

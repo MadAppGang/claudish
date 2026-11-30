@@ -8,8 +8,8 @@
  *
  * 1. `CLAUDISH_KEYCHAIN_FILE` defined, even empty: a keychain file inside a
  *    scratch `CLAUDE_CONFIG_DIR`. The login keychain is then out of reach for the
- *    process: every `security` call names the file, and its `(dev, ino)` is
- *    checked again before each call.
+ *    process: every `security` call names the file, and the file's conditions
+ *    are checked again, on the file as it is then, before each call.
  * 2. `CLAUDISH_DISABLE_KEYCHAIN=1`: `<CLAUDE_CONFIG_DIR>/.credentials.json`. No
  *    `security` call at all.
  * 3. The login keychain, only when `HOME` is the account database's home and no
@@ -289,7 +289,6 @@ export interface ClaudeCodeItemGrant {
 interface GrantState {
   env: NodeJS.ProcessEnv;
   realHome: string;
-  keychainFile?: { dev: number; ino: number };
 }
 
 /** Every grant this process made, with what its checks rest on. */
@@ -359,12 +358,12 @@ function inside(dir: string, path: string): boolean {
   return path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 }
 
-/** The keychain-file backend's conditions; the file's `(dev, ino)` when they hold. */
-function keychainFileTarget(
-  env: NodeJS.ProcessEnv,
-  binding: ItemBinding,
-  realHome: string
-): { dev: number; ino: number } {
+/**
+ * The keychain-file backend's conditions, checked on the file as it is now. Run
+ * at the grant and again before every `security` call. The file's identity is
+ * never pinned: `security` replaces the file, with a new inode, on every write.
+ */
+function keychainFileTarget(env: NodeJS.ProcessEnv, binding: ItemBinding, realHome: string): void {
   const file = env.CLAUDISH_KEYCHAIN_FILE ?? "";
   const named = "CLAUDISH_KEYCHAIN_FILE";
   if (!isAbsolute(file)) refuse(`${named} must be an absolute path to an existing keychain file.`);
@@ -372,7 +371,7 @@ function keychainFileTarget(
   try {
     stat = lstatSync(file);
   } catch {
-    return refuse(`${named} (${file}) does not exist.`);
+    refuse(`${named} (${file}) does not exist.`);
   }
   if (!stat.isFile()) refuse(`${named} (${file}) is not a regular file.`);
   if (stat.nlink !== 1) refuse(`${named} (${file}) has more than one name (a hard link).`);
@@ -399,7 +398,6 @@ function keychainFileTarget(
   if (binding.service === claudeCodeSecureStorageServices("-credentials", {}, "/")[0]) {
     refuse(`${named} needs the config directory's own Keychain service; set CLAUDE_CONFIG_DIR.`);
   }
-  return { dev: stat.dev, ino: stat.ino };
 }
 
 /** The login keychain's conditions: the real home, no test marker, no file login beside it. */
@@ -470,7 +468,7 @@ export function grantClaudeCodeItemAccess(
   }
   const state: GrantState = { env: { ...env }, realHome };
   if (backend === "keychain-file") {
-    state.keychainFile = keychainFileTarget(env, binding, realHome);
+    keychainFileTarget(env, binding, realHome);
   } else if (backend === "credentials-file") {
     if (!scratchConfigDir(env, binding, realHome)) refuse(ITEM_UNAVAILABLE);
   } else {
@@ -518,16 +516,7 @@ function recheckTarget(
     refuse("Only a read of Claude Code's own login item is allowed here.");
   }
   if (binding.backend === "keychain-file") {
-    let stat: ReturnType<typeof statSync> | undefined;
-    try {
-      stat = statSync(binding.keychainFile ?? "");
-    } catch {
-      stat = undefined;
-    }
-    if (stat === undefined) refuse("CLAUDISH_KEYCHAIN_FILE is gone.");
-    if (stat.dev !== state.keychainFile?.dev || stat.ino !== state.keychainFile?.ino) {
-      refuse("CLAUDISH_KEYCHAIN_FILE is no longer the file the grant was made for.");
-    }
+    keychainFileTarget(state.env, binding, state.realHome);
     return;
   }
   if (binding.backend === "login-keychain")
@@ -712,16 +701,7 @@ function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void
   const { binding } = grant;
   if (grant.mode !== "write") refuse("This grant may only read Claude Code's login.");
   if (binding.backend === "keychain-file") {
-    let stat: ReturnType<typeof statSync> | undefined;
-    try {
-      stat = statSync(binding.keychainFile ?? "");
-    } catch {
-      stat = undefined;
-    }
-    if (stat === undefined) refuse("CLAUDISH_KEYCHAIN_FILE is gone.");
-    if (stat.dev !== state.keychainFile?.dev || stat.ino !== state.keychainFile?.ino) {
-      refuse("CLAUDISH_KEYCHAIN_FILE is no longer the file the grant was made for.");
-    }
+    keychainFileTarget(state.env, binding, state.realHome);
   } else if (binding.backend === "login-keychain") {
     loginKeychainAllowed(state.env, binding, state.realHome);
   } else if (!existsSync(join(binding.configDir, ".credentials.json"))) {
