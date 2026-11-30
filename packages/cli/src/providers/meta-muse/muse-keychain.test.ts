@@ -298,6 +298,7 @@ core.setMuseCoreTestDeps({ dir: () => dir, now: () => 10000,
   keychainLogin: async () => { throw new Error("unexpected core Keychain read"); } });
 const providers = await import(${JSON.stringify(resolve(import.meta.dir, "../../tui/providers.js"))});
 const { ProvidersContent } = await import(${JSON.stringify(resolve(import.meta.dir, "../../tui/components/ProvidersContent.js"))});
+const { providerListRows } = await import(${JSON.stringify(resolve(import.meta.dir, "../../tui/provider-accounts.js"))});
 const provider = providers.getProviderDefs().find(p => p.catalogName === "meta-muse-code");
 assert.ok(provider, "Muse Providers tab entry missing");
 const config = { version: "1", defaultProfile: "", profiles: {}, apiKeys: {} };
@@ -307,6 +308,7 @@ assert.equal(providers.providerAuthCapabilities(provider, config).oauth.supporte
 assert.equal(core.museCredentialStatus(dir), "unknown");
 function render(animTick) {
   const rendered = ProvidersContent({ config, displayProviders: [provider], providerIndex: 0,
+    providerAccounts: {}, providerRows: providerListRows([provider], {}), accountIndex: null,
     testResults: {}, localLiveness: {}, contentH: 20, isInputMode: false, animTick });
   assert.notEqual(rendered, null); assert.notEqual(rendered, undefined);
 }

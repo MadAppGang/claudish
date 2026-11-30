@@ -437,3 +437,59 @@ describe("read-only account command", () => {
     // records; JSON.parse fails or the forbidden credential keys appear.
   });
 });
+
+describe("account list shows each Codex account's identity", () => {
+  test("a row holds the email, or the ChatGPT id when there is no email, and never repeats a label that is the email", async () => {
+    writeJson(configPath, {
+      version: "1.0.0",
+      defaultProfile: "default",
+      profiles: {},
+      subscriptionAccounts: {
+        "openai-codex": {
+          generation: 1,
+          accounts: [
+            {
+              id: "abc123def456",
+              label: "work",
+              identity: {
+                email: "work-owner@example.test",
+                chatgptAccountId: "acct-work-0001",
+                plan: "pro",
+              },
+              store: "file",
+              addedAt: "2026-09-12T00:00:00.000Z",
+            },
+            {
+              id: "def456abc123",
+              label: "spare",
+              identity: { chatgptAccountId: "acct-spare-0002" },
+              store: "file",
+              addedAt: "2026-09-12T00:00:00.000Z",
+            },
+            {
+              id: "aaa111bbb222",
+              label: "me@example.test",
+              identity: { email: "me@example.test", chatgptAccountId: "acct-me-0003" },
+              store: "file",
+              addedAt: "2026-09-12T00:00:00.000Z",
+            },
+          ],
+        },
+      },
+    });
+    installPools();
+
+    const output = await capture(["list"]);
+    const rowOf = (label: string) =>
+      output.split("\n").find((line) => new RegExp(`^\\s*[●○] ${label}(\\s|$)`).test(line)) ?? "";
+
+    expect(rowOf("work")).toContain("work-owner@example.test");
+    expect(rowOf("spare")).toContain("acct-spare-0002");
+    const me = rowOf("me@example\\.test");
+    expect(me).not.toBe("");
+    expect(me.split("me@example.test")).toHaveLength(2);
+
+    // Mutation caught: render only the plan after the label, or print the email
+    // a second time when the label already is that email.
+  });
+});

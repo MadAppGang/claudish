@@ -190,7 +190,7 @@ from red to green by weakening an assertion.
   store), added beside the legacy `default`; legacy enrollment by `account disable codex default`
   and the `claudish logout codex` refusal while the pool is configured; an owner-run two-account
   exercise (`default` read `7d 41%` after one turn; with `switchAt` at 30% the next turn selected
-  `second`, `5h 0% · 7d 0%  active`). Still open: a real re-login (`account login codex <label>`)
+  `second`, `5h 0% · 7d 0%  active`). Still open: a real re-login (`login codex <label>`)
   and rotation on a real quota 429, which is never forced.
 - Rows outside 2a's scope are unchanged: P3/P4 rows (V4, V12–V13c, V15, V18 request half),
   V2–V2f and V9–V10b as two-process runs, V3/V3b as concurrent processes, T-C4, T-C5, T-U2, T-U8.

@@ -305,6 +305,15 @@ export const SubscriptionAccountsEntrySchema = z.object({
    * first `account add`/`remove` write. Absent means `sticky`.
    */
   strategy: z.enum(["sticky", "ebr", "lookahead"]).optional(),
+  /**
+   * The generated id of the account selection tries first while it is
+   * eligible (`claudish account use`). An id rather than a label, so a rename
+   * keeps it; one that names no row matches nothing.
+   */
+  preferred: z
+    .string()
+    .regex(/^[a-z0-9]{12}$/, "account ids are generated, 12 lowercase alphanumerics")
+    .optional(),
   generation: z.number().int().min(0),
   accounts: z.array(SubscriptionAccountSchema),
 });

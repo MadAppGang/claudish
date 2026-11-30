@@ -1,5 +1,14 @@
+import type { AccountView } from "../../auth/accounts/account-view.js";
+import { printable } from "../../auth/accounts/types.js";
 import type { ClaudishProfileConfig } from "../../profile-config.js";
 import type { LocalLiveness } from "../../providers/local-liveness.js";
+import {
+  type ProviderAccounts,
+  type ProviderListRow,
+  accountStatusLabel,
+  accountToneFg,
+  cursorRowIndex,
+} from "../provider-accounts.js";
 import {
   type ProviderDef,
   maskKey,
@@ -15,6 +24,12 @@ interface ProvidersContentProps {
   config: ClaudishProfileConfig;
   displayProviders: ProviderDef[];
   providerIndex: number;
+  /** Account lists with 2+ accounts, keyed by provider name. */
+  providerAccounts: ProviderAccounts;
+  /** Provider rows and their account rows, in display order. */
+  providerRows: ProviderListRow[];
+  /** The selected account row of the selected provider; null on a provider row. */
+  accountIndex: number | null;
   testResults: TestResultsMap;
   /** Liveness of local servers keyed by catalogName (ollama/lmstudio/...). */
   localLiveness: Record<string, LocalLiveness>;
@@ -34,6 +49,7 @@ const COL_STATUS = 9; // "ready Xms" / "testing" / "not set" / "FAIL"
 // Two slots side by side: [key-slot] " " [oauth-slot] → 5 cells total.
 const COL_AUTH = 5;
 const COL_KEY = 10; // 8-char mask + a little breathing room
+
 const CODE_CHARS = "01ABCDEFGHJKLMNPQRSTUVWXYZabcdefhijkmnpqrstuvwxyz#@$%*?";
 
 function pad(s: string, n: number): string {
@@ -63,6 +79,9 @@ export function ProvidersContent({
   config,
   displayProviders,
   providerIndex,
+  providerAccounts,
+  providerRows,
+  accountIndex,
   testResults,
   localLiveness,
   contentH,
@@ -92,14 +111,65 @@ export function ProvidersContent({
   // the viewport only shifts when the cursor crosses an edge (vim/htop feel),
   // not a centered scroll. Purely a function of providerIndex + listH, so no
   // parent scroll state is needed (can't drift out of sync with the cursor).
+  //
+  // The window is over `providerRows` (provider rows plus their account rows),
+  // so an account row under the cursor scrolls into view like any other row.
+  const cursorRow = cursorRowIndex(providerRows, { providerIndex, accountIndex });
   const scrollOffset = (() => {
-    if (listH <= 0 || displayProviders.length <= listH) return 0;
+    if (listH <= 0 || providerRows.length <= listH) return 0;
     // Cursor above the window → snap top to cursor.
-    if (providerIndex < listH) return 0;
+    if (cursorRow < listH) return 0;
     // Cursor at/below the bottom edge → put cursor on the last visible row.
-    const maxOffset = displayProviders.length - listH;
-    return Math.min(providerIndex - listH + 1, maxOffset);
+    const maxOffset = providerRows.length - listH;
+    return Math.min(cursorRow - listH + 1, maxOffset);
   })();
+
+  // One nested account row, in the provider row's own columns:
+  //   bullet  PROVIDER (`├ label`)  STATUS  AUTH (🌐)  KEY (oauth···)  DESCRIPTION
+  // The bullet is filled only for the account used first (`account use`); with
+  // no preference every account row shows `○`. Usage windows live in the detail
+  // panel, not here.
+  const getAccountRow = (p: ProviderDef, account: AccountView, row: ProviderListRow) => {
+    if (row.kind !== "account") return null;
+    const selected = row.providerIndex === providerIndex && row.accountIndex === accountIndex;
+    const filled = account.preferred;
+    const status = accountStatusLabel(account.status);
+    const usable = status.tone === "good";
+    const extra = [account.identity, account.plan].filter((s): s is string => !!s).join(" ");
+    return (
+      <box
+        key={`${p.name}/account/${row.accountIndex}`}
+        height={1}
+        flexShrink={0}
+        flexDirection="row"
+        overflow="hidden"
+        backgroundColor={selected ? C.bgHighlight : C.bg}
+      >
+        <text>
+          <span fg={filled ? C.green : C.dim}>{filled ? "●" : "○"}</span>
+          <span>{"  "}</span>
+          <span
+            fg={selected ? C.strong : usable ? C.fgMuted : C.dim}
+            attributes={A.boldIf(selected)}
+          >
+            {pad(`${row.last ? "└" : "├"} ${printable(account.label)}`, COL_NAME)}
+          </span>
+          <span fg={C.dim}>{"  "}</span>
+          <span fg={accountToneFg(status.tone)} attributes={A.boldIf(usable)}>
+            {pad(status.text, COL_STATUS)}
+          </span>
+          <span fg={C.dim}>{"  "}</span>
+          <span>{"  "}</span>
+          <span> </span>
+          <span fg={C.strong}>{"🌐"}</span>
+          <span fg={C.dim}>{"  "}</span>
+          <span fg={C.cyan}>{pad("oauth···", COL_KEY)}</span>
+          <span fg={C.dim}>{"  "}</span>
+          <span fg={selected ? C.strong : C.dim}>{extra}</span>
+        </text>
+      </box>
+    );
+  };
 
   const getRow = (p: ProviderDef, idx: number) => {
     const auth = providerAuthSource(p, config);
@@ -109,7 +179,8 @@ export function ProvidersContent({
     // its "running" status), not a hollow dot under "not configured".
     const isReady = providerIsReadyForDisplay(p, config, localLiveness);
     const isOauthOnly = auth === "oauth";
-    const selected = idx === providerIndex;
+    // An account row under this provider holds the highlight instead.
+    const selected = idx === providerIndex && accountIndex === null;
 
     // KEY column. For API-key providers, show the masked key. For OAuth-
     // only providers, show "oauth···" placeholder so the column aligns and
@@ -332,12 +403,16 @@ export function ProvidersContent({
           on this wrapper pushes the legend below to the panel's bottom
           edge regardless of how many providers are shown. */}
       <box flexDirection="column" style={{ flexGrow: 1 }}>
-        {/* Render only the scroll window, but pass each row its ORIGINAL index
-            (scrollOffset + i) so getRow's `idx === providerIndex` highlight
+        {/* Render only the scroll window. Each row carries its provider's
+            ORIGINAL index so getRow's `idx === providerIndex` highlight
             comparison stays correct after scrolling. */}
-        {displayProviders
-          .slice(scrollOffset, scrollOffset + listH)
-          .map((p, i) => getRow(p, scrollOffset + i))}
+        {providerRows.slice(scrollOffset, scrollOffset + listH).map((row) => {
+          const p = displayProviders[row.providerIndex];
+          if (!p) return null;
+          if (row.kind === "provider") return getRow(p, row.providerIndex);
+          const account = providerAccounts[p.name]?.[row.accountIndex];
+          return account ? getAccountRow(p, account, row) : null;
+        })}
       </box>
       {/* AUTH icon legend — pinned to the bottom of the panel via the
           flex spacer above. Explains 🔑 / 🌐 / · without repeating

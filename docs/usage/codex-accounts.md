@@ -41,14 +41,15 @@ claudish account status
 
 ```
 codex
-  ○ default         7d 41%
-  ● jack@example.com  team  5h 3% · 7d 1%  active
+  ○ default me@example.com plus  7d 41%
+  ● jack@example.com team  5h 3% · 7d 1%  active
   switch at 90%
   strategy: sticky
 ```
 
-Each account shows the usage of its windows (the 5-hour and weekly limits the vendor reports) and when it was last
-seen. `●` is the account in use.
+Each account shows the email it signs in with (or its ChatGPT account id, when no email is known) unless the label
+already is that email, the usage of its windows (the 5-hour and weekly limits the vendor reports) and when it was
+last seen. `●` is the account in use.
 
 ## How claudish picks an account
 
@@ -93,12 +94,64 @@ Forecasts start rough and improve as history builds up: with no history they use
 ## Change or remove accounts
 
 ```bash
-claudish account login codex jack@example.com    # sign in again
+claudish login codex jack@example.com    # sign in again
 claudish account disable codex jack@example.com   # stop using it, keep it configured
 claudish account enable codex jack@example.com
 claudish account remove codex jack@example.com
 claudish account rename codex jack@example.com work   # change only the name
 ```
+
+Signing an account in again resets its recorded usage and its "spent until" mark: claudish reads its windows as
+unknown until the next request reports them. This holds for `claudish login codex` without the Keychain too, where
+the login file is the account. With two or more accounts, `claudish login codex` in a terminal asks which account to
+sign in, or whether to add a new one; without a terminal it asks you to name one with
+`claudish login codex <label>`. Choosing Cancel, pressing Ctrl+C, or declining the notice when adding, prints
+`Cancelled; nothing was logged in.` and changes nothing. The label is optional with one account; a label no account
+carries is refused before the browser opens, and the message lists the labels you have.
+
+## Manage accounts in `claudish config`
+
+On the Providers tab, OpenAI Codex with two or more accounts shows one row per account under its own row, in the
+same columns as a provider: the label, the status (`ready`, `re-login`, `exhausted`, `disabled`), `🌐` and
+`oauth···` for the login, and the email and plan as the description. A filled `●` marks the account used first
+(below); with none chosen every account shows `○`. The arrow keys move through provider rows and account rows
+alike, and the panel below shows the selected account's label, email, status, last contact and, per usage window,
+how much is used and left and when it resets, for example `7d  43% used · 57% left · resets in 6d 15h (Fri 5 Dec
+11:02)`. `claudish account list` prints the same window lines. With one account or none, the provider row looks
+as before.
+
+Opening the tab reads every account's usage from Codex in the background, and `r` reads it again. The reading
+costs no quota: it is the same read-only call the Codex CLI's `/status` makes.
+
+| Key | On the Codex row | On an account row |
+|---|---|---|
+| `l` | `claudish login codex` (asks which account) | `claudish login codex <label>` |
+| `a` | `claudish account add codex` | `claudish account add codex` |
+| `d` | — | asks `Remove Codex account <label> (<email>)? Its login is deleted. y/N`; only `y` removes |
+| `p` | — | `claudish account use codex <label>` |
+| `r` | reads every account's usage | reads every account's usage |
+
+Each command runs in your terminal with the TUI closed, and the TUI comes back afterwards with the account rows
+read again.
+
+## Choose the account used first
+
+```
+claudish account use codex <label>
+```
+
+claudish then tries that account first on every request while it has allowance left. When it is spent, needs a
+login, is disabled or passes its switch threshold, claudish picks another account as usual, and comes back to it
+as soon as it can serve again. `account list` marks it `used first`. A disabled account cannot be chosen; enable
+it first. Removing the account clears the choice.
+
+## Usage after a login
+
+After `claudish login codex` (with or without a label), claudish reads the account's current usage from Codex and
+prints it, for example `Usage now: 7d 3% (resets 11:02 (in 150h 3m)).` Usage belongs to the ChatGPT account, so
+logging in again does not reset it: an account that is still spent prints `Codex reports this account still spent
+(7d 100%); resets …` and stays `exhausted` until then. If the reading fails, the login still succeeds and the usage
+appears after the next request. `claudish quota codex` prints the same reading for every account.
 
 Every command takes the label or the login's email. An exact label wins. Otherwise the email must match exactly one
 account; if two accounts share it, the command fails and lists each label with its id, and you pass `--id <id>` to

@@ -38,6 +38,39 @@ describe("Providers-tab footer keys", () => {
     expect(keyLabels({ ...baseCaps, oauth: false }).some(([key]) => key === "l")).toBe(false);
   });
 
+  test("a provider with an account list shows a add account; d delete account only on an account row", () => {
+    const providerRow = keyLabels({ ...baseCaps, accounts: { add: true, remove: false } });
+    expect(providerRow).toContainEqual(["a", "add account"]);
+    expect(providerRow.some(([key]) => key === "d")).toBe(false);
+
+    const accountRow = keyLabels({ ...baseCaps, accounts: { add: true, remove: true } });
+    expect(accountRow).toContainEqual(["a", "add account"]);
+    expect(accountRow).toContainEqual(["d", "delete account"]);
+  });
+
+  test("a provider without an account list shows neither account chip", () => {
+    const keys = keyLabels(baseCaps);
+    expect(keys.some(([key]) => key === "a" || key === "d" || key === "p" || key === "r")).toBe(
+      false
+    );
+  });
+
+  test("an account list shows r refresh usage; p use first only on an account row", () => {
+    const providerRow = keyLabels({
+      ...baseCaps,
+      accounts: { add: true, remove: false, use: false, refresh: true },
+    });
+    expect(providerRow).toContainEqual(["r", "refresh usage"]);
+    expect(providerRow.some(([key]) => key === "p")).toBe(false);
+
+    const accountRow = keyLabels({
+      ...baseCaps,
+      accounts: { add: true, remove: true, use: true, refresh: true },
+    });
+    expect(accountRow).toContainEqual(["p", "use first"]);
+    expect(accountRow).toContainEqual(["r", "refresh usage"]);
+  });
+
   test("undefined capabilities keep the default set-key and login chips", () => {
     const keys = keyLabels(undefined);
 

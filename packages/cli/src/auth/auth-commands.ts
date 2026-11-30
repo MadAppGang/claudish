@@ -10,6 +10,8 @@
 
 import { select } from "@inquirer/prompts";
 import { museCredentialStatusFromFiles } from "../providers/meta-muse/muse-credentials.js";
+import { LoginCancelledError } from "./accounts/errors.js";
+import { codexUsageLine, refreshCodexAccountUsage } from "./accounts/usage/codex-wham.js";
 import { AntigravityOAuth } from "./antigravity-oauth.js";
 import { hasSharedAntigravityToken } from "./antigravity-token.js";
 import { CodexOAuth } from "./codex-oauth.js";
@@ -19,7 +21,7 @@ import { MuseCodeOAuth } from "./meta-muse-oauth.js";
 import { hasOAuthCredentials } from "./oauth-registry.js";
 
 interface OAuthInstance {
-  login(): Promise<void>;
+  login(): Promise<unknown>;
   logout(): Promise<void>;
 }
 
@@ -29,6 +31,11 @@ interface OAuthProvider {
   prefix: string;
   getInstance: () => OAuthInstance;
   registryKeys: string[];
+  /**
+   * Log in one account of the provider's account list, named by label or email,
+   * or the one the login chooses with no label. Replaces `getInstance().login()`.
+   */
+  loginAccount?: (label: string | undefined) => Promise<void>;
 }
 
 const AUTH_PROVIDERS: OAuthProvider[] = [
@@ -52,6 +59,10 @@ const AUTH_PROVIDERS: OAuthProvider[] = [
     prefix: "cx@",
     getInstance: () => CodexOAuth.getInstance(),
     registryKeys: ["openai-codex"],
+    loginAccount: async (label) => {
+      const account = await CodexOAuth.getInstance().login({}, label);
+      if (account) console.log(codexUsageLine(await refreshCodexAccountUsage(account)));
+    },
   },
   {
     name: "grok",
@@ -137,7 +148,7 @@ export function findProvider(name: string): OAuthProvider | null {
   );
 }
 
-export async function loginCommand(providerArg?: string): Promise<void> {
+export async function loginCommand(providerArg?: string, accountLabel?: string): Promise<void> {
   const provider = providerArg ? findProvider(providerArg) : await selectProvider("login");
 
   if (!provider) {
@@ -145,15 +156,28 @@ export async function loginCommand(providerArg?: string): Promise<void> {
     console.error(`Available: ${AUTH_PROVIDERS.map((p) => p.name).join(", ")}`);
     process.exit(1);
   }
+  if (accountLabel !== undefined && !provider.loginAccount) {
+    console.error(`\`claudish login ${provider.name}\` takes no account label.`);
+    process.exit(1);
+  }
 
   try {
-    const oauth = provider.getInstance();
-    await oauth.login();
+    if (provider.loginAccount) {
+      await provider.loginAccount(accountLabel);
+    } else {
+      await provider.getInstance().login();
+    }
     await forgetStoredModelLists(provider);
     console.log(`\n✅ ${provider.displayName} OAuth login successful!`);
     console.log(`You can now use: claudish --model ${provider.prefix.split(",")[0].trim()}<model>`);
     process.exit(0);
   } catch (error) {
+    if (error instanceof LoginCancelledError) {
+      // Nothing was logged in: no model-list reset, no success line, not a failure.
+      console.log(error.message);
+      process.exit(0);
+      return;
+    }
     console.error(
       `\n❌ ${provider.displayName} OAuth login failed:`,
       error instanceof Error ? error.message : error

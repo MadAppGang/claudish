@@ -12,7 +12,7 @@
  *     --provider codex            the only provider with a model today
  *
  * Codex add/login/remove/enable/disable delegate to transactional management.
- * Claude mutations, import and use remain unavailable; list/status never enroll.
+ * Claude mutations and import remain unavailable; list/status never enroll.
  *
  * ## `--refresh` does not spend quota
  *
@@ -29,19 +29,13 @@
  * action required from the user and nothing written to their config.
  */
 
-import { shellWord } from "./auth/accounts/account-label.js";
+import { type AccountView, accountVendorOf, accountView } from "./auth/accounts/account-view.js";
 import type { CodexManagementCommand } from "./auth/accounts/management.js";
-import { liveWindows } from "./auth/accounts/policy.js";
 import { getAccountPool } from "./auth/accounts/pool.js";
 import type { AccountDescription, PoolDescription } from "./auth/accounts/pool.js";
 import { getAccountRegistry } from "./auth/accounts/registry.js";
 import { getStateStore } from "./auth/accounts/state-store.js";
-import {
-  ACCOUNT_PROVIDERS,
-  type AccountProvider,
-  formatReset,
-  isAccountsError,
-} from "./auth/accounts/types.js";
+import { ACCOUNT_PROVIDERS, type AccountProvider, isAccountsError } from "./auth/accounts/types.js";
 import { cliAnsi } from "./theme/ansi.js";
 
 // ---------------------------------------------------------------------------
@@ -74,72 +68,49 @@ function strong(text: string): string {
   return `${c.BOLD}${text}${c.RESET}`;
 }
 
-/** Vendor label as the user names it on a command line. */
-function vendorOf(provider: AccountProvider): string {
-  return provider === "openai-codex" ? "codex" : "claude";
-}
-
 function pct(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
 
-/**
- * One window, e.g. `5h 41%` — reddened once it is past its threshold.
- *
- * Only the windows selection reads (`liveWindows`): a reading whose recorded reset
- * has passed says nothing about the account now, and printing it showed `5h 91%`
- * a day after that window refilled.
- */
-function renderWindows(row: AccountDescription, pool: PoolDescription, now: number): string {
-  const usage = row.state.usage ?? null;
-  const windows = liveWindows(usage, now);
-  if (windows.length === 0) {
-    return dim(usage && usage.windows.length > 0 ? "refilled since last seen" : "usage unknown");
-  }
-  return windows
-    .map((w) => {
-      const threshold = pool.switchAtByWindow[w.slot] ?? pool.switchAt;
-      const text = `${w.displayId} ${pct(w.usedFraction)}`;
-      return w.usedFraction >= threshold ? warn(text) : text;
-    })
-    .join(" · ");
+/** One account's windows, e.g. `5h 41% · 7d 12%` — reddened once past its threshold. */
+function renderWindows(view: AccountView): string {
+  if (view.usage.kind === "unknown") return dim(view.usage.text);
+  return view.usage.windows.map((w) => (w.overThreshold ? warn(w.text) : w.text)).join(" · ");
 }
 
 function renderRow(row: AccountDescription, pool: PoolDescription, now: number): string[] {
+  const view = accountView(row, pool, now);
   const lines: string[] = [];
-  const marker = row.isActive ? ok("●") : dim("○");
-  const legacy = row.record.legacy ? dim(" (legacy file)") : "";
-  const disabled = row.record.enabled ? "" : dim(" disabled");
-  const plan = row.record.identity.plan ? dim(` ${row.record.identity.plan}`) : "";
+  const marker = view.active ? ok("●") : dim("○");
+  const legacy = view.legacy ? dim(" (legacy file)") : "";
+  const disabled = view.enabled ? "" : dim(" disabled");
+  const plan = view.plan ? dim(` ${view.plan}`) : "";
+  const identity = view.identity ? dim(` ${view.identity}`) : "";
   lines.push(
-    `  ${marker} ${strong(row.record.label)}${legacy}${plan}${disabled}  ${renderWindows(row, pool, now)}` +
-      (row.isActive ? dim("  active") : "")
+    `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view)}` +
+      (view.active ? dim("  active") : "") +
+      (view.preferred ? dim("  used first") : "")
   );
+  // Each window's used, left and reset, worded as the config TUI's detail panel.
+  if (view.usage.kind === "windows") {
+    for (const w of view.usage.windows) lines.push(`      ${dim(w.detail)}`);
+  }
 
-  if (row.stateFailed) {
+  if (view.stateUnreadable) {
     // "Could not read" is not "nothing is there", and the difference decides
     // whether this account is ranked last or treated as fresh.
     lines.push(`      ${warn("state unreadable — ranked last, never assumed fresh")}`);
   }
-  if (row.blocker?.kind === "exhausted") {
-    lines.push(
-      `      ${warn(formatReset(row.blocker.resetAt, now, row.blocker.estimated === true))}`
-    );
+  if (view.resetText !== null) {
+    lines.push(`      ${warn(view.resetText)}`);
   }
-  if (row.blocker?.kind === "needs-reauth") {
-    lines.push(
-      `      ${bad("needs login")}: run \`claudish account login ${vendorOf(row.ref.provider)} ${shellWord(row.record.label)}\``
-    );
-    if (row.state.needsReauth?.lastReason) {
-      lines.push(`      ${dim(row.state.needsReauth.lastReason)}`);
+  if (view.status === "needs-login") {
+    lines.push(`      ${bad("needs login")}: run \`${view.loginCommand}\``);
+    if (view.needsLoginReason) {
+      lines.push(`      ${dim(view.needsLoginReason)}`);
     }
   }
-  if (row.state.lastSeenAt) {
-    const mins = Math.max(0, Math.round((now - row.state.lastSeenAt) / 60_000));
-    lines.push(`      ${dim(`last seen ${mins} min ago · ${row.store}`)}`);
-  } else {
-    lines.push(`      ${dim(`never contacted · ${row.store}`)}`);
-  }
+  lines.push(`      ${dim(view.lastSeen)}`);
   return lines;
 }
 
@@ -199,7 +170,7 @@ function printHuman(reports: ProviderReport[], detailed: boolean): void {
 
   for (const report of reports) {
     if (report.error) {
-      console.log(`\n${strong(vendorOf(report.provider))}`);
+      console.log(`\n${strong(accountVendorOf(report.provider))}`);
       console.log(`  ${bad(report.error)}`);
       any = true;
       continue;
@@ -208,7 +179,7 @@ function printHuman(reports: ProviderReport[], detailed: boolean): void {
     if (!pool || pool.accounts.length === 0) continue;
     any = true;
 
-    console.log(`\n${strong(vendorOf(report.provider))}`);
+    console.log(`\n${strong(accountVendorOf(report.provider))}`);
     if (!pool.poolEnabled) {
       console.log(`  ${warn("pool disabled in config — no account is selectable")}`);
     }
@@ -281,22 +252,24 @@ export const ACCOUNT_HELP = `Usage:
   claudish account [list|status] [--json] [--refresh]
   claudish account forecast [--json] [--horizon <h|d>] [--provider codex]
   claudish account add codex [--label <label>]
-  claudish account login|enable|disable codex <label> [--id <generated-id>]
+  claudish account enable|disable codex <label> [--id <generated-id>]
+  claudish account use codex <label> [--id <generated-id>]
   claudish account rename codex <label> <new-label> [--id <generated-id>]
   claudish account remove codex <label> [--id <generated-id>] [--yes] [--delete-file]
 
 --label on add is optional and overrides the default, the login's email.
 A command that takes <label> also takes the account's email.
 --id <generated-id> may replace or confirm the label; labels are unique per claudish provider.
+\`account use\` makes claudish try that account first while it has allowance left, then the others.
 Removing the legacy login (default, legacy-codex-file) requires --delete-file.
 New accounts use the macOS Keychain, or protected plaintext files where there is none.
 On macOS the legacy login (~/.claudish/codex-oauth.json) moves into the Keychain on first use.
 Add only accounts you own; vendor terms may restrict switching between subscriptions.
-On macOS, \`claudish login codex\` adds or logs in your one Codex account; with several, use account login.
-Elsewhere, with Codex accounts configured, use account add/login instead of \`claudish login codex\`.
-Claude account mutations, import and use are not available. No token input or export.`;
+Log an account in again with \`claudish login codex <label>\`; with one account the label is optional.
+On macOS, \`claudish login codex\` with no label adds your first account, or asks which one on a terminal.
+Claude account mutations and import are not available. No token input or export.`;
 
-const MUTATION_VERBS = ["add", "login", "enable", "disable", "remove", "rename"] as const;
+const MUTATION_VERBS = ["add", "enable", "disable", "use", "remove", "rename"] as const;
 type MutationVerb = (typeof MUTATION_VERBS)[number];
 
 function usage(problem: string): Error {
@@ -309,7 +282,7 @@ function usage(problem: string): Error {
  */
 export function parseAccountMutation(args: string[]): CodexManagementCommand {
   const [verb, provider, ...rest] = args;
-  if (verb === "use" || verb === "import") {
+  if (verb === "import") {
     throw usage(`\`claudish account ${verb}\` is not available in this build.`);
   }
   if (!(MUTATION_VERBS as readonly string[]).includes(verb)) {

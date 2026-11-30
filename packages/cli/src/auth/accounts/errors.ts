@@ -80,7 +80,14 @@ export type AccountBlocker =
    * `AccountPool.acquire` for an account it tried and could not lease, never by
    * the pure policy.
    */
-  | { kind: "unavailable"; ref: AccountRef; reason: string; upstreamStatus?: number };
+  | {
+      kind: "unavailable";
+      ref: AccountRef;
+      reason: string;
+      upstreamStatus?: number;
+      /** The cause behind `reason` (a token store's own failure text), already filtered. */
+      detail?: string;
+    };
 
 /** What `needsReauth` records, and the baseline its self-healing compares against. */
 export interface NeedsReauthRecord {
@@ -99,7 +106,7 @@ export interface NeedsReauthRecord {
    * or the stored generation exceeds `failedGeneration` — on every token read
    * and, through `AccountPool.acquire`, before selection — and when a later
    * rotation succeeds. The clear is guarded by this pair, so it never removes a
-   * newer failure. Planned: `account login` clears it too (Phase 2).
+   * newer failure. Planned: a labelled `claudish login codex` clears it too (Phase 2).
    */
   failedGeneration: number;
   failedFingerprint: string;
@@ -135,7 +142,7 @@ export interface ExhaustedMessageInput {
  * Codex subscription usage limit reached on every account (3 of 3).
  *   work     — resets 14:32 (in 1h 12m)
  *   personal — resets 18:05 (in 4h 45m)
- *   spare    — needs login: run `claudish account login codex spare`
+ *   spare    — needs login: run `claudish login codex spare`
  * ```
  *
  * The first line is the load-bearing one: `usage limit` must survive every edit.
@@ -184,7 +191,7 @@ function blockerLines(input: ExhaustedMessageInput, includeExcluded = false): st
  * ```
  * No Codex subscription account can serve this request (0 of 2 usable).
  *   work  — disabled
- *   spare — needs login: run `claudish account login codex spare`
+ *   spare — needs login: run `claudish login codex spare`
  * ```
  *
  * **It must never carry quota wording** (`hasQuotaExhaustionWording` matches a
@@ -253,6 +260,8 @@ export class RefreshUnavailableError extends AccountsError {
   readonly transient = true;
   readonly upstreamStatus: number;
   readonly reason: string;
+  /** The cause behind `reason`, when one was given. */
+  readonly detail: string | undefined;
   /** Per-account blockers, when the pool raised this for every account it tried. */
   readonly blockers: AccountBlocker[];
 
@@ -265,6 +274,7 @@ export class RefreshUnavailableError extends AccountsError {
     super(`Account refresh unavailable: ${reason}${detail ? ` (${detail})` : ""}`);
     this.upstreamStatus = validateTransientStatus(upstreamStatus);
     this.reason = reason;
+    this.detail = detail;
     this.blockers = blockers;
   }
 }
@@ -395,4 +405,17 @@ export class MeteredEscapeError extends AccountsError {
 /** Is this one of ours? The single test every call site's catch uses. */
 export function isAccountsError(err: unknown): err is AccountsError {
   return err instanceof AccountsError;
+}
+
+/**
+ * The user cancelled a login (the account question, or the owned-accounts
+ * notice) before anything was written. Not a failure and not part of the pool
+ * taxonomy: `claudish login` prints the message and exits 0, and nothing that
+ * follows a login (the model-list reset, the success line) runs.
+ */
+export class LoginCancelledError extends Error {
+  constructor(message = "Cancelled; nothing was logged in.") {
+    super(message);
+    this.name = "LoginCancelledError";
+  }
 }

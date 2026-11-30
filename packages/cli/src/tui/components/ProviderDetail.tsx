@@ -1,5 +1,8 @@
+import type { AccountView } from "../../auth/accounts/account-view.js";
+import { printable } from "../../auth/accounts/types.js";
 import type { KeySource } from "../../auth/credentials/types.js";
 import { DETAIL_H } from "../constants.js";
+import { accountStatusLabel, accountToneFg } from "../provider-accounts.js";
 import { type AuthSource, type ProviderDef, providerSetLabel } from "../providers.js";
 /** @jsxImportSource @opentui/react */
 import { A, C } from "../theme.js";
@@ -56,6 +59,8 @@ export function credentialNoteLines(note: string, width: number, hasFailure: boo
 
 interface ProviderDetailProps {
   selectedProvider: ProviderDef;
+  /** Set when an account row under the provider is selected. */
+  selectedAccount?: AccountView | null;
   mode: Mode;
   inputValue: string;
   setInputValue: (v: string) => void;
@@ -195,8 +200,105 @@ export function validTestNote(input: { isLocal: boolean; credential: "key" | "lo
     : "  API key is valid and endpoint is reachable.";
 }
 
+/**
+ * One account of a provider's account list: the same facts `claudish account
+ * list` prints, in the fixed DETAIL_H box (five content lines).
+ */
+export function AccountDetail({
+  providerName,
+  account,
+  width,
+}: {
+  providerName: string;
+  account: AccountView;
+  width: number;
+}) {
+  const status = accountStatusLabel(account.status);
+  const statusFg = accountToneFg(status.tone);
+  const label = printable(account.label);
+  // One line per usage window (each carries its own reset), then the line that
+  // most needs saying. A window's reset already says when an exhausted account
+  // serves again, so the reset note shows only when no window is known.
+  const windows = account.usage.kind === "windows" ? account.usage.windows : [];
+  const note: { text: string; fg: string } | null = account.needsLoginReason
+    ? { text: account.needsLoginReason, fg: C.red }
+    : account.resetText && windows.length === 0
+      ? { text: account.resetText, fg: C.yellow }
+      : account.stateUnreadable
+        ? { text: "state unreadable — ranked last, never assumed fresh", fg: C.yellow }
+        : null;
+  return (
+    <box
+      height={DETAIL_H}
+      border
+      borderStyle="single"
+      borderColor={C.dim}
+      title={` ${providerName} · ${label} `}
+      backgroundColor={C.bgAlt}
+      flexDirection="column"
+      paddingX={1}
+    >
+      <text>
+        <span fg={C.blue} attributes={A.bold}>
+          {"Account: "}
+        </span>
+        <span fg={C.strong} attributes={A.bold}>
+          {label}
+        </span>
+        {account.legacy && <span fg={C.dim}>{" (legacy file)"}</span>}
+        {account.identity && <span fg={C.fgMuted}>{`  ${account.identity}`}</span>}
+        {account.plan && <span fg={C.dim}>{`  ${account.plan}`}</span>}
+      </text>
+      <text>
+        <span fg={C.blue} attributes={A.bold}>
+          {"Status:  "}
+        </span>
+        <span fg={statusFg} attributes={A.bold}>
+          {status.text}
+        </span>
+        {account.preferred && <span fg={C.green}>{" · used first"}</span>}
+        <span fg={C.dim}>{`   ${account.lastSeen}`}</span>
+      </text>
+      {account.usage.kind === "unknown" ? (
+        <text>
+          <span fg={C.blue} attributes={A.bold}>
+            {"Usage:   "}
+          </span>
+          <span fg={C.dim}>{account.usage.text}</span>
+        </text>
+      ) : (
+        // Five content lines in all: at most two windows here.
+        windows
+          .slice(0, 2)
+          .map((w, i) => (
+            <text key={w.text}>
+              <span fg={C.blue} attributes={A.bold}>
+                {i === 0 ? "Usage:   " : "         "}
+              </span>
+              <span fg={w.overThreshold ? C.yellow : C.strong}>{w.detail}</span>
+            </text>
+          ))
+      )}
+      {note &&
+        wrapToLines(note.text, width - 4, 1).map((line) => (
+          <text key={line}>
+            <span fg={note.fg}>{line}</span>
+          </text>
+        ))}
+      <text>
+        <span fg={C.blue} attributes={A.bold}>
+          {"Login:   "}
+        </span>
+        <span fg={C.fgMuted}>{"press l to run "}</span>
+        <span fg={C.cyan}>{account.loginCommand}</span>
+      </text>
+    </box>
+  );
+}
+
 export function ProviderDetail({
   selectedProvider,
+  selectedAccount,
   mode,
   inputValue,
   setInputValue,
@@ -296,6 +398,16 @@ export function ProviderDetail({
           />
         </box>
       </box>
+    );
+  }
+
+  if (selectedAccount) {
+    return (
+      <AccountDetail
+        providerName={selectedProvider.displayName}
+        account={selectedAccount}
+        width={width}
+      />
     );
   }
 

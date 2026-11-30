@@ -265,6 +265,22 @@ then `LOOKAHEAD_TRAJ_PATHS` (40), whose p10/p90 band is about ±5 percentile poi
   the `allowance` capability and the mod's discovery lifecycle are in `pane-session.md`. The answer
   is model-visible: no project, session ids cut to 8 characters.
 
+### The login overlay
+
+A login (`accounts.md`, the `login` verb) records `loginAt` on the account's `state.json` node. A
+login writes no ledger row (`LEDGER_OUTCOMES` is a closed set), so the service reads every account's
+`loginAt` from `state.json` (as `report()` reads `active`) after each load and each fold, and drops,
+in place, every window reading of the model state taken at or before it
+(`dropReadingsBeforeLogin`). The forecast, the alert evaluation (gap alerts and the label), the
+strategy's `decide`/`rank` and the report all read that one state, so none of them sees the
+replaced credential's readings, and a pre-login row folded after the login is dropped too. That
+account's windows read unknown until a request after the login writes a reading. Readings are
+ascending, so an account with nothing to drop costs one compare per window.
+
+Limits: only window readings go. `served` cu and the demand buckets stay, because they describe
+claudish's own demand, not the credential. The ledger is not changed. An unreadable `state.json`
+drops nothing, and a login lands in a running process at its next fold or evaluation, not at once.
+
 ### The switch likelihood curve (`trajectory.switches[].likelihood`)
 
 Each predicted switch carries `p[]`, the relative likelihood of the account's FIRST takeover per
