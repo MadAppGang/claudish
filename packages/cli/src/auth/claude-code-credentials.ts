@@ -974,7 +974,7 @@ async function takeLock(deps: ClaudeCodeItemDeps, path: string, waitMs: number):
     if (left <= 0) {
       let age: number | null = null;
       try {
-        age = Date.now() - statSync(path).mtimeMs;
+        age = deps.now() - statSync(path).mtimeMs;
       } catch {
         age = null;
       }
