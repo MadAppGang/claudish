@@ -1028,7 +1028,8 @@ The steps:
 1. Validate `--id`; take a write grant. Ask and record the notice when absent; check facts groups
    `item` and `locks` (a mismatch refuses: the write code is checked against the version the
    locks were measured on).
-2. An open journal goes through recovery first; anything but `completed` or `cleared` is exit 3.
+2. An open journal goes through recovery first; anything but `completed`, `cleared` or `none`
+   (another process settled it after it was read here) is exit 3.
 3. Select T; take a forced ownership snapshot (unreadable is exit 1); find the held row H (none or
    several refuse); T equal to H prints "already"; an open handoff refuses; `refuseTarget` refuses
    a T that is not `claudish`-held, is disabled, needs a login, has no stored login, or whose
@@ -1095,7 +1096,9 @@ and by `account import`):
 `--resume` prints "No switch of Claude Code's login is open.", "…is finished: the account it wrote
 is held." or "…is undone: nothing was written."; any other outcome is exit 3 with its reason.
 `account import` keeps the journal on `other-item-state` and its own commit closes it, because the
-login now in the item is what import adopts.
+login now in the item is what import adopts. That commit (`adoptItem`) is a compare-and-set on
+the journal: the one open then must be exactly the kept one, by id, or none when import kept none.
+A kept journal another process settled meanwhile is refused, never closed again.
 
 ### Known gaps
 

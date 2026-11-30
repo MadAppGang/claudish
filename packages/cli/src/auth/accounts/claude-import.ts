@@ -239,7 +239,7 @@ function importableLogin(item: ClaudeCodeItem | null): {
 }
 
 /** An open switch recovery could not settle, which this import closes. */
-interface KeptJournal {
+export interface KeptJournal {
   id: string;
   from: string;
   to: string;
@@ -251,7 +251,7 @@ interface KeptJournal {
  * Compare-and-set: the open journal is `kept` (or none, without one), and every
  * displaced row is in `gateSet`. Returns the displaced ids.
  */
-function adoptItem(
+export function adoptItem(
   doc: StateDoc,
   binding: ItemBinding,
   rId: string,
@@ -259,9 +259,15 @@ function adoptItem(
   boundAccess: string,
   kept?: KeptJournal
 ): string[] {
+  // The journal open now is exactly the one decided on: the kept one, or none.
+  // A kept journal another process settled meanwhile is not closed again.
   const openId = isRecord(doc.handoff) ? doc.handoff.id : undefined;
-  if (kept === undefined ? doc.handoff !== undefined : openId !== undefined && openId !== kept.id) {
-    throw new OwnershipConflictError("a switch of Claude Code's login began");
+  if (kept === undefined ? doc.handoff !== undefined : openId !== kept.id) {
+    throw new OwnershipConflictError(
+      kept === undefined
+        ? "a switch of Claude Code's login began"
+        : "the open switch of Claude Code's login changed"
+    );
   }
   const journalRows = kept ? [kept.from, kept.to] : [];
   const displaced = [...new Set([...heldFor(doc, binding), ...journalRows])].filter(

@@ -980,7 +980,8 @@ export class ClaudeHandoff {
     const open = readJournal(this.state);
     if (open) {
       const outcome = await recoverClaudeHandoff({ grant: this.grant, deps: this.deps });
-      if (outcome !== "completed" && outcome !== "cleared") {
+      // `none`: another process settled it after it was read here.
+      if (outcome !== "none" && outcome !== "completed" && outcome !== "cleared") {
         throw new ClaudeHandoffError(recoveryRefusal(outcome, open), 3);
       }
     }
