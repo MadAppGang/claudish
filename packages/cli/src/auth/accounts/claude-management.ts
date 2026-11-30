@@ -630,8 +630,19 @@ export class ClaudeAccountManagement {
 
   // -- enable / disable ----------------------------------------------------
 
+  /**
+   * Refuses a change that depends on who holds `target`: when an open switch
+   * names it, and when `state.json` cannot be read, so that is unknown.
+   */
   private refuseHandoff(target: AccountRecord, verb: string): void {
     const snapshot = this.state().ownershipSnapshot({ force: true });
+    if (!snapshot.readable) {
+      throw new Error(
+        `claudish's account state (${this.state().path()}) could not be ${
+          snapshot.failure === "corrupt" ? "understood" : "read"
+        }, so who holds ${target.label} is unknown and it cannot be ${verb}. Nothing was changed.`
+      );
+    }
     if (snapshot.handoff?.from === target.id || snapshot.handoff?.to === target.id) {
       throw new Error(
         `A switch of Claude Code's login names ${target.label}, so it cannot be ${verb}; run ` +

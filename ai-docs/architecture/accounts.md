@@ -996,7 +996,7 @@ absent, otherwise it becomes the minimum of the stored value and the exchange's;
 | `account import claude [label]` | Prints the notice; checks Claude Code's facts (groups `login`, `item`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item loses its owner and is named with its `login claude` line. Prints the item's `security` line size against the limit |
 | `account add claude [label]` | Refused until a held row exists (`import` first). Asks the owned-accounts notice once; runs the PKCE login; refuses a duplicate account and the account in Claude Code's item; commits `owner: "claudish"` BEFORE the row is published, so no row exists without an owner |
 | `login claude <label>` | Re-login of an existing row. Refused when the holder is `claude-code` (Claude Code refreshes it) or `handoff-open` (run `account use claude --resume`), and when the login is a different account than the row's |
-| `account remove\|rename\|enable\|disable claude` | Under the account's gate; refused while a handoff names the account. The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
+| `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
 
 ## Switching Claude Code's login, as built
 
