@@ -604,7 +604,7 @@ async function requireEmptySearchList(
   if (run.code !== 0) refuse(`security exited ${run.code} listing the Keychain search list.`);
   if (run.stdout.trim() !== "") {
     refuse(
-      `CLAUDISH_KEYCHAIN_FILE is used only while the Keychain search list under HOME ` +
+      "CLAUDISH_KEYCHAIN_FILE is used only while the Keychain search list under HOME " +
         `(${state.env.HOME}) is empty; it names a keychain.`
     );
   }
