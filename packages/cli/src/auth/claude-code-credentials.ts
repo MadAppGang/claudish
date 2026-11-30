@@ -791,17 +791,7 @@ export const ITEM_LINE_LIMIT = MAX_STDIN_LINE;
 
 /** The bytes of the `security -i` line that would store `item` in the binding's item. */
 export function itemLineBytes(binding: ItemBinding, item: Record<string, unknown>): number {
-  const parts = [
-    "add-generic-password",
-    "-U",
-    "-a",
-    quoteForStdin(binding.keychainAccount),
-    "-s",
-    quoteForStdin(binding.service),
-    ...valueArgs(JSON.stringify(item)),
-    ...(binding.keychainFile ? [quoteForStdin(binding.keychainFile)] : []),
-  ];
-  return Buffer.byteLength(`${parts.join(" ")}\n`, "utf8");
+  return Buffer.byteLength(writeLine(binding, item), "utf8");
 }
 
 /** The item would not fit one `security -i` line. Nothing was started. */
@@ -922,8 +912,10 @@ export async function startItemWriter(
   read?: ClaudeCodeItem
 ): Promise<ItemWriter> {
   const state = checked(grant, binding);
-  const bytes = itemLineBytes(binding, nextItem);
-  if (bytes > ITEM_LINE_LIMIT) throw new ItemTooLargeError(bytes, ITEM_LINE_LIMIT);
+  // The one line the writer is given, measured as it will be sent.
+  const line = Buffer.from(writeLine(binding, nextItem), "utf8");
+  if (line.byteLength > ITEM_LINE_LIMIT)
+    throw new ItemTooLargeError(line.byteLength, ITEM_LINE_LIMIT);
   recheckWriteTarget(grant, state);
   const { deps } = grant;
 
@@ -963,7 +955,6 @@ export async function startItemWriter(
   }
 
   await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
-  const line = Buffer.from(writeLine(binding, nextItem), "utf8");
   const child = deps.startSecurityWriter(() => recheckWriteTarget(grant, state));
   const started = deps.processStart(child.pid);
   if (started === null) {
