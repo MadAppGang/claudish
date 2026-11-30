@@ -196,7 +196,8 @@ reachability is `unreachable` (settled; a caller timeout never counts), or insid
 list off in both cases. These read disk only, through `readDiskCatalog`: `ensureCatalogReady`,
 `ensureRouteRegistryReady`, the refresh's on-disk compare, `_memCache` and `isCatalogWarm`, the
 recommended generation checks in `model-loader.ts`, `classifyCatalogState`, the advisor's "catalog
-not loaded" warning, `latestAnthropicTierModelId`, `clearAllModelCaches`, and the picker's
+not loaded" warning, `latestAnthropicTierModelId`, `implicitAnthropicTierEntry` (the vision proxy,
+the classifier passthrough's default, the baseline prices), `clearAllModelCaches`, and the picker's
 `createCatalogClient`.
 
 - **Scope:** `providers/all-models-cache.ts`, `providers/catalog-client.ts`, `providers/catalog-reachability.ts`, `model-loader.ts`, `launcher/catalog-warm.ts`, `index.ts`, `cli.ts`, `providers/model-catalog.ts`.
