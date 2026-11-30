@@ -959,8 +959,12 @@ can commit in that time. A lease no longer held is dropped, and the request goes
 Claude Code's own login.
 
 On a quota rejection (`isUnifiedQuotaRejection`: 429 with `anthropic-ratelimit-unified-status:
-rejected`) the handler reports the outcome, discards the body and calls `retryNativeAccount` with
-`exclude: [A]`, re-sending the **same body bytes** once. A per-minute 429 passes through. If the
+rejected`) the handler reports the outcome and calls `retryNativeAccount` with `exclude: [A]`,
+re-sending the **same body bytes** once. The retry takes part on the first send's conditions:
+`attributeInbound` (a readable account list, and the bearer still attributed) before and after
+the choice, and `nativeLeaseHeld` for a store lease. When any of them fails there is no second
+send: the first rejection, already reported, goes to Claude Code unchanged. Otherwise the first
+body is discarded. A per-minute 429 passes through. If the
 second response is also rejected, `nativeCapacityError` decides: the all-accounts error, or the
 transient 429 "Claude account retry deferred; retry this request." with
 `x-claudish-auth-verdict: transient`.

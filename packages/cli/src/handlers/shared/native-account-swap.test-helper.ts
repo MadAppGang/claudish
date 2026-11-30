@@ -47,11 +47,18 @@ export interface NativePoolSetup {
   cleanup(): void;
 }
 
-/** `makeState` builds the pool's state store, so a test can wrap one of its methods. */
-export async function nativePoolSetup(
-  makeState: (opts: ConstructorParameters<typeof StateStore>[0]) => StateStore = (opts) =>
-    new StateStore(opts)
-): Promise<NativePoolSetup> {
+export const S = "cccccccccccc";
+export const S_ACCESS = "sk-ant-oat01-spare-store";
+
+export interface NativePoolOptions {
+  /** Builds the pool's state store, so a test can wrap one of its methods. */
+  makeState?: (opts: ConstructorParameters<typeof StateStore>[0]) => StateStore;
+  /** A third account S, held by claudish with a stored login, for a retry to take. */
+  spare?: boolean;
+}
+
+export async function nativePoolSetup(opts: NativePoolOptions = {}): Promise<NativePoolSetup> {
+  const makeState = opts.makeState ?? ((stateOpts) => new StateStore(stateOpts));
   const root = mkdtempSync(join(tmpdir(), "claudish-native-pool-"));
   const accounts = join(root, "accounts");
   const env: NodeJS.ProcessEnv = {
@@ -73,27 +80,33 @@ export async function nativePoolSetup(
     config,
     JSON.stringify({
       subscriptionAccounts: {
-        "native-anthropic": { generation: 1, accounts: [row(T, "target"), row(H, "held")] },
+        "native-anthropic": {
+          generation: 1,
+          accounts: [row(T, "target"), row(H, "held"), ...(opts.spare ? [row(S, "spare")] : [])],
+        },
       },
     })
   );
   const stateOpts = { path: join(accounts, "state.json"), lockPath: join(accounts, "state.lock") };
   const state = makeState(stateOpts);
   const store = new FileTokenStore({ env });
-  await store.write(
-    { provider: "native-anthropic", id: T, label: "target" },
-    {
-      accessToken: T_ACCESS,
-      refreshToken: "sk-ant-ort01-target-store",
-      expiresAt: Date.now() + 8 * 3_600_000,
-      accountId: `${T}-uuid`,
-      generation: 1,
-      fingerprint: fingerprintOf("sk-ant-ort01-target-store"),
-      journal: null,
-      updatedAt: Date.now(),
-      writeId: "seed",
-    }
-  );
+  const stored = async (id: string, label: string, access: string) =>
+    store.write(
+      { provider: "native-anthropic", id, label },
+      {
+        accessToken: access,
+        refreshToken: `${access}-refresh`,
+        expiresAt: Date.now() + 8 * 3_600_000,
+        accountId: `${id}-uuid`,
+        generation: 1,
+        fingerprint: fingerprintOf(`${access}-refresh`),
+        journal: null,
+        updatedAt: Date.now(),
+        writeId: "seed",
+      }
+    );
+  await stored(T, "target", T_ACCESS);
+  if (opts.spare) await stored(S, "spare", S_ACCESS);
   const b1 = bindingIn(join(root, "config-one"));
   const b2 = bindingIn(join(root, "config-two"));
   await new StateStore(stateOpts).commitOwnership(
@@ -103,6 +116,7 @@ export async function nativePoolSetup(
       h.heldItem = { ...b1 };
       h.boundAccess = fingerprintOf(INBOUND_BEARER);
       claudeAccountNode(doc, T).owner = "claudish";
+      if (opts.spare) claudeAccountNode(doc, S).owner = "claudish";
     },
     { deadline: Date.now() + 5_000 }
   );

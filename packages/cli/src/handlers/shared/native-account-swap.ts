@@ -122,25 +122,34 @@ export async function selectNativeAccount(
   return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
 }
 
-/** Choose another account after `use`'s was rejected, and sign `forward` with it. */
+/**
+ * Choose another account after `use`'s was rejected, and sign `forward` with
+ * it. The retry takes part on the first send's conditions: a readable account
+ * list and a bearer still attributed, before and after the choice, and a store
+ * lease still held. `none`: there is no second send, `forward` is untouched,
+ * and the first rejection is the answer.
+ */
 export async function retryNativeAccount(
   c: Context,
   forward: ForwardRequest,
   use: NativeAccountUse
-): Promise<Exclude<NativeSelection, { kind: "none" }>> {
+): Promise<NativeSelection> {
   const { inboundFor } = use;
+  if (!pool().attributeInbound(inboundFor)) return NONE;
+  let lease: NativeLease;
   try {
-    const lease = await pool().acquire({
+    lease = await pool().acquire({
       exclude: [use.lease.account],
       inboundFor,
       selectionContext: use.lease.selectionContext,
     });
-    applyLease(c, forward, lease);
-    return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
   } catch (error) {
     if (!isAccountsError(error)) throw error;
-    return { kind: "failed", error };
+    return pool().attributeInbound(inboundFor) ? { kind: "failed", error } : NONE;
   }
+  if (!pool().attributeInbound(inboundFor) || !pool().nativeLeaseHeld(lease)) return NONE;
+  applyLease(c, forward, lease);
+  return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
 }
 
 /** The error a further acquire would raise after the retry was rejected too, or null. */

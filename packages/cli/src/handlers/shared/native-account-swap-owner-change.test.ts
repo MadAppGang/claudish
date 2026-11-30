@@ -72,9 +72,11 @@ test("T handed to another Claude Code while the lease awaits: its stored login n
       return super.setActive(...args);
     }
   }
-  const s = await nativePoolSetup((opts) => {
-    other = new StateStore(opts);
-    return new SwitchedDuringSetActive(opts);
+  const s = await nativePoolSetup({
+    makeState: (opts) => {
+      other = new StateStore(opts);
+      return new SwitchedDuringSetActive(opts);
+    },
   });
   setups.push(s);
   const forward = inboundForward();

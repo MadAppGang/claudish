@@ -586,8 +586,10 @@ export class NativeHandler implements ModelHandler {
     let response = await post();
     if (isUnifiedQuotaRejection(response.status, response.headers)) {
       await report(use, response);
-      discard(response);
       const retried = await retryNativeAccount(c, forward, use);
+      // No second send: the first rejection, already reported, is the answer.
+      if (retried.kind === "none") return { response, use };
+      discard(response);
       if (retried.kind === "failed") return { answer: this.accountsAnswer(c, retried.error) };
       use = retried.use;
       log(`[Native] retry on account ${use.lease.account.label} (${use.lease.source})`);
