@@ -109,8 +109,21 @@ const SECURITY_BIN = "/usr/bin/security";
 
 /** The real `security -i` writer: `detached`, so no terminal signal reaches it. */
 function spawnSecurityWriter(env: NodeJS.ProcessEnv, recheck: () => void): SecurityWriterProcess {
+  return spawnItemWriterProcess([SECURITY_BIN, "-i"], env, recheck);
+}
+
+/**
+ * Start `argv` as a writer process: detached, all three streams pipes, given
+ * nothing. Exported for tests, which start a harmless program in its place.
+ */
+export function spawnItemWriterProcess(
+  argv: readonly [string, ...string[]],
+  env: NodeJS.ProcessEnv,
+  recheck: () => void
+): SecurityWriterProcess {
   recheck();
-  const child = spawn(SECURITY_BIN, ["-i"], {
+  const [bin, ...args] = argv;
+  const child = spawn(bin, args, {
     env,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
@@ -128,6 +141,10 @@ function spawnSecurityWriter(env: NodeJS.ProcessEnv, recheck: () => void): Secur
     child.once("error", () => resolve(-1));
   });
   const stdin = child.stdin;
+  // A writer that closes its stdin or exits makes the pipe answer EPIPE. The
+  // write callback reports it to the caller; without a listener the stream's
+  // 'error' event would also end this process before the switch records it.
+  stdin?.on("error", () => {});
   return {
     pid: child.pid,
     write: (line) =>
