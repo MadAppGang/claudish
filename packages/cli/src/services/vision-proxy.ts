@@ -5,15 +5,22 @@
  * a rich text description in place of image_url blocks.
  *
  * Each image is described in a separate API call for simplicity and reliability.
+ * The model is the newest Sonnet with vision in the cloud models catalog; with no such
+ * entry nothing is sent.
  * All errors are caught and logged; callers receive null on failure (fall back to stripping).
  */
 
 import { log } from "../logger.js";
-import { findVisionAlias } from "../providers/catalog-query.js";
+import { implicitAnthropicTierEntry } from "../providers/catalog-client.js";
 
-/** Lazy on every call — `findVisionAlias` is memoized at the catalog-query layer. */
-function getVisionModel(): string {
-  return findVisionAlias("sonnet")?.modelId ?? "claude-sonnet-4-6";
+/**
+ * The newest Sonnet the cloud models catalog says accepts images, read per call
+ * so a refreshed catalog applies at once. Null when the catalog names none.
+ */
+function getVisionModel(): string | null {
+  return (
+    implicitAnthropicTierEntry("sonnet", (entry) => entry.supportsVision === true)?.modelId ?? null
+  );
 }
 const MAX_TOKENS_PER_IMAGE = 1024;
 const VISION_ENDPOINT = "https://api.anthropic.com/v1/messages";
@@ -77,7 +84,8 @@ function parseDataUrl(dataUrl: string): { mediaType: string; data: string } | nu
  */
 async function describeImage(
   image: OpenAIImageBlock,
-  auth: VisionProxyAuthHeaders
+  auth: VisionProxyAuthHeaders,
+  model: string
 ): Promise<string | null> {
   const parsed = parseDataUrl(image.image_url.url);
   if (!parsed) {
@@ -88,7 +96,7 @@ async function describeImage(
   const { mediaType, data } = parsed;
 
   const requestBody = {
-    model: getVisionModel(),
+    model,
     max_tokens: MAX_TOKENS_PER_IMAGE,
     stream: false,
     messages: [
@@ -162,7 +170,8 @@ async function describeImage(
  * @param images  - Array of OpenAI-format image blocks (in order)
  * @param auth    - Auth headers from the original request (passed through)
  * @returns       - Array of text descriptions, one per image, in order.
- *                  Returns null if any API call fails critically (caller strips images instead).
+ *                  Returns null if any API call fails critically, or the catalog names no
+ *                  model to ask (caller strips images instead).
  *                  Individual images that fail get empty string descriptions.
  */
 export async function describeImages(
@@ -172,7 +181,14 @@ export async function describeImages(
   if (images.length === 0) return [];
 
   try {
-    const results = await Promise.all(images.map((img) => describeImage(img, auth)));
+    const model = getVisionModel();
+    if (model === null) {
+      log(
+        "[VisionProxy] No Sonnet with vision in the cloud models catalog; no image description requested"
+      );
+      return null;
+    }
+    const results = await Promise.all(images.map((img) => describeImage(img, auth, model)));
     // If any result is null, return null to trigger fallback
     if (results.some((r) => r === null)) {
       log("[VisionProxy] One or more image descriptions failed, falling back");

@@ -4,6 +4,7 @@ import {
   _resetCatalogClient,
   _setCatalogEntriesForTest,
   getCatalogEntries,
+  implicitAnthropicTierEntry,
   latestAnthropicTierModelId,
 } from "./catalog-client.js";
 
@@ -130,5 +131,48 @@ describe("latestAnthropicTierModelId", () => {
     expect(latestAnthropicTierModelId("haiku") ?? "claude-haiku-fallback").toBe(
       "claude-haiku-fallback"
     );
+  });
+
+  test("accept sees the catalog entry as well as the id", () => {
+    _setCatalogEntriesForTest([
+      { ...catalogEntry("claude-sonnet-6", "2027-01-01"), supportsVision: false },
+      { ...catalogEntry("claude-sonnet-5-5", "2026-09-28"), supportsVision: true },
+      { ...catalogEntry("claude-sonnet-5", "2026-06-30"), supportsVision: true },
+    ]);
+
+    expect(
+      latestAnthropicTierModelId("sonnet", (_id, entry) => entry.supportsVision === true)
+    ).toBe("claude-sonnet-5-5");
+    expect(latestAnthropicTierModelId("sonnet", (id) => id !== "claude-sonnet-6")).toBe(
+      "claude-sonnet-5-5"
+    );
+  });
+});
+
+describe("implicitAnthropicTierEntry", () => {
+  test("is the newest entry of the tier that is not a content-use opt-in id", () => {
+    _setCatalogEntriesForTest([
+      catalogEntry("claude-sonnet-6-contributor", "2027-03-01"),
+      catalogEntry("claude-sonnet-6-contributor-free", "2027-04-01"),
+      catalogEntry("claude-sonnet-5-5", "2026-09-28"),
+      catalogEntry("claude-sonnet-5", "2026-06-30"),
+      catalogEntry("openrouter-router-claude-sonnet-latest"),
+    ]);
+
+    expect(implicitAnthropicTierEntry("sonnet")?.modelId).toBe("claude-sonnet-5-5");
+    expect(
+      implicitAnthropicTierEntry("sonnet", (entry) => entry.modelId !== "claude-sonnet-5-5")
+        ?.modelId
+    ).toBe("claude-sonnet-5");
+  });
+
+  test("is null without a disk catalog, the bundled recommended list included", () => {
+    _setCatalogEntriesForTest(null);
+    expect(implicitAnthropicTierEntry("sonnet")).toBeNull();
+
+    _setCatalogEntriesForTest([catalogEntry("claude-sonnet-5-5", "2026-09-28")], {
+      origin: "bundled",
+    });
+    expect(implicitAnthropicTierEntry("sonnet")).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 // REGRESSION: an image-only message on a non-vision model was sent with empty content, so the upstream answered 400
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import { CodexAPIFormat } from "../adapters/codex-api-format.js";
 import { lookupModelAcceptsImages } from "../adapters/model-catalog.js";
 import { OpenAIAPIFormat } from "../adapters/openai-api-format.js";
 import type { DiskCacheV3, SlimModelEntry } from "../providers/all-models-cache.js";
+import { _resetCatalogClient, _setCatalogEntriesForTest } from "../providers/catalog-client.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
 import { ComposedHandler } from "./composed-handler.js";
@@ -101,18 +102,32 @@ interface CapturedResponsesBody {
 type Api = "chat-completions" | "anthropic-messages" | "responses";
 const upstreamEndpoint = "https://vision-strip-upstream.invalid/v1/messages";
 const visionEndpoint = "https://api.anthropic.com/v1/messages";
+/** The catalog entry the vision proxy picks its model from. */
+const visionSonnet: SlimModelEntry = {
+  modelId: "claude-sonnet-5-5",
+  aliases: [],
+  releaseDate: "2026-09-28",
+  supportsVision: true,
+};
 
 async function captureRequest(
   api: "responses",
   messages: unknown[],
-  acceptsImages?: boolean
+  acceptsImages?: boolean,
+  sonnet?: SlimModelEntry | null
 ): Promise<{ body: CapturedResponsesBody; visionCalls: number }>;
 async function captureRequest(
   api: Exclude<Api, "responses">,
   messages: unknown[],
-  acceptsImages?: boolean
+  acceptsImages?: boolean,
+  sonnet?: SlimModelEntry | null
 ): Promise<{ body: CapturedBody; visionCalls: number }>;
-async function captureRequest(api: Api, messages: unknown[], acceptsImages = false) {
+async function captureRequest(
+  api: Api,
+  messages: unknown[],
+  acceptsImages = false,
+  sonnet: SlimModelEntry | null = visionSonnet
+) {
   const directory = mkdtempSync(join(tmpdir(), "composed-vision-strip-"));
   const cachePath = join(directory, "catalog.json");
   const modelId = acceptsImages ? "test-vision-model" : "test-text-only-model";
@@ -168,6 +183,7 @@ async function captureRequest(api: Api, messages: unknown[], acceptsImages = fal
   try {
     writeFileSync(cachePath, JSON.stringify(cache));
     expect(lookupModelAcceptsImages(modelId, cachePath)).toBe(acceptsImages);
+    _setCatalogEntriesForTest(sonnet ? [sonnet] : null);
 
     // A valid PNG always reaches fetch in describeImages. Fail that call locally;
     // never delegate any URL to the original fetch.
@@ -224,6 +240,7 @@ async function captureRequest(api: Api, messages: unknown[], acceptsImages = fal
     return { body: upstreamBodies[0]!, visionCalls };
   } finally {
     globalThis.fetch = originalFetch;
+    _resetCatalogClient();
     try {
       await handler?.shutdown();
     } finally {
@@ -270,40 +287,52 @@ function partsOfType(value: unknown, type: string): CapturedPart[] {
   return [...matches, ...Object.values(value).flatMap((child) => partsOfType(child, type))];
 }
 
-async function captureVisionModel(entries: SlimModelEntry[]): Promise<string> {
-  const home = mkdtempSync(join(tmpdir(), "claudish-vision-opt-in-"));
+interface VisionCapture {
+  /** The model of every request `describeImages` sent, in order. */
+  models: string[];
+  descriptions: string[] | null;
+  /** The child's debug log. */
+  log: string;
+}
+
+/** Run `describeImages` in a child whose disk catalog holds `entries` (none when null). */
+async function captureVision(entries: SlimModelEntry[] | null): Promise<VisionCapture> {
+  const home = mkdtempSync(join(tmpdir(), "claudish-vision-model-"));
   const cachePath = join(home, ".claudish", "cloud-models-catalog-v3.json");
   mkdirSync(join(home, ".claudish"), { recursive: true });
-  const allModelsCacheUrl = pathToFileURL(
-    join(import.meta.dir, "../providers/all-models-cache.ts")
-  ).href;
-  const visionProxyUrl = pathToFileURL(join(import.meta.dir, "../services/vision-proxy.ts")).href;
+  const importOf = (path: string) =>
+    `await import(${JSON.stringify(pathToFileURL(join(import.meta.dir, path)).href)})`;
   const script = `
-    const { writeAllModelsCache } = await import(${JSON.stringify(allModelsCacheUrl)});
-    const { describeImages } = await import(${JSON.stringify(visionProxyUrl)});
-    writeAllModelsCache({
+    const { writeAllModelsCache } = ${importOf("../providers/all-models-cache.ts")};
+    const { describeImages } = ${importOf("../services/vision-proxy.ts")};
+    const logger = ${importOf("../logger.ts")};
+    const entries = JSON.parse(process.env.CATALOG_ENTRIES);
+    if (entries) writeAllModelsCache({
       version: 3,
       catalogGenerationId: "test-generation",
       lastUpdated: "2026-11-16T00:00:00.000Z",
-      entries: JSON.parse(process.env.CATALOG_ENTRIES),
+      entries,
       models: [],
       plans: []
     }, process.env.CATALOG_CACHE_PATH);
-    let model;
+    const models = [];
     globalThis.fetch = async (_input, init) => {
-      model = JSON.parse(String(init?.body)).model;
+      models.push(JSON.parse(String(init?.body)).model);
       return new Response(JSON.stringify({ content: [{ type: "text", text: "description" }] }), {
         headers: { "content-type": "application/json" }
       });
     };
+    logger.initLogger(true, "debug", true);
     const descriptions = await describeImages([{
       type: "image_url",
       image_url: { url: "data:image/png;base64," + process.env.PNG }
     }], {});
-    console.log(JSON.stringify({ model, descriptions }));
+    console.log(JSON.stringify({ models, descriptions, logPath: logger.getLogFilePath() }));
+    process.exit(0);
   `;
   try {
     const child = Bun.spawn([process.execPath, "--eval", script], {
+      cwd: home,
       env: {
         ...process.env,
         HOME: home,
@@ -326,30 +355,80 @@ async function captureVisionModel(entries: SlimModelEntry[]): Promise<string> {
       child.exited,
     ]);
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    const result = JSON.parse(stdout) as { model: string; descriptions: string[] };
-    expect(result.descriptions).toEqual(["description"]);
-    return result.model;
+    const { models, descriptions, logPath } = JSON.parse(stdout) as {
+      models: string[];
+      descriptions: string[] | null;
+      logPath: string;
+    };
+    return { models, descriptions, log: readFileSync(logPath, "utf8") };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 }
 
-describe("vision proxy opt-in model selection", () => {
-  test("skips an opt-in canonical model id in vision alias order", async () => {
-    const model = await captureVisionModel([
-      { modelId: "claude-sonnet-contributor", aliases: ["sonnet"], supportsVision: true },
-      { modelId: "claude-sonnet-9", aliases: ["sonnet"], supportsVision: true },
+describe("vision proxy model", () => {
+  test("is the newest Sonnet with vision, whatever the catalog order and aliases", async () => {
+    const { models, descriptions } = await captureVision([
+      {
+        modelId: "openrouter-router-claude-sonnet-latest",
+        aliases: ["~anthropic/claude-sonnet-latest", "sonnet"],
+        supportsVision: true,
+      },
+      { modelId: "claude-sonnet-5", aliases: [], supportsVision: true, releaseDate: "2026-06-30" },
+      {
+        modelId: "claude-sonnet-5-5",
+        aliases: [],
+        supportsVision: true,
+        releaseDate: "2026-09-28",
+      },
     ]);
 
-    expect(model).toBe("claude-sonnet-9");
+    expect(models).toEqual(["claude-sonnet-5-5"]);
+    expect(descriptions).toEqual(["description"]);
   });
 
-  test("uses the fixed fallback when every vision alias match is opt-in", async () => {
-    const model = await captureVisionModel([
-      { modelId: "claude-sonnet-contributor", aliases: ["sonnet"], supportsVision: true },
+  test("skips a newer Sonnet whose entry does not say it supports vision", async () => {
+    const { models } = await captureVision([
+      { modelId: "claude-sonnet-8", aliases: [], releaseDate: "2027-03-01" },
+      {
+        modelId: "claude-sonnet-7",
+        aliases: [],
+        supportsVision: false,
+        releaseDate: "2027-02-01",
+      },
+      { modelId: "claude-sonnet-6", aliases: [], supportsVision: true, releaseDate: "2027-01-01" },
     ]);
 
-    expect(model).toBe("claude-sonnet-4-6");
+    expect(models).toEqual(["claude-sonnet-6"]);
+  });
+
+  test("skips a newer content-use opt-in model id", async () => {
+    const { models } = await captureVision([
+      {
+        modelId: "claude-sonnet-9-contributor",
+        aliases: ["sonnet"],
+        supportsVision: true,
+        releaseDate: "2027-03-01",
+      },
+      { modelId: "claude-sonnet-9", aliases: [], supportsVision: true, releaseDate: "2027-01-01" },
+    ]);
+
+    expect(models).toEqual(["claude-sonnet-9"]);
+  });
+
+  test.each<[string, SlimModelEntry[] | null]>([
+    ["there is no catalog", null],
+    [
+      "every Sonnet with vision is opt-in",
+      [{ modelId: "claude-sonnet-9-contributor", aliases: ["sonnet"], supportsVision: true }],
+    ],
+    ["no Sonnet supports vision", [{ modelId: "claude-sonnet-9", aliases: ["sonnet"] }]],
+  ])("sends nothing and logs why when %s", async (_why, entries) => {
+    const { models, descriptions, log } = await captureVision(entries);
+
+    expect(models).toEqual([]);
+    expect(descriptions).toBeNull();
+    expect(log).toContain("[VisionProxy] No Sonnet with vision in the cloud models catalog");
   });
 });
 
@@ -366,6 +445,20 @@ describe("ComposedHandler non-vision image omission", () => {
       messageText(following),
       "The user message after the tool must name the omitted image"
     ).toContain("[image omitted");
+  });
+
+  test("(a2) chat-completions: with no catalog the image is omitted and no vision call is made", async () => {
+    const { body, visionCalls } = await captureRequest(
+      "chat-completions",
+      [{ role: "user", content: [image(), text("Describe the red pixel.")] }],
+      false,
+      null
+    );
+    expect(visionCalls).toBe(0);
+    expectNoEmptyContent(body);
+    const user = body.messages.find((message) => message.role === "user")!;
+    expect(messageText(user)).toContain("Describe the red pixel.");
+    expect(messageText(user)).toContain("[image omitted");
   });
 
   test("(b) chat-completions: top-level image and text retain both text and placeholder", async () => {

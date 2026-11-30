@@ -108,17 +108,19 @@ export function catalogOrigin(): "disk" | "bundled" | "none" {
   return getCatalogSnapshot()?.origin ?? "none";
 }
 
-/** The newest `claude-<tier>-*` id whose model id `accept` takes (every id, by default). */
-export function latestAnthropicTierModelId(
-  tier: "opus" | "sonnet" | "haiku",
-  accept: (modelId: string) => boolean = () => true
-): string | null {
+type AnthropicTier = "opus" | "sonnet" | "haiku";
+
+/** The newest `claude-<tier>-*` entry `accept` takes. */
+function latestAnthropicTierEntry(
+  tier: AnthropicTier,
+  accept: (entry: SlimModelEntry) => boolean
+): SlimModelEntry | null {
   // The disk catalog only: a recommended subset could name an older id as "latest".
   const snapshot = getCatalogSnapshot();
   if (snapshot?.origin !== "disk") return null;
   const { entries } = snapshot;
   const family = new RegExp(`^claude-${tier}-`, "i");
-  const matches = entries.filter((entry) => family.test(entry.modelId) && accept(entry.modelId));
+  const matches = entries.filter((entry) => family.test(entry.modelId) && accept(entry));
   if (matches.length === 0) return null;
   matches.sort((a, b) => {
     const byDate = (b.releaseDate ?? "").localeCompare(a.releaseDate ?? "");
@@ -128,7 +130,26 @@ export function latestAnthropicTierModelId(
     if (aFast !== bFast) return aFast - bFast;
     return b.modelId.localeCompare(a.modelId);
   });
-  return matches[0].modelId;
+  return matches[0];
+}
+
+/** The newest `claude-<tier>-*` id `accept` takes (every id, by default). */
+export function latestAnthropicTierModelId(
+  tier: AnthropicTier,
+  accept: (modelId: string, entry: SlimModelEntry) => boolean = () => true
+): string | null {
+  return latestAnthropicTierEntry(tier, (entry) => accept(entry.modelId, entry))?.modelId ?? null;
+}
+
+/**
+ * The newest `claude-<tier>-*` entry to use when the user named no model: a
+ * content-use opt-in id is never the answer, whatever `accept` takes.
+ */
+export function implicitAnthropicTierEntry(
+  tier: AnthropicTier,
+  accept: (entry: SlimModelEntry) => boolean = () => true
+): SlimModelEntry | null {
+  return latestAnthropicTierEntry(tier, (entry) => !isOptInWireId(entry.modelId) && accept(entry));
 }
 
 export function isCatalogWarm(): boolean {
