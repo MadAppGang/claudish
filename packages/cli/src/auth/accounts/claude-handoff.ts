@@ -35,8 +35,8 @@ import {
   ITEM_READ_TIMEOUT_MS,
   ItemTooLargeError,
   type ItemWriter,
+  accountOfItem,
   fileLockLedger,
-  itemAccount,
   itemHasCreationDate,
   itemLineBytes,
   itemTokens,
@@ -797,21 +797,20 @@ export class ClaudeHandoff {
           `then \`${IMPORT}\`.`
       );
     }
-    await this.refuseOtherAccount(h, rows);
+    await this.refuseOtherAccount(h, rows, item);
     return fingerprintOf(tokens.refresh);
   }
 
-  /** The account in the item must be H's. */
+  /** The account in `item`, the read the caller goes on to use, must be H's. */
   private async refuseOtherAccount(
     h: AccountRecord,
-    rows: readonly AccountRecord[]
+    rows: readonly AccountRecord[],
+    item: ClaudeCodeItem | null
   ): Promise<void> {
-    const account = await itemAccount(
-      this.grant,
-      this.binding,
-      this.state.ownershipSnapshot({ force: true }),
-      { rows, ...(this.deps.profile ? { profile: this.deps.profile } : {}) }
-    );
+    const account = await accountOfItem(item, this.state.ownershipSnapshot({ force: true }), {
+      rows,
+      ...(this.deps.profile ? { profile: this.deps.profile } : {}),
+    });
     if (!sameUuid(account ?? undefined, h.identity.accountUuid)) {
       const other = rows.find((row) => sameUuid(row.identity.accountUuid, account ?? undefined));
       throw new ClaudeHandoffError(
@@ -1050,7 +1049,9 @@ export class ClaudeHandoff {
     if (!item || !tokens) {
       throw new ClaudeHandoffError("Claude Code's login is gone. Nothing was changed.");
     }
-    if (fingerprintOf(tokens.refresh) !== refreshBefore) await this.refuseOtherAccount(h, rows);
+    if (fingerprintOf(tokens.refresh) !== refreshBefore) {
+      await this.refuseOtherAccount(h, rows, item);
+    }
     if ("keychainOverflow" in item.item) {
       throw new ClaudeHandoffError(
         "Claude Code keeps part of its login in keychainOverflow; claudish does not change such a login."

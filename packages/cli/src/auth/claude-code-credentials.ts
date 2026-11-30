@@ -1171,6 +1171,21 @@ export async function itemAccount(
   }
 ): Promise<string | null> {
   const item = await readClaudeCodeItem(grant, binding, opts.timeoutMs ?? ITEM_READ_TIMEOUT_MS);
+  return accountOfItem(item, snapshot, opts);
+}
+
+/**
+ * The account of an item already read, so a caller that goes on to use that
+ * read's bytes names the account from the same read.
+ */
+export async function accountOfItem(
+  item: ClaudeCodeItem | null,
+  snapshot: OwnershipSnapshot,
+  opts: {
+    rows: readonly { id: string; identity: { accountUuid?: string } }[];
+    profile?: (accessToken: string) => Promise<ClaudeProfile>;
+  }
+): Promise<string | null> {
   const tokens = itemTokens(item);
   if (!tokens) return null;
   const access = fingerprintOf(tokens.access);

@@ -1034,7 +1034,9 @@ The steps:
    several refuse); T equal to H prints "already"; an open handoff refuses; `refuseTarget` refuses
    a T that is not `claudish`-held, is disabled, needs a login, has no stored login, or whose
    stored `harness` lacks the fields Claude Code writes at a login.
-4. `proveHeld`: the item's account is H.
+4. `proveHeld`: the item's account is H. The account is named from the same parsed read
+   (`accountOfItem`), never from a second one; step 8 does the same with its own read, whose bytes
+   step 10 then proves unchanged and step 8 saves as H's login.
 5. Confirm: "This changes the login of every Claude Code on this Mac that uses <configDir>: H -> T.
    Continue?"
 6. `refreshTarget`: T's token valid past the margin.
