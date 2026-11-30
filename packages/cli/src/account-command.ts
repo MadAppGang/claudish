@@ -12,8 +12,11 @@
  *     --provider codex            the only provider with a model today
  *
  * Codex add/login/remove/enable/disable delegate to transactional management.
- * `import claude` adopts the login Claude Code holds; other Claude mutations
- * remain unavailable; list/status never enroll.
+ * Claude: `import claude` adopts the login Claude Code holds, `use claude`
+ * hands Claude Code's login to another account, and add/login/remove/enable/
+ * disable/rename manage the rows; only `import`, `use`, `add` and `login`
+ * reach Claude Code's login item, each through a grant made here.
+ * list/status never enroll.
  *
  * ## `--refresh` does not spend quota
  *
