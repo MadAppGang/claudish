@@ -36,6 +36,7 @@ import type {
   ClaudeManagementCommand,
 } from "./auth/accounts/claude-management.js";
 import type { CodexManagementCommand } from "./auth/accounts/management.js";
+import type { ClaudeCodeItemGrant } from "./auth/claude-code-credentials.js";
 import { getAccountPool } from "./auth/accounts/pool.js";
 import type { AccountDescription, PoolDescription } from "./auth/accounts/pool.js";
 import { getAccountRegistry } from "./auth/accounts/registry.js";
@@ -493,14 +494,26 @@ export function parseClaudeMutation(args: string[]): ClaudeManagementCommand {
     : { verb: verb as "enable" | "disable", ...target };
 }
 
-/** The Claude management, with the one grant to Claude Code's item this process makes. */
-async function claudeManagement(): Promise<ClaudeAccountManagementType> {
+/** The verbs that read Claude Code's item; the row verbs touch only claudish's files. */
+const CLAUDE_VERBS_WITH_ITEM: ReadonlySet<string> = new Set(["add", "login"]);
+
+/**
+ * The Claude management for `verb`. Only a verb that reads Claude Code's item gets
+ * the one grant this process makes, so a refused grant never blocks a row verb.
+ */
+export async function claudeManagement(
+  verb: ClaudeManagementCommand["verb"],
+  grantAccess?: (env: NodeJS.ProcessEnv, mode: "read") => ClaudeCodeItemGrant
+): Promise<ClaudeAccountManagementType> {
   const { grantClaudeCodeItemAccess } = await import("./auth/claude-code-credentials.js");
   const { ClaudeAccountManagement } = await import("./auth/accounts/claude-management.js");
   const { activeConfigFile } = await import("./profile-config.js");
+  const grant = CLAUDE_VERBS_WITH_ITEM.has(verb)
+    ? (grantAccess ?? grantClaudeCodeItemAccess)(process.env, "read")
+    : undefined;
   return new ClaudeAccountManagement({
     configPath: activeConfigFile,
-    grant: grantClaudeCodeItemAccess(process.env, "read"),
+    ...(grant === undefined ? {} : { grant }),
   });
 }
 
@@ -584,7 +597,7 @@ async function mutateClaude(args: string[]): Promise<void> {
     return;
   }
   const command = parseClaudeMutation(args);
-  for (const line of await (await claudeManagement()).run(command)) console.log(line);
+  for (const line of await (await claudeManagement(command.verb)).run(command)) console.log(line);
 }
 
 /** `claudish login claude <label>`: a fresh login of a row claudish may refresh. */
@@ -594,7 +607,7 @@ export async function loginClaudeAccount(label: string | undefined): Promise<str
       "`claudish login claude` needs the account's label: `claudish login claude <label>`."
     );
   }
-  return (await claudeManagement()).run({ verb: "login", selector: label });
+  return (await claudeManagement("login")).run({ verb: "login", selector: label });
 }
 
 const HOUR_MS = 3_600_000;

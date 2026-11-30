@@ -1,0 +1,95 @@
+/**
+ * The Claude row verbs touch only claudish's own files, so they work when no
+ * grant to Claude Code's login item can be made.
+ */
+
+import { setKeychainTestDeps } from "./providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({
+  platform: () => "darwin",
+  run: noSecurity,
+  runAsync: noSecurity,
+  spawnAsync: noSecurity,
+});
+
+const { afterAll, afterEach, beforeEach, expect, test } = await import("bun:test");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { accountCommand } = await import("./account-command.js");
+const { setConfigFileOverride } = await import("./config-override.js");
+const { getAccountRegistry } = await import("./auth/accounts/registry.js");
+
+const ROW = {
+  id: "aaaaaaaaaaaa",
+  label: "work",
+  identity: { accountUuid: "11111111-2222-3333-4444-555555555555", email: "w@example.com" },
+  store: "file",
+  enabled: true,
+  addedAt: "2026-12-01T00:00:00.000Z",
+};
+
+let dir = "";
+let config = "";
+const saved: Record<string, string | undefined> = {};
+const ENV = ["CLAUDISH_DISABLE_KEYCHAIN", "CLAUDE_CONFIG_DIR", "CLAUDISH_ACCOUNTS_DIR"] as const;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "claudish-claude-rows-"));
+  config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      subscriptionAccounts: { "native-anthropic": { generation: 1, accounts: [ROW] } },
+    })
+  );
+  for (const name of ENV) saved[name] = process.env[name];
+  // The grant refuses: no Keychain, and no CLAUDE_CONFIG_DIR for the file backend.
+  process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
+  delete process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDISH_ACCOUNTS_DIR = join(dir, "accounts");
+  setConfigFileOverride(config);
+  getAccountRegistry().invalidate();
+});
+
+afterEach(() => {
+  setConfigFileOverride(null);
+  for (const name of ENV) {
+    if (saved[name] === undefined) delete process.env[name];
+    else process.env[name] = saved[name];
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  setKeychainTestDeps(null);
+});
+
+function rows(): Array<Record<string, unknown>> {
+  const doc = JSON.parse(readFileSync(config, "utf8"));
+  return doc.subscriptionAccounts["native-anthropic"].accounts;
+}
+
+test("disable claude works with no grant to Claude Code's item", async () => {
+  await accountCommand(["disable", "claude", "work"]);
+  expect(rows()[0]?.enabled).toBe(false);
+});
+
+test("enable claude works with no grant to Claude Code's item", async () => {
+  await accountCommand(["disable", "claude", "work"]);
+  await accountCommand(["enable", "claude", "work"]);
+  expect(rows()[0]?.enabled).toBe(true);
+});
+
+test("rename claude works with no grant to Claude Code's item", async () => {
+  await accountCommand(["rename", "claude", "work", "home"]);
+  expect(rows()[0]?.label).toBe("home");
+});
+
+test("remove claude works with no grant to Claude Code's item", async () => {
+  await accountCommand(["remove", "claude", "work", "--yes"]);
+  expect(rows()).toHaveLength(0);
+});
