@@ -993,7 +993,7 @@ absent, otherwise it becomes the minimum of the stored value and the exchange's;
 
 | Verb | What it does |
 |---|---|
-| `account import claude [label]` | Prints the notice; checks Claude Code's facts (groups `login`, `item`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item loses its owner and is named with its `login claude` line. Prints the item's `security` line size against the limit |
+| `account import claude [label]` | Prints the notice; checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item loses its owner and is named with its `login claude` line. Prints the item's `security` line size against the limit |
 | `account add claude [label]` | Refused until a held row exists (`import` first). Asks the owned-accounts notice once; runs the PKCE login; refuses a duplicate account and the account in Claude Code's item; commits `owner: "claudish"` BEFORE the row is published, so no row exists without an owner |
 | `login claude <label>` | Re-login of an existing row. Refused when the holder is `claude-code` (Claude Code refreshes it) or `handoff-open` (run `account use claude --resume`), and when the login is a different account than the row's |
 | `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
@@ -1043,7 +1043,9 @@ The steps:
 7. Under the account gates of H and T: revalidate; read T's record uncached.
 8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
    `refuseOtherAccount`; a Keychain overflow refuses; build the next item and check the line limit;
-   `saveHeld` stores H's current material as `claudish`-owned. Fault point
+   `saveHeld` stores H's current material in H's store at generation + 1 and reads it back. H
+   stays `owner: "claude-code"` until step 14: Claude Code still holds that login and is its only
+   refresher until the item holds T's. Fault point
    `handoff-exit-after-save`.
 9. Take Claude Code's locks (`withClaudeCodeLocks`); past 1.0 s is too late.
 10. Read the item's creation date (`cdat`, Keychain backends only) and re-read the item; its raw
@@ -1118,6 +1120,12 @@ A kept journal another process settled meanwhile is refused, never closed again.
   process that reaches the port is signed with a pooled account.
 - **A token split across SSE events.** Redaction works per event; a credential an upstream split
   over two events would not match.
+- **H's saved login after `other-item-state`.** Step 8 saved H's live login to H's store before
+  the journal opened. When recovery answers `other-item-state` and `account import` adopts the
+  login now in the item, `adoptItem` removes the owner of both journal rows, H included, so H
+  needs a browser login (`claudish login claude <H>`) although its saved login may still be
+  valid. Keeping H `claudish`-owned would need proof that the item no longer holds H's tokens,
+  which `other-item-state` does not give.
 
 **Contested decision 2.** Round 1 split between "move, never copy" (two refreshers destroy each
 other under rotation) and "move is a CRITICAL defect" (deleting claudish's copy kills a handed-off
