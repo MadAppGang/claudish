@@ -47,6 +47,12 @@ export interface AtomicWriteOptions {
   dirMode?: number;
   /** fsync the parent directory after the rename. Defaults to true. */
   fsyncDir?: boolean;
+  /**
+   * Run once the temporary file is written and flushed, immediately before the
+   * rename. A throw publishes nothing: the temporary file is removed and the
+   * error propagates.
+   */
+  beforePublish?: () => void;
 }
 
 /**
@@ -89,6 +95,7 @@ export function atomicWriteFileSync(
       closeSync(fd);
     }
     chmodSync(tmp, mode);
+    opts.beforePublish?.();
     renameSync(tmp, path);
   } catch (err) {
     try {

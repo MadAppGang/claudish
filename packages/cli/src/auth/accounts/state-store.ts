@@ -856,10 +856,21 @@ export class StateStore {
     // The FENCE, immediately before the commit. `state.lock` has no heartbeat
     // and a 10 s stale TTL; a holder suspended past it may have been stolen
     // from, and a stolen-from holder must not rename over its successor's merge.
+    // Checked again once the file is flushed, right before the rename: a write
+    // that stalled past the TTL lost the lock while it wrote.
     if (!handle.holdsLock()) return { kind: "fenced" };
+    let fenced = false;
     try {
-      atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+      atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, {
+        mode: 0o600,
+        beforePublish: () => {
+          if (handle.holdsLock()) return;
+          fenced = true;
+          throw new Error("state.lock was lost");
+        },
+      });
     } catch (err) {
+      if (fenced) return { kind: "fenced" };
       // Nothing landed: the marks stay pending, as for any other failed write.
       return { kind: "write-failed", error: err instanceof Error ? err.message : String(err) };
     }
@@ -935,9 +946,17 @@ export class StateStore {
     const doc: StateDoc = disk.kind === "ok" ? disk.raw : { version: 1, providers: {} };
     this.applyPending(doc, true);
     mutate(doc);
-    if (!handle.holdsLock()) throw new OwnershipNotPersistedError("state.lock was lost");
-    this.untilDeadline(deadline);
-    atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    // The lock and the deadline are checked again once the file is flushed,
+    // right before the rename: a write that stalled may have outlived either.
+    const fence = () => {
+      if (!handle.holdsLock()) throw new OwnershipNotPersistedError("state.lock was lost");
+      this.untilDeadline(deadline);
+    };
+    fence();
+    atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, {
+      mode: 0o600,
+      beforePublish: fence,
+    });
     this.pendingLanded();
   }
 
