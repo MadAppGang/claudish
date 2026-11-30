@@ -274,6 +274,13 @@ class ReauthAttemptStamps {
   }
 }
 
+/** The vendor's id of the account a row is bound to, which a login to another account changes. */
+function vendorAccountId(record: AccountRecord): string | undefined {
+  return record.provider === "native-anthropic"
+    ? record.identity.accountUuid
+    : record.identity.chatgptAccountId;
+}
+
 /**
  * Is `current` the same live account as `leased`, rebound only to another store?
  * Disabled, removed and identity-changed rows are not: those stay terminal for a pin.
@@ -284,7 +291,7 @@ function isStoreOnlyMove(leased: AccountRecord, current: AccountRecord | undefin
     current.id === leased.id &&
     current.enabled &&
     current.store !== leased.store &&
-    current.identity.chatgptAccountId === leased.identity.chatgptAccountId
+    vendorAccountId(current) === vendorAccountId(leased)
   );
 }
 
@@ -1022,7 +1029,7 @@ export class AccountPool {
     const rebound =
       !current ||
       current.store !== record.store ||
-      current.identity.chatgptAccountId !== record.identity.chatgptAccountId;
+      vendorAccountId(current) !== vendorAccountId(record);
     if (rebound || (phase !== "before-persist" && !current.enabled)) {
       throw new AccountChangedDuringLeaseError(
         `Account ${record.label} was removed, disabled or rebound during refresh.`
@@ -1037,7 +1044,7 @@ export class AccountPool {
   }
 
   private managerFor(record: AccountRecord): TokenManager {
-    const key = `${record.id}:${record.store}:${record.identity.chatgptAccountId ?? ""}`;
+    const key = `${record.id}:${record.store}:${vendorAccountId(record) ?? ""}`;
     const existing = this.managers.get(key);
     if (existing) return existing;
     const manager = new TokenManager({
