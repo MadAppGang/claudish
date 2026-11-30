@@ -33,11 +33,21 @@
  * - unreadable/invalid 2xx → unknown journal and `PersistOutcomeUnknownError`,
  *   without a recoverable cause. Do not immediately re-present a token whose
  *   successful rotation response was lost.
+ *
+ * Claude's `invalid_scope` is the one answer followed by a second send, with
+ * fewer scopes: it refuses the request, so the token was not consumed. Both sends
+ * share one signal, so the budget bounds them together.
  */
 
 import { markOwnTimeout } from "../../handlers/shared/connection-error.js";
 import { log } from "../../logger.js";
 import { resolveUpstreamUrl } from "../../test-upstream.js";
+import {
+  CLAUDE_OAUTH_CLIENT_ID,
+  CLAUDE_OAUTH_TOKEN_URL,
+  CLAUDE_REFRESH_SCOPES,
+  CLAUDE_REFRESH_SCOPES_IF_GRANTED,
+} from "../claude-code-facts.js";
 import { credentialHttpError } from "../credentials/credential-error.js";
 import { RefreshUnavailableError } from "./errors.js";
 import { GATE_TIMEOUT_MS } from "./refresh-lock.js";
@@ -56,6 +66,9 @@ import type { AccountProvider, AccountRef } from "./types.js";
  */
 const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+
+/** The scope a Claude login needs to run a model. */
+const CLAUDE_INFERENCE_SCOPE = "user:inference";
 
 /**
  * The exchange's whole budget — request, response and body. Shorter than the
@@ -78,7 +91,7 @@ function accountIdFromIdToken(idToken: string | undefined): string | undefined {
   }
 }
 
-export interface CodexTokenExchangeOptions {
+export interface TokenExchangeOptions {
   /** The HTTP client. A seam so a test can hang, drop or answer the exchange. */
   fetch?: (input: string, init: RequestInit) => Promise<Response>;
   /** The exchange budget. Defaults to {@link EXCHANGE_TIMEOUT_MS}. */
@@ -96,8 +109,25 @@ function describeTransportFailure(err: unknown, timeoutMs: number): string {
   return `the connection failed (${name ?? "error"})`;
 }
 
-/** The Codex exchange, with injectable transport, budget and clock. */
-export function createCodexTokenExchange(opts: CodexTokenExchangeOptions = {}): TokenExchange {
+/** What one vendor's refresh differs in. */
+interface VendorExchange {
+  name: string;
+  tokenUrl: string;
+  /** The JSON body of the refresh request. */
+  bodyFor(record: StoredTokenRecord): Record<string, string>;
+  /** The body to send once more after this error answer, or null. */
+  retryBodyFor(
+    record: StoredTokenRecord,
+    status: number,
+    body: string
+  ): Record<string, string> | null;
+  /** Vendor fields of a 2xx, beside the token pair. */
+  extraOf(tokens: TokenResponse, now: number): Partial<TokenExchangeResult>;
+  /** The error identifier of a rejection that may be shown, or undefined. */
+  rejectionCodeOf(body: string): string | undefined;
+}
+
+function createTokenExchange(vendor: VendorExchange, opts: TokenExchangeOptions): TokenExchange {
   const doFetch = opts.fetch ?? ((input, init) => fetch(input, init));
   const timeoutMs = opts.timeoutMs ?? EXCHANGE_TIMEOUT_MS;
   const now = opts.now ?? (() => Date.now());
@@ -108,44 +138,37 @@ export function createCodexTokenExchange(opts: CodexTokenExchangeOptions = {}): 
       // LOOPBACK target. The e2e counts exchanges at its own token endpoint,
       // which is the only way "exactly one exchange across N processes" is
       // observable.
-      const tokenUrl = resolveUpstreamUrl(CODEX_TOKEN_URL);
-      let response: Response;
-      try {
-        response = await doFetch(tokenUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            grant_type: "refresh_token",
-            refresh_token: record.refreshToken,
-            client_id: CODEX_CLIENT_ID,
-          }),
-          // Bounds the WHOLE exchange: the signal also aborts the body read below.
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (err) {
-        throw Object.assign(
-          new ExchangeOutcomeUnknownError(describeTransportFailure(err, timeoutMs), {
-            cause: markOwnTimeout(err),
-          }),
-          { claudishEndpoint: tokenUrl }
-        );
+      const tokenUrl = resolveUpstreamUrl(vendor.tokenUrl);
+      // Bounds the WHOLE exchange: every send, and the body reads below.
+      const signal = AbortSignal.timeout(timeoutMs);
+      const send = async (requestBody: Record<string, string>): Promise<Response> => {
+        try {
+          signal.throwIfAborted();
+          return await doFetch(tokenUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(requestBody),
+            signal,
+          });
+        } catch (err) {
+          throw Object.assign(
+            new ExchangeOutcomeUnknownError(describeTransportFailure(err, timeoutMs), {
+              cause: markOwnTimeout(err),
+            }),
+            { claudishEndpoint: tokenUrl }
+          );
+        }
+      };
+
+      let response = await send(vendor.bodyFor(record));
+      let body = response.ok ? "" : await readErrorBody(response);
+      const retryBody = response.ok ? null : vendor.retryBodyFor(record, response.status, body);
+      if (retryBody) {
+        response = await send(retryBody);
+        body = response.ok ? "" : await readErrorBody(response);
       }
 
       if (!response.ok) {
-        let body = "";
-        try {
-          body = await response.text();
-        } catch {
-          // Headers arrived. Unreadable bytes prove no credential verdict and
-          // must not trigger an immediate exchange of a possibly consumed token.
-          const status = response.status === 429 || response.status >= 500 ? response.status : 503;
-          throw new RefreshUnavailableError(
-            "token error response unreadable",
-            undefined,
-            [],
-            status
-          );
-        }
         // Never log the body wholesale — it can echo the presented token.
         if (isInvalidGrant(body)) throw new InvalidGrantError(`${ref.label}`);
         // Any other 400/401/403 is the token host refusing THIS refresh token
@@ -153,16 +176,27 @@ export function createCodexTokenExchange(opts: CodexTokenExchangeOptions = {}): 
         // wedged the pool on the dead account; as a rejection, the gate holder
         // records `needsReauth` and the pool tries the next account.
         if (REFRESH_REJECTION_STATUSES.has(response.status)) {
-          throw new RefreshTokenRejectedError(response.status, errorCodeOf(body));
+          throw new RefreshTokenRejectedError(response.status, vendor.rejectionCodeOf(body));
         }
         throw credentialHttpError(`token refresh failed: ${response.status}`, response.status);
       }
 
-      const result = await readTokenPair(response, timeoutMs, now);
-      log(`[accounts] ${ref.label}: Codex token exchanged`);
+      const result = await readTokenPair(response, timeoutMs, now, vendor);
+      log(`[accounts] ${ref.label}: ${vendor.name} token exchanged`);
       return result;
     },
   };
+}
+
+async function readErrorBody(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    // Headers arrived. Unreadable bytes prove no credential verdict and
+    // must not trigger an immediate exchange of a possibly consumed token.
+    const status = response.status === 429 || response.status >= 500 ? response.status : 503;
+    throw new RefreshUnavailableError("token error response unreadable", undefined, [], status);
+  }
 }
 
 /** Token-host statuses that are a verdict on the presented refresh token. */
@@ -188,6 +222,21 @@ function errorCodeOf(body: string): string | undefined {
   }
 }
 
+/** `invalid_scope` as Claude Code reads it: `error`, or `error.type`. */
+function isInvalidScope(body: string): boolean {
+  try {
+    const { error } = JSON.parse(body) as { error?: unknown };
+    return (
+      error === "invalid_scope" ||
+      (typeof error === "object" &&
+        error !== null &&
+        (error as { type?: unknown }).type === "invalid_scope")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isInvalidGrant(body: string): boolean {
   try {
     const parsed = JSON.parse(body) as { error?: unknown };
@@ -202,6 +251,16 @@ function isInvalidGrant(body: string): boolean {
   }
 }
 
+/** A token endpoint's 2xx body, unchecked. */
+interface TokenResponse {
+  access_token?: unknown;
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  id_token?: unknown;
+  refresh_token_expires_in?: unknown;
+  scope?: unknown;
+}
+
 /**
  * The new pair out of a 2xx. The vendor MAY have rotated by now, so anything
  * that stops us reading the pair is an unknown outcome, not a clean failure.
@@ -209,16 +268,12 @@ function isInvalidGrant(body: string): boolean {
 async function readTokenPair(
   response: Response,
   timeoutMs: number,
-  now: () => number
+  now: () => number,
+  vendor: VendorExchange
 ): Promise<TokenExchangeResult> {
-  let tokens: {
-    access_token?: unknown;
-    refresh_token?: unknown;
-    expires_in?: unknown;
-    id_token?: unknown;
-  };
+  let tokens: TokenResponse;
   try {
-    tokens = (await response.json()) as typeof tokens;
+    tokens = (await response.json()) as TokenResponse;
   } catch (err) {
     throw new ExchangeOutcomeUnknownError(
       `the ${response.status} response body could not be read (${describeTransportFailure(err, timeoutMs)})`
@@ -235,40 +290,111 @@ async function readTokenPair(
       `the ${response.status} response carried no usable token pair`
     );
   }
-  const accountId = accountIdFromIdToken(
-    typeof tokens.id_token === "string" ? tokens.id_token : undefined
-  );
+  const at = now();
   return {
     accessToken: tokens.access_token,
-    expiresAt: now() + tokens.expires_in * 1000,
+    expiresAt: at + tokens.expires_in * 1000,
     ...(typeof tokens.refresh_token === "string" && tokens.refresh_token.length > 0
       ? { refreshToken: tokens.refresh_token }
       : {}),
-    ...(accountId ? { accountId } : {}),
+    ...vendor.extraOf(tokens, at),
   };
 }
+
+const CODEX_EXCHANGE: VendorExchange = {
+  name: "Codex",
+  tokenUrl: CODEX_TOKEN_URL,
+  bodyFor: (record) => ({
+    grant_type: "refresh_token",
+    refresh_token: record.refreshToken,
+    client_id: CODEX_CLIENT_ID,
+  }),
+  retryBodyFor: () => null,
+  extraOf: (tokens) => {
+    const accountId = accountIdFromIdToken(
+      typeof tokens.id_token === "string" ? tokens.id_token : undefined
+    );
+    return accountId ? { accountId } : {};
+  },
+  rejectionCodeOf: errorCodeOf,
+};
+
+/** The Codex exchange, with injectable transport, budget and clock. */
+export function createCodexTokenExchange(opts: TokenExchangeOptions = {}): TokenExchange {
+  return createTokenExchange(CODEX_EXCHANGE, opts);
+}
+
+/** The scopes the stored login was granted; empty when none are stored. */
+function storedClaudeScopes(record: StoredTokenRecord): string[] {
+  const scopes = record.harness?.scopes;
+  return Array.isArray(scopes) ? scopes.filter((s): s is string => typeof s === "string") : [];
+}
+
+/** The scopes Claude Code's own refresh of this login would ask for. */
+function claudeRefreshScopes(record: StoredTokenRecord): string[] {
+  const granted = storedClaudeScopes(record);
+  return [
+    ...CLAUDE_REFRESH_SCOPES,
+    ...CLAUDE_REFRESH_SCOPES_IF_GRANTED.filter((scope) => granted.includes(scope)),
+  ];
+}
+
+/**
+ * The scopes to ask for after `invalid_scope`: the stored ones, when the first
+ * request asked for more than them. Claude Code retries only a login that can run
+ * inference.
+ */
+function claudeRetryScopes(record: StoredTokenRecord): string[] | null {
+  const stored = storedClaudeScopes(record);
+  if (!stored.includes(CLAUDE_INFERENCE_SCOPE)) return null;
+  return claudeRefreshScopes(record).some((scope) => !stored.includes(scope)) ? stored : null;
+}
+
+function claudeRefreshBody(record: StoredTokenRecord, scopes: string[]): Record<string, string> {
+  return {
+    grant_type: "refresh_token",
+    refresh_token: record.refreshToken,
+    client_id: CLAUDE_OAUTH_CLIENT_ID,
+    scope: scopes.join(" "),
+  };
+}
+
+function claudeResponseExtras(tokens: TokenResponse, now: number): Partial<TokenExchangeResult> {
+  const seconds = tokens.refresh_token_expires_in;
+  const scopes = typeof tokens.scope === "string" ? tokens.scope.split(" ").filter(Boolean) : [];
+  return {
+    ...(typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+      ? { refreshTokenExpiresAt: now + seconds * 1000 }
+      : {}),
+    ...(scopes.length > 0 ? { scopes } : {}),
+  };
+}
+
+const CLAUDE_EXCHANGE: VendorExchange = {
+  name: "Claude",
+  tokenUrl: CLAUDE_OAUTH_TOKEN_URL,
+  bodyFor: (record) => claudeRefreshBody(record, claudeRefreshScopes(record)),
+  retryBodyFor: (record, status, body) => {
+    const scopes = status === 400 && isInvalidScope(body) ? claudeRetryScopes(record) : null;
+    return scopes && claudeRefreshBody(record, scopes);
+  },
+  extraOf: claudeResponseExtras,
+  // No text of the body is carried, its identifiers included.
+  rejectionCodeOf: () => undefined,
+};
+
+/** The Claude exchange, with injectable transport, budget and clock. */
+export function createClaudeTokenExchange(opts: TokenExchangeOptions = {}): TokenExchange {
+  return createTokenExchange(CLAUDE_EXCHANGE, opts);
+}
+
+/** The production Claude exchange. */
+export const claudeTokenExchange: TokenExchange = createClaudeTokenExchange();
 
 /** The production Codex exchange. */
 export const codexTokenExchange: TokenExchange = createCodexTokenExchange();
 
-/**
- * Claude's exchange does not exist yet.
- *
- * claudish's own PKCE login, its client id and its token URL are Phase 3, and
- * they are gated on the Phase V spike (D1 rotation, D2 `.oauth_refresh.lock`
- * interop; see ai-docs/architecture/accounts.md). A stub that guessed the
- * endpoint would be a plausible-looking request to a real vendor with a real
- * credential, so this refuses loudly instead.
- */
-export const unimplementedTokenExchange: TokenExchange = {
-  async refresh(_record: StoredTokenRecord, ref: AccountRef): Promise<TokenExchangeResult> {
-    throw new Error(
-      `No token exchange is built for ${ref.provider} yet (the Claude pool is Phase 3).`
-    );
-  },
-};
-
 /** The exchange for one provider. */
 export function exchangeFor(provider: AccountProvider): TokenExchange {
-  return provider === "openai-codex" ? codexTokenExchange : unimplementedTokenExchange;
+  return provider === "openai-codex" ? codexTokenExchange : claudeTokenExchange;
 }

@@ -159,11 +159,34 @@ export interface TokenExchangeResult {
   refreshToken?: string;
   expiresAt: number;
   accountId?: string;
+  /** Epoch ms the refresh token ends, when the vendor named its lifetime. */
+  refreshTokenExpiresAt?: number;
+  /** The scopes the new token has, when the vendor named them. */
+  scopes?: string[];
 }
 
 /** The OAuth port. One implementation per vendor; injected, never imported. */
 export interface TokenExchange {
   refresh(record: StoredTokenRecord, ref: AccountRef): Promise<TokenExchangeResult>;
+}
+
+/**
+ * The harness fields after a refresh. `refreshTokenExpiresAt` follows Claude
+ * Code's own refresh: one that is absent stays absent, and a refresh never
+ * extends it. `scopes` are the ones the vendor named, else the stored ones.
+ */
+function refreshedHarness(
+  harness: Record<string, unknown>,
+  result: TokenExchangeResult
+): Record<string, unknown> {
+  const stored = harness.refreshTokenExpiresAt;
+  return {
+    ...harness,
+    ...(typeof stored === "number" && result.refreshTokenExpiresAt !== undefined
+      ? { refreshTokenExpiresAt: Math.min(stored, result.refreshTokenExpiresAt) }
+      : {}),
+    ...(result.scopes ? { scopes: result.scopes } : {}),
+  };
 }
 
 /** The vendor said the presented refresh token is no longer valid. */
@@ -751,6 +774,7 @@ export class TokenManager {
       ...((result.accountId ?? record.accountId)
         ? { accountId: result.accountId ?? record.accountId }
         : {}),
+      ...(record.harness ? { harness: refreshedHarness(record.harness, result) } : {}),
     };
 
     // 5. Fence, persist, THEN return. A token returned before its persist
@@ -995,7 +1019,14 @@ export class TokenManager {
         const other = await this.secondary.read(ref, { uncached: true });
         if (other && other.fingerprint !== record.fingerprint) {
           log(`[accounts] ${ref.label}: the peer store rotated; adopting and retrying once`);
-          const adopted = await this.persist(ref, { ...other, journal: null }, handle, "adopt");
+          // The peer store holds tokens only.
+          const harness = other.harness ?? record.harness;
+          const adopted = await this.persist(
+            ref,
+            { ...other, ...(harness ? { harness } : {}), journal: null },
+            handle,
+            "adopt"
+          );
           return this.exchangeAndPersist(ref, adopted, handle, recovering, true);
         }
       }
