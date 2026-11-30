@@ -308,9 +308,17 @@ picks one of three backends from positive evidence only (`claudeCodeItemBackend`
 Every backend also refuses a control character in `HOME`, `CLAUDE_CONFIG_DIR`,
 `CLAUDISH_KEYCHAIN_FILE`, `$USER` or any binding field, and a binding that is not one certain item
 (`claudeCodeItemBinding` null). `recheckTarget` runs again before **every** `security` call: the
-arguments must be exactly the read of the binding's own item, the keychain file must still have the
-grant's `(dev, ino)`, and the login keychain's conditions must still hold. `recheckWriteTarget` does
-the same before the writer starts and again right before the line is sent.
+arguments must be exactly the read of the binding's own item, and the backend's conditions are run
+again. On the keychain-file backend that is every keychain-file condition above, on the file as it
+is at that call (`keychainFileTarget`): a new inode is allowed, and a symlink, a second name
+(`nlink` > 1) or the login keychain by `(dev, ino)` is refused. No grant-time `(dev, ino)` of the
+file is kept, because `security` replaces the file on every write. `recheckWriteTarget` does the
+same before the writer starts and again right before the line is sent.
+
+Measured on 2026-11-30 with the real `security` and a scratch keychain file under a scratch `HOME`:
+the `security -i` write exited 0 and replaced the file (inode 729119627 → 729119630), so a check
+pinned to the grant's inode refused the read-back that followed. In the same scratch `HOME`,
+`security create-keychain` left the user search list empty.
 
 **Reads.** `find-generic-password -a <acct> -w -s <svc> [<file>]`. `security -w` prints a value with
 non-ASCII bytes as hex with nothing saying so, so output that does not start with `{` and is all
