@@ -5,6 +5,8 @@ import { cors } from "hono/cors";
 import { isEffortLevel } from "./adapters/base-api-format.js";
 import { credentials } from "./auth/credentials/authority.js";
 import {
+  type ClassifierConfig,
+  NO_CLASSIFIER_MODEL_MESSAGE,
   isAutoModeClassifierRequest,
   rewriteClassifierForNative,
 } from "./classifier-passthrough.js";
@@ -60,6 +62,7 @@ import { bundledProvenance } from "./providers/bundled-list-data.js";
 import {
   catalogOrigin,
   ensureCatalogReady,
+  implicitAnthropicTierEntry,
   logResolution,
   resolveTargetForCatalog,
   warmCatalog,
@@ -187,12 +190,13 @@ export interface ProxyServerOptions {
   /**
    * Classifier passthrough (opt-in). When `enabled`, Claude Code's auto-mode
    * permission classifier request (detected by content) is rewritten onto
-   * `model` and forwarded via the native Anthropic handler (OAuth passthrough),
+   * `model` (absent: the newest Sonnet in the cloud models catalog, read per
+   * request) and forwarded via the native Anthropic handler (OAuth passthrough),
    * bypassing role-based routing — so the main loop can run on another provider
    * while the safety classifier still runs on a real Claude model. Undefined /
    * disabled by default. See classifier-passthrough.ts.
    */
-  classifier?: { enabled: boolean; model: string };
+  classifier?: ClassifierConfig;
   /**
    * `--effort <level>`: pin the reasoning effort verbatim, skipping the
    * per-model catalog clamp. Undefined leaves the clamped mapping untouched.
@@ -1446,12 +1450,23 @@ export async function createProxyServer(
       // runs on a real Claude model. Skipped in monitor mode (everything is
       // already native there). See classifier-passthrough.ts.
       if (!monitorMode && options.classifier?.enabled && isAutoModeClassifierRequest(body)) {
+        const classifierModel =
+          options.classifier.model ?? implicitAnthropicTierEntry("sonnet")?.modelId;
+        if (!classifierModel) {
+          // Refused, never forwarded or routed on: the body still names the main
+          // loop's model, and the classifier must run on a real Claude model.
+          log("[Classifier] refused: no model named and no Sonnet in the cloud models catalog");
+          return c.json(
+            wrapAnthropicError(400, NO_CLASSIFIER_MODEL_MESSAGE, "invalid_request_error"),
+            400
+          );
+        }
         log(
-          `[Classifier] auto-mode permission classifier → native Anthropic (model ${body.model} → ${options.classifier.model})`
+          `[Classifier] auto-mode permission classifier → native Anthropic (model ${body.model} → ${classifierModel})`
         );
         // Rewrite onto the native Claude model + strip 400-prone fields (see
         // classifier-passthrough.ts). Log first — it reads the original body.model.
-        rewriteClassifierForNative(body, options.classifier.model);
+        rewriteClassifierForNative(body, classifierModel);
         // Signed by the LAUNCH's rule, never a hard-wired `inbound`: on a Claude
         // subscription launch the classifier carries the login or is refused,
         // and on a foreign-model launch it keeps the user's own credential.

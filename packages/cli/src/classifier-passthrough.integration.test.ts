@@ -6,6 +6,8 @@
 // the system array (incl. the billing block) and the inbound OAuth header.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import type { SlimModelEntry } from "./providers/all-models-cache.js";
+import { _resetCatalogClient, _setCatalogEntriesForTest } from "./providers/catalog-client.js";
 import { createProxyServer } from "./proxy-server.js";
 
 const realFetch = globalThis.fetch.bind(globalThis);
@@ -64,11 +66,16 @@ const CLASSIFIER_BODY = {
   messages: [{ role: "user", content: "classify this tool call" }],
 };
 
+function sonnet(modelId: string, releaseDate: string): SlimModelEntry {
+  return { modelId, aliases: [], releaseDate };
+}
+
 describe("classifier passthrough (HTTP)", () => {
   let proxy: Awaited<ReturnType<typeof createProxyServer>> | null = null;
 
   afterEach(async () => {
     globalThis.fetch = realFetch;
+    _resetCatalogClient();
     if (proxy) await proxy.shutdown();
     proxy = null;
   });
@@ -150,5 +157,99 @@ describe("classifier passthrough (HTTP)", () => {
     expect(calls.length).toBe(1);
     expect(calls[0].body.model).toBe("claude-opus-4-8"); // untouched — gate is off
     expect(calls[0].body.thinking).toEqual(CLASSIFIER_BODY.thinking); // untouched
+  });
+
+  /** A proxy with the passthrough on; `model` is the one the user named, if any. */
+  async function startProxy(model?: string) {
+    const started = await createProxyServer(0, undefined, undefined, false, undefined, undefined, {
+      quiet: true,
+      classifier: { enabled: true, model },
+    });
+    proxy = started;
+    return (body: unknown = CLASSIFIER_BODY) =>
+      realFetch(`${started.url}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-oauth-token" },
+        body: JSON.stringify(body),
+      });
+  }
+
+  test("no named model: sends the newest Sonnet, never an opt-in id", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest([
+      sonnet("claude-sonnet-5", "2026-06-30"),
+      sonnet("claude-sonnet-5-5", "2026-09-28"),
+      sonnet("claude-sonnet-6-contributor", "2027-01-01"),
+      sonnet("claude-opus-6", "2027-01-01"),
+    ]);
+    const post = await startProxy();
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-sonnet-5-5"]);
+    expect(calls[0].body.thinking).toBeUndefined();
+  });
+
+  test("no named model: follows a catalog replaced between two requests", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest([sonnet("claude-sonnet-5", "2026-06-30")]);
+    const post = await startProxy();
+
+    expect((await post()).status).toBe(200);
+    _setCatalogEntriesForTest([
+      sonnet("claude-sonnet-5", "2026-06-30"),
+      sonnet("claude-sonnet-5-5", "2026-09-28"),
+    ]);
+    expect((await post()).status).toBe(200);
+
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-sonnet-5", "claude-sonnet-5-5"]);
+  });
+
+  test("no named model and no catalog: 400 naming both settings, nothing sent upstream", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest(null);
+    const post = await startProxy();
+
+    const res = await post();
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { type: string; error: { type: string; message: string } };
+    expect(body.type).toBe("error");
+    expect(body.error.type).toBe("invalid_request_error");
+    expect(body.error.message).toContain("--classifier-model");
+    expect(body.error.message).toContain("CLAUDISH_CLASSIFIER_MODEL");
+    expect(calls).toEqual([]);
+
+    // Once a catalog exists the same proxy serves the next request.
+    _setCatalogEntriesForTest([sonnet("claude-sonnet-5-5", "2026-09-28")]);
+    expect((await post()).status).toBe(200);
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-sonnet-5-5"]);
+  });
+
+  test("no catalog: a request that is not the classifier is unaffected", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest(null);
+    const post = await startProxy();
+
+    const res = await post({ ...CLASSIFIER_BODY, system: "You are Claude Code." });
+    expect(res.status).toBe(200);
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-opus-4-8"]);
+  });
+
+  test("a named model is sent unchanged with no catalog", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest(null);
+    const post = await startProxy("claude-haiku-4-5");
+
+    expect((await post()).status).toBe(200);
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-haiku-4-5"]);
+  });
+
+  test("a named model wins over a newer Sonnet in the catalog", async () => {
+    const calls = stubFetch();
+    _setCatalogEntriesForTest([sonnet("claude-sonnet-5-5", "2026-09-28")]);
+    const post = await startProxy("claude-haiku-4-5");
+
+    expect((await post()).status).toBe(200);
+    expect(calls.map((call) => call.body.model)).toEqual(["claude-haiku-4-5"]);
   });
 });
