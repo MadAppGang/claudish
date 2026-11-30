@@ -1,0 +1,595 @@
+/**
+ * `claudish account import claude [--label <label>]`: adopt the login in Claude
+ * Code's item as a Claude account that Claude Code holds.
+ *
+ * Import never writes the item, asks nothing, and never makes a row
+ * `claudish`: a profile proves whose access token is in the item, not whose
+ * refresh token sits beside it, so a row it displaces becomes `owner-absent`
+ * and only a fresh login settles it. The ownership change is one commit made
+ * under the refresh gates of every row it changes and under Claude Code's own
+ * locks, after the item is read again and found unchanged, so neither Claude
+ * Code nor a claudish refresh can change what the commit rests on.
+ */
+
+import { randomBytes } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import {
+  type ClaudeCodeItem,
+  type ClaudeCodeItemGrant,
+  ITEM_LINE_LIMIT,
+  ITEM_READ_TIMEOUT_MS,
+  itemFingerprints,
+  itemLineBytes,
+  itemTokens,
+  readClaudeCodeItem,
+  withClaudeCodeLocks,
+} from "../claude-code-credentials.js";
+import { checkClaudeCodeFacts } from "../claude-code-facts-check.js";
+import {
+  CLAUDE_CODE_OAUTH_ITEM_KEY,
+  CLAUDE_OAUTH_CLIENT_ID,
+  type ItemBinding,
+} from "../claude-code-facts.js";
+import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../claude-oauth.js";
+import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken, shellWord } from "./account-label.js";
+import { parseItemBinding, sameItemBinding } from "./claude-ownership.js";
+import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { accountRefreshLockPath } from "./paths.js";
+import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
+import { getAccountRegistry } from "./registry.js";
+import {
+  OwnershipConflictError,
+  type StateDoc,
+  type StateStore,
+  claudeAccountNode,
+  getStateStore,
+} from "./state-store.js";
+import {
+  type StoredTokenRecord,
+  type TokenStore,
+  TokenStoreAmbiguousWriteError,
+  defaultAccountStore,
+  fingerprintOf,
+} from "./token-store.js";
+import {
+  ACCOUNT_ID_PATTERN,
+  ACCOUNT_LABEL_PATTERN,
+  type AccountRecord,
+  type SubscriptionAccountsEntry,
+} from "./types.js";
+
+const PROVIDER = "native-anthropic";
+type ConfigRow = SubscriptionAccountsEntry["accounts"][number];
+
+export const CLAUDE_IMPORT_NOTICE =
+  "Add only Claude accounts you own and pay for. Switching between subscriptions may be " +
+  "restricted by Anthropic's terms; this tool is not permission to bypass them.";
+
+export const NO_CLAUDE_CODE_LOGIN =
+  "Claude Code has no login on this Mac. Run `claude`, use /login, then run " +
+  "`claudish account import claude`.";
+
+const RUN_AGAIN = "Nothing was changed; run `claudish account import claude` again.";
+
+/** Claude Code's first lock is waited for this long, before the import's clock starts. */
+const FIRST_LOCK_WAIT_MS = 10_000;
+/** Each later lock is waited for this long. */
+const LATER_LOCK_WAIT_MS = 500;
+/** The read under the locks waits at most this long. */
+const LOCKED_READ_MS = 1_000;
+/** The commit must land this soon after the first lock was taken. */
+const COMMIT_DEADLINE_MS = 7_000;
+
+/** A refusal or failure with the exit code the command ends with: 1 unchanged, 3 unknown. */
+export class ClaudeImportError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: 1 | 3 = 1
+  ) {
+    super(message);
+    this.name = "ClaudeImportError";
+  }
+}
+
+export interface ClaudeImportDeps {
+  grant: ClaudeCodeItemGrant;
+  env?: NodeJS.ProcessEnv;
+  configPath: () => string;
+  state?: StateStore;
+  /** The text of the installed Claude Code, or null when there is none to read. */
+  claudeCodeBinary?: () => Promise<string | null>;
+  /** The facts check over that text; default {@link checkClaudeCodeFacts}. */
+  checkFacts?: typeof checkClaudeCodeFacts;
+  profile?: (accessToken: string) => Promise<ClaudeProfile>;
+  newStore?: () => TokenStore;
+  gateOptions?: Pick<AcquireGateOptions, "deps">;
+  now?: () => number;
+  newId?: () => string;
+  print?: (line: string) => void;
+}
+
+/** The installed Claude Code's bytes as latin1 text, read as data; nothing is run. */
+export async function installedClaudeCodeText(env: NodeJS.ProcessEnv): Promise<string | null> {
+  const { findClaudeBinary } = await import("../../claude-runner.js");
+  const found = await findClaudeBinary(env);
+  if (found === null) return null;
+  try {
+    return readFileSync(realpathSync(found)).toString("latin1");
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function claudeRecord(row: ConfigRow): AccountRecord {
+  return {
+    ...row,
+    provider: PROVIDER,
+    identity: row.identity ?? {},
+    enabled: row.enabled !== false,
+    legacy: false,
+  };
+}
+
+function claudeEntry(raw: Record<string, unknown>): SubscriptionAccountsEntry {
+  const block = isRecord(raw.subscriptionAccounts) ? raw.subscriptionAccounts : {};
+  const entry = block[PROVIDER];
+  return isRecord(entry) && Array.isArray(entry.accounts)
+    ? (entry as unknown as SubscriptionAccountsEntry)
+    : { generation: 0, accounts: [] };
+}
+
+function sameUuid(a: string | undefined, b: string): boolean {
+  return a !== undefined && a.toLowerCase() === b.toLowerCase();
+}
+
+/** `claudeAiOauth` without the three token fields: what a stored record keeps beside them. */
+function harnessOf(oauth: Record<string, unknown>): Record<string, unknown> {
+  const { accessToken: _a, refreshToken: _r, expiresAt: _e, ...rest } = oauth;
+  return rest;
+}
+
+/** Holders of Claude Code's item per the document: ids of rows held for `binding`. */
+function heldFor(doc: StateDoc, binding: ItemBinding): string[] {
+  const providers = isRecord(doc.providers) ? doc.providers : {};
+  const node = providers[PROVIDER];
+  const rows = isRecord(node) && isRecord(node.accounts) ? node.accounts : {};
+  const ids: string[] = [];
+  for (const [id, row] of Object.entries(rows)) {
+    if (!isRecord(row) || row.owner !== "claude-code") continue;
+    const held = parseItemBinding(row.heldItem);
+    if (held && sameItemBinding(held, binding)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * The login an import may adopt: a `claudeAiOauth` with both tokens and an
+ * `expiresAt`, from Claude Code's own OAuth client. Refuses anything else by name.
+ */
+function importableLogin(item: ClaudeCodeItem | null): {
+  oauth: Record<string, unknown>;
+  tokens: { access: string; refresh: string };
+} {
+  if (item !== null && item.oauth === null && Object.keys(item.item).length > 0) {
+    throw new ClaudeImportError(
+      `Claude Code's login item holds no ${CLAUDE_CODE_OAUTH_ITEM_KEY}` +
+        ("keychainOverflow" in item.item ? " (its login is kept in keychainOverflow)" : "") +
+        "; claudish cannot import it."
+    );
+  }
+  const tokens = itemTokens(item);
+  const oauth = item?.oauth;
+  if (!oauth || tokens === null) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
+  if (oauth.clientId !== undefined && oauth.clientId !== CLAUDE_OAUTH_CLIENT_ID) {
+    throw new ClaudeImportError(
+      "Claude Code is logged in through another OAuth client (clientId in its login); claudish " +
+        "refreshes only logins of Claude Code's own client, so it cannot import this one."
+    );
+  }
+  if (typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
+    throw new ClaudeImportError("Claude Code's login has no expiresAt; claudish cannot import it.");
+  }
+  return { oauth, tokens };
+}
+
+/**
+ * The import's commit: `rId` held for `binding`, every other row held for it
+ * displaced. Compare-and-set: no journal, and every displaced row in `gateSet`.
+ * Returns the displaced ids.
+ */
+function adoptItem(
+  doc: StateDoc,
+  binding: ItemBinding,
+  rId: string,
+  gateSet: ReadonlySet<string>,
+  boundAccess: string
+): string[] {
+  if (doc.handoff !== undefined) {
+    throw new OwnershipConflictError("a switch of Claude Code's login began");
+  }
+  const displaced = heldFor(doc, binding).filter((id) => id !== rId);
+  const outside = displaced.find((id) => !gateSet.has(id));
+  if (outside !== undefined) {
+    throw new OwnershipConflictError(`account ${outside} became held meanwhile`);
+  }
+  for (const id of displaced) {
+    const node = claudeAccountNode(doc, id);
+    delete node.owner;
+    delete node.heldItem;
+  }
+  const node = claudeAccountNode(doc, rId);
+  node.owner = "claude-code";
+  node.heldItem = { ...binding };
+  node.boundAccess = boundAccess;
+  delete node.needsReauth;
+  return displaced;
+}
+
+export class ClaudeAccountImport {
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly now: () => number;
+  private readonly print: (line: string) => void;
+  private readonly state: StateStore;
+
+  constructor(private readonly deps: ClaudeImportDeps) {
+    this.env = deps.env ?? process.env;
+    this.now = deps.now ?? Date.now;
+    this.print = deps.print ?? console.log;
+    this.state = deps.state ?? getStateStore();
+  }
+
+  private rows(): ConfigRow[] {
+    return withRawConfigTransaction(this.deps.configPath(), (raw) => ({
+      config: raw,
+      result: claudeEntry(raw).accounts,
+    }));
+  }
+
+  /** Facts groups `item` and `locks`: any difference refuses, by name. */
+  private async checkFacts(): Promise<void> {
+    const text = await (this.deps.claudeCodeBinary ?? (() => installedClaudeCodeText(this.env)))();
+    if (text === null) {
+      throw new ClaudeImportError(
+        "Claude Code was not found, so its lock and login-item code cannot be checked; " +
+          "claudish imports a login only from a Claude Code it has checked."
+      );
+    }
+    const mismatches = (this.deps.checkFacts ?? checkClaudeCodeFacts)(text).filter(
+      (m) => m.group === "item" || m.group === "locks"
+    );
+    if (mismatches.length > 0) {
+      throw new ClaudeImportError(
+        "The installed Claude Code does not match what claudish relies on to change its login " +
+          `safely: ${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing was changed.`
+      );
+    }
+  }
+
+  /** The item's login, its account and its fingerprints; every refusal of step 2. */
+  private async readLogin(binding: ItemBinding): Promise<{
+    item: ClaudeCodeItem;
+    oauth: Record<string, unknown>;
+    tokens: { access: string; refresh: string };
+    profile: ClaudeProfile;
+  }> {
+    let item: ClaudeCodeItem | null;
+    try {
+      item = await readClaudeCodeItem(this.deps.grant, binding, ITEM_READ_TIMEOUT_MS);
+    } catch (err) {
+      throw new ClaudeImportError(`${errorText(err)} Nothing was changed.`);
+    }
+    const { oauth, tokens } = importableLogin(item);
+    let profile: ClaudeProfile;
+    try {
+      profile = await (this.deps.profile ?? fetchClaudeProfile)(tokens.access);
+    } catch (err) {
+      if (err instanceof ClaudeProfileError && err.status === 401) {
+        throw new ClaudeImportError(
+          "Claude Code's login was not accepted: open Claude Code once so it refreshes its " +
+            "login, then retry."
+        );
+      }
+      throw new ClaudeImportError(`${errorText(err)} Nothing was changed.`);
+    }
+    return { item: item as ClaudeCodeItem, oauth, tokens, profile };
+  }
+
+  private newId(rows: readonly ConfigRow[]): string {
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const id = this.deps.newId?.() ?? randomBytes(6).toString("hex");
+      if (!ACCOUNT_ID_PATTERN.test(id)) {
+        throw new ClaudeImportError("The account id generator returned an invalid id.");
+      }
+      if (!rows.some((row) => row.id === id)) return id;
+    }
+    throw new ClaudeImportError("Could not generate an unused account id.");
+  }
+
+  private chooseLabel(
+    rows: readonly ConfigRow[],
+    profile: ClaudeProfile,
+    explicit?: string
+  ): string {
+    const taken = rows.map((row) => row.label);
+    if (explicit !== undefined) {
+      if (labelTaken(taken, explicit)) {
+        throw new ClaudeImportError(`A Claude account labelled ${explicit} already exists.`);
+      }
+      return explicit;
+    }
+    return deriveAccountLabel({
+      email: profile.email,
+      plan: profile.plan,
+      chatgptAccountId: profile.accountUuid,
+      taken,
+    });
+  }
+
+  /** Write, then prove the write by its id; an ambiguous write is read back, never retried. */
+  private async persist(store: TokenStore, ref: AccountRecord, record: StoredTokenRecord) {
+    try {
+      await store.write(ref, record);
+    } catch (error) {
+      if (!(error instanceof TokenStoreAmbiguousWriteError)) throw error;
+    }
+    const proven = await store.read(ref, { uncached: true });
+    if (!proven || proven.writeId !== record.writeId || proven.fingerprint !== record.fingerprint) {
+      throw new ClaudeImportError(
+        "The imported login could not be read back from its store; no account was published."
+      );
+    }
+  }
+
+  /**
+   * Step 3: R as a registered row. A new row's record is stored and read back
+   * before the row is published; a row published meanwhile for the same account
+   * wins, and the new record is deleted.
+   */
+  private async register(
+    login: Awaited<ReturnType<ClaudeAccountImport["readLogin"]>>,
+    label: string | undefined
+  ): Promise<{ row: ConfigRow; added: boolean }> {
+    const { profile } = login;
+    const existing = this.rows().find((row) =>
+      sameUuid(row.identity?.accountUuid, profile.accountUuid)
+    );
+    if (existing) return { row: existing, added: false };
+
+    const rows = this.rows();
+    this.chooseLabel(rows, profile, label);
+    const store = this.deps.newStore?.() ?? defaultAccountStore(this.env);
+    const row: ConfigRow = {
+      id: this.newId(rows),
+      label: "",
+      identity: {
+        accountUuid: profile.accountUuid,
+        ...(profile.email ? { email: profile.email } : {}),
+        ...(profile.plan ? { plan: profile.plan } : {}),
+      },
+      store: store.kind,
+      enabled: true,
+      addedAt: new Date(this.now()).toISOString(),
+    };
+    const ref = claudeRecord(row);
+    const record: StoredTokenRecord = {
+      accessToken: login.tokens.access,
+      refreshToken: login.tokens.refresh,
+      expiresAt: login.oauth.expiresAt as number,
+      accountId: profile.accountUuid,
+      harness: harnessOf(login.oauth),
+      generation: 1,
+      fingerprint: fingerprintOf(login.tokens.refresh),
+      journal: null,
+      updatedAt: this.now(),
+      writeId: randomBytes(16).toString("hex"),
+    };
+
+    return withRefreshGate(
+      PROVIDER,
+      row.id,
+      async (handle) => {
+        if (await store.read(ref, { uncached: true })) {
+          throw new ClaudeImportError(
+            "A token item already exists for the generated account id; retry the import."
+          );
+        }
+        let published: ConfigRow | undefined;
+        try {
+          if (!handle.holdsLock()) throw new ClaudeImportError("The account gate was lost.");
+          await this.persist(store, ref, record);
+          mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
+            const hit = entry.accounts.find((r) =>
+              sameUuid(r.identity?.accountUuid, profile.accountUuid)
+            );
+            if (hit) {
+              published = hit;
+              return;
+            }
+            if (entry.accounts.some((r) => r.id === row.id)) {
+              throw new ClaudeImportError("The generated account id is taken; retry the import.");
+            }
+            const final = { ...row, label: this.chooseLabel(entry.accounts, profile, label) };
+            entry.accounts.push(final);
+            published = final;
+          });
+        } catch (err) {
+          await this.deleteUnpublished(store, ref, err);
+        }
+        if (!published) throw new ClaudeImportError("The account row was not published.");
+        if (published.id !== row.id) {
+          await this.deleteUnpublished(store, ref, null);
+          return { row: published, added: false };
+        }
+        return { row: published, added: true };
+      },
+      { ...this.deps.gateOptions, path: accountRefreshLockPath(ref, this.env) }
+    );
+  }
+
+  /** Delete the new record when its row is confirmed absent; `err` null means only delete. */
+  private async deleteUnpublished(
+    store: TokenStore,
+    ref: AccountRecord,
+    err: unknown
+  ): Promise<void> {
+    let absent: boolean | undefined;
+    try {
+      absent = !this.rows().some((row) => row.id === ref.id);
+    } catch {
+      absent = undefined;
+    }
+    if (absent === true) {
+      try {
+        await store.delete(ref);
+      } catch (cleanup) {
+        throw new ClaudeImportError(
+          `The import was not published, and its new token item (${store.kind}, id ${ref.id}) ` +
+            `could not be deleted: ${errorText(cleanup)}`
+        );
+      }
+      if (err !== null) throw err;
+      return;
+    }
+    if (err === null) return;
+    throw new ClaudeImportError(
+      `The import's outcome is unresolved: its token item (${store.kind}, id ${ref.id}) was kept ` +
+        "because the account list could not confirm the row is absent. Run `claudish account list`. " +
+        `Cause: ${errorText(err)}`
+    );
+  }
+
+  /** Take the refresh gates of `ids`, sorted, then run `work`. */
+  private async underGates<T>(
+    ids: readonly string[],
+    rows: readonly ConfigRow[],
+    work: (holds: () => boolean) => Promise<T>
+  ): Promise<T> {
+    const sorted = [...new Set(ids)].sort();
+    const held: (() => boolean)[] = [];
+    const take = async (i: number): Promise<T> => {
+      if (i === sorted.length) return work(() => held.every((holds) => holds()));
+      const id = sorted[i];
+      const row = rows.find((r) => r.id === id);
+      const path = accountRefreshLockPath(
+        { provider: PROVIDER, id, store: row?.store ?? "file" },
+        this.env
+      );
+      return withRefreshGate(
+        PROVIDER,
+        id,
+        (handle) => {
+          held.push(() => handle.holdsLock());
+          return take(i + 1);
+        },
+        { ...this.deps.gateOptions, path }
+      );
+    };
+    return take(0);
+  }
+
+  async run(opts: { label?: string } = {}): Promise<string[]> {
+    if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
+      throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
+    }
+    this.print(CLAUDE_IMPORT_NOTICE);
+    await this.checkFacts();
+    const binding = this.deps.grant.binding;
+
+    const before = this.state.ownershipSnapshot({ force: true });
+    if (!before.readable) {
+      throw new ClaudeImportError(
+        `claudish's account state (${this.state.path()}) could not be ${
+          before.failure === "corrupt" ? "understood" : "read"
+        }. Nothing was changed.`
+      );
+    }
+    if (before.handoff) {
+      throw new ClaudeImportError(
+        `A switch of Claude Code's login from ${before.handoff.from} to ${before.handoff.to} is ` +
+          "not settled, so whose login the item holds is unknown. Nothing was changed.",
+        3
+      );
+    }
+
+    const login = await this.readLogin(binding);
+    const { row: r } = await this.register(login, opts.label);
+    const fingerprints = itemFingerprints(login.item);
+    if (!fingerprints) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
+
+    const rows = this.rows();
+    const snapshot = this.state.ownershipSnapshot({ force: true });
+    if (!snapshot.readable || snapshot.handoff) {
+      throw new ClaudeImportError(`claudish's account state changed while importing. ${RUN_AGAIN}`);
+    }
+    const heldNow = Object.entries(snapshot.accounts)
+      .filter(
+        ([, f]) => f.owner === "claude-code" && f.heldItem && sameItemBinding(f.heldItem, binding)
+      )
+      .map(([id]) => id);
+    const gateSet = new Set([r.id, ...heldNow]);
+    const displaced: string[] = [];
+
+    await this.underGates([...gateSet], rows, async (holds) => {
+      await withClaudeCodeLocks(
+        this.deps.grant,
+        binding,
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        async (hold) => {
+          const deadline = this.now() - hold.elapsed() + COMMIT_DEADLINE_MS;
+          let again: ClaudeCodeItem | null;
+          try {
+            again = await readClaudeCodeItem(this.deps.grant, binding, LOCKED_READ_MS);
+          } catch (err) {
+            throw new ClaudeImportError(`${errorText(err)} ${RUN_AGAIN}`);
+          }
+          const now = itemFingerprints(again);
+          if (now?.access !== fingerprints.access || now.refresh !== fingerprints.refresh) {
+            throw new ClaudeImportError(
+              `Claude Code's login changed while importing. ${RUN_AGAIN}`
+            );
+          }
+          if (!holds()) throw new ClaudeImportError(`An account gate was lost. ${RUN_AGAIN}`);
+          try {
+            await this.state.commitOwnership(
+              (doc) => {
+                displaced.splice(
+                  0,
+                  displaced.length,
+                  ...adoptItem(doc, binding, r.id, gateSet, fingerprints.access)
+                );
+              },
+              { deadline }
+            );
+          } catch (err) {
+            throw new ClaudeImportError(`${errorText(err)}. ${RUN_AGAIN}`);
+          }
+        }
+      );
+    });
+
+    getAccountRegistry().invalidate();
+    const labelOf = (id: string) => rows.find((row) => row.id === id)?.label ?? id;
+    const email = r.identity?.email ? ` (${r.identity.email})` : "";
+    const lines = [
+      `Claude account ${r.label}${email} is the login Claude Code holds in ${binding.configDir}; ` +
+        "claudish does not refresh it while Claude Code holds it.",
+      `Claude Code's login item is ${itemLineBytes(binding, login.item.item)} bytes as a ` +
+        `\`security\` line (limit ${ITEM_LINE_LIMIT}).`,
+    ];
+    for (const id of displaced) {
+      lines.push(
+        `${labelOf(id)} is no longer the login in Claude Code's item; run ` +
+          `\`claudish login claude ${shellWord(labelOf(id))}\` to use it again.`
+      );
+    }
+    return lines;
+  }
+}

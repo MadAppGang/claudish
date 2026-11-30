@@ -12,7 +12,8 @@
  *     --provider codex            the only provider with a model today
  *
  * Codex add/login/remove/enable/disable delegate to transactional management.
- * Claude mutations and import remain unavailable; list/status never enroll.
+ * `import claude` adopts the login Claude Code holds; other Claude mutations
+ * remain unavailable; list/status never enroll.
  *
  * ## `--refresh` does not spend quota
  *
@@ -256,6 +257,7 @@ export const ACCOUNT_HELP = `Usage:
   claudish account use codex <label> [--id <generated-id>]
   claudish account rename codex <label> <new-label> [--id <generated-id>]
   claudish account remove codex <label> [--id <generated-id>] [--yes] [--delete-file]
+  claudish account import claude [--label <label>]
 
 --label on add is optional and overrides the default, the login's email.
 A command that takes <label> also takes the account's email.
@@ -267,7 +269,8 @@ On macOS the legacy login (~/.claudish/codex-oauth.json) moves into the Keychain
 Add only accounts you own; vendor terms may restrict switching between subscriptions.
 Log an account in again with \`claudish login codex <label>\`; with one account the label is optional.
 On macOS, \`claudish login codex\` with no label adds your first account, or asks which one on a terminal.
-Claude account mutations and import are not available. No token input or export.`;
+\`account import claude\` adds the login Claude Code holds; it never changes Claude Code's login.
+Other Claude account mutations are not available. No token input or export.`;
 
 const MUTATION_VERBS = ["add", "enable", "disable", "use", "remove", "rename"] as const;
 type MutationVerb = (typeof MUTATION_VERBS)[number];
@@ -283,7 +286,8 @@ function usage(problem: string): Error {
 export function parseAccountMutation(args: string[]): CodexManagementCommand {
   const [verb, provider, ...rest] = args;
   if (verb === "import") {
-    throw usage(`\`claudish account ${verb}\` is not available in this build.`);
+    parseClaudeImport(args);
+    throw usage("`account import claude` is not a Codex mutation.");
   }
   if (!(MUTATION_VERBS as readonly string[]).includes(verb)) {
     throw usage(`Unknown account subcommand: ${verb}`);
@@ -347,6 +351,57 @@ export function parseAccountMutation(args: string[]): CodexManagementCommand {
     return { verb: v, ...target, yes: flags.has("--yes"), deleteFile: flags.has("--delete-file") };
   }
   return { verb: v, ...target };
+}
+
+/** `account import claude [--label <label>]`, strictly. */
+export function parseClaudeImport(args: string[]): { label?: string } {
+  const [, provider, ...rest] = args;
+  if (provider !== "claude") {
+    throw usage(
+      `account import takes the claudish provider \`claude\`${provider ? `, not ${provider}` : ""}.`
+    );
+  }
+  let label: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg !== "--label") {
+      throw usage(
+        arg.startsWith("-")
+          ? `Unknown account flag: ${arg}`
+          : "account import claude takes no positional argument; use --label."
+      );
+    }
+    const value = rest[++i];
+    if (label !== undefined || value === undefined || value.startsWith("-")) {
+      throw usage("--label needs exactly one value.");
+    }
+    label = value;
+  }
+  return label === undefined ? {} : { label };
+}
+
+/**
+ * `account import claude`: the one place a grant to Claude Code's login item
+ * is made. A refusal exits 1, an unknown outcome 3.
+ */
+async function importClaude(args: string[]): Promise<void> {
+  const opts = parseClaudeImport(args);
+  const { grantClaudeCodeItemAccess } = await import("./auth/claude-code-credentials.js");
+  const { ClaudeAccountImport, ClaudeImportError } = await import(
+    "./auth/accounts/claude-import.js"
+  );
+  const { activeConfigFile } = await import("./profile-config.js");
+  try {
+    const grant = grantClaudeCodeItemAccess(process.env, "read");
+    const lines = await new ClaudeAccountImport({ grant, configPath: activeConfigFile }).run(opts);
+    for (const line of lines) console.log(line);
+  } catch (err) {
+    if (err instanceof ClaudeImportError && err.exitCode === 3) {
+      console.error(`[claudish account] ${err.message}`);
+      process.exit(3);
+    }
+    throw err;
+  }
 }
 
 const HOUR_MS = 3_600_000;
@@ -437,6 +492,10 @@ export async function accountCommand(args: string[]): Promise<void> {
   if (sub !== "list" && sub !== "status") {
     // Mutations parse strictly from their own position; views keep their old leniency.
     if (args[0] !== sub) throw usage("Put flags after `account <verb> codex`.");
+    if (sub === "import") {
+      await importClaude(args);
+      return;
+    }
     const command = parseAccountMutation(args);
     const { CodexAccountManagement } = await import("./auth/accounts/management.js");
     for (const line of await new CodexAccountManagement().run(command)) console.log(line);
