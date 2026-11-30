@@ -1,0 +1,355 @@
+/**
+ * `FakeClaudeCodeItem`: the deps of `claude-code-credentials.ts` over a real
+ * temporary config directory. It spawns nothing and never reaches a keychain:
+ * the item lives in memory (or, for the credentials-file backend, in the
+ * directory's `.credentials.json`), and every `security` call is checked and
+ * recorded instead of run.
+ *
+ * A write is handed over as the `security -i` line it would send
+ * ({@link FakeClaudeCodeItem.writeLine}); the line is split by `security -i`'s
+ * quoting rules and must be `add-generic-password -U` on the binding's own
+ * service and account.
+ *
+ * Only Claude Code's item is faked. Code under test that builds claudish's own
+ * token store from {@link FakeClaudeCodeItem.env} gets a file store, except on
+ * the login-keychain backend, whose env cannot carry `CLAUDISH_DISABLE_KEYCHAIN`
+ * (it would select the credentials-file backend): there, inject the store.
+ */
+
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type ClaudeCodeItemDeps,
+  type ClaudeCodeItemGrant,
+  type SecurityRun,
+  grantClaudeCodeItemAccess,
+} from "./claude-code-credentials.js";
+import {
+  CLAUDE_ACCOUNT_BOUND_KEYS,
+  CLAUDE_CODE_OAUTH_ITEM_KEY,
+  type ItemBinding,
+  claudeCodeSecureStorageServices,
+} from "./claude-code-facts.js";
+
+export type FakeBackend = ItemBinding["backend"];
+
+export interface FakeItemKnobs {
+  /** Exit of a write that runs; default 0. */
+  writeExit?: number;
+  /** A write never exits. */
+  writerHangs?: boolean;
+  /** Closing the writer's stdin with nothing sent never lets it exit. */
+  abandonHangs?: boolean;
+  /** Exit of every read; 44 is "no such item". */
+  readExit?: number;
+  /** A read never answers. */
+  readHangs?: boolean;
+  /** Each read and write takes this long on the fake clock. */
+  delayMs?: number;
+  /** A write stores only the first half of its value. */
+  truncateStored?: boolean;
+  /** A write keeps only `claudeAiOauth`. */
+  dropOtherKeys?: boolean;
+  /** A write stores another access token than it was given. */
+  wrongAccess?: boolean;
+  /** Reads print the value as hex, as `security -w` does for non-ASCII data. */
+  hexReads?: boolean;
+  /** Called before read `n` (1-based): a Claude Code refresh or `/login` between steps. */
+  beforeRead?: (n: number, fake: FakeClaudeCodeItem) => void;
+  /** The keychain file is gone before the line is written. */
+  targetGone?: boolean;
+}
+
+export interface FakeItemCall {
+  op: "find-generic-password" | "add-generic-password";
+  service: string;
+  account: string;
+  keychainFile?: string;
+  update?: boolean;
+  /** The bytes of the `-i` line, newline included. */
+  lineBytes?: number;
+  outcome: "exited" | "waiting" | "hang";
+  code?: number;
+}
+
+export interface FakeClaudeCodeItemOptions extends FakeItemKnobs {
+  backend?: FakeBackend;
+  item?: Record<string, unknown> | null;
+  /** The keychain account Claude Code uses; default `tester`. */
+  user?: string;
+}
+
+/** Split one `security -i` line as `security` does; never handed to a shell. */
+export function securityWords(line: string): string[] {
+  const tokens: string[] = [];
+  let token = "";
+  let active = false;
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (const char of line.replace(/\n$/, "")) {
+    if (escaped) {
+      token += char;
+      escaped = false;
+      active = true;
+    } else if (char === "\\" && quote !== "'") {
+      escaped = true;
+    } else if (quote) {
+      if (char === quote) quote = null;
+      else token += char;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+      active = true;
+    } else if (/\s/.test(char)) {
+      if (active) tokens.push(token);
+      token = "";
+      active = false;
+    } else {
+      token += char;
+      active = true;
+    }
+  }
+  assert.equal(quote, null, "unterminated security quote");
+  assert.equal(escaped, false, "trailing backslash in a security line");
+  if (active) tokens.push(token);
+  return tokens;
+}
+
+/** A login item of the shape Claude Code writes. */
+export function claudeCodeItemFor(
+  tokens: { access: string; refresh: string; expiresAt?: number },
+  extra: { oauth?: Record<string, unknown>; other?: Record<string, unknown> } = {}
+): Record<string, unknown> {
+  return {
+    ...(extra.other ?? {}),
+    [CLAUDE_CODE_OAUTH_ITEM_KEY]: {
+      accessToken: tokens.access,
+      refreshToken: tokens.refresh,
+      expiresAt: tokens.expiresAt ?? 4_102_444_800_000,
+      refreshTokenExpiresAt: 4_102_444_800_000,
+      scopes: ["user:inference", "user:profile"],
+      subscriptionType: "max",
+      rateLimitTier: null,
+      ...(extra.oauth ?? {}),
+    },
+  };
+}
+
+const SUFFIXED = new RegExp(
+  `^${claudeCodeSecureStorageServices("-credentials", {}, "/")[0]}-[0-9a-f]{8}$`
+);
+
+export class FakeClaudeCodeItem {
+  readonly root: string;
+  readonly home: string;
+  readonly configDir: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly backend: FakeBackend;
+  readonly calls: FakeItemCall[] = [];
+  knobs: FakeItemKnobs;
+  /** The fake clock, in epoch ms. */
+  clock = 1_800_000_000_000;
+  private value: string | null = null;
+  private reads = 0;
+
+  constructor(opts: FakeClaudeCodeItemOptions = {}) {
+    const { backend = "keychain-file", item = null, user = "tester", ...knobs } = opts;
+    this.backend = backend;
+    this.knobs = knobs;
+    this.root = realpathSync(mkdtempSync(join(tmpdir(), "claudish-fake-item-")));
+    this.home = join(this.root, "home");
+    mkdirSync(this.home, { recursive: true });
+    const env: NodeJS.ProcessEnv = { HOME: this.home, USER: user, PATH: "/usr/bin:/bin" };
+    if (backend === "login-keychain") {
+      this.configDir = join(this.home, ".claude");
+    } else {
+      this.configDir = join(this.root, "config");
+      env.CLAUDE_CONFIG_DIR = this.configDir;
+    }
+    mkdirSync(this.configDir, { recursive: true });
+    if (backend === "keychain-file") {
+      env.CLAUDISH_KEYCHAIN_FILE = join(this.configDir, "item.keychain-db");
+      writeFileSync(env.CLAUDISH_KEYCHAIN_FILE, "");
+    }
+    // A claudish token store built from this env is then a file store: without
+    // it, `KeychainTokenStore` spawns the real `security`. The item's backend
+    // stays keychain-file, which `CLAUDISH_KEYCHAIN_FILE` decides first.
+    if (backend !== "login-keychain") env.CLAUDISH_DISABLE_KEYCHAIN = "1";
+    this.env = env;
+    this.setItem(item);
+  }
+
+  get credentialsFile(): string {
+    return join(this.configDir, ".credentials.json");
+  }
+
+  /** The item as stored now, parsed; null when there is none. */
+  item(): Record<string, unknown> | null {
+    const raw = this.raw();
+    return raw === null || raw === "" ? null : (JSON.parse(raw) as Record<string, unknown>);
+  }
+
+  /** The item's text as stored now. */
+  raw(): string | null {
+    if (this.backend !== "credentials-file") return this.value;
+    return existsSync(this.credentialsFile) ? readFileSync(this.credentialsFile, "utf8") : null;
+  }
+
+  /** Replace the item, as Claude Code's refresh or `/login` would. */
+  setItem(item: Record<string, unknown> | null): void {
+    const text = item === null ? null : JSON.stringify(item);
+    if (this.backend !== "credentials-file") {
+      this.value = text;
+      return;
+    }
+    if (text === null) {
+      if (existsSync(this.credentialsFile)) unlinkSync(this.credentialsFile);
+    } else {
+      writeFileSync(this.credentialsFile, text, { mode: 0o600 });
+    }
+  }
+
+  readonly deps: ClaudeCodeItemDeps = {
+    platform: "darwin",
+    realHome: () => this.home,
+    now: () => this.clock,
+    sleep: async (ms) => {
+      this.clock += ms;
+    },
+    runSecurity: (args, timeoutMs, recheck) => this.run(args, timeoutMs, recheck),
+  };
+
+  /** A grant for this fake's item, made by the one grant function. */
+  grant(mode: "read" | "write" = "read"): ClaudeCodeItemGrant {
+    return grantClaudeCodeItemAccess(this.env, mode, this.deps, this.root);
+  }
+
+  private expectService(service: string, keychainFile: string | undefined): void {
+    if (this.backend === "login-keychain") {
+      assert.equal(service, claudeCodeSecureStorageServices("-credentials", {}, "/")[0]);
+      assert.equal(keychainFile, undefined, "the login keychain item takes no keychain file");
+    } else {
+      assert.match(service, SUFFIXED);
+      assert.equal(keychainFile, this.env.CLAUDISH_KEYCHAIN_FILE);
+    }
+  }
+
+  private async run(
+    args: readonly string[],
+    timeoutMs: number,
+    recheck: () => void
+  ): Promise<SecurityRun> {
+    assert.notEqual(this.backend, "credentials-file", "no security call on the file backend");
+    recheck();
+    const [op, a, account, w, s, service, keychainFile, ...more] = args;
+    assert.equal(op, "find-generic-password");
+    assert.deepEqual([a, w, s], ["-a", "-w", "-s"]);
+    assert.equal(more.length, 0);
+    assert.equal(account, this.env.USER);
+    this.expectService(service, keychainFile);
+    this.reads += 1;
+    this.knobs.beforeRead?.(this.reads, this);
+    const call: FakeItemCall = {
+      op: "find-generic-password",
+      service,
+      account,
+      ...(keychainFile === undefined ? {} : { keychainFile }),
+      outcome: "exited",
+    };
+    this.calls.push(call);
+    const delay = this.knobs.delayMs ?? 0;
+    if (this.knobs.readHangs || delay > timeoutMs) {
+      this.clock += timeoutMs;
+      call.outcome = "waiting";
+      return { kind: "waiting" };
+    }
+    this.clock += delay;
+    const code = this.knobs.readExit ?? (this.value === null ? 44 : 0);
+    call.code = code;
+    if (code !== 0 || this.value === null) return { kind: "exited", code, stdout: "" };
+    const nonAscii = /[^\x20-\x7e]/.test(this.value);
+    const stdout =
+      this.knobs.hexReads || nonAscii
+        ? Buffer.from(this.value, "utf8").toString("hex")
+        : this.value;
+    return { kind: "exited", code: 0, stdout: `${stdout}\n` };
+  }
+
+  /**
+   * One `security -i` line, as a writer would send it. Returns the exit, or
+   * `"hang"` when the writer never exits.
+   */
+  async writeLine(line: string): Promise<{ code: number } | "hang"> {
+    assert.notEqual(this.backend, "credentials-file", "no security line on the file backend");
+    assert.ok(line.endsWith("\n"), "a security -i line ends with a newline");
+    assert.equal(line.indexOf("\n"), line.length - 1, "one security -i line");
+    const words = securityWords(line);
+    const [op, update, a, account, s, service, valueFlag, value, keychainFile, ...more] = words;
+    assert.equal(op, "add-generic-password");
+    assert.deepEqual([update, a, s], ["-U", "-a", "-s"]);
+    assert.ok(valueFlag === "-w" || valueFlag === "-X", "the value goes as -w or -X");
+    assert.equal(more.length, 0);
+    assert.equal(account, this.env.USER);
+    this.expectService(service, keychainFile);
+    assert.ok(this.value !== null, "-U writes over an item the read found");
+    const call: FakeItemCall = {
+      op: "add-generic-password",
+      service,
+      account,
+      ...(keychainFile === undefined ? {} : { keychainFile }),
+      update: true,
+      lineBytes: Buffer.byteLength(line, "utf8"),
+      outcome: "exited",
+    };
+    this.calls.push(call);
+    if (this.knobs.targetGone) {
+      call.outcome = "hang";
+      throw new Error("the keychain file is gone");
+    }
+    this.clock += this.knobs.delayMs ?? 0;
+    if (this.knobs.writerHangs) {
+      call.outcome = "hang";
+      return "hang";
+    }
+    const code = this.knobs.writeExit ?? 0;
+    call.code = code;
+    if (code !== 0) return { code };
+    let text = valueFlag === "-X" ? Buffer.from(value, "hex").toString("utf8") : value;
+    let item = JSON.parse(text) as Record<string, unknown>;
+    if (this.knobs.dropOtherKeys) {
+      item = { [CLAUDE_CODE_OAUTH_ITEM_KEY]: item[CLAUDE_CODE_OAUTH_ITEM_KEY] };
+    }
+    if (this.knobs.wrongAccess) {
+      const oauth = item[CLAUDE_CODE_OAUTH_ITEM_KEY] as Record<string, unknown>;
+      item = {
+        ...item,
+        [CLAUDE_CODE_OAUTH_ITEM_KEY]: { ...oauth, accessToken: "sk-ant-oat-wrong" },
+      };
+    }
+    text = JSON.stringify(item);
+    this.value = this.knobs.truncateStored ? text.slice(0, Math.floor(text.length / 2)) : text;
+    return { code: 0 };
+  }
+
+  /** Closing the writer's stdin with nothing sent. */
+  async abandon(): Promise<{ code: number } | "hang"> {
+    return this.knobs.abandonHangs ? "hang" : { code: 1 };
+  }
+
+  /** The keys a re-login removes, for assertions. */
+  static readonly accountBoundKeys = CLAUDE_ACCOUNT_BOUND_KEYS;
+
+  cleanup(): void {
+    rmSync(this.root, { recursive: true, force: true });
+  }
+}
