@@ -22,6 +22,7 @@ import {
   itemLineBytes,
   itemTokens,
   readClaudeCodeItem,
+  removeLeftLockDirs,
   withClaudeCodeLocks,
 } from "../claude-code-credentials.js";
 import { checkClaudeCodeFacts } from "../claude-code-facts-check.js";
@@ -34,6 +35,7 @@ import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../c
 import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken, shellWord } from "./account-label.js";
 import {
   type RecoveryOutcome,
+  claudeCodeLockLedger,
   parseJournal,
   recoverClaudeHandoff,
   recoveryRefusal,
@@ -601,10 +603,13 @@ export class ClaudeAccountImport {
     const displaced: string[] = [];
 
     await this.underGates([...gateSet], rows, async (holds) => {
+      // Recovery above settled any open switch, so no writer of ours can still write.
+      const ledger = claudeCodeLockLedger(this.state);
+      removeLeftLockDirs(this.deps.grant, binding, ledger);
       await withClaudeCodeLocks(
         this.deps.grant,
         binding,
-        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS, ledger },
         async (hold) => {
           const deadline = this.now() - hold.elapsed() + COMMIT_DEADLINE_MS;
           let again: ClaudeCodeItem | null;

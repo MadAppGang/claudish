@@ -20,6 +20,7 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import { log } from "../../logger.js";
 import { type HandoffFault, handoffFaultArmed } from "../../test-upstream.js";
@@ -29,14 +30,17 @@ import {
   ClaudeCodeItemTargetRefusedError,
   ClaudeCodeLockHeldError,
   type ClaudeCodeLockHold,
+  type ClaudeCodeLockLedger,
   ITEM_LINE_LIMIT,
   ITEM_READ_TIMEOUT_MS,
   ItemTooLargeError,
   type ItemWriter,
+  fileLockLedger,
   itemAccount,
   itemLineBytes,
   itemTokens,
   readClaudeCodeItem,
+  removeLeftLockDirs,
   startItemWriter,
   withClaudeCodeLocks,
   writerRunning,
@@ -486,6 +490,11 @@ function capUntil(hold: ClaudeCodeLockHold, endMs: number): number {
 // ---------------------------------------------------------------------------
 
 /** The open journal, as stored. Throws when the state cannot be read or the journal is malformed. */
+/** Where claudish records the lock directories of Claude Code's it made: beside `state.json`. */
+export function claudeCodeLockLedger(state: StateStore): ClaudeCodeLockLedger {
+  return fileLockLedger(join(dirname(state.path()), "claude-code-locks.json"));
+}
+
 function readJournal(state: StateStore): HandoffJournal | null {
   const snapshot = state.ownershipSnapshot({ force: true });
   if (!snapshot.readable) {
@@ -527,11 +536,15 @@ export async function recoverClaudeHandoff(input: {
   const rows = liveEntry(deps.configPath()).accounts.map(asRecord);
   return underGates([journal.from, journal.to], rows, env, deps.gateOptions, async () => {
     if (writerRunning(grant, journal.writer)) return "writer-running";
+    // No writer can still write, so lock directories a claudish that has ended
+    // left behind are removed, by the identity they were made with.
+    const ledger = claudeCodeLockLedger(state);
+    removeLeftLockDirs(grant, grant.binding, ledger);
     try {
       return await withClaudeCodeLocks(
         grant,
         grant.binding,
-        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS, ledger },
         async (hold): Promise<RecoveryOutcome> => {
           const deadline = now() - hold.elapsed() + HOLD_DEADLINE_MS;
           let item: ClaudeCodeItem | null;
@@ -1025,11 +1038,14 @@ export class ClaudeHandoff {
       },
     };
 
+    // Step 2 settled any open switch, so no writer of ours can still write.
+    const ledger = claudeCodeLockLedger(this.state);
+    removeLeftLockDirs(this.grant, this.binding, ledger);
     try {
       return await withClaudeCodeLocks(
         this.grant,
         this.binding,
-        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS },
+        { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS, ledger },
         (hold) => this.underLocks(pair, item as ClaudeCodeItem, nextItem, journalBase, holds, hold)
       );
     } catch (err) {

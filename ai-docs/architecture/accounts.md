@@ -1069,7 +1069,12 @@ and by `account import`):
 2. A journal for another item binding is `different-item`.
 3. Under the gates of from and to: a writer still running (`writerRunning`: pid alive and the same
    `ps lstart`) is `writer-running`.
-4. Take Claude Code's locks; one held is `locks-held`.
+4. Remove the lock directories a claudish that has ended left behind (`removeLeftLockDirs`): every
+   hold records, in `claude-code-locks.json` beside `state.json` and before its first `mkdir`, its
+   pid, start time and each directory's `(dev, ino, birthtime)`. A directory is removed only when
+   the recording process is gone and the directory still has that identity, so one Claude Code
+   made since at the same path is never touched. `account use` and `account import` run the same
+   step before their own hold. Then take Claude Code's locks; one held is `locks-held`.
 5. Read the item with a 1 s cap (a failed read counts as none). T's tokens: `finishHandoff`,
    `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else: `other-item-state`, journal
    kept. Commits use deadline 7.0 s; a failed commit is exit 3.
