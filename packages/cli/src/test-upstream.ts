@@ -93,6 +93,33 @@ export const ACCOUNTS_FAULTS = [
   /** Return a non-OAuth artifact for the metered canary before the transport's arm check. */
   "non-oauth-artifact",
 ] as const;
+
+/**
+ * The faults of `account use claude`, selected by the same variable and armed
+ * under the same condition as {@link ACCOUNTS_FAULTS}. Each one exits the
+ * process at its point with no cleanup, as a crash there would.
+ */
+export const HANDOFF_FAULTS = [
+  /** Exit once the held account's login is saved, before Claude Code's locks. */
+  "handoff-exit-after-save",
+  /** Exit with the journal committed and nothing sent to the writer. */
+  "handoff-exit-before-send",
+  /** Exit after the writer wrote the item, before reading it back. */
+  "handoff-exit-after-item-write",
+  /** Exit after the item read back as written, before the owners' commit. */
+  "handoff-exit-before-finish",
+] as const;
+
+export type HandoffFault = (typeof HANDOFF_FAULTS)[number];
+
+/** Is this `account use claude` fault armed? Only with a valid loopback override. */
+export function handoffFaultArmed(
+  name: HandoffFault,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const raw = env[ACCOUNTS_FAULT_ENV]?.trim();
+  return raw === name && testUpstreamActive(env);
+}
 // Not yet accepted — no injection site exists in this phase (phases and rows:
 // ai-docs/architecture/accounts.md and accounts-validation.md):
 //   "crash-after-first-store-write" — Phase 4 adds it, with the dual-store refresh (V12c).
@@ -230,6 +257,7 @@ export function accountsFault(env: NodeJS.ProcessEnv = process.env): AccountsFau
     return null;
   }
   const match = ACCOUNTS_FAULTS.find((name) => name === raw);
+  if (!match && (HANDOFF_FAULTS as readonly string[]).includes(raw)) return null;
   if (!match) {
     log(`[TestUpstream] ${ACCOUNTS_FAULT_ENV}=${raw} is not a known fault name — ignored`);
     return null;
