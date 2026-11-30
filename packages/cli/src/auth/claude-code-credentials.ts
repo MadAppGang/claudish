@@ -551,6 +551,12 @@ function readArgs(binding: ItemBinding, what: "value" | "attributes"): string[] 
   return args;
 }
 
+/** The user's Keychain search list, as `security` sees it under the grant's environment. */
+const SEARCH_LIST_ARGS: readonly string[] = ["list-keychains", "-d", "user"];
+
+/** `security list-keychains` opens no dialog; it is waited for at most this long. */
+const SEARCH_LIST_TIMEOUT_MS = 2_000;
+
 /** Run before every `security` call: the target is still the one the grant allowed. */
 function recheckTarget(
   grant: ClaudeCodeItemGrant,
@@ -558,7 +564,11 @@ function recheckTarget(
   args: readonly string[]
 ): void {
   const { binding } = grant;
-  const allowed = [readArgs(binding, "value"), readArgs(binding, "attributes")];
+  const allowed = [
+    readArgs(binding, "value"),
+    readArgs(binding, "attributes"),
+    ...(binding.backend === "keychain-file" ? [SEARCH_LIST_ARGS] : []),
+  ];
   if (
     !allowed.some(
       (expected) => args.length === expected.length && args.every((arg, i) => arg === expected[i])
@@ -572,6 +582,32 @@ function recheckTarget(
   }
   if (binding.backend === "login-keychain")
     loginKeychainAllowed(state.env, binding, state.realHome);
+}
+
+/**
+ * The keychain-file backend's search-list condition, checked before every
+ * `security` call and before the writer's line: `security` falls back to the
+ * user's search list when it cannot open the named file, so the list, read
+ * under the grant's environment, must name no keychain. Other backends pass.
+ */
+async function requireEmptySearchList(
+  grant: ClaudeCodeItemGrant,
+  state: GrantState,
+  timeoutMs: number
+): Promise<void> {
+  if (grant.binding.backend !== "keychain-file") return;
+  const args = [...SEARCH_LIST_ARGS];
+  const run = await grant.deps.runSecurity(args, Math.min(timeoutMs, SEARCH_LIST_TIMEOUT_MS), () =>
+    recheckTarget(grant, state, args)
+  );
+  if (run.kind === "waiting") refuse("The Keychain search list did not answer in time.");
+  if (run.code !== 0) refuse(`security exited ${run.code} listing the Keychain search list.`);
+  if (run.stdout.trim() !== "") {
+    refuse(
+      `CLAUDISH_KEYCHAIN_FILE is used only while the Keychain search list under HOME ` +
+        `(${state.env.HOME}) is empty; it names a keychain.`
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -660,6 +696,7 @@ export async function readClaudeCodeItem(
     }
     return text.trim() === "" ? null : { ...itemOf(text), file: identity };
   }
+  await requireEmptySearchList(grant, state, timeoutMs);
   const args = readArgs(binding, "value");
   const run = await grant.deps.runSecurity(args, timeoutMs, () =>
     recheckTarget(grant, state, args)
@@ -696,6 +733,7 @@ export async function readClaudeCodeItemCreated(
   if (!itemHasCreationDate(binding)) {
     refuse("Claude Code's login file has no Keychain creation date.");
   }
+  await requireEmptySearchList(grant, state, timeoutMs);
   const args = readArgs(binding, "attributes");
   const run = await grant.deps.runSecurity(args, timeoutMs, () =>
     recheckTarget(grant, state, args)
@@ -924,6 +962,7 @@ export async function startItemWriter(
     };
   }
 
+  await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
   const line = Buffer.from(writeLine(binding, nextItem), "utf8");
   const child = deps.startSecurityWriter(() => recheckWriteTarget(grant, state));
   const started = deps.processStart(child.pid);
@@ -937,6 +976,7 @@ export async function startItemWriter(
     writer: { pid: child.pid, started },
     send: async () => {
       try {
+        await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
         recheckWriteTarget(grant, state);
       } catch (err) {
         child.closeStdin();

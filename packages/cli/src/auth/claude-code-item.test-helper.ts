@@ -80,6 +80,11 @@ export interface FakeItemKnobs {
    * over it), as the real `security` does on every write to a keychain file.
    */
   replacesFile?: boolean;
+  /**
+   * The keychains `security list-keychains -d user` prints, one per line, as
+   * the user's search list; empty (the default) under a fresh scratch HOME.
+   */
+  searchList?: string[];
 }
 
 export interface FakeItemCall {
@@ -179,6 +184,8 @@ export class FakeClaudeCodeItem {
   private created: string | null = null;
   private creations = 0;
   private reads = 0;
+  /** How many times `security list-keychains -d user` ran. */
+  searchListReads = 0;
 
   constructor(opts: FakeClaudeCodeItemOptions = {}) {
     const { backend = "keychain-file", item = null, user = "tester", ...knobs } = opts;
@@ -341,6 +348,12 @@ export class FakeClaudeCodeItem {
   ): Promise<SecurityRun> {
     assert.notEqual(this.backend, "credentials-file", "no security call on the file backend");
     recheck();
+    if (args[0] === "list-keychains") {
+      assert.deepEqual([...args], ["list-keychains", "-d", "user"]);
+      this.searchListReads += 1;
+      const listed = (this.knobs.searchList ?? []).map((path) => `    "${path}"\n`).join("");
+      return { kind: "exited", code: 0, stdout: listed };
+    }
     if (args[3] === "-s") return this.runAttributes(args, timeoutMs);
     const [op, a, account, w, s, service, keychainFile, ...more] = args;
     assert.equal(op, "find-generic-password");
