@@ -149,6 +149,10 @@ export function findProvider(name: string): OAuthProvider | null {
 }
 
 export async function loginCommand(providerArg?: string, accountLabel?: string): Promise<void> {
+  if (providerArg === "claude") {
+    await loginClaude(accountLabel);
+    return;
+  }
   const provider = providerArg ? findProvider(providerArg) : await selectProvider("login");
 
   if (!provider) {
@@ -182,6 +186,26 @@ export async function loginCommand(providerArg?: string, accountLabel?: string):
       `\n❌ ${provider.displayName} OAuth login failed:`,
       error instanceof Error ? error.message : error
     );
+    process.exit(1);
+  }
+}
+
+/**
+ * `claudish login claude <label>`: a Claude account of the pool, never Claude
+ * Code's own login (that is `claude` and its /login).
+ */
+async function loginClaude(label: string | undefined): Promise<void> {
+  try {
+    const { loginClaudeAccount } = await import("../account-command.js");
+    for (const line of await loginClaudeAccount(label)) console.log(line);
+    process.exit(0);
+  } catch (error) {
+    if (error instanceof LoginCancelledError) {
+      console.log(error.message);
+      process.exit(0);
+      return;
+    }
+    console.error("\n❌ Claude login failed:", error instanceof Error ? error.message : error);
     process.exit(1);
   }
 }
