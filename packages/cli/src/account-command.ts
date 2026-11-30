@@ -36,12 +36,12 @@ import type {
   ClaudeManagementCommand,
 } from "./auth/accounts/claude-management.js";
 import type { CodexManagementCommand } from "./auth/accounts/management.js";
-import type { ClaudeCodeItemGrant } from "./auth/claude-code-credentials.js";
 import { getAccountPool } from "./auth/accounts/pool.js";
 import type { AccountDescription, PoolDescription } from "./auth/accounts/pool.js";
 import { getAccountRegistry } from "./auth/accounts/registry.js";
 import { getStateStore } from "./auth/accounts/state-store.js";
 import { ACCOUNT_PROVIDERS, type AccountProvider, isAccountsError } from "./auth/accounts/types.js";
+import type { ClaudeCodeItemGrant } from "./auth/claude-code-credentials.js";
 import { cliAnsi } from "./theme/ansi.js";
 
 // ---------------------------------------------------------------------------
