@@ -859,7 +859,7 @@ function toHex(value: string): string {
  * The secret is quoted like every other argument (plaintext `-w` for printable
  * ASCII, hex `-X` otherwise), so no argument is a special case.
  */
-function quoteForStdin(value: string): string {
+export function quoteForStdin(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
@@ -874,7 +874,7 @@ function quoteForStdin(value: string): string {
  * chunk is invisible. 4096 and 4097 only appear to work because the lost
  * character is a closing quote. 4000 leaves margin below 4095.
  */
-const MAX_STDIN_LINE = 4000;
+export const MAX_STDIN_LINE = 4000;
 
 /** Printable ASCII only (0x20 to 0x7E): the values `-w` carries without a hex round trip. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
@@ -885,7 +885,7 @@ const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
  * value keeps `-X` hex, which needs no quoting. Both stay on the stdin line,
  * never argv.
  */
-function valueArgs(value: string): string[] {
+export function valueArgs(value: string): string[] {
   return PRINTABLE_ASCII.test(value)
     ? ["-w", quoteForStdin(value)]
     : ["-X", quoteForStdin(toHex(value))];
