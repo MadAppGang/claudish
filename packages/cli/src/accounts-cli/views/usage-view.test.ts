@@ -1,0 +1,64 @@
+/**
+ * The STATUS cell of `claudish usage`: an account whose stored login the
+ * vendor rejected says `relogin required`, painted as a warning.
+ */
+import { setKeychainTestDeps } from "../../providers/keychain.js";
+
+const refuse = () => {
+  throw new Error("this test must not reach the keychain");
+};
+setKeychainTestDeps({ run: refuse, runAsync: refuse, spawnAsync: refuse });
+
+const { expect, test } = await import("bun:test");
+const { tableRowOf } = await import("./usage-view.js");
+const { accountTable } = await import("./account-table.js");
+
+type Row = Parameters<typeof tableRowOf>[0];
+type View = Parameters<typeof tableRowOf>[1];
+
+function row(holder?: "claude-code" | "claudish"): Row {
+  return {
+    ref: { provider: "native-anthropic", id: "65b4305ef926" },
+    record: { identity: { accountUuid: "u-1", organizationUuid: "o-1" } },
+    ...(holder ? { holder: { kind: holder } } : {}),
+  } as unknown as Row;
+}
+
+function view(status: string, enabled = true): View {
+  return {
+    email: "a@example.com",
+    label: "second",
+    enabled,
+    status,
+    active: false,
+    usage: { kind: "windows", windows: [] },
+  } as unknown as View;
+}
+
+function statusCell(r: ReturnType<typeof tableRowOf>) {
+  const lines = accountTable([r]);
+  const body = lines[1] ?? [];
+  return body[body.length - 1];
+}
+
+test("a row that needs a login says relogin required in the warning style", () => {
+  const r = tableRowOf(row("claudish"), view("needs-login"), undefined);
+  expect(r.status).toBe("relogin required");
+  expect(statusCell(r)).toEqual({ text: "relogin required", style: "warn" });
+});
+
+test("the account Claude Code holds stays active even when claudish's copy is dead", () => {
+  const r = tableRowOf(row("claude-code"), view("needs-login"), undefined);
+  expect(r.status).toBe("active");
+  expect(statusCell(r)?.style).toBe("plain");
+});
+
+test("a disabled row says disabled, not relogin required", () => {
+  const r = tableRowOf(row("claudish"), view("needs-login", false), undefined);
+  expect(r.status).toBe("disabled");
+});
+
+test("a row with a working login has no status", () => {
+  const r = tableRowOf(row("claudish"), view("ok"), undefined);
+  expect(r.status).toBeUndefined();
+});

@@ -22,6 +22,7 @@ export const ACCOUNTS_HELP_BODY = `Providers: claude, codex (several accounts ea
 With no account named, a terminal opens a list to choose from. Without a terminal, name it.
 active = the account Claude Code uses now.
 login mismatch = Claude Code's login and the account it shows differ; switch claude to fix it.
+relogin required = claudish's saved login for the account no longer works; log in to it again.
 
 login and add are one verb: an account that exists is logged in again, a new name is added.
   claude: runs Claude Code's own login (claude auth login --claudeai) in this terminal, and the

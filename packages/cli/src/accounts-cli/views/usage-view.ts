@@ -31,7 +31,12 @@ import type { ConfigAccountIdentity } from "../../auth/accounts/claude-config-ac
 import type { AccountDescription, PoolDescription } from "../../auth/accounts/pool.js";
 import type { AccountProvider } from "../../auth/accounts/types.js";
 import { cliAnsi } from "../../theme/ansi.js";
-import { type TableRow, type TableSegment, accountTable } from "./account-table.js";
+import {
+  RELOGIN_REQUIRED,
+  type TableRow,
+  type TableSegment,
+  accountTable,
+} from "./account-table.js";
 
 /** The selection strategy a pool has unless its config names another. */
 const DEFAULT_STRATEGY = "sticky";
@@ -129,7 +134,11 @@ export function tableRowOf(
   // The email, else a Codex account's ChatGPT id, else the label.
   const account = view.email ?? row.record.identity.chatgptAccountId ?? view.label;
   const named = view.label.toLowerCase() !== account.toLowerCase();
-  const status = !view.enabled ? "disabled" : claudeStatus(row, view, shown);
+  // Who uses the account outranks the state of claudish's own copy of its login.
+  const status = !view.enabled
+    ? "disabled"
+    : (claudeStatus(row, view, shown) ??
+      (view.status === "needs-login" ? RELOGIN_REQUIRED : undefined));
   return {
     account,
     ...(view.orgName ? { org: view.orgName } : {}),

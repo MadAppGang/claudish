@@ -40,7 +40,7 @@ export interface TableRow {
   usageNote?: string;
   /** The label, only when it is not the email. */
   name?: string;
-  /** `active`, `disabled`. */
+  /** `active`, `login mismatch`, `relogin required`, `disabled`. */
   status?: string;
 }
 
@@ -52,6 +52,9 @@ interface Column {
 }
 
 const NONE = "-";
+
+/** The status of an account whose stored login the vendor rejected; painted as a warning. */
+export const RELOGIN_REQUIRED = "relogin required";
 
 function windowOf(row: TableRow, name: string): TableWindow | undefined {
   return row.windows.find((w) => w.name === name);
@@ -97,7 +100,14 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
   }
   columns.push(
     { header: "NAME", usage: false, cell: (r) => ({ text: r.name ?? "", style: "dim" }) },
-    { header: "STATUS", usage: false, cell: (r) => ({ text: r.status ?? "", style: "plain" }) }
+    {
+      header: "STATUS",
+      usage: false,
+      cell: (r) => ({
+        text: r.status ?? "",
+        style: r.status === RELOGIN_REQUIRED ? "warn" : "plain",
+      }),
+    }
   );
   return columns;
 }
