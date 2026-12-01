@@ -36,10 +36,12 @@ import type { SelectReason } from "../policy.js";
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
+  ACCOUNT_PROVIDERS,
   type AccountProvider,
   LEGACY_CODEX_ACCOUNT_ID,
   type UsageSnapshot,
   type UsageWindow,
+  isAccountProvider,
 } from "../types.js";
 
 export const LEDGER_ROW_VERSION = 1;
@@ -96,13 +98,55 @@ export const WINDOW_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,40}$/;
 /** `used-percent` is a whole percent on Codex (#49645). */
 export const CODEX_QUANTUM = 0.01;
 
-const providerSchema = z.enum(["native-anthropic", "openai-codex"]);
+/**
+ * The providers of the account verb table that keep ONE login, each in its own
+ * credential file. Their rows name that login as the one account
+ * {@link SINGLE_LOGIN_ACCOUNT_ID}.
+ */
+export const SINGLE_LOGIN_LEDGER_PROVIDERS = [
+  "antigravity",
+  "grok-subscription",
+  "kimi-coding",
+  "meta-muse-code",
+] as const;
+
+export type SingleLoginLedgerProvider = (typeof SINGLE_LOGIN_LEDGER_PROVIDERS)[number];
+
+/** Every provider a row may name: the two account pools and the single logins. */
+export const LEDGER_PROVIDERS = [...ACCOUNT_PROVIDERS, ...SINGLE_LOGIN_LEDGER_PROVIDERS] as const;
+
+export type LedgerProvider = (typeof LEDGER_PROVIDERS)[number];
+
+/** The account id of a single-login provider's one login. */
+export const SINGLE_LOGIN_ACCOUNT_ID = "default";
+
+export function isSingleLoginLedgerProvider(name: string): name is SingleLoginLedgerProvider {
+  return (SINGLE_LOGIN_LEDGER_PROVIDERS as readonly string[]).includes(name);
+}
+
+/**
+ * Whether `accountId` names an account of `provider`: a pooled id for a pool
+ * (the legacy Codex id for Codex only), `default` for a single login.
+ */
+export function accountIdFits(provider: string, accountId: string): boolean {
+  if (isSingleLoginLedgerProvider(provider)) return accountId === SINGLE_LOGIN_ACCOUNT_ID;
+  if (!isAccountProvider(provider)) return false;
+  return (
+    ACCOUNT_ID_PATTERN.test(accountId) ||
+    (provider === "openai-codex" && accountId === LEGACY_CODEX_ACCOUNT_ID)
+  );
+}
+
+const providerSchema = z.enum(LEDGER_PROVIDERS);
 const finiteNonNegative = z.number().finite().nonnegative();
 const tokenCount = z.number().int().nonnegative();
 
 const accountIdSchema = z
   .string()
-  .refine((id) => ACCOUNT_ID_PATTERN.test(id) || id === LEGACY_CODEX_ACCOUNT_ID);
+  .refine(
+    (id) =>
+      ACCOUNT_ID_PATTERN.test(id) || id === LEGACY_CODEX_ACCOUNT_ID || id === SINGLE_LOGIN_ACCOUNT_ID
+  );
 
 export const windowReadingSchema = z.object({
   key: z.string().regex(/^(len:\d{1,7}|slot:[A-Za-z0-9_.:-]{1,40}|[A-Za-z0-9_.:-]{1,40})$/),
@@ -221,12 +265,13 @@ export function readingsOf(
 }
 
 export interface ResponseRowInput {
-  provider: AccountProvider;
+  provider: LedgerProvider;
   requestId: string;
   attempt: number;
   at: number;
   accountId: string;
-  label: string;
+  /** Written only when it passes ACCOUNT_LABEL_PATTERN; null writes none. */
+  label: string | null;
   planClass: PlanClass | null;
   session: string | null | undefined;
   model: string;
@@ -237,6 +282,11 @@ export interface ResponseRowInput {
   usage?: UsageSnapshot;
   /** The delegating conversation's session id; dropped unless it passes SESSION_PATTERN. */
   parent?: string | null;
+}
+
+/** A row whose account id is not one of its provider's (see {@link accountIdFits}). */
+function accountMismatch(row: LedgerRow): boolean {
+  return row.kind !== "no-eligible" && !accountIdFits(row.provider, row.accountId);
 }
 
 function count(value: number | null | undefined): number {
@@ -251,6 +301,7 @@ function count(value: number | null | undefined): number {
  * row would not fit one write.
  */
 export function buildResponseRow(input: ResponseRowInput): ResponseRow | null {
+  if (!accountIdFits(input.provider, input.accountId)) return null;
   const row: ResponseRow = {
     v: LEDGER_ROW_VERSION,
     kind: "response",
@@ -258,7 +309,7 @@ export function buildResponseRow(input: ResponseRowInput): ResponseRow | null {
     id: `${input.requestId}:${input.attempt}:${input.accountId}`,
     provider: input.provider,
     accountId: input.accountId,
-    label: ACCOUNT_LABEL_PATTERN.test(input.label) ? input.label : null,
+    label: input.label !== null && ACCOUNT_LABEL_PATTERN.test(input.label) ? input.label : null,
     planClass: input.planClass,
     session: input.session && SESSION_PATTERN.test(input.session) ? input.session : null,
     model: MODEL_PATTERN.test(input.model) ? input.model : "other",
@@ -272,7 +323,7 @@ export function buildResponseRow(input: ResponseRowInput): ResponseRow | null {
     cacheWriteTok: count(input.tokens?.cacheWrite),
     outTok: count(input.tokens?.output),
     finalInTok: count(input.finalInput),
-    windows: readingsOf(input.provider, input.usage),
+    windows: isAccountProvider(input.provider) ? readingsOf(input.provider, input.usage) : null,
   };
   // A parent that fails its pattern, or names the row's own session, is dropped (the key
   // omitted), never the row: attribution is optional, the row is not.
@@ -316,7 +367,7 @@ export function parseRow(line: string): LedgerRow | null {
     return null;
   }
   const parsed = ledgerRowSchema.safeParse(nestRollupTokens(value));
-  return parsed.success ? parsed.data : null;
+  return parsed.success && !accountMismatch(parsed.data) ? parsed.data : null;
 }
 
 function tokensOf(row: ResponseRow): TokenCounts {

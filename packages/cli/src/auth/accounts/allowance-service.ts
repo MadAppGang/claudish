@@ -114,11 +114,12 @@ import { allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
 import { getAccountRegistry } from "./registry.js";
 import { StateStore, getStateStore } from "./state-store.js";
-import type {
-  AccountProvider,
-  AccountRef,
-  AllowanceSelectionHint,
-  UsageSnapshot,
+import {
+  type AccountProvider,
+  type AccountRef,
+  type AllowanceSelectionHint,
+  type UsageSnapshot,
+  isAccountProvider,
 } from "./types.js";
 
 /** Thread map bounds (§2.2): LRU 512, entries idle for over 24 h dropped. */
@@ -775,6 +776,8 @@ export class AllowanceService {
   /** After a recorded response: buffer it until the request settles. */
   private afterResponse(row: LedgerRow): void {
     const provider = row.provider;
+    // Only a pool has an allowance model; a single login's rows are history only.
+    if (!isAccountProvider(provider)) return;
     const m = this.modelFor(provider);
     this.buffer(m, toEvent(row));
     if (row.kind === "response" && row.outcome === "ok") {
