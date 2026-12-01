@@ -45,6 +45,7 @@ import {
 import { isAbsolute, join, sep } from "node:path";
 import { MAX_STDIN_LINE, quoteForStdin, valueArgs } from "../providers/keychain.js";
 import { atomicWriteFileSync } from "./accounts/atomic-write.js";
+import { type ClaudeAccountKey, claudeKeyOf } from "./accounts/claude-identity.js";
 import type { OwnershipSnapshot } from "./accounts/claude-ownership.js";
 import { fingerprintOf } from "./accounts/token-store.js";
 import {
@@ -1366,43 +1367,58 @@ export async function withClaudeCodeLocks<T>(
 // The item check
 // ---------------------------------------------------------------------------
 
-/** Re-read before an account is added or logged in: which account Claude Code is signed in to. */
+/** Re-read before an account is added or logged in: which login Claude Code is signed in to. */
 export async function itemAccount(
   grant: ClaudeCodeItemGrant,
   binding: ItemBinding,
   snapshot: OwnershipSnapshot,
   opts: {
-    rows: readonly { id: string; identity: { accountUuid?: string } }[];
+    rows: readonly { id: string; identity: ClaudeAccountKey }[];
     profile?: (accessToken: string) => Promise<ClaudeProfile>;
     timeoutMs?: number;
   }
-): Promise<string | null> {
+): Promise<ClaudeAccountKey | null> {
   const item = await readClaudeCodeItem(grant, binding, opts.timeoutMs ?? ITEM_READ_TIMEOUT_MS);
   return accountOfItem(item, snapshot, opts);
 }
 
+const ORGANIZATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The organization the item's `claudeAiOauth` names, when it is a uuid. */
+export function itemOrganizationUuid(item: ClaudeCodeItem | null): string | undefined {
+  const value = item?.oauth?.organizationUuid;
+  return typeof value === "string" && ORGANIZATION_UUID.test(value) ? value : undefined;
+}
+
 /**
- * The account of an item already read, so a caller that goes on to use that
- * read's bytes names the account from the same read.
+ * The login of an item already read (account and organization), so a caller
+ * that goes on to use that read's bytes names the login from the same read:
+ * the row its access token is bound to, else a profile read with that token,
+ * whose organization falls back to the one the item names.
  */
 export async function accountOfItem(
   item: ClaudeCodeItem | null,
   snapshot: OwnershipSnapshot,
   opts: {
-    rows: readonly { id: string; identity: { accountUuid?: string } }[];
+    rows: readonly { id: string; identity: ClaudeAccountKey }[];
     profile?: (accessToken: string) => Promise<ClaudeProfile>;
   }
-): Promise<string | null> {
+): Promise<ClaudeAccountKey | null> {
   const tokens = itemTokens(item);
   if (!tokens) return null;
   const access = fingerprintOf(tokens.access);
   for (const row of opts.rows) {
     if (snapshot.accounts[row.id]?.boundAccess === access && row.identity.accountUuid) {
-      return row.identity.accountUuid;
+      return claudeKeyOf(row.identity);
     }
   }
   try {
-    return (await (opts.profile ?? fetchClaudeProfile)(tokens.access)).accountUuid;
+    const profile = await (opts.profile ?? fetchClaudeProfile)(tokens.access);
+    const organizationUuid = profile.organizationUuid ?? itemOrganizationUuid(item);
+    return {
+      accountUuid: profile.accountUuid,
+      ...(organizationUuid ? { organizationUuid } : {}),
+    };
   } catch (err) {
     if (err instanceof ClaudeProfileError && err.status === 401) {
       throw new ClaudeCodeItemCheckError(

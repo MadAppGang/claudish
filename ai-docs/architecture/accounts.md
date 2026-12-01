@@ -990,6 +990,25 @@ current: `harness.scopes` follows the response's `scope`; a refresh lifetime tha
 absent, otherwise it becomes the minimum of the stored value and the exchange's; a 400
 `invalid_scope` is retried once with the stored scopes.
 
+### Which login a row is
+
+A Claude login is an account in an organization: one person in a personal Max organization and in
+a Team organization has one `accountUuid` and two `organizationUuid`s, and those are two
+subscriptions, so two rows. A row's `identity` keeps both; the organization comes from the profile
+read (`organization.uuid`, the `profile fields` fact) and falls back to the item's
+`claudeAiOauth.organizationUuid`. One module answers "is this the same login"
+(`claude-identity.ts`): `sameClaudeAccount` (same account, and the same organization whenever both
+name one) and `findClaudeRow` (the row of that account and organization; a row naming no
+organization only while it is that account's one row). Every site uses them: the duplicate check of
+`add` and `login` (`register`, `saveHeld`), `accountOfItem` (which returns the account and the
+organization), the switch's `refuseOtherAccount` and its pending-row checks, recovery's row check,
+`account remove|rename|enable|disable`, the pool's store-move and manager key, and inbound
+attribution (`bindInbound`). Before, the account uuid alone named a row, so adding the Team login
+of an account registered for its personal organization updated that row and overwrote the other
+organization's stored login. A row registered before rows kept the organization gets it from the
+next profile read of `add`, `login` or `--from-claude-code` (`fillClaudeIdentity`), which changes
+nothing it already names.
+
 ### The verbs
 
 | Verb | What it does |

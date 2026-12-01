@@ -16,6 +16,8 @@ import { CLAUDE_OAUTH_PROFILE_URL } from "./claude-code-facts.js";
 /** Whose token it is. */
 export interface ClaudeProfile {
   accountUuid: string;
+  /** The organization the token signs for: with the account, which login it is. */
+  organizationUuid?: string;
   email?: string;
   plan?: string;
 }
@@ -67,8 +69,10 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   if (accountUuid === undefined) throw new ClaudeProfileError("the answer names no account");
   const email = field(recordOf(account).email, isEmail);
   const plan = field(recordOf(organization).organization_type, (text) => PLAN.test(text));
+  const organizationUuid = field(recordOf(organization).uuid, (text) => UUID.test(text));
   return {
     accountUuid,
+    ...(organizationUuid === undefined ? {} : { organizationUuid }),
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
   };

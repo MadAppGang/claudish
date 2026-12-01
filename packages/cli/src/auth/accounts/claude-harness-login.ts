@@ -29,7 +29,8 @@ import {
 } from "../claude-code-credentials.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account-label.js";
-import { ClaudeAccountImport, type ClaudeImportDeps } from "./claude-import.js";
+import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
+import { ClaudeAccountImport, type ClaudeImportDeps, fillClaudeIdentity } from "./claude-import.js";
 import { CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
 import { type AccountOwner, claudeOwnership, sameItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
@@ -110,10 +111,6 @@ async function askLabelDefault(defaultLabel: string): Promise<string> {
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-function sameUuid(a: string | undefined, b: string | undefined | null): boolean {
-  return a !== undefined && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 }
 
 function asRecord(row: ConfigRow): AccountRecord {
@@ -297,9 +294,9 @@ export class ClaudeHarnessLogin {
     if (!item || !tokens) return undefined;
     const rows = this.entry().accounts;
     const snapshot = this.state().ownershipSnapshot({ force: true });
-    let uuid: string | null;
+    let key: ClaudeAccountKey | null;
     try {
-      uuid = await accountOfItem(item, snapshot, {
+      key = await accountOfItem(item, snapshot, {
         rows: rows.map(asRecord),
         ...(this.deps.profile ? { profile: this.deps.profile } : {}),
       });
@@ -307,7 +304,9 @@ export class ClaudeHarnessLogin {
       throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing was changed.`);
     }
     const access = fingerprintOf(tokens.access);
-    const row = rows.find((r) => sameUuid(r.identity?.accountUuid, uuid));
+    const found = findClaudeRow(rows, key);
+    const row =
+      found && key ? (fillClaudeIdentity(this.deps.configPath(), found.id, key) ?? found) : found;
     if (!row) {
       // The name given is the new login's; the held one gets a derived label.
       const adopted = await this.importer().adopt({});

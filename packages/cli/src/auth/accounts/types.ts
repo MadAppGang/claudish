@@ -62,6 +62,11 @@ export type AccountStoreKind = "keychain" | "file" | "legacy-codex-file";
 export interface AccountIdentity {
   /** Anthropic's account uuid, when the profile endpoint reported one. */
   accountUuid?: string;
+  /**
+   * Anthropic's organization uuid: with `accountUuid`, which Claude login the
+   * row is (`claude-identity.ts`). Absent on a row registered before rows kept it.
+   */
+  organizationUuid?: string;
   /** `chatgpt-account-id`, extracted from the Codex id_token. */
   chatgptAccountId?: string;
   email?: string;

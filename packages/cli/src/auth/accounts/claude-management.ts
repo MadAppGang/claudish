@@ -11,6 +11,7 @@
 
 import { confirm } from "@inquirer/prompts";
 import { ACCOUNT_LABEL_RULE, emailMatches, labelTaken } from "./account-label.js";
+import { sameClaudeAccount } from "./claude-identity.js";
 import { type Holder, claudeOwnership } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { accountRefreshLockPath } from "./paths.js";
@@ -73,10 +74,6 @@ function asRecord(row: ConfigRow): AccountRecord {
   };
 }
 
-function sameUuid(a: string | undefined, b: string | undefined): boolean {
-  return a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
-}
-
 function named(row: AccountRecord): string {
   return `${row.label} (id ${row.id})`;
 }
@@ -96,7 +93,7 @@ function sameTarget(current: AccountRecord, expected: AccountRecord): void {
   if (
     current.id !== expected.id ||
     current.store !== expected.store ||
-    !sameUuid(current.identity.accountUuid, expected.identity.accountUuid)
+    !sameClaudeAccount(current.identity, expected.identity)
   ) {
     throw new Error("The Claude account changed while the command was pending; retry it.");
   }

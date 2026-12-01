@@ -53,6 +53,7 @@ import {
 } from "../claude-code-facts.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { emailMatches } from "./account-label.js";
+import { findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import { requireClaudeCodeFacts } from "./claude-import.js";
 import { CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
 import {
@@ -446,17 +447,13 @@ function liveEntry(configPath: string): SubscriptionAccountsEntry {
   return withRawConfigTransaction(configPath, (raw) => ({ config: raw, result: entryOf(raw) }));
 }
 
-function sameUuid(a: string | undefined, b: string | undefined): boolean {
-  return a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
-}
-
-/** Same id, store and account as the row the command decided on. */
+/** Same id, store and login as the row the command decided on. */
 function sameRow(current: AccountRecord | undefined, expected: AccountRecord): boolean {
   return (
     current !== undefined &&
     current.id === expected.id &&
     current.store === expected.store &&
-    sameUuid(current.identity.accountUuid, expected.identity.accountUuid)
+    sameClaudeAccount(current.identity, expected.identity)
   );
 }
 
@@ -866,8 +863,8 @@ export class ClaudeHandoff {
       rows,
       ...(this.deps.profile ? { profile: this.deps.profile } : {}),
     });
-    if (!sameUuid(account ?? undefined, h.identity.accountUuid)) {
-      const other = rows.find((row) => sameUuid(row.identity.accountUuid, account ?? undefined));
+    if (!sameClaudeAccount(account, h.identity)) {
+      const other = findClaudeRow(rows, account);
       throw new ClaudeHandoffError(
         `Claude Code is logged in to ${other ? other.label : "another account"}, not ${h.label}; ` +
           `run \`${IMPORT}\`.`

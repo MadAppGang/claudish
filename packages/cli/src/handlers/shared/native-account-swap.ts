@@ -303,8 +303,11 @@ export async function bindInboundBearer(
     if (!accounts.beginInboundBind(inboundFor)) return;
     let bound = false;
     try {
-      const { accountUuid } = await fetchClaudeProfile(bearer);
-      const result = await accounts.bindInbound(inboundFor, accountUuid);
+      const { accountUuid, organizationUuid } = await fetchClaudeProfile(bearer);
+      const result = await accounts.bindInbound(inboundFor, {
+        accountUuid,
+        ...(organizationUuid ? { organizationUuid } : {}),
+      });
       bound = true;
       log(
         result.kind === "bound"

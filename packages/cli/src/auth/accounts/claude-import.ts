@@ -20,6 +20,7 @@ import {
   ITEM_READ_TIMEOUT_MS,
   itemFingerprints,
   itemLineBytes,
+  itemOrganizationUuid,
   itemTokens,
   readClaudeCodeItem,
   removeLeftLockDirs,
@@ -41,6 +42,7 @@ import {
   recoverClaudeHandoff,
   recoveryRefusal,
 } from "./claude-handoff.js";
+import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import { parseItemBinding, sameItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { accountRefreshLockPath } from "./paths.js";
@@ -224,8 +226,31 @@ function claudeEntry(raw: Record<string, unknown>): SubscriptionAccountsEntry {
     : { generation: 0, accounts: [] };
 }
 
-function sameUuid(a: string | undefined, b: string): boolean {
-  return a !== undefined && a.toLowerCase() === b.toLowerCase();
+/** The login a profile read and the item name: the profile's organization, else the item's. */
+export function loginKeyOf(profile: ClaudeProfile, item: ClaudeCodeItem | null): ClaudeAccountKey {
+  const organizationUuid = profile.organizationUuid ?? itemOrganizationUuid(item);
+  return { accountUuid: profile.accountUuid, ...(organizationUuid ? { organizationUuid } : {}) };
+}
+
+/**
+ * Adds to the row `id` what a profile read said and the row lacks (a row
+ * registered before rows kept the organization), only while it is still the
+ * same login. Nothing it already names is changed.
+ */
+export function fillClaudeIdentity(
+  configPath: string,
+  id: string,
+  key: ClaudeAccountKey
+): ConfigRow | undefined {
+  let filled: ConfigRow | undefined;
+  mutateAccountsConfig(configPath, PROVIDER, (entry) => {
+    const row = entry.accounts.find((r) => r.id === id);
+    if (!row || !sameClaudeAccount(row.identity, key)) return;
+    if (row.identity?.organizationUuid || !key.organizationUuid) return;
+    row.identity = { ...row.identity, organizationUuid: key.organizationUuid };
+    filled = row;
+  });
+  return filled;
 }
 
 /** `claudeAiOauth` without the three token fields: what a stored record keeps beside them. */
@@ -442,10 +467,12 @@ export class ClaudeAccountImport {
     askLabel?: (profile: ClaudeProfile) => Promise<string>
   ): Promise<{ row: ConfigRow; added: boolean }> {
     const { profile } = login;
-    const existing = this.rows().find((row) =>
-      sameUuid(row.identity?.accountUuid, profile.accountUuid)
-    );
-    if (existing) return { row: existing, added: false };
+    const key = loginKeyOf(profile, login.item);
+    const existing = findClaudeRow(this.rows(), key);
+    if (existing) {
+      const filled = fillClaudeIdentity(this.deps.configPath(), existing.id, key);
+      return { row: filled ?? existing, added: false };
+    }
 
     const label = requested ?? (askLabel ? await askLabel(profile) : undefined);
     if (label !== undefined && !ACCOUNT_LABEL_PATTERN.test(label)) {
@@ -458,7 +485,7 @@ export class ClaudeAccountImport {
       id: this.newId(rows),
       label: "",
       identity: {
-        accountUuid: profile.accountUuid,
+        ...key,
         ...(profile.email ? { email: profile.email } : {}),
         ...(profile.plan ? { plan: profile.plan } : {}),
       },
@@ -494,9 +521,7 @@ export class ClaudeAccountImport {
           if (!handle.holdsLock()) throw new ClaudeImportError("The account gate was lost.");
           await this.persist(store, ref, record);
           mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
-            const hit = entry.accounts.find((r) =>
-              sameUuid(r.identity?.accountUuid, profile.accountUuid)
-            );
+            const hit = findClaudeRow(entry.accounts, key);
             if (hit) {
               published = hit;
               return;
@@ -656,8 +681,12 @@ export class ClaudeAccountImport {
     } catch (err) {
       throw new ClaudeImportError(`${errorText(err)} ${RUN_AGAIN}`);
     }
-    const uuid = r.identity?.accountUuid;
-    if (!now || now.store !== r.store || !uuid || !sameUuid(now.identity?.accountUuid, uuid)) {
+    if (
+      !now ||
+      now.store !== r.store ||
+      !r.identity?.accountUuid ||
+      !sameClaudeAccount(now.identity, r.identity)
+    ) {
       throw new ClaudeImportError(
         `Claude account ${r.label} changed or was removed while importing. ${RUN_AGAIN}`
       );

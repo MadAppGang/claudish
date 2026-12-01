@@ -42,6 +42,7 @@ import { type ItemBinding, claudeCodeItemBinding } from "../claude-code-facts.js
 import { shellWord } from "./account-label.js";
 import { getAllowanceService, safeRanker } from "./allowance-service.js";
 import type { StrategyName } from "./allowance/types.js";
+import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import {
   type Holder,
   type OwnershipSnapshot,
@@ -322,11 +323,19 @@ class ReauthAttemptStamps {
   }
 }
 
-/** The vendor's id of the account a row is bound to, which a login to another account changes. */
-function vendorAccountId(record: AccountRecord): string | undefined {
+/** The vendor account a row is bound to, as one string: a Claude login is account and organization. */
+function vendorAccountKey(record: AccountRecord): string {
   return record.provider === "native-anthropic"
-    ? record.identity.accountUuid
-    : record.identity.chatgptAccountId;
+    ? `${record.identity.accountUuid ?? ""}/${record.identity.organizationUuid ?? ""}`
+    : (record.identity.chatgptAccountId ?? "");
+}
+
+/** Both rows name the same vendor account, which a login to another account changes. */
+function sameVendorAccount(a: AccountRecord, b: AccountRecord): boolean {
+  return a.provider === "native-anthropic"
+    ? sameClaudeAccount(a.identity, b.identity) ||
+        (a.identity.accountUuid === undefined && b.identity.accountUuid === undefined)
+    : a.identity.chatgptAccountId === b.identity.chatgptAccountId;
 }
 
 /**
@@ -339,7 +348,7 @@ function isStoreOnlyMove(leased: AccountRecord, current: AccountRecord | undefin
     current.id === leased.id &&
     current.enabled &&
     current.store !== leased.store &&
-    vendorAccountId(current) === vendorAccountId(leased)
+    sameVendorAccount(current, leased)
   );
 }
 
@@ -685,23 +694,21 @@ export class AccountPool {
   }
 
   /**
-   * Record that the bearer belongs to `accountUuid`.
+   * Record that the bearer belongs to the login `key` (account and organization).
    *
    * The account held in the item: the bearer is bound to it. Another registered
    * account that claudish held: Claude Code was signed in to it, so it stops being
    * claudish's, under its refresh gate. Any other: kept in this process only.
    * Throws when a commit did not land.
    */
-  async bindInbound(inboundFor: InboundFor, accountUuid: string): Promise<InboundBinding> {
+  async bindInbound(inboundFor: InboundFor, key: ClaudeAccountKey): Promise<InboundBinding> {
     const native = this.nativePool(true);
     if (!native || native.snapshot.handoff) {
       throw new OwnershipConflictError("the accounts changed while it was read");
     }
     const { records, snapshot } = native;
     const { item, inboundFingerprint } = inboundFor;
-    const row = records.find(
-      (record) => record.identity.accountUuid?.toLowerCase() === accountUuid.toLowerCase()
-    );
+    const row = findClaudeRow(records, key);
     if (!row) {
       this.inboundBindings.remember(inboundFingerprint, null);
       return { kind: "elsewhere" };
@@ -1339,9 +1346,7 @@ export class AccountPool {
     // included. Removed, disabled or re-identified rows stay terminal.
     if (isStoreOnlyMove(record, current)) throw new AccountStoreMovedDuringLeaseError(record.label);
     const rebound =
-      !current ||
-      current.store !== record.store ||
-      vendorAccountId(current) !== vendorAccountId(record);
+      !current || current.store !== record.store || !sameVendorAccount(current, record);
     if (rebound || (phase !== "before-persist" && !current.enabled)) {
       throw new AccountChangedDuringLeaseError(
         `Account ${record.label} was removed, disabled or rebound during refresh.`
@@ -1360,7 +1365,7 @@ export class AccountPool {
   }
 
   private managerFor(record: AccountRecord): TokenManager {
-    const key = `${record.id}:${record.store}:${vendorAccountId(record) ?? ""}`;
+    const key = `${record.id}:${record.store}:${vendorAccountKey(record)}`;
     const existing = this.managers.get(key);
     if (existing) return existing;
     const manager = new TokenManager({
