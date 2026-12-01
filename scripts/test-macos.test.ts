@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discover, groupOf } from "../packages/cli/scripts/ci-tests.ts";
+import { TEST_SLOT_HELD_ENV } from "../packages/cli/scripts/test-slots.ts";
 import { SCENARIOS, removeCanaryOutput } from "./boot-canary.output.ts";
 import {
   ADVISORY_PART,
@@ -477,6 +478,10 @@ describe("no step loads a .env file", () => {
       expect(runsPackageScript(step)).toBe(false);
       expect(stepEnv(step, "/b", "/m").BUN_OPTIONS).toBeUndefined();
     }
+  });
+
+  test("every step carries the held-slot marker: the gate's one test slot covers its ci-tests.ts runs", () => {
+    for (const step of STEPS) expect(stepEnv(step, "/b", "/m")[TEST_SLOT_HELD_ENV]).toBe("1");
   });
 
   test("a .env does not reach a Bun that a package script starts, two levels down", async () => {

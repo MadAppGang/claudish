@@ -53,6 +53,10 @@
  * finds it. The Mac's own magmux is never used or changed. Anything it cannot read or verify
  * stops the gate.
  *
+ * A run (not `--dry-run`) takes one machine-wide test slot (packages/cli/scripts/test-slots.ts)
+ * before it fetches or builds anything, and holds it to the end; its steps carry the held-slot
+ * marker, so the ci-tests.ts runs below it take none. A run that finds no free slot waits.
+ *
  * Expect a long `--full` run: the hermetic step runs about half the core count of tests at once
  * (`gateTestBudget`), as a few slice processes at a time (`gateJobs`, `--jobs` to lower it), the
  * groups interleaved so the pane slices do not all run together. A red run on a loaded machine is
@@ -75,6 +79,7 @@ import {
 } from "node:fs";
 import { availableParallelism, constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { TEST_SLOT_HELD_ENV, takeTestSlot } from "../packages/cli/scripts/test-slots.ts";
 import { findMagmuxCandidates } from "../packages/cli/src/launcher/magmux-binary.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -905,6 +910,8 @@ export function stepEnv(
     TERM: process.env.TERM ?? "xterm-256color",
     CLAUDISH_SKIP_LIVE_E2E: "1",
     CLAUDISH_DISABLE_CATALOG_WARM: "1",
+    // The gate holds one machine-wide test slot for its whole run; its ci-tests.ts take none.
+    [TEST_SLOT_HELD_ENV]: "1",
   };
   if (runsPackageScript(step)) env.BUN_OPTIONS = NO_ENV_FILE;
   return env;
@@ -1065,6 +1072,14 @@ if (import.meta.main) {
         console.log(`[test:macos] would run (${s.cwd}): ${env}${s.args.join(" ")}`);
       }
     process.exit(0);
+  }
+
+  // One machine-wide test slot for the whole gate, taken before anything builds or tests; a run
+  // that finds none free waits for one. Every step inherits the held-slot marker (`stepEnv`).
+  try {
+    await takeTestSlot();
+  } catch (err) {
+    fail((err as Error).message);
   }
 
   // Everything this run fetches lives under one directory of its own, removed when it exits.

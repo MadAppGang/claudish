@@ -183,8 +183,15 @@ subscription or metered, and whether it is reachable now. It is not a step befor
 Run AI models on a task with anonymized outputs and optional blind judging. Each slot is an
 interactive Claude Code session in its own headless magmux pane (see "Requirements" above).
 
+Every slot runs in the directory the server was started in: your own checkout, one working tree
+and one branch for all slots. `team` never creates a git worktree, so slots that edit files or
+commit write over each other. For separate checkouts, create them yourself
+(`git worktree add --detach <dir>`) and start one `create_session` per model with that directory
+as `work_dir`. `create_session` is in the session tool group, which the default
+(`CLAUDISH_MCP_TOOLS` unset or `all`) includes.
+
 **Parameters:**
-- `mode` (required) - One of: `run`, `status`, `list`, `capture`, `cancel`, `resize`, `judge`, `run-and-judge`
+- `mode` (required) - One of: `run`, `status`, `list`, `capture`, `cancel`, `resize`, `scroll`, `transcript`, `replay`, `judge`, `run-and-judge`
 - `path` - Session directory path (must be within current working directory). Required by every mode except `list`
 - `models` - Model IDs to run (required for `run` and `run-and-judge`). Native Claude names (`opus`, `sonnet`, `haiku`, `internal`) are runnable slots too
 - `user_required_provider` - The `models` / `judges` entries whose provider you, the user, named, exactly as written there. A `provider@` on a cloud catalog model is removed so claudish routing picks the provider from your setup; the answer names what was removed. Local providers, custom URLs and chains are never changed
@@ -193,9 +200,10 @@ interactive Claude Code session in its own headless magmux pane (see "Requiremen
 - `judges` - Model IDs to use as judges (default: same as runners)
 - `input_file` - Path to a file holding the task prompt (preferred for anything longer than a sentence)
 - `input` - Task prompt as inline text. If neither is given, an `input.md` already in the session directory is used
-- `require_pattern` - Regex (no flags) each slot's answer must match, or the slot ends `SHAPE_MISMATCH` (reason `shape_mismatch`); its answer stays in `response-<slot>.md`. A slot with no answer at all is `EMPTY`. Recommended whenever your prompt mandates an output shape, e.g. ```` ```vote ````
+- `require_pattern` - Regex (no flags) each slot's answer must match, or the slot ends `SHAPE_MISMATCH` (reason `shape_mismatch`); its answer stays in `response-<slot>.md`. A slot with no answer at all is `EMPTY`. Recommended whenever your prompt mandates an output shape, e.g. ```` ```vote ````. Models often bold a mandated word: `\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)` does not match `**Verdict**: **FAIL**`. Some also put the colon inside the bold: `**Verdict:** FAIL`. Allow both forms, and end the word with `\b` so `FAILURE` does not match: `\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b`.
 - `min_output_bytes` - Report a slot EMPTY when its answer is shorter than this (default 0 = off)
 - `agent` - Claude Code subagent every slot runs as (e.g. `dev:reviewer`); an unknown agent fails the slot `agent_rejected`
+- `task_type` - A short label shown beside each slot, e.g. `research`, `review`, `implement`. It is a label only: it changes nothing about where a slot runs, so an `implement` or `test` run still puts every slot in your own checkout
 - `claude_flags` - Other Claude Code flags and their values, space-separated, never positional text (write `--allowedTools Read,Bash`; a value after a Claude Code switch, as in `--brief now`, would be the session's first prompt and is refused). Flags that would break the interactive pane (`-p`, `--output-format`, `--resume`, …) and print-mode-only flags (`--max-turns`, `--max-budget-usd`, …) are refused
 - `slot` - For `capture`, `resize`, `scroll`, `transcript` and `replay` (required) and `cancel` (omit to stop the whole run): the anonymised slot id
 - `run_id` - For `status`, `capture`, `cancel`, `resize`, `scroll`, `transcript` and `replay`: the `run_id` a `run` answer returned; addresses that run even after a newer run reused the path. Omit it for the newest run at `path`

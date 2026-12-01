@@ -15,13 +15,35 @@
 
 ## Which files make a local run slow
 
-`packages/cli`'s `test` script is `scripts/ci-tests.ts --local junit-local.xml`: a plain
-`bun test` (Bun's own discovery and file order) that also writes a junit report to
-`packages/cli/junit-local.xml` (gitignored) and prints the 25 slowest files with their seconds
-after the run. `bun run test` and `bun run test:safe` both go through it, so a slow run names its
-slow files in its own log. The exit code is `bun test`'s. A file given as `bun run test <file>`
-still runs alone. CI does not use this script; its jobs write their own junit through
-`ci-tests.ts --run`.
+`packages/cli`'s `test` script is `scripts/ci-tests.ts --local junit-local.xml`: a `bun test`
+of the essential tier (every group, this platform; `--tier full` or another tier name picks that
+tier) that also writes a junit report to `packages/cli/junit-local.xml` (gitignored) and prints
+the 25 slowest files with their seconds after the run. `bun run test` and `bun run test:safe`
+both go through it, so a slow run names its slow files in its own log. The exit code is
+`bun test`'s. A file given as `bun run test <file>` still runs alone. CI does not use this
+script; its jobs write their own junit through `ci-tests.ts --run`.
+
+## Test slots: at most two runs at once on the machine
+
+Many sessions share one Mac, each in its own worktree, and each starts test runs on its own.
+Five concurrent `bun test` runs took the load average to 74-134 and failed pane tests on time
+alone. So `ci-tests.ts --local`, `ci-tests.ts --run` and `bun run test:macos` each take one
+machine-wide test slot before they start any `bun test`, and a run that finds every slot taken
+waits for one. It prints who holds the slots (pid, working directory), then a line a minute, then
+the slot it took. It never fails for lack of a slot.
+
+- `CLAUDISH_TEST_SLOTS` sets the number (default 2); anything but a whole number of 1 or more
+  stops the run.
+- The slots are `flock(2)` locks on `~/.claudish/test-slots/slot-<i>.lock`, from the passwd
+  home, so a run under a throwaway `HOME` (`test:safe`, the gate's steps) shares them.
+  `CLAUDISH_TEST_SLOT_DIR` moves them; tests always point it at a temp directory. The kernel
+  frees a slot when its process exits, however it exits: a crashed run leaves no slot taken,
+  and nothing is ever killed.
+- A run that holds a slot sets `CLAUDISH_TEST_SLOT_HELD=1` for everything it starts. A run that
+  sees it takes no slot, so the gate's one slot covers its `ci-tests.ts` children, and a test
+  that starts `ci-tests.ts` cannot wait on its own parent.
+- `--list`, `--plan`, `--update-times` and `test:macos --dry-run` take no slot.
+- Code: `packages/cli/scripts/test-slots.ts`; tests: `test-slots.test.ts` beside it.
 
 ## Test tiers: essential on every run, everything once a week
 
@@ -31,7 +53,8 @@ essential) runs on the owner's second Mac, m1, one of 7 parts a night. The **git
 every Sunday (`weekly-tests.yml`) and on a manual dispatch of `test.yml`: the essential files
 plus every weekly file measured under `githubMaxSeconds` (10 s) in `test-tiers.json`, or not
 measured yet (a file `ci-test-times.json` lacks weighs 1 s and is kept). `bun run
-test` and `test:safe` stay a plain `bun test` of every file.
+test` and `test:safe` run the essential tier too; `bun run --cwd packages/cli test --tier full`
+runs every file of the package.
 
 **Why the github tier exists: the target is every Linux GitHub job well under 50 s.** The guard
 in `scripts/test-tier-workflows.test.ts` checks planned slice weights (22 s of recorded test

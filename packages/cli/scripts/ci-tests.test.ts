@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_ESSENTIAL_PER_CATEGORY,
+  type Tier,
   type TierData,
   discover,
   filesInTier,
   forPlatform,
   loadTiers,
+  localBunArgs,
   runPool,
   slowCategoryOf,
   takeJobs,
@@ -16,6 +18,12 @@ import {
   validateTiers,
 } from "./ci-tests";
 import { slowestReport } from "./ci-tests";
+import {
+  TEST_SLOTS_ENV,
+  TEST_SLOT_DIR_ENV,
+  TEST_SLOT_HELD_ENV,
+  tryAcquireSlot,
+} from "./test-slots";
 
 const SCRIPT = join(import.meta.dir, "ci-tests.ts");
 const dir = mkdtempSync(join(tmpdir(), "ci-tests-local-"));
@@ -545,6 +553,19 @@ describe("slowestReport", () => {
 // each copy would start another. The processes these tests start carry the marker, and a
 // copy that has it skips these tests, so such a bug fails once instead of multiplying.
 const NESTED = "CLAUDISH_CI_TESTS_NESTED";
+// The runs these tests start take their test slot from a directory of this file's own, never
+// the machine's shared one, and never skip it because this run holds one.
+const slotDirForTests = join(dir, "slots");
+function localEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    [NESTED]: "1",
+    [TEST_SLOT_DIR_ENV]: slotDirForTests,
+    ...extra,
+  };
+  delete env[TEST_SLOT_HELD_ENV];
+  return env;
+}
 
 describe.skipIf(process.env[NESTED] === "1")("--local", () => {
   async function local(body: string, name: string, dash = true) {
@@ -553,7 +574,7 @@ describe.skipIf(process.env[NESTED] === "1")("--local", () => {
     const out = join(dir, `${name}.xml`);
     const args = dash ? ["--local", out, "--", file] : ["--local", out, file];
     const proc = Bun.spawn([process.execPath, SCRIPT, ...args], {
-      env: { ...process.env, [NESTED]: "1" },
+      env: localEnv(),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -588,7 +609,7 @@ describe.skipIf(process.env[NESTED] === "1")("--local", () => {
     );
     const proc = Bun.spawn(
       [process.execPath, SCRIPT, "--local", out, "--", join(dir, "missing.test.ts")],
-      { env: { ...process.env, [NESTED]: "1" }, stdout: "pipe", stderr: "pipe" }
+      { env: localEnv(), stdout: "pipe", stderr: "pipe" }
     );
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -605,6 +626,108 @@ describe.skipIf(process.env[NESTED] === "1")("--local", () => {
     expect(r.code).toBe(0);
     expect(r.text).toContain("[ci-tests] slowest 1 of 1 test files");
   }, 60_000);
+
+  test("waits for a free test slot before it starts bun test, and runs once it has one", async () => {
+    const slots = join(dir, "busy-slots");
+    const held = tryAcquireSlot(1, slots, {
+      pid: process.pid,
+      startedAt: "now",
+      cwd: "/other/worktree",
+      command: "bun test",
+    });
+    expect(held).not.toBeNull();
+    const file = join(dir, "slotted.test.ts");
+    writeFileSync(file, 'import { test } from "bun:test";\ntest("ok", () => {});\n');
+    const proc = Bun.spawn([process.execPath, SCRIPT, "--local", join(dir, "slotted.xml"), file], {
+      env: localEnv({ [TEST_SLOT_DIR_ENV]: slots, [TEST_SLOTS_ENV]: "1" }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stderr = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+    const first = new TextDecoder().decode((await stderr.read()).value);
+    expect(first).toContain("waiting for a free test slot");
+    expect(first).toContain("/other/worktree");
+    held?.release();
+    const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("[ci-tests] slowest 1 of 1 test files");
+  }, 60_000);
+
+  test("the bun test it starts carries the held-slot marker, so a run below it takes no slot", async () => {
+    const r = await local(
+      `test("marked", () => { if (process.env.${TEST_SLOT_HELD_ENV} !== "1") throw new Error("unmarked"); });`,
+      "marked"
+    );
+    expect(r.text).not.toContain("unmarked");
+    expect(r.code).toBe(0);
+  }, 60_000);
+
+  test("an invalid CLAUDISH_TEST_SLOTS stops the run before bun test starts", async () => {
+    const proc = Bun.spawn(
+      [process.execPath, SCRIPT, "--local", join(dir, "bad.xml"), join(dir, "x.test.ts")],
+      { env: localEnv({ [TEST_SLOTS_ENV]: "0" }), stdout: "pipe", stderr: "pipe" }
+    );
+    const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    expect(code).toBe(2);
+    expect(stderr).toContain(`${TEST_SLOTS_ENV} must be a whole number of 1 or more, not "0"`);
+  }, 60_000);
+});
+
+describe("--local file selection", () => {
+  const files = [
+    "src/a.test.ts",
+    "src/heavy.test.ts",
+    "src/mac.test.ts",
+    "src/pane/a.test.ts",
+    "src/pane/b.test.ts",
+  ];
+  const data: TierData = {
+    ...DATA,
+    macOnly: [{ file: "src/mac.test.ts", guards: "the Keychain" }],
+  };
+  const times = { "src/heavy.test.ts": 9 };
+  const select = (args: string[], tier?: Tier, platform = "darwin") =>
+    localBunArgs(args, tier, files, data, times, platform);
+
+  test("with no files it runs the essential tier, every group, after the flags", () => {
+    expect(select([])).toEqual(["src/a.test.ts", "src/mac.test.ts", "src/pane/a.test.ts"]);
+    expect(select(["--timeout", "9000", "--bail"])).toEqual([
+      "--timeout",
+      "9000",
+      "--bail",
+      "src/a.test.ts",
+      "src/mac.test.ts",
+      "src/pane/a.test.ts",
+    ]);
+  });
+
+  test("the essential tier drops the macOnly files off macOS", () => {
+    expect(select([], undefined, "linux")).toEqual(["src/a.test.ts", "src/pane/a.test.ts"]);
+  });
+
+  test("--tier picks the tier: full is every file", () => {
+    expect(select([], "full")).toEqual(files);
+    expect(select([], "weekly")).toEqual(["src/heavy.test.ts", "src/pane/b.test.ts"]);
+  });
+
+  test("with file arguments it runs exactly those, whatever the tier", () => {
+    expect(select(["src/pane/b.test.ts"])).toEqual(["src/pane/b.test.ts"]);
+    expect(select(["-t", "name", "src/heavy.test.ts"], "full")).toEqual([
+      "-t",
+      "name",
+      "src/heavy.test.ts",
+    ]);
+  });
+
+  test("a flag's value is not taken for a file argument", () => {
+    expect(select(["-t", "only this"])).toEqual([
+      "-t",
+      "only this",
+      "src/a.test.ts",
+      "src/mac.test.ts",
+      "src/pane/a.test.ts",
+    ]);
+  });
 });
 
 describe("--jobs", () => {
