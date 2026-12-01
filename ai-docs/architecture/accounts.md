@@ -1028,8 +1028,9 @@ organization's uuid is never shown in its place. `identity` is kept whole by `lo
 ## Switching Claude Code's login, as built
 
 `claudish switch claude <label|--id>` (`auth/accounts/claude-handoff.ts`) makes Claude Code's
-item hold account T and claudish's store hold the account H that was there. Claude Code then
-refreshes T, and claudish owns H. It never runs while Claude Code is refreshing: it takes Claude
+item hold account T, puts T's `oauthAccount` block into Claude Code's config file, and makes
+claudish's store hold the account H that was there. Claude Code then refreshes T, and claudish
+owns H. It never runs while Claude Code is refreshing: it takes Claude
 Code's own three lock directories for the write, and every step past them has a cap well under
 Claude Code's stale times (60 s refresh, 15 s write, measured on 2.1.332).
 
@@ -1047,18 +1048,19 @@ The caps (all from the moment the first Claude Code lock is taken unless noted):
 | `HOLD_DEADLINE_MS` | 7 000 | the final commit |
 | `ABORT_DEADLINE_MS` | 4 000 | an abandon's wait for exit and its clear |
 | `LOCKED_READ_MS` | 1 000 | one item read under the locks |
-| `EXPIRY_MARGIN_MS` | 5 min | T's access token must outlive this |
+| `CONFIG_LOCK_WAIT_MS` | 500 | wait for Claude Code's config lock (`<config file>.lock`) |
+| `CONFIG_BY_MS` | 6 000 | the config file written |
 | `LOCK_RELEASE_WINDOW_MS` | 10 000 | no lock directory is removed later than this |
 
 The steps:
 
 1. Validate `--id`; take a write grant. Ask and record the notice when absent; check facts groups
-   `item` and `locks` (a mismatch refuses: the write code is checked against the version the
-   locks were measured on).
+   `item`, `locks` and `account` (a mismatch refuses: the write code is checked against the
+   version the locks were measured on, and the config file code against 2.1.333).
 2. An open journal goes through recovery first; anything but `completed`, `cleared` or `none`
    (another process settled it after it was read here) is exit 3.
 3. Select T; take a forced ownership snapshot (unreadable is exit 1); find the held row H (none or
-   several refuse); T equal to H prints "already"; an open handoff refuses; `refuseTarget` refuses
+   several refuse); T equal to H is the already-active repair (below); an open handoff refuses; `refuseTarget` refuses
    a T that is not `claudish`-held, is disabled, needs a login, has no stored login, or whose
    stored `harness` lacks the fields Claude Code writes at a login.
 4. `proveHeld`: the item's account is H. The account is named from the same parsed read
@@ -1069,11 +1071,17 @@ The steps:
 6. T's stored login is used as it is: no refresh, whatever its expiry. A refresh rotates T's
    refresh token, and every other saved copy of that login (another account switcher's, such as
    claude-swap's) stops working. Claude Code refreshes it once the item holds it. A T marked as
-   needing a login is refused at step 3.
+   needing a login is refused at step 3. T's `oauthAccount` block (`targetBlock`) is the one
+   claudish kept for T; with none kept, one profile read of T's stored access token builds it
+   (`profileFetchedAt` = now) and it is kept. With none kept and T's access token expired (or
+   absent): "claudish can't switch to T yet. Run: claudish login claude T", exit 1. A profile
+   read that fails, or names another account, refuses with "Nothing changed."
 7. Under the account gates of H and T: revalidate; read T's record uncached.
 8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
    `refuseOtherAccount`; a Keychain overflow refuses; build the next item (written through argv above the line limit,
    as Claude Code does; `keychain.md`);
+   H's `oauthAccount` block is kept from the config file when that block names H (account, and
+   organization when both are known); a block naming anyone else is never kept as H's.
    `saveHeld` stores H's current material in H's store at generation + 1 and reads it back. H
    stays `owner: "claude-code"` until step 14: Claude Code still holds that login and is its only
    refresher until the item holds T's. Fault point
@@ -1083,7 +1091,7 @@ The steps:
     text must be byte-equal to step 8's and the item must exist, else "Claude Code's login
     changed; retry." Revalidate and check the gates, by 2.0 s.
 11. `startItemWriter` (the writer exists and is named, nothing sent), then commit the journal
-    `{from: H, to: T, writer, itemCreated}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
+    `{from: H, to: T, writer, itemCreated, configFile}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
 12. `send()` the line, then wait for the writer's exit; one deadline, 4.5 s, covers both (a
     writer that has not taken the line by then is waited for no longer, never killed). Fault point
     `handoff-exit-after-item-write`.
@@ -1091,9 +1099,22 @@ The steps:
     and the item's creation date must still be the journal's `itemCreated`: `-U` creates an item
     when it finds none, so a different date means the item was gone and the write made a new one,
     which is exit 3 with no owner commit (`keychain.md`). Fault point `handoff-exit-before-finish`.
+13a. Write T's block as the config file's top-level `oauthAccount` (`writeClaudeCodeOauthAccount`,
+    below), waiting for `<config file>.lock` at most `min(500 ms, 6.0 s − elapsed)`. It is taken
+    while claudish still holds Claude Code's three credential locks, so the order is credential
+    then config, as in Claude Code's refresh and in claude-swap. A failure here does not undo the
+    item write.
 14. `finishHandoff` with deadline 7.0 s: T becomes `owner: "claude-code"` with `heldItem`, H becomes
-    `claudish`-held, the journal closes. Prints "now T; claudish holds H" and "Running sessions adopt it
-    at their next request, within about 30 s."
+    `claudish`-held, the journal closes. Ownership follows the item, so this runs whether or not
+    13a wrote the file.
+15. The success rule: "Switched to T." only when the config file now names T. Otherwise exit 1
+    with "Claude Code still shows <who>. Run this again: claudish switch claude T" and no
+    "Switched". Running the same command again is the already-active repair. A file that did not
+    parse adds "Claude Code's settings file couldn't be read; it was saved as <path>."
+
+The already-active repair: when T is the held row, a config file that names T prints "T is
+already active." and writes nothing; otherwise T's block is built from the item's own access
+token (one profile read) and written, under the success rule.
 
 ### Failures and recovery
 
@@ -1137,6 +1158,8 @@ and by adoption):
 5. Read the item with a 1 s cap (a failed read counts as none). T's tokens: `finishHandoff`,
    `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else, or an item whose creation
    date is not the journal's `itemCreated`: `other-item-state`, journal kept. Commits use deadline 7.0 s; a failed commit is exit 3.
+6. On `completed`, T's kept block is written into the journal's `configFile` (`finishConfig`),
+   as step 13a does; a write that fails is logged, and the next `switch claude T` repairs it.
 
 `--resume` prints "No switch of Claude Code's login is open.", "…is finished: the account it wrote
 is held." or "…is undone: nothing was written."; any other outcome is exit 3 with its reason.
@@ -1145,12 +1168,47 @@ login now in the item is what import adopts. That commit (`adoptItem`) is a comp
 the journal: the one open then must be exactly the kept one, by id, or none when import kept none.
 A kept journal another process settled meanwhile is refused, never closed again.
 
+### Claude Code's config file: `oauthAccount`
+
+Claude Code takes the account it shows from two places: the login item (tokens, and
+`storedLoginOrganizationUuid` in `claude auth status`) and `oauthAccount` in its config file
+(email, `orgId`, `orgName`, and the organization UUID it sends as `x-organization-uuid` on cloud
+sessions). A switch that changes only the item leaves Claude Code showing H with T's tokens. So
+the switch replaces `oauthAccount` too, and only that key, as claude-swap does. It clears none
+of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
+
+- **Which file** (`claudeCodeGlobalConfigPath`, `claude-code-facts.ts`): a non-empty legacy
+  `<configDir>/.config.json` wins; else `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`;
+  `CLAUDE_CODE_CUSTOM_OAUTH_URL` adds the `-custom-oauth` suffix. Facts group `account`.
+- **The writer** (`writeClaudeCodeOauthAccount`, `auth/claude-code-config-file.ts`) is the only
+  code that writes that file. It takes `<file>.lock` as a directory, the way proper-lockfile does
+  (removed when older than 10 s, proper-lockfile's default stale time, which Claude Code's config
+  writer does not override), replaces the byte span of the top-level `oauthAccount` value (or
+  appends the key), and writes through a symlink's target with an atomic rename at mode 0600.
+  Every other byte stays as it was. A file that does not parse is copied to
+  `<file>.unreadable-<ms>` (0600) and replaced by `{oauthAccount}`, never overwritten unread; a
+  missing file is created the same way.
+- **Kept blocks** (`claude-config-account.ts`): one file per account,
+  `<accountsDir>/claude-config-account/<id>.json`, mode 0600. Saved at `add`/`login claude` and at
+  adoption (from the config file when its block names the account, else from the profile read),
+  and for H when a switch moves away from it.
+- **The after-change check** (`confirmClaudeCodeAccount`, 2 s after `switch`, `add` and `login`)
+  requires the item and `oauthAccount` both to name the account recorded as active; either one
+  changed back is the same refusal ("Another program changed Claude Code's login back. Run this
+  again.", naming claude-swap when its Keychain item exists).
+- **Status**: `usage claude` and the selector mark a row `active` only when the item holds it
+  and `oauthAccount` names it. When only one does, both rows involved say `login mismatch`, and the
+  held row stays pickable, since a switch to it is the repair.
+- **claude-swap**: `switch`, `add` and `login claude` print one line when its Keychain item exists
+  (attributes only): "claude-swap also keeps these logins. When one tool renews a login, the
+  other's saved copy stops working."
+
 ### Known gaps
 
 - **A second switching tool undoes claudish's changes.** Another program that rewrites Claude
-  Code's login (claude-swap was seen doing it right after a claudish login) puts a different
-  account back. claudish detects it once after each change it makes (`login`, `add`, `switch`),
-  not later. A later change is caught by the next switch's own profile check, which refuses when
+  Code's login or `oauthAccount` (claude-swap was seen doing it right after a claudish login) puts
+  a different account back. claudish detects it once after each change it makes (`login`, `add`,
+  `switch`), and `usage claude` shows `login mismatch` while the two disagree. A later change is caught by the next switch's own profile check, which refuses when
   the account in Claude Code's login is not the one recorded as active.
 - **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
   the code of each helper it calls directly, not the helpers those helpers call, and not a name
@@ -1161,6 +1219,10 @@ A kept journal another process settled meanwhile is refused, never closed again.
   follow on each new release until it is measured. The one-level check passes 2.1.331 to 2.1.333.
   The cost of a miss is a switch under a changed lock rule: at worst one side's refresh token is
   revoked, which costs a browser login and a session restart.
+- **Kept `oauthAccount` blocks age.** A kept block is what Claude Code showed when it was saved;
+  a plan or organization name changed since is shown until Claude Code reads the profile again
+  (it does when `profileFetchedAt` is over 24 h old, or a re-read field is missing). Removing an
+  account leaves its kept block file in place.
 - **A late Keychain write.** A writer that is still running when Claude Code replaces the write
   lock (15 s, measured on 2.1.332) can land after a `/login` made meanwhile, and replace it. Since
   `/login` takes only `.storage-write.lock` (static, 2.1.332), the window opens at 15 s, not 60 s.

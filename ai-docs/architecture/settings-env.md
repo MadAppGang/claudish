@@ -173,7 +173,9 @@ presence only, which credential Claude Code would start with. A stored Console k
 directory but keeps `.claude.json` at `$HOME/.claude.json`, measured; or the Keychain item `Claude
 Code[-<hash>]`) with no claude.ai login refuses the launch: Claude Code 2.1.325 sends that key as
 `x-api-key` with no `authorization` and shows no login screen, so every request would get the
-401. No login of any kind refuses it with the `/login` text. A store that did not answer
+401. No login of any kind refuses it with the `/login` text. `switch claude` writes the same
+`.claude.json`, but only its `oauthAccount` key; it never adds, changes or removes `primaryApiKey`
+(`accounts.md` § Claude Code's config file). A store that did not answer
 (`unknown`) is not refused; each request is still checked. An OAuth Keychain lookup that did not
 answer makes the result `unknown` even when a Console key was found. The check reads the
 environment the child will hold: a non-empty `CLAUDE_CODE_OAUTH_TOKEN` in the `env` block of an
