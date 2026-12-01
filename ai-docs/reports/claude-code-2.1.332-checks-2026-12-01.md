@@ -41,6 +41,12 @@ Read from the installed binaries with `scripts/recheck-claude-facts.ts` and the 
 `10f44f19` (write lock caller), `38a94500` (write lines). Counts: `add-generic-password` 8,
 `.storage-write` 2.
 
+Later the same day the window text gained the code of every helper a window calls
+(`accounts.md`, "A window's hash includes the code of every helper it calls"), so the digests
+were read again from 2.1.332: `28651da9`, `bf3982f3`, `2cbebe4a`, `85142557`, `d974e8d4`, in
+the order above. 2.1.331 and 2.1.333 read the same five. The hashes below are the earlier,
+helper-blind ones.
+
 Across the seven installed versions, only the write-lines window changes:
 
 | Versions | Write lines hash | `add-generic-password` count |

@@ -1940,6 +1940,27 @@ one binary, the one `findClaudeBinary` picks (`CLAUDE_PATH`, then `~/.claude/loc
 the common install paths); a Mac with several Claude Code builds may run another one, so the
 refusal names the checked binary's resolved path.
 
+**A window's hash includes the code of every helper it calls.** Normalization numbers each free
+identifier by first use, so a window that called `foo(a)` and one that called `bar(a)` used to
+read the same text. Now `windowText` finds every free identifier the window calls (`f(`,
+`f?.(`, `new F(`; not a member, not a name the window binds itself, not another window's role,
+not a runtime function such as `setTimeout`) and appends one line per helper, in order of first
+call: `helper #n: <the helper's own normalized code>`. `HelperResolver` resolves a name in the
+window's module: an `import{…}from"/$bunfs/…"` is followed to the chunk, which is the one module
+that exports every name any module imports from that path (chunk paths change with each build,
+so the path is never part of the text), and through its `export{local as name}`; an import from a
+runtime module (`path`, `fs/promises`) is written `import <name> from "<module>"`; otherwise the
+one top-level `function`, `class` or declaration of the name is cut. A name with no definition,
+or with more than one, leaves the window uncut (null), which is a `locks` mismatch: a helper the
+check cannot read is never assumed unchanged. Only one level is followed: a helper's own calls
+are numbered, not resolved. The digests in `CLAUDE_CODE_LOCK_FACTS` were derived with
+`bun scripts/recheck-claude-facts.ts --bin ~/.local/share/claude/versions/2.1.332 --print-locks`
+on 2026-12-01 and replace the earlier, helper-blind ones (old → new: refresh lock options
+`80dd7eb9` → `28651da9`, refresh lock taker `6128432d` → `bf3982f3`, write lock `6cbef269` →
+`2cbebe4a`, write lock caller `10f44f19` → `85142557`, write lines `38a94500` → `d974e8d4`).
+2.1.331 and 2.1.333 read the same five digests. Tests: `claude-code-facts-check.test.ts`, over
+synthetic binary text.
+
 Reported by outside sources, unverified here: Anthropic's `GET /api/oauth/usage` needs
 `user:profile` (a setup-token with only `user:inference` gets 403).
 
