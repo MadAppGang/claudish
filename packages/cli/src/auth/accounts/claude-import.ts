@@ -36,6 +36,7 @@ import {
 } from "../claude-code-facts.js";
 import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken } from "./account-label.js";
+import { captureConfigAccount, configAccountFromProfile } from "./claude-config-account.js";
 import {
   type RecoveryOutcome,
   claudeCodeLockLedger,
@@ -883,6 +884,14 @@ export class ClaudeAccountImport {
     });
 
     getAccountRegistry().invalidate();
+    // The account Claude Code's config file shows for this login, for a later
+    // switch back to it.
+    captureConfigAccount(
+      this.env,
+      r.id,
+      { accountUuid: login.profile.accountUuid, organizationUuid: login.profile.organizationUuid },
+      configAccountFromProfile(login.profile, this.now())
+    );
     const shown = r.identity?.email ? printable(r.identity.email) : r.label;
     // One line: the account Claude Code uses now. A displaced account is not
     // mentioned: claudish keeps its login and can switch to it.

@@ -20,8 +20,10 @@ process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 
 const { afterAll, expect, test } = await import("bun:test");
-const { readFileSync } = await import("node:fs");
+const { readFileSync, writeFileSync } = await import("node:fs");
 const { H, H_TOKENS, T, switchSetup } = await import("./claude-handoff.test-helper.js");
+const { claudeCodeGlobalConfigPath } = await import("../claude-code-facts.js");
+const { readSavedConfigAccount } = await import("./claude-config-account.js");
 const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
 const { ClaudeHarnessLogin, CLAUDE_CODE_LOGIN_ARGS } = await import("./claude-harness-login.js");
 const { claudeOwnership } = await import("./claude-ownership.js");
@@ -264,4 +266,12 @@ test("claudish never refreshes either account during the login", async () => {
   const { s, login } = await harness({ logsIn: T_LOGIN });
   await login.run({});
   expect(s.state.ownershipSnapshot({ force: true }).accounts[T]?.owner).toBe("claude-code");
+});
+
+test("the account Claude Code's config file shows for H is kept before the login replaces it", async () => {
+  const { s, login } = await harness();
+  const block = { accountUuid: `${H}-uuid`, emailAddress: "held@example.invalid", seatTier: null };
+  writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify({ oauthAccount: block }));
+  await login.run({ label: "side" });
+  expect(readSavedConfigAccount(s.env, H)).toEqual(block);
 });

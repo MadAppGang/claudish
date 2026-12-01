@@ -16,7 +16,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -92,14 +92,27 @@ export function claudeCodeSecureStorageServices(
  * non-empty value, else `~/.claude.json` under `HOME`. Both measured on Claude
  * Code 2.1.325, the empty value included: it moves the config dir to the working
  * directory but leaves `.claude.json` under `HOME`.
+ *
+ * Two more rules, read from Claude Code 2.1.333 (`nE`, `Rln`, `SD`; the
+ * `account` facts): a non-empty legacy `<config dir>/.config.json` is the file
+ * instead, and a custom OAuth URL (`CLAUDE_CODE_CUSTOM_OAUTH_URL`) names it
+ * `.claude-custom-oauth.json`.
  */
 export function claudeCodeGlobalConfigPath(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd()
 ): string {
+  const legacy = resolve(claudeCodeConfigDir(env, cwd), ".config.json");
+  try {
+    const stat = statSync(legacy);
+    if (stat.isFile() && stat.size > 0) return legacy;
+  } catch {
+    // No legacy file: the usual one.
+  }
+  const name = `.claude${env.CLAUDE_CODE_CUSTOM_OAUTH_URL ? "-custom-oauth" : ""}.json`;
   return env.CLAUDE_CONFIG_DIR
-    ? resolve(claudeCodeConfigDir(env, cwd), ".claude.json")
-    : resolve(env.HOME || homedir(), ".claude.json");
+    ? resolve(claudeCodeConfigDir(env, cwd), name)
+    : resolve(env.HOME || homedir(), name);
 }
 
 // ---------------------------------------------------------------------------

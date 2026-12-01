@@ -34,6 +34,12 @@ export interface ClaudeProfile {
   rateLimitTier?: string;
   /** `organization.plan_display_name`, as Claude Code accepts it; display only. */
   planName?: string;
+  /**
+   * The `oauthAccount` block Claude Code 2.1.333 writes into its config file
+   * for this profile (`hxa`'s call of `M5o`, the `account` facts), without
+   * `profileFetchedAt`; absent when the profile names no organization.
+   */
+  configAccount?: Record<string, unknown>;
 }
 
 export interface ClaudeProfileDeps {
@@ -78,6 +84,45 @@ function recordOf(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/**
+ * The block Claude Code writes from a profile answer, field by field as its
+ * `hxa` does, with `organizationName` as its roles read adds it. A value that
+ * carries the token is left out, the whole object included.
+ */
+function configAccountOf(
+  account: Record<string, unknown>,
+  organization: Record<string, unknown>,
+  ids: { accountUuid: string; organizationUuid: string; email?: string; planName?: string },
+  accessToken: string
+): Record<string, unknown> | undefined {
+  const clean = (value: unknown): boolean =>
+    value === undefined || !containsExactValue(JSON.stringify(value), [accessToken]);
+  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  const out: Record<string, unknown> = {
+    accountUuid: ids.accountUuid,
+    emailAddress: ids.email,
+    organizationUuid: ids.organizationUuid,
+    hasExtraUsageEnabled: organization.has_extra_usage_enabled ?? false,
+    billingType: organization.billing_type ?? undefined,
+    accountCreatedAt: account.created_at,
+    subscriptionCreatedAt: organization.subscription_created_at ?? undefined,
+    ccOnboardingFlags: organization.cc_onboarding_flags ?? {},
+    claudeCodeTrialEndsAt: organization.claude_code_trial_ends_at ?? null,
+    claudeCodeTrialDurationDays: organization.claude_code_trial_duration_days ?? null,
+    seatTier: organization.seat_tier ?? null,
+    singleSeatTeam: organization.single_seat_team ?? undefined,
+    planDisplayName: ids.planName,
+  };
+  const displayName = text(account.display_name);
+  const fullName = text(account.full_name);
+  const organizationName = text(organization.name);
+  if (displayName) out.displayName = displayName;
+  if (fullName) out.fullName = fullName;
+  if (organizationName) out.organizationName = organizationName;
+  for (const key of Object.keys(out)) if (out[key] === undefined) delete out[key];
+  return Object.values(out).every(clean) ? out : undefined;
+}
+
 /** The fields of one profile answer; a field that could carry the token is not one. */
 function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   const { account, organization } = recordOf(answer);
@@ -95,6 +140,20 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   const planName = field(recordOf(organization).plan_display_name, (text) =>
     CLAUDE_PLAN_DISPLAY_NAME.test(text)
   );
+  const configAccount =
+    organizationUuid === undefined
+      ? undefined
+      : configAccountOf(
+          recordOf(account),
+          recordOf(organization),
+          {
+            accountUuid,
+            organizationUuid,
+            ...(email ? { email } : {}),
+            ...(planName ? { planName } : {}),
+          },
+          accessToken
+        );
   return {
     accountUuid,
     ...(organizationUuid === undefined ? {} : { organizationUuid }),
@@ -103,6 +162,7 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
     ...(plan === undefined ? {} : { plan }),
     ...(rateLimitTier === undefined ? {} : { rateLimitTier }),
     ...(planName === undefined ? {} : { planName }),
+    ...(configAccount === undefined ? {} : { configAccount }),
   };
 }
 

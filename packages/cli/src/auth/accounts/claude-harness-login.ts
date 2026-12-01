@@ -29,6 +29,7 @@ import {
 } from "../claude-code-credentials.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account-label.js";
+import { captureConfigAccount } from "./claude-config-account.js";
 import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
 import {
   ClaudeAccountImport,
@@ -322,6 +323,11 @@ export class ClaudeHarnessLogin {
       const adopted = await this.importer().adopt({});
       return { row: adopted.row, access, release: true };
     }
+    // The account Claude Code's config file shows for H, before the login replaces it.
+    captureConfigAccount(this.env, row.id, {
+      accountUuid: row.identity?.accountUuid,
+      organizationUuid: row.identity?.organizationUuid,
+    });
     const holder = claudeOwnership(snapshot, asRecord(row));
     if (holder.kind === "claudish") return { row, access, release: false };
     if (holder.kind === "claude-code" && !sameItemBinding(holder.item, this.deps.grant.binding)) {
