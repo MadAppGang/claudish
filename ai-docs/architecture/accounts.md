@@ -1158,6 +1158,11 @@ provider (`config-validation.ts`).
 request's final response. `followTriggerDecision` (`claude-follow-trigger.ts`, pure) starts a
 follow only when all of these hold:
 
+- the launch may follow: its pool scope's `follow`, decided at launch by `followPermittedFor`
+  (`launcher/claude-launch.ts`), is true only for an interactive launch. Print mode (`-p`) and a
+  single-shot prompt sign from the pool as any launch does, and never start a follow: the switch
+  writes Claude Code's login item with no one at the terminal. `followClaudeCodeLogin` checks it
+  before anything else, and a retry keeps the first send's permission;
 - the request was signed with claudish's **stored** token for T;
 - the answer is neither a 429 (unified quota rejection or a per-minute limit) nor a 401;
 - the account held in the request's item is not T, and has `exhaustedUntil` in the future (a

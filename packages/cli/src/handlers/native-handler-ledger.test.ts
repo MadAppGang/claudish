@@ -143,7 +143,7 @@ async function harness(
   }) as unknown as typeof fetch;
   const app = new Hono();
   app.post("/v1/messages", async (c) => {
-    if (opts.pooled ?? true) setNativePoolScope(c, { item: s.b1 });
+    if (opts.pooled ?? true) setNativePoolScope(c, { item: s.b1, follow: true });
     return handler.handle(c, {
       model: "claude-opus-4-1",
       max_tokens: 16,

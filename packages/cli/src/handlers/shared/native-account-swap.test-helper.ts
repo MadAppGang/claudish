@@ -151,7 +151,7 @@ export function nativeContext(item: ItemBinding): Context {
     set: (key: string, value: unknown) => vars.set(key, value),
     req: { raw: { headers: new Headers({ authorization: `Bearer ${INBOUND_BEARER}` }) } },
   } as unknown as Context;
-  setNativePoolScope(c, { item });
+  setNativePoolScope(c, { item, follow: true });
   return c;
 }
 

@@ -130,7 +130,16 @@ export function nativePoolScopeFor(
   if (!childAuthControl(config, env).controlled || env.CLAUDE_CODE_OAUTH_TOKEN) return undefined;
   const settingsToken = settingsClaudeLoginToken(config, env);
   if (settingsToken === "set" || settingsToken === "unknown") return undefined;
-  return { item: claudeCodeItemBinding(env) };
+  return { item: claudeCodeItemBinding(env), follow: followPermittedFor(config) };
+}
+
+/**
+ * Whether this launch may start automatic follow, which writes Claude Code's
+ * login item with no one watching: an interactive launch only. Print mode
+ * (`-p`) and a single-shot prompt still sign from the pool, and never follow.
+ */
+export function followPermittedFor(config: ClaudishConfig): boolean {
+  return config.interactive === true && config._hasPrintFlag !== true;
 }
 
 /**

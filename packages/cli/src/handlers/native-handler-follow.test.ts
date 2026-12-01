@@ -108,7 +108,7 @@ interface Harness {
 
 async function harness(
   upstream: (authorization: string, n: number) => Response,
-  opts: { spawn?: (args: SpawnArgs) => Promise<number | null> } = {}
+  opts: { spawn?: (args: SpawnArgs) => Promise<number | null>; follow?: boolean } = {}
 ): Promise<Harness> {
   const s = await nativePoolSetup();
   setups.push(s);
@@ -131,7 +131,7 @@ async function harness(
   }) as unknown as typeof fetch;
   const app = new Hono();
   app.post("/v1/messages", async (c) => {
-    setNativePoolScope(c, { item: s.b1 });
+    setNativePoolScope(c, { item: s.b1, follow: opts.follow ?? true });
     return handler.handle(c, {
       model: "claude-opus-4-1",
       max_tokens: 16,
@@ -165,6 +165,15 @@ test("T serves while H is exhausted: one follow child, H -> T on H's item", asyn
   // A second served request while the first child runs starts none.
   await h.send();
   expect(h.spawns).toHaveLength(1);
+});
+
+test("a launch that may not follow (print mode) signs from the pool and spawns nothing", async () => {
+  const h = await harness(() => ok(), { follow: false });
+  await exhaustHeld(h.s);
+  const response = await h.send();
+  expect(response.status).toBe(200);
+  expect(h.outbound).toEqual([`Bearer ${T_ACCESS}`]);
+  expect(h.spawns).toEqual([]);
 });
 
 test("a spawner that never resolves does not delay the response", async () => {

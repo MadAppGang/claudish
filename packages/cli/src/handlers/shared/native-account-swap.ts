@@ -45,6 +45,8 @@ import {
 export interface NativePoolScope {
   /** Claude Code's login item on this launch; null = not one certain item, so nothing is pooled. */
   item: ItemBinding | null;
+  /** Whether a request of this launch may start automatic follow (an interactive launch). */
+  follow: boolean;
 }
 
 /** One pooled send: what signed it, and what a retry needs. */
@@ -52,6 +54,8 @@ export interface NativeAccountUse {
   lease: NativeLease;
   inboundFor: InboundFor;
   arm: "oauth";
+  /** The launch's follow permission, decided at launch (`NativePoolScope.follow`). */
+  follow: boolean;
 }
 
 export type NativeSelection =
@@ -137,7 +141,7 @@ export function followClaudeCodeLogin(
   trigger: FollowTrigger
 ): void {
   try {
-    if (use.lease.source !== "store") return;
+    if (!use.follow || use.lease.source !== "store") return;
     const held = pool().attributeInbound(use.inboundFor);
     if (!held) return;
     const facts = pool().nativeFollowFacts(held);
@@ -199,7 +203,8 @@ export async function selectNativeAccount(
     return NONE;
   }
   applyLease(c, forward, lease);
-  return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
+  const follow = readCallVar<NativePoolScope>(c, POOL_SCOPE_KEY)?.follow === true;
+  return { kind: "use", use: { lease, inboundFor, arm: "oauth", follow } };
 }
 
 /**
@@ -229,7 +234,7 @@ export async function retryNativeAccount(
   }
   if (!pool().attributeInbound(inboundFor) || !pool().nativeLeaseHeld(lease)) return NONE;
   applyLease(c, forward, lease);
-  return { kind: "use", use: { lease, inboundFor, arm: "oauth" } };
+  return { kind: "use", use: { lease, inboundFor, arm: "oauth", follow: use.follow } };
 }
 
 /** The error a further acquire would raise after the retry was rejected too, or null. */
