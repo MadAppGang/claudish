@@ -393,19 +393,19 @@ export interface ClaudeCodeLockFacts {
 }
 
 /**
- * SHA-256 of each window's normalized text, and how often each literal occurs in
- * the binary's JavaScript. Static, and of the version whose lock behaviour was
- * observed.
+ * SHA-256 of each window's normalized text with the normalized code of every
+ * helper it calls, and how often each literal occurs in the binary's
+ * JavaScript. Static, and of the version whose lock behaviour was observed.
  */
 export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
   liveVersion: "2.1.332",
   hashedVersion: CLAUDE_CODE_STATIC_FACTS_VERSION,
   windows: {
-    "refresh lock options": "80dd7eb9c314ed956b73dcad58a903cc0cca86fbc0e9202436aec056f99856f8",
-    "refresh lock taker": "6128432d0a60977f4d55160354af5a9fe920e8a34ca522f3db33c9d0cde0baab",
-    "write lock": "6cbef2691fc5cfcfaffdc03a3b42432f0c3152e02147fb21a37dcab793a6d0e3",
-    "write lock caller": "10f44f19545ce24a1c7d5b22fecbdf33fad3e63dba54051d6d7e2120a83a8ccf",
-    "write lines": "38a945003d04e8cccda56ad591b0f33d6187ecea57267d275e49e410b6008ed7",
+    "refresh lock options": "28651da91ca1d46111721a67db089ceeba02fef23fc9d1178dc5f448e8731181",
+    "refresh lock taker": "bf3982f3299d1fe0e3e702cb7e178adf33005c3a2d517e9313bfee9014b51bdf",
+    "write lock": "2cbebe4ac067a26d5eaaccb6c6a7b7e0dd1dad272bf640afeef6339c41ce9fa6",
+    "write lock caller": "85142557cab21c7adc9c2a3f7a2033c04cc2ff90b679eb36549b45cd70fb184a",
+    "write lines": "d974e8d4efad666a174012cb718bac7ba6863308623869571fe524b680d4b5e7",
   },
   counts: {
     "add-generic-password": 8,

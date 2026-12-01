@@ -471,9 +471,14 @@ type LockWindowValues = Record<ClaudeCodeLockWindow, string | null>;
 /**
  * Cuts the windows and follows the calls between them: an identifier that names
  * another window's function is written by its role, not by a number, so a caller
- * that calls something else has another text.
+ * that calls something else has another text. Every other function a window
+ * calls is a helper: its definition is found in the binary and its own
+ * normalized code is part of the window's text (`windowText`), so a window that
+ * calls another helper has another text too, and a window whose helper the
+ * binary does not define is not cut.
  */
 function lockReadingOf(source: string): { windows: LockWindowValues; texts: LockWindowValues } {
+  const helpers = new HelperResolver(source);
   const roles = new Map<string, string>();
   const options = onlyFunctionAround(source, "OAuth refresh lock compromised: ");
   if (options) roles.set(options.name, "@refresh-lock-options");
@@ -486,19 +491,17 @@ function lockReadingOf(source: string): { windows: LockWindowValues; texts: Lock
   const storageRoles = only(roles, "@with-write-lock", "@write-lock-name");
   const taker = onlyFunctionAround(source, '"tengu_oauth_refresh_legacy_lock_contended"');
   const writer = onlyFunctionAround(source, '"read_failed_skip_write"');
-  const lines = acquire ? writeLinesOf(acquire.module) : null;
+  const lines = acquire ? writeLinesOf(acquire.module, helpers) : null;
 
   const sameModule = (a: CutFunction | null, b: CutFunction | null) =>
     a !== null && b !== null && a.moduleStart === b.moduleStart;
+  const cut = (fn: CutFunction | null, fnRoles: Map<string, string>) =>
+    fn && windowText(fn.text, fnRoles, fn.module, helpers);
   const texts: LockWindowValues = {
-    "refresh lock options": options && normalize(options.text, new Map()),
-    "refresh lock taker": sameModule(taker, options)
-      ? normalize((taker as CutFunction).text, optionRoles)
-      : null,
-    "write lock": acquire && normalize(acquire.text, storageRoles),
-    "write lock caller": sameModule(writer, acquire)
-      ? normalize((writer as CutFunction).text, storageRoles)
-      : null,
+    "refresh lock options": cut(options, new Map()),
+    "refresh lock taker": sameModule(taker, options) ? cut(taker, optionRoles) : null,
+    "write lock": cut(acquire, storageRoles),
+    "write lock caller": sameModule(writer, acquire) ? cut(writer, storageRoles) : null,
     "write lines": lines,
   };
   const windows = {} as LockWindowValues;
@@ -555,15 +558,360 @@ function functionEnd(text: string, start: number): number | null {
   return null;
 }
 
-/** Every `add-generic-password -U` template of the module, normalized, in order. */
-function writeLinesOf(module: string): string | null {
+/** Every `add-generic-password -U` template of the module, with its helpers, in order. */
+function writeLinesOf(module: string, helpers: HelperResolver): string | null {
   const lines: string[] = [];
   for (const at of offsetsOf(module, "`add-generic-password -U")) {
     const [first] = tokensOf(module.slice(at, at + 2000));
     if (!first || first.kind !== "template") return null;
-    lines.push(normalize(first.text, new Map()));
+    const line = windowText(first.text, new Map(), module, helpers);
+    if (line === null) return null;
+    lines.push(line);
   }
   return lines.length > 0 ? lines.join("\n") : null;
+}
+
+// ---------------------------------------------------------------------------
+// The helpers a window calls
+// ---------------------------------------------------------------------------
+
+/** Functions the runtime defines; a module never does, so a call to one is not a helper. */
+const RUNTIME_FUNCTIONS = new Set(
+  (
+    "setTimeout clearTimeout setInterval clearInterval setImmediate queueMicrotask parseInt " +
+    "parseFloat isNaN isFinite encodeURIComponent decodeURIComponent structuredClone fetch " +
+    "require Map Set WeakMap WeakSet RegExp Uint8Array TextEncoder TextDecoder Reflect BigInt URL"
+  ).split(" ")
+);
+
+/** A module path inside the executable; any other import is the runtime's own. */
+const CHUNK_PREFIX = "/$bunfs/";
+
+/**
+ * The window's normalized text, then one line per helper it calls, in order of
+ * first call: `helper #n: <the helper's normalized code>`, or for a function
+ * the runtime provides, `helper #n: import <name> from "<module>"`. Null when a
+ * helper's definition is absent or not unique.
+ */
+function windowText(
+  text: string,
+  roles: Map<string, string>,
+  module: string,
+  helpers: HelperResolver
+): string | null {
+  const numbers = new Map<string, string>();
+  const lines = [normalize(text, roles, numbers)];
+  for (const name of calledHelpers(text, roles)) {
+    const definition = helpers.definitionOf(module, name);
+    if (definition === null) return null;
+    lines.push(`helper ${numbers.get(name) ?? name}: ${definition}`);
+  }
+  return lines.join("\n");
+}
+
+/** The free identifiers `text` calls (`f(`, `f?.(`, `new F(`), in order of first call. */
+function calledHelpers(text: string, roles: Map<string, string>): string[] {
+  const tokens = flatTokensOf(text);
+  const locals = localNamesOf(tokens);
+  const called: string[] = [];
+  tokens.forEach((token, i) => {
+    const name = token.text;
+    if (token.kind !== "identifier" || called.includes(name)) return;
+    if (KEPT_IDENTIFIERS.has(name) || RUNTIME_FUNCTIONS.has(name)) return;
+    if (roles.has(name) || locals.has(name)) return;
+    const before = tokens[i - 1]?.text;
+    if (before === "." || before === "?." || before === "function") return;
+    const open = tokens[i + 1]?.text === "(" ? i + 1 : tokens[i + 1]?.text === "?." ? i + 2 : -1;
+    if (open === -1 || tokens[open]?.text !== "(") return;
+    // `name(…){` is a method being defined, not a call.
+    if (tokens[closingOf(tokens, open) + 1]?.text === "{") return;
+    called.push(name);
+  });
+  return called;
+}
+
+/** `text`'s tokens, each template's substitutions as tokens too, fenced by `;`. */
+function flatTokensOf(text: string): Token[] {
+  const out: Token[] = [];
+  for (const token of tokensOf(text)) {
+    if (token.kind !== "template") {
+      out.push(token);
+      continue;
+    }
+    for (const part of substitutionsOf(token.text)) {
+      out.push({ kind: "punctuation", text: ";", end: 0 }, ...flatTokensOf(part));
+    }
+    out.push({ kind: "punctuation", text: ";", end: 0 });
+  }
+  return out;
+}
+
+/** The expression text of each `${…}` of a template literal. */
+function substitutionsOf(template: string): string[] {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < template.length) {
+    if (template[i] === "\\") i += 2;
+    else if (template.startsWith("${", i)) {
+      const end = substitutionEnd(template, i + 2) ?? template.length;
+      parts.push(template.slice(i + 2, end - 1));
+      i = end;
+    } else i++;
+  }
+  return parts;
+}
+
+const OPENERS = "([{";
+const CLOSERS = ")]}";
+
+function isBracket(token: Token | undefined, set: string): boolean {
+  return token !== undefined && token.kind === "punctuation" && set.includes(token.text);
+}
+
+/** The index of the bracket that closes the one at `open`; past the end when none does. */
+function closingOf(tokens: Token[], open: number): number {
+  let depth = 0;
+  for (let j = open; j < tokens.length; j++) {
+    if (isBracket(tokens[j], OPENERS)) depth++;
+    else if (isBracket(tokens[j], CLOSERS) && --depth === 0) return j;
+  }
+  return tokens.length;
+}
+
+/** The index of the bracket that opens the one that closes at `close`; -1 when none does. */
+function openingOf(tokens: Token[], close: number): number {
+  let depth = 0;
+  for (let j = close; j >= 0; j--) {
+    if (isBracket(tokens[j], CLOSERS)) depth++;
+    else if (isBracket(tokens[j], OPENERS) && --depth === 0) return j;
+  }
+  return -1;
+}
+
+const BINDING_BEFORE = new Set(["(", ",", "{", "[", "...", ":"]);
+
+/**
+ * The names `tokens` binds itself: function names and parameters, arrow
+ * parameters, `catch` parameters and `let`/`const`/`var` declarations. Taking
+ * too many only leaves a call unresolved as a local; it never adds a helper.
+ */
+function localNamesOf(tokens: Token[]): Set<string> {
+  const locals = new Set<string>();
+  const bindingsBetween = (from: number, to: number) => {
+    for (let j = from + 1; j < to; j++) {
+      const token = tokens[j];
+      if (token.kind !== "identifier" || KEPT_IDENTIFIERS.has(token.text)) continue;
+      if (BINDING_BEFORE.has(tokens[j - 1]?.text) && tokens[j + 1]?.text !== ":") {
+        locals.add(token.text);
+      }
+    }
+  };
+  tokens.forEach((token, i) => {
+    const next = tokens[i + 1];
+    if (token.kind === "identifier" && token.text === "function") {
+      let open = i + 1;
+      if (next?.kind === "identifier") {
+        locals.add(next.text);
+        open++;
+      }
+      if (tokens[open]?.text === "(") bindingsBetween(open, closingOf(tokens, open));
+    } else if (
+      token.kind === "identifier" &&
+      token.text === "catch" &&
+      next?.text === "(" &&
+      // `.catch(…)` is a call; only the statement binds its parameter.
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?."
+    ) {
+      bindingsBetween(i + 1, closingOf(tokens, i + 1));
+    } else if (token.text === "=" && next?.text === ">") {
+      const before = tokens[i - 1];
+      if (before?.text === ")") {
+        const open = openingOf(tokens, i - 1);
+        if (open !== -1) bindingsBetween(open, i - 1);
+      } else if (before?.kind === "identifier") locals.add(before.text);
+    } else if (token.kind === "identifier" && ["let", "const", "var"].includes(token.text)) {
+      declaredFrom(tokens, i + 1, locals, bindingsBetween);
+    }
+  });
+  return locals;
+}
+
+/** The names of one `let`/`const`/`var` declaration list that starts at `start`. */
+function declaredFrom(
+  tokens: Token[],
+  start: number,
+  locals: Set<string>,
+  bindingsBetween: (from: number, to: number) => void
+): void {
+  let j = start;
+  while (j < tokens.length) {
+    const token = tokens[j];
+    if (isBracket(token, "{[")) {
+      const close = closingOf(tokens, j);
+      bindingsBetween(j, close);
+      j = close + 1;
+    } else if (token.kind === "identifier") {
+      locals.add(token.text);
+      j++;
+    } else return;
+    // Past the initializer, to the `,` that starts the next declarator.
+    let depth = 0;
+    for (; j < tokens.length; j++) {
+      if (isBracket(tokens[j], OPENERS)) depth++;
+      else if (isBracket(tokens[j], CLOSERS) && --depth < 0) return;
+      else if (depth === 0 && (tokens[j].text === ";" || tokens[j].text === ",")) break;
+    }
+    if (tokens[j]?.text !== ",") return;
+    j++;
+  }
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The `import{…}from"…"` specifiers of a module: local name to imported name and path. */
+const IMPORT = /import\{([^}]*)\}from"([^"]+)"/g;
+const EXPORT = /export\{([^}]*)\}/g;
+
+/** `a` or `a as b`, split into the name on the left and the name on the right. */
+function specifiersOf(list: string): { left: string; right: string }[] {
+  return list
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .map((item) => {
+      const [left, right] = item.split(/\s+as\s+/);
+      return { left, right: right ?? left };
+    });
+}
+
+/**
+ * Finds a called helper's definition. In the window's own module first: an
+ * import (a chunk of the executable is followed to the module that exports the
+ * name, a runtime module is named), else the one top-level `function`, `class`
+ * or declaration of the name. A chunk is the one module that exports every name
+ * any module imports from its path: the path itself changes with each build.
+ */
+class HelperResolver {
+  private readonly modules: string[];
+  private imported: Map<string, Set<string>> | null = null;
+  private readonly exported = new Map<number, Map<string, string>>();
+  private readonly chunks = new Map<string, string | null>();
+
+  constructor(source: string) {
+    this.modules = source.split(MODULE_SEPARATOR);
+  }
+
+  /** The helper's normalized code, or `import <name> from "<module>"`; null when not found once. */
+  definitionOf(module: string, name: string, depth = 0): string | null {
+    if (depth > 4) return null;
+    const imported = importOf(module, name);
+    if (imported) {
+      if (!imported.path.startsWith(CHUNK_PREFIX)) {
+        return `import ${imported.name} from "${imported.path}"`;
+      }
+      const chunk = this.chunkAt(imported.path);
+      const local = chunk === null ? undefined : this.exportsOf(chunk).get(imported.name);
+      return chunk === null || local === undefined
+        ? null
+        : this.definitionOf(this.modules[chunk], local, depth + 1);
+    }
+    const code = declarationOf(module, name);
+    return code === null ? null : normalize(code, new Map());
+  }
+
+  private chunkAt(path: string): number | null {
+    const known = this.chunks.get(path);
+    if (known !== undefined) return known === null ? null : Number(known);
+    const wanted = [...(this.importedNames().get(path) ?? [])];
+    const found: number[] = [];
+    if (wanted.length > 0) {
+      for (let i = 0; i < this.modules.length; i++) {
+        const exports = this.exportsOf(i);
+        if (wanted.every((name) => exports.has(name))) found.push(i);
+      }
+    }
+    const chunk = found.length === 1 ? found[0] : null;
+    this.chunks.set(path, chunk === null ? null : String(chunk));
+    return chunk;
+  }
+
+  /** Every name some module imports, by the chunk path it imports it from. */
+  private importedNames(): Map<string, Set<string>> {
+    if (this.imported) return this.imported;
+    const imported = new Map<string, Set<string>>();
+    for (const module of this.modules) {
+      for (const [, list, path] of module.matchAll(IMPORT)) {
+        if (!path.startsWith(CHUNK_PREFIX)) continue;
+        let names = imported.get(path);
+        if (!names) {
+          names = new Set();
+          imported.set(path, names);
+        }
+        for (const { left } of specifiersOf(list)) names.add(left);
+      }
+    }
+    this.imported = imported;
+    return imported;
+  }
+
+  /** A module's exports: exported name to local name. */
+  private exportsOf(index: number): Map<string, string> {
+    const known = this.exported.get(index);
+    if (known) return known;
+    const exports = new Map<string, string>();
+    for (const [, list] of this.modules[index].matchAll(EXPORT)) {
+      for (const { left, right } of specifiersOf(list)) exports.set(right, left);
+    }
+    this.exported.set(index, exports);
+    return exports;
+  }
+}
+
+function importOf(module: string, name: string): { name: string; path: string } | null {
+  for (const [, list, path] of module.matchAll(IMPORT)) {
+    for (const { left, right } of specifiersOf(list)) {
+      if (right === name) return { name: left, path };
+    }
+  }
+  return null;
+}
+
+/** The text of the only `function`, `class` or declaration of `name` in `module`; null otherwise. */
+function declarationOf(module: string, name: string): string | null {
+  const id = escapeRegExp(name);
+  const functions = [...module.matchAll(new RegExp(`(?<![\\w$.])function ${id}\\(`, "g"))];
+  const classes = [...module.matchAll(new RegExp(`(?<![\\w$.])class ${id}(?![\\w$])`, "g"))];
+  const declarations = [
+    ...module.matchAll(new RegExp(`(?:(?<![\\w$])(?:var|let|const) |,)${id}=(?![=>])`, "g")),
+  ];
+  if (functions.length + classes.length + declarations.length !== 1) return null;
+  const [found] = [...functions, ...classes];
+  if (found) {
+    const end = functionEnd(module, found.index);
+    return end === null ? null : module.slice(found.index, end);
+  }
+  const [declaration] = declarations;
+  const start = declaration.index + declaration[0].length;
+  const end = expressionEnd(module, start);
+  return end === null ? null : `${name}=${module.slice(start, end)}`;
+}
+
+/** The offset after the expression that starts at `start`: its `,`, `;` or enclosing closer. */
+function expressionEnd(text: string, start: number): number | null {
+  let depth = 0;
+  for (const token of tokensOf(text.slice(start, start + 20000))) {
+    const closes = token.kind === "punctuation" && CLOSERS.includes(token.text);
+    if (token.kind === "punctuation" && OPENERS.includes(token.text)) depth++;
+    else if (closes && depth === 0) return start + token.end - token.text.length;
+    else if (closes) depth--;
+    else if (depth === 0 && (token.text === "," || token.text === ";")) {
+      return start + token.end - token.text.length;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -677,10 +1025,14 @@ const KEPT_IDENTIFIERS = new Set(
 /**
  * `text` with every minified identifier replaced by its position number, and one
  * in `roles` by its role. String literals, template text, numbers, regular
- * expressions, keywords and property names stay as they are.
+ * expressions, keywords and property names stay as they are. `numbers` receives
+ * the number each identifier was given.
  */
-function normalize(text: string, roles: Map<string, string>): string {
-  const numbers = new Map<string, string>();
+function normalize(
+  text: string,
+  roles: Map<string, string>,
+  numbers: Map<string, string> = new Map()
+): string {
   const rename = (name: string): string => {
     const role = roles.get(name);
     if (role !== undefined) return role;
