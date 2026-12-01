@@ -158,10 +158,21 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
   }
 
   override async getHeaders(
-    _claudeRequest?: unknown,
+    claudeRequest?: unknown,
     binding?: AuthBinding
   ): Promise<Record<string, string>> {
     const auth = binding?.auth;
+    if (auth?.arm === "oauth") {
+      // The ChatGPT Codex backend (OAuth only) takes cache affinity from the
+      // `session-id` header, not from the body's `prompt_cache_key`, so both
+      // headers carry the conversation key. That equals the body key unless
+      // the payload set `prompt_cache_key` explicitly. Derived from the
+      // request in hand on every call: one transport serves overlapping
+      // conversations.
+      const key = conversationKey(claudeRequest);
+      return { ...auth.headers, "session-id": key, "thread-id": key };
+    }
+    // Any other signed artifact (the metered api-key half) goes out unchanged.
     if (auth) return { ...auth.headers };
     // Fall back to API key auth (Bearer <OPENAI_CODEX_API_KEY>).
     return super.getHeaders();
@@ -213,6 +224,13 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
    * advisory — a collision costs hit rate, never correctness — but the
    * granularity still matters, and CONVERSATION is the granularity that matches
    * what actually shares a prefix.
+   *
+   * The ChatGPT Codex backend (OAuth) takes its cache affinity from the
+   * `session-id` request header rather than from this body field, so on the
+   * OAuth path getHeaders also sends the conversation key as the `session-id`
+   * and `thread-id` headers. That header value equals this body key unless the
+   * payload set `prompt_cache_key` explicitly. The metered api-key path sends
+   * neither header. The body field stays for Responses backends that read it.
    *
    * The key itself — why session id, why hashed, the fallback — is
    * `conversationKey()`, shared with OpenCode Zen's `x-opencode-session`.
