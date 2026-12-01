@@ -205,3 +205,22 @@ test("c in the new-account name input types a c and copies nothing", async () =>
     await ui.destroy();
   }
 });
+
+test("a mouse drag over a row copies the selected text on release", async () => {
+  const copied: string[] = [];
+  const ui = await mount(copied);
+  try {
+    const lines = (await ui.frame()).split("\n");
+    const y = lines.findIndex((l) => l.includes("jack@passflow.cloud"));
+    const x = lines[y]?.indexOf("jack@passflow.cloud") ?? -1;
+    expect(y).toBeGreaterThan(0);
+    await act(async () => {
+      await ui.setup.mockMouse.drag(x, y, x + "jack@passflow.cloud".length, y);
+      await ui.setup.renderOnce();
+    });
+    expect(copied).toEqual(["jack@passflow.cloud"]);
+    expect(await ui.frame()).toContain("Copied the selection.");
+  } finally {
+    await ui.destroy();
+  }
+});

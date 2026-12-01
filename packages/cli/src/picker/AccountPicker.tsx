@@ -16,10 +16,15 @@
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
  * header, since the header names the table's columns.
+ *
+ * The text is also selectable with the mouse: OpenTUI's renderer (with its
+ * default `useMouse`) starts a selection on a left-button press over a text
+ * node and emits `selection` on release. The selected text goes to the same
+ * clipboard writer as `c`, and the next key clears the highlight.
  */
 
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
 import { Centred, Dialog, Hints, Rule } from "./chrome.js";
@@ -225,6 +230,9 @@ export function AccountPicker({
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
   const renderer = useRenderer();
   const writeText = copy ?? ((text: string) => writeClipboard(renderer, text));
+  // The listener is registered once; the ref keeps it on the latest writer.
+  const writeRef = useRef(writeText);
+  writeRef.current = writeText;
   const count = rows.length + (newAccount ? 1 : 0);
   const choosable = (index: number) => index >= rows.length || !rows[index]?.disabledReason;
   const firstChoosable = Array.from({ length: count }, (_, i) => i).find(choosable) ?? 0;
@@ -234,6 +242,22 @@ export function AccountPicker({
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onSelection = (selection: { getSelectedText(): string } | null) => {
+      const text = selection?.getSelectedText() ?? "";
+      if (text.trim() === "") return;
+      setNotice(
+        writeRef.current(text)
+          ? "Copied the selection."
+          : "Could not copy: the terminal did not take the clipboard write."
+      );
+    };
+    renderer.on("selection", onSelection);
+    return () => {
+      renderer.off("selection", onSelection);
+    };
+  }, [renderer]);
 
   const copyTable = () => {
     if (!header) return;
@@ -294,6 +318,7 @@ export function AccountPicker({
       return;
     }
     setNotice(null);
+    if (renderer.hasSelection) renderer.clearSelection();
     if (name === "escape") {
       onDone({ kind: "cancel" });
       return;
