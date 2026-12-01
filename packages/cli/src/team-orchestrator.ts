@@ -33,6 +33,7 @@ import {
   proxyProvesInBandError,
 } from "./in-band-api-error.js";
 import { log } from "./logger.js";
+import { ensurePaneRootTrust } from "./mcp-session/work-dir-trust.js";
 import {
   type Accounting,
   type CaptureResult,
@@ -2273,6 +2274,9 @@ async function startModelsIn(
     const binding = bindingFor(e, uuid);
     e.binding = binding;
     try {
+      // The slot's `--add-dir` turn directory is a fresh folder under the pane root: one trust
+      // record for the root, once per process, keeps Claude Code from asking about it.
+      await ensurePaneRootTrust({ env: parentEnv, childFlags: flagsOf(e) });
       session = await startPaneSession({
         kind: "t",
         label: e.id,

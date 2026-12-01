@@ -972,7 +972,9 @@ The write, under every condition at once:
 
 - **Only the work_dir the caller named**, keyed by its NFC real path, and only when that is an
   existing folder (`not_a_directory` for an empty, missing or non-folder path: a record for a
-  typo would trust a folder created there later). Not setup_from, not a parent.
+  typo would trust a folder created there later). Not setup_from, not a parent. The one other
+  folder claudish records is its own pane root (`ensurePaneRootTrust`, below), never one the
+  caller names.
 - **Only for a session that starts**: the write runs after the pane is reserved, so a session
   refused at the pane limit (or by any earlier check) writes nothing.
 - **Never the home folder** (Claude Code keeps its trust "never recorded (session only)") and never
@@ -1021,9 +1023,25 @@ The write, under every condition at once:
   the dialog.
 - **One log line**, the outcome and the paths; never the file's content.
 
+**The pane root.** Every pane child, `team` slot or `create_session`, gets a fresh random
+`launch-XXXXXX` folder under the pane root (`sockRootFor(env)`, `/tmp/claudish-mux-<uid>` by
+default) as its `--add-dir` turn directory, and Claude Code 2.1.333 stops at its "Adding a new
+directory: … Is this a directory you created or one you trust?" dialog for an untrusted one. So
+before the pane starts, `ensurePaneRootTrust` records trust for the root itself, through the same
+`ensureWorkDirTrust` write (every rule above applies, the log line says `pane root trust`). A
+record for the root covers every launch folder below it (outside Git, any trusted parent
+counts); a record per launch folder would grow `.claude.json` by one key for every pane ever
+started. The root is claudish's own: `ensureSockRoot` creates and checks it first (a real folder,
+uid-owned, mode 0700), so the record never names a shared folder such as `/tmp`; a root that
+fails that check gets nothing (`not_a_directory`). Nothing is written for any folder above the
+root. The call is made once per root per process: `written` and `already_trusted` are kept (a
+later call is `already_trusted` without reading the file), any other outcome is tried again by
+the next pane. `spawn.json` records it as `paneRootTrust` for a `create_session`.
+
 `work-dir-trust.test.ts` pins each of these in a temp `HOME` and `CLAUDE_CONFIG_DIR`;
-`session-setup-inherit.test.ts` pins `workDirTrust` in `spawn.json` and the file after a real pane
-start. The canary's `trustwrite` scenario is `trust` (an empty `projects`) after
+`session-setup-inherit.test.ts` pins `workDirTrust` and `paneRootTrust` in `spawn.json` and the
+file after a real pane start; `team-pane-root-trust.test.ts` pins the pane root's record as a team
+slot's child finds it at start. The canary's `trustwrite` scenario is `trust` (an empty `projects`) after
 `ensureWorkDirTrust`: on 2.1.296 and 2.1.332 the pane reaches the REPL (`boot=repl`), where `trust`
 stops at `dialog:trust`.
 

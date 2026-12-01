@@ -146,7 +146,11 @@ import type {
   SessionInfo,
   SessionManagerOptions,
 } from "./types.js";
-import { type WorkDirTrustOutcome, ensureWorkDirTrust } from "./work-dir-trust.js";
+import {
+  type WorkDirTrustOutcome,
+  ensurePaneRootTrust,
+  ensureWorkDirTrust,
+} from "./work-dir-trust.js";
 
 /** One record of the session's own event log, as `get_diagnostics` returns it. */
 export interface DiagnosticEvent {
@@ -1020,6 +1024,7 @@ export class SessionManager {
       inheritedPlugins?: Array<{ id: string; version?: string }>;
       pluginHandover?: PluginHandoverOutcome;
       workDirTrust?: WorkDirTrustOutcome;
+      paneRootTrust?: WorkDirTrustOutcome;
       agentRequested?: string;
       taskType?: string;
     }
@@ -1132,8 +1137,18 @@ export class SessionManager {
                 shouldStop: () => this.shuttingDown,
               })
             : undefined;
+        // The pane root holds the child's `--add-dir` turn directory, a fresh folder for every
+        // pane: one record for the root keeps Claude Code from asking about each of them.
+        const paneRootTrust = await ensurePaneRootTrust({
+          env: parentEnv,
+          childFlags: callerFlags,
+          shouldStop: () => this.shuttingDown,
+        });
         this.refuseWhileShuttingDown();
-        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins, workDirTrust);
+        entry = this.recordSession(opts, inherited.layer, inheritedMcp, plugins, {
+          workDirTrust,
+          paneRootTrust,
+        });
       } catch (err) {
         releasePaneReservations(1);
         throw err;
@@ -1168,8 +1183,9 @@ export class SessionManager {
     inheritedLayer: Record<string, unknown> | null,
     inheritedMcp: InheritedMcpConfig | null,
     plugins: PluginHandover | null,
-    workDirTrust: WorkDirTrustOutcome | undefined
+    trust: { workDirTrust?: WorkDirTrustOutcome; paneRootTrust?: WorkDirTrustOutcome }
   ): SessionEntry {
+    const { workDirTrust, paneRootTrust } = trust;
     const sessionId = opts.sessionId ?? randomUUID().slice(0, 8);
     // Minted here: it is the child's transcript basename, known BEFORE the pane starts.
     const claudeSessionId = randomUUID();
@@ -1197,6 +1213,7 @@ export class SessionManager {
       inheritedMcpServers: inheritedMcp ? Object.keys(inheritedMcp.mcpServers) : undefined,
       ...pluginRecordOf(plugins),
       ...(workDirTrust ? { workDirTrust } : {}),
+      ...(paneRootTrust ? { paneRootTrust } : {}),
       ...(agentRequested ? { agentRequested } : {}),
       // undefined is left out of spawn.json by JSON.stringify
       taskType: opts.taskType,
