@@ -121,6 +121,7 @@ export async function translated<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
+    if (err instanceof AccountCommandError) throw err;
     if (err instanceof LoginCancelledError) throw new AccountCancelled();
     if (err instanceof Error && err.name === "ExitPromptError") throw new AccountCancelled();
     const exitCode = (err as { exitCode?: unknown }).exitCode;

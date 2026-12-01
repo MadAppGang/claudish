@@ -8,9 +8,11 @@
  * refused grant never blocks a row verb.
  */
 
+import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef } from "../backend.js";
+import { AccountCommandError } from "../errors.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
 type GrantAccess = (env: NodeJS.ProcessEnv, mode: "read" | "write") => ClaudeCodeItemGrant;
@@ -19,6 +21,30 @@ export interface ClaudeBackendDeps {
   /** Replaces `grantClaudeCodeItemAccess`; tests hand in a grant over a fake item. */
   grantAccess?: GrantAccess;
   env?: NodeJS.ProcessEnv;
+  /** The switch's dependencies; tests hand in a state store, a token store and checked facts. */
+  handoff?: Partial<ClaudeHandoffDeps>;
+}
+
+async function handoffDeps(deps: ClaudeBackendDeps): Promise<ClaudeHandoffDeps> {
+  return { configPath: await configPath(), ...deps.handoff };
+}
+
+/** `switch claude --id <T> --if-exhausted <H> --item <key>`: one JSON line, exit 0, 1 or 3. */
+async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: string) {
+  const { runClaudeFollow } = await import("../../auth/accounts/claude-follow.js");
+  const result = await runClaudeFollow(
+    { grant: await grantFor(deps, "write"), from, to, item },
+    await handoffDeps(deps)
+  );
+  const line = JSON.stringify(result);
+  if (result.outcome === "refused" || result.outcome === "unknown") {
+    throw new AccountCommandError(
+      result.outcome === "refused" ? 1 : 3,
+      `follow ${from} -> ${to}: ${result.outcome} (${result.reason ?? "no reason"})`,
+      [line]
+    );
+  }
+  return [line];
 }
 
 async function grantFor(deps: ClaudeBackendDeps, mode: "read" | "write") {
@@ -86,13 +112,13 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
     switchTo: (ref, o) =>
       translated(async () => {
         if (o.ifExhausted !== undefined) {
-          throw new Error("--if-exhausted is not available.");
+          return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
         return runClaudeHandoff({
           to: { id: ref.id, yes: o.yes },
           grant: await grantFor(deps, "write"),
-          deps: { configPath: await configPath() },
+          deps: await handoffDeps(deps),
         });
       }),
     resume: () =>
@@ -100,7 +126,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         const { resumeClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
         return resumeClaudeHandoff({
           grant: await grantFor(deps, "write"),
-          deps: { configPath: await configPath() },
+          deps: await handoffDeps(deps),
         });
       }),
     usage: async (ref, o) => {

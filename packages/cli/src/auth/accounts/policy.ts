@@ -211,8 +211,17 @@ export function isOverThreshold(
   now: number,
   opts: SelectOptions
 ): boolean {
-  return liveWindows(candidate.usage, now).some(
-    (w) => w.usedFraction >= thresholdFor(w.slot, opts)
+  return isUsageOverThreshold(candidate.usage, now, opts);
+}
+
+/** {@link isOverThreshold} on a usage reading alone. */
+export function isUsageOverThreshold(
+  usage: UsageSnapshot | null | undefined,
+  now: number,
+  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow">
+): boolean {
+  return liveWindows(usage ?? null, now).some(
+    (w) => w.usedFraction >= thresholdFor(w.slot, { now, ...opts })
   );
 }
 

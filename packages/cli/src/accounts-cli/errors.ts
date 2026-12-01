@@ -7,7 +7,9 @@
 export class AccountCommandError extends Error {
   constructor(
     readonly exitCode: 1 | 3,
-    message: string
+    message: string,
+    /** Lines for stdout beside the refusal, such as a follow's JSON outcome. */
+    readonly stdout: readonly string[] = []
   ) {
     super(message);
     this.name = "AccountCommandError";

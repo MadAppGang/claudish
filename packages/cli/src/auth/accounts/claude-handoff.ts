@@ -136,6 +136,14 @@ export class ClaudeHandoffError extends Error {
   }
 }
 
+/** A switch with a `recheck` stopped because a condition no longer holds; nothing was changed. */
+export class ClaudeHandoffSkipped extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "ClaudeHandoffSkipped";
+  }
+}
+
 export type RecoveryOutcome =
   | "none"
   | "cleared"
@@ -701,6 +709,12 @@ export interface HandoffTarget {
   selector?: string;
   id?: string;
   yes?: boolean;
+  /**
+   * Checked with forced reads once the held account is known and again under
+   * both accounts' gates: a reason stops the switch with
+   * {@link ClaudeHandoffSkipped}, before anything is written.
+   */
+  recheck?: (pair: { from: string; to: string }) => string | null;
 }
 
 interface Pair {
@@ -1015,6 +1029,7 @@ export class ClaudeHandoff {
       );
     }
     const h = this.heldRow(rows, snapshot);
+    this.recheck(target, { h, t });
     if (h.id === t.id) {
       return [`Claude account ${t.label} is already the login Claude Code holds.`];
     }
@@ -1041,9 +1056,15 @@ export class ClaudeHandoff {
     await this.refreshTarget(t);
 
     const pair: Pair = { h, t };
-    return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) =>
-      this.underAccountGates(pair, refreshBefore, rows, holds)
-    );
+    return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
+      this.recheck(target, pair);
+      return this.underAccountGates(pair, refreshBefore, rows, holds);
+    });
+  }
+
+  private recheck(target: HandoffTarget, pair: Pair): void {
+    const reason = target.recheck?.({ from: pair.h.id, to: pair.t.id });
+    if (reason) throw new ClaudeHandoffSkipped(reason);
   }
 
   /** Steps 7 and 8, then the locks. */

@@ -78,7 +78,8 @@ function failure(command: AccountCommand, err: unknown): AccountCommandResult {
   if (err instanceof AccountCancelled) return ok([CANCELLED]);
   const message = err instanceof Error ? err.message : String(err);
   const exitCode = err instanceof AccountCommandError ? err.exitCode : 1;
-  return fail(exitCode, `${head(command)}: ${message}`);
+  const result = fail(exitCode, `${head(command)}: ${message}`);
+  return err instanceof AccountCommandError ? { ...result, stdout: [...err.stdout] } : result;
 }
 
 export async function runAccountCommand(
