@@ -1,6 +1,6 @@
 /**
- * Explicit Claude account mutations: `claudish account add|enable|disable|
- * rename|remove claude` and `claudish login claude <label>`.
+ * Explicit Claude account mutations: `claudish add|login|remove claude`,
+ * with `--enable`, `--rename` and `--disable`.
  *
  * As for Codex (`management.ts`), every config change is one raw `config.json`
  * transaction under the config lock, each row verb runs under the row's
@@ -8,8 +8,8 @@
  * material is stored and read back before a row naming it is published.
  *
  * What is Claude's own: who may refresh an account (`claudeOwnership`). The
- * first Claude account is the login Claude Code holds (`account import
- * claude`), so `add` requires one; a login never goes to the account Claude
+ * first Claude account is the login Claude Code holds (`add claude
+ * --from-claude-code`), so `add` requires one; a login never goes to the account Claude
  * Code is logged in to (the item check), because two holders of one refresh
  * token revoke each other; and a row only becomes `claudish` through
  * `commitOwnership` after a fresh browser login.
@@ -73,7 +73,7 @@ export const CLAUDE_OWNED_ACCOUNTS_NOTICE =
   "restricted by Anthropic's terms; this tool is not permission to bypass them. Accept and continue?";
 
 export const IMPORT_FIRST =
-  "Run `claudish account import claude` first: the first Claude account is the login Claude Code holds.";
+  "Run `claudish add claude --from-claude-code` first: the first Claude account is the login Claude Code holds.";
 
 export interface ClaudeManagementDeps {
   /** Read access to Claude Code's item; `add` and `login` refuse without it. */
@@ -182,7 +182,7 @@ function loginRefusal(holder: Holder, row: AccountRecord): string | null {
   if (holder.reason === "handoff-open") {
     return (
       `A switch of Claude Code's login names ${row.label}; run ` +
-      "`claudish account use claude --resume` first."
+      "`claudish switch claude --resume` first."
     );
   }
   return "claudish's account state could not be read; nothing was changed.";
@@ -251,14 +251,14 @@ export class ClaudeAccountManagement {
     const { selector } = target;
     if (selector === undefined) {
       if (rows.length === 1) return rows[0];
-      throw new Error("No such Claude account; run `claudish account list`.");
+      throw new Error("No such Claude account; run `claudish usage`.");
     }
     const exact = rows.filter((row) => row.label === selector);
     if (exact.length === 1) return exact[0];
     const byEmail = rows.filter((row) => emailMatches(row.identity.email, selector));
     if (exact.length === 0 && byEmail.length === 1) return byEmail[0];
     if (exact.length === 0 && byEmail.length === 0) {
-      throw new Error("No such Claude account; run `claudish account list`.");
+      throw new Error("No such Claude account; run `claudish usage`.");
     }
     throw new Error(
       `More than one Claude account matches ${selector}: ${[...exact, ...byEmail].map(named).join(", ")}. ` +
@@ -337,7 +337,7 @@ export class ClaudeAccountManagement {
     if (sameUuid(inItem ?? undefined, accountUuid)) {
       throw new Error(
         `Claude Code is logged in to ${label} in ${printable(grant.binding.configDir)}; ` +
-          "run `claudish account import claude` so Claude Code keeps it."
+          "run `claudish add claude --from-claude-code` so Claude Code keeps it."
       );
     }
   }
@@ -420,9 +420,7 @@ export class ClaudeAccountManagement {
       throw new Error(ACCOUNT_LABEL_RULE);
     }
     if (command.id !== undefined && !ACCOUNT_ID_PATTERN.test(command.id)) {
-      throw new Error(
-        "--id takes a generated account id, as `claudish account list --json` shows."
-      );
+      throw new Error("--id takes a generated account id, as `claudish usage --json` shows.");
     }
     if (command.selector !== undefined) validSelector(command.selector);
     if (command.selector === undefined && command.id === undefined && command.verb !== "login") {
@@ -548,7 +546,7 @@ export class ClaudeAccountManagement {
     }
     throw new Error(
       `The add's outcome is unresolved: its token item (${store.kind}, id ${ref.id}) was kept ` +
-        "because the account list could not confirm the row is absent. Run `claudish account list`. " +
+        "because the account list could not confirm the row is absent. Run `claudish usage`. " +
         `Cause: ${errorText(error)}`
     );
   }
@@ -574,7 +572,7 @@ export class ClaudeAccountManagement {
     if (!sameUuid(login.profile.accountUuid, accountUuid)) {
       throw new Error(
         `This login is a different Claude account than ${target.label}; ` +
-          "use `claudish account add claude` for a different account."
+          "use `claudish add claude` for a different account."
       );
     }
     await this.refuseItemAccount(accountUuid, target.label);
@@ -652,7 +650,7 @@ export class ClaudeAccountManagement {
     if (snapshot.handoff?.from === target.id || snapshot.handoff?.to === target.id) {
       throw new Error(
         `A switch of Claude Code's login names ${target.label}, so it cannot be ${verb}; run ` +
-          "`claudish account use claude --resume` first."
+          "`claudish switch claude --resume` first."
       );
     }
   }

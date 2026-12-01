@@ -216,7 +216,7 @@ describe("accountKeyAction", () => {
   const accounts = read([account("work", "me@work.example"), account("home")]);
   const work = selectedAccountOf(codex, 0, accounts);
 
-  test("a on the provider row runs `claudish account add codex`", () => {
+  test("a on the provider row runs `claudish add codex`", () => {
     const outcome = accountKeyAction("a", codex, null);
     expect(outcome).toEqual({
       kind: "run",
@@ -290,7 +290,7 @@ describe("accountKeyAction", () => {
     expect(accountKeyAction("p", kimi, null)).toBeNull();
   });
 
-  test("p on an account row runs `claudish account use codex <label>`", () => {
+  test("p on an account row runs `claudish switch codex <label>`", () => {
     const outcome = accountKeyAction("p", codex, work);
     expect(outcome).toEqual({
       kind: "run",

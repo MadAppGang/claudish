@@ -3,7 +3,7 @@
  * grant to Claude Code's login item can be made.
  */
 
-import { setKeychainTestDeps } from "./providers/keychain.js";
+import { setKeychainTestDeps } from "../../providers/keychain.js";
 
 const noSecurity = (): never => {
   throw new Error("test reached the real security");
@@ -19,9 +19,9 @@ const { afterAll, afterEach, beforeEach, expect, test } = await import("bun:test
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
-const { accountCommand } = await import("./account-command.js");
-const { setConfigFileOverride } = await import("./config-override.js");
-const { getAccountRegistry } = await import("./auth/accounts/registry.js");
+const { accountsCli } = await import("../run.js");
+const { setConfigFileOverride } = await import("../../config-override.js");
+const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
 
 const ROW = {
   id: "aaaaaaaaaaaa",
@@ -73,23 +73,29 @@ function rows(): Array<Record<string, unknown>> {
   return doc.subscriptionAccounts["native-anthropic"].accounts;
 }
 
-test("disable claude works with no grant to Claude Code's item", async () => {
-  await accountCommand(["disable", "claude", "work"]);
+async function run(argv: string[]): Promise<void> {
+  const result = await accountsCli(argv, { terminal: { stdinTTY: false, stdoutTTY: false } });
+  expect(result.stderr).toEqual([]);
+  expect(result.exitCode).toBe(0);
+}
+
+test("remove --disable claude works with no grant to Claude Code's item", async () => {
+  await run(["remove", "claude", "work", "--disable"]);
   expect(rows()[0]?.enabled).toBe(false);
 });
 
-test("enable claude works with no grant to Claude Code's item", async () => {
-  await accountCommand(["disable", "claude", "work"]);
-  await accountCommand(["enable", "claude", "work"]);
+test("login --enable claude works with no grant to Claude Code's item", async () => {
+  await run(["remove", "claude", "work", "--disable"]);
+  await run(["login", "claude", "work", "--enable"]);
   expect(rows()[0]?.enabled).toBe(true);
 });
 
-test("rename claude works with no grant to Claude Code's item", async () => {
-  await accountCommand(["rename", "claude", "work", "home"]);
+test("login --rename claude works with no grant to Claude Code's item", async () => {
+  await run(["login", "claude", "work", "--rename", "home"]);
   expect(rows()[0]?.label).toBe("home");
 });
 
 test("remove claude works with no grant to Claude Code's item", async () => {
-  await accountCommand(["remove", "claude", "work", "--yes"]);
+  await run(["remove", "claude", "work", "--yes"]);
   expect(rows()).toHaveLength(0);
 });

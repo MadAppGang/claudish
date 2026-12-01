@@ -51,6 +51,12 @@ export function findRow(rows: readonly AccountRow[], name: string): AccountRow |
   );
 }
 
+const NO_ACCOUNTS = [
+  "No subscription accounts are configured.",
+  "Add one with `claudish add codex`; `claudish add claude` adds the login Claude Code holds.",
+  "A Codex login (`claudish login codex`) is shown as `default (legacy file)` once it exists.",
+];
+
 function ok(lines: string[]): AccountCommandResult {
   return { stdout: lines, stderr: [], exitCode: 0 };
 }
@@ -94,13 +100,21 @@ async function withoutProvider(
 ): Promise<AccountCommandResult> {
   const entries = providersSupporting(command.verb);
   if (command.verb === "usage" || command.verb === "stats") {
+    // The usage overview reads only what is stored locally: a single-login
+    // provider's usage is a vendor call, made only when that provider is named.
+    const read =
+      command.verb === "usage" ? entries.filter((entry) => entry.accounts === "pool") : entries;
     const stdout: string[] = [];
     const json: object[] = [];
-    for (const entry of entries) {
+    for (const entry of read) {
       const backend = await deps.backendFor(entry);
       const output =
         command.verb === "usage"
-          ? await backend.usage?.(undefined, { refresh: command.refresh, json: command.json })
+          ? await backend.usage?.(undefined, {
+              refresh: command.refresh,
+              json: command.json,
+              overview: true,
+            })
           : await backend.stats(undefined, {
               json: command.json,
               ...(command.sinceMs === undefined ? {} : { sinceMs: command.sinceMs }),
@@ -109,7 +123,9 @@ async function withoutProvider(
       if (Array.isArray(output)) stdout.push(...output);
       else json.push({ provider: entry.provider, ...output });
     }
-    return ok(command.json ? [JSON.stringify({ providers: json }, null, 2)] : stdout);
+    if (command.json) return ok([JSON.stringify({ providers: json }, null, 2)]);
+    if (command.verb === "usage" && stdout.length === 0) return ok(NO_ACCOUNTS);
+    return ok(stdout);
   }
   if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectProvider) {
     const keys = entries.map((entry) => entry.key);

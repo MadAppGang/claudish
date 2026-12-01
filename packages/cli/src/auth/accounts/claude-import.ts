@@ -1,5 +1,5 @@
 /**
- * `claudish account import claude [--label <label>]`: adopt the login in Claude
+ * `claudish add claude --from-claude-code [--label <label>]`: adopt the login in Claude
  * Code's item as a Claude account that Claude Code holds.
  *
  * Import never writes the item, asks nothing, and never makes a row
@@ -77,9 +77,9 @@ export const CLAUDE_IMPORT_NOTICE =
 
 export const NO_CLAUDE_CODE_LOGIN =
   "Claude Code has no login on this Mac. Run `claude`, use /login, then run " +
-  "`claudish account import claude`.";
+  "`claudish add claude --from-claude-code`.";
 
-const RUN_AGAIN = "Nothing was changed; run `claudish account import claude` again.";
+const RUN_AGAIN = "Nothing was changed; run `claudish add claude --from-claude-code` again.";
 
 /** Claude Code's first lock is waited for this long, before the import's clock starts. */
 const FIRST_LOCK_WAIT_MS = 10_000;
@@ -517,7 +517,7 @@ export class ClaudeAccountImport {
     if (err === null) return;
     throw new ClaudeImportError(
       `The import's outcome is unresolved: its token item (${store.kind}, id ${ref.id}) was kept ` +
-        "because the account list could not confirm the row is absent. Run `claudish account list`. " +
+        "because the account list could not confirm the row is absent. Run `claudish usage`. " +
         `Cause: ${errorText(err)}`
     );
   }

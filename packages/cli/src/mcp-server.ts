@@ -2940,7 +2940,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
   });
 
   // The allowance band's source (allowance architecture §3.4): the same
-  // `report()` as `claudish account forecast --json`, wrapped in the mod
+  // `report()` as `claudish usage codex --forecast --json`, wrapped in the mod
   // contract's meta. Read-only, and model-visible: no project, and session
   // ids cut to 8 characters by the report itself.
   tools.push({

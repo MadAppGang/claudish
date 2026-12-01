@@ -1,16 +1,35 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { accountCommand } from "./account-command.js";
-import {
-  AccountPool,
-  resetAccountPoolsForTests,
-  setAccountPoolForTests,
-} from "./auth/accounts/pool.js";
-import { AccountRegistry, setAccountRegistryForTests } from "./auth/accounts/registry.js";
-import { StateStore, setStateStoreForTests } from "./auth/accounts/state-store.js";
-import type { TokenStore } from "./auth/accounts/token-store.js";
+/**
+ * `claudish usage`: the pooled providers' account blocks from the account list
+ * and `state.json`, never token material, and an unreadable account list
+ * reported as such rather than as zero accounts.
+ */
+
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { afterAll, afterEach, beforeEach, describe, expect, test } = await import("bun:test");
+const { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { accountsCli } = await import("./run.js");
+const { codexBackend } = await import("./backends/pool-codex.js");
+const { claudeBackend } = await import("./backends/pool-claude.js");
+const { AccountPool, resetAccountPoolsForTests, setAccountPoolForTests } = await import(
+  "../auth/accounts/pool.js"
+);
+const { AccountRegistry, setAccountRegistryForTests } = await import(
+  "../auth/accounts/registry.js"
+);
+const { StateStore, setStateStoreForTests } = await import("../auth/accounts/state-store.js");
+type TokenStore = import("../auth/accounts/token-store.js").TokenStore;
+
+afterAll(() => {
+  setKeychainTestDeps(null);
+});
 
 let dir = "";
 let configPath = "";
@@ -21,13 +40,13 @@ let stateLockPath = "";
 const displayStore: TokenStore = {
   kind: "file",
   read: async () => {
-    throw new Error("accountCommand must not read token material");
+    throw new Error("usage must not read token material");
   },
   write: async () => {
-    throw new Error("accountCommand must not write token material");
+    throw new Error("usage must not write token material");
   },
   delete: async () => {
-    throw new Error("accountCommand must not delete token material");
+    throw new Error("usage must not delete token material");
   },
   describe: () => "isolated test store",
 };
@@ -63,17 +82,29 @@ function installPools(now = Date.parse("2026-09-12T12:00:00.000Z")): void {
   }
 }
 
+/**
+ * The old `list` is `usage`; the old `status` (detail lines for every pool) is
+ * `usage claude` then `usage codex`; `--json` is the overview's JSON.
+ */
 async function capture(args: string[]): Promise<string> {
+  const json = args.includes("--json");
+  const verb = args.find((a) => !a.startsWith("-"));
+  const runs = json
+    ? [["usage", "--json"]]
+    : verb === "status"
+      ? [
+          ["usage", "claude"],
+          ["usage", "codex"],
+        ]
+      : [["usage"]];
   const lines: string[] = [];
-  const realLog = console.log;
-  const realError = console.error;
-  console.log = (...values: unknown[]) => lines.push(values.map(String).join(" "));
-  console.error = (...values: unknown[]) => lines.push(values.map(String).join(" "));
-  try {
-    await accountCommand(args);
-  } finally {
-    console.log = realLog;
-    console.error = realError;
+  for (const argv of runs) {
+    const result = await accountsCli(argv, {
+      backendFor: async (entry) =>
+        entry.key === "codex" ? codexBackend({ liveUsage: async () => [] }) : claudeBackend(),
+      terminal: { stdinTTY: false, stdoutTTY: false },
+    });
+    lines.push(...result.stdout, ...result.stderr);
   }
   const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
   return lines.join("\n").replace(sgr, "");

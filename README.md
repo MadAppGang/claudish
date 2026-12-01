@@ -333,7 +333,7 @@ claudish [OPTIONS] <claude-args...>
 | `--mcp` | | Run as MCP server | |
 | `login [provider]` | | Log in to a subscription provider via OAuth (no argument = interactive picker) | |
 | `logout [provider]` | | Clear a provider's OAuth credentials | |
-| `--kimi-logout` | | Deprecated alias for `claudish logout kimi` | |
+| `--kimi-logout` | | Deprecated alias for `claudish remove kimi` | |
 | `--help-ai` | | Show AI agent usage guide | |
 | `--version` | | Show version | |
 | `--help` | `-h` | Show help message | |

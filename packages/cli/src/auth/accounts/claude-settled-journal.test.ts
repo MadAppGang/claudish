@@ -1,7 +1,7 @@
 /**
  * A journal another process settled is not the journal this one decided on.
- * `account import claude`'s commit closes only the exact journal its recovery
- * kept (or none, when it kept none), and `account use claude` goes on when the
+ * `add claude --from-claude-code`'s commit closes only the exact journal its recovery
+ * kept (or none, when it kept none), and `switch claude` goes on when the
  * open switch it found was settled before its own recovery read it.
  */
 
@@ -124,7 +124,7 @@ test("account use goes on when the open switch was settled before its recovery r
     },
     { deadline: Date.now() + 5_000 }
   );
-  // Another process settles it after `account use` read it open, before its
+  // Another process settles it after `switch` read it open, before its
   // recovery reads it.
   class SettledMeanwhile extends StateStore {
     private forced = 0;

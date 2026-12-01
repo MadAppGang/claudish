@@ -1,5 +1,5 @@
 /**
- * `account import claude` removes lock directories a stopped claudish left
+ * `add claude --from-claude-code` removes lock directories a stopped claudish left
  * behind only under the conditions recovery uses, read again under its gates:
  * no switch opened since its own check, and no writer of one still running.
  */

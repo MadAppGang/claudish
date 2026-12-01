@@ -544,7 +544,7 @@ export class CodexOAuth {
     // browser login must never be discarded because a lock was busy. The ordering
     // hazard it does have — a refresh persisting the OLD grant over this — is
     // closed on the refresh side (see refreshHoldingGate's pre-persist re-read).
-    // The CONFIG lock is taken, waiting out a busy holder: an `account add`
+    // The CONFIG lock is taken, waiting out a busy holder: an `add`
     // enrolling this file, or a remove suppressing it, sees the old login or the
     // new one, never a write that lands after it published.
     await saveLegacyCodexLogin(() => {
@@ -564,7 +564,7 @@ export class CodexOAuth {
    * Logout - delete stored credentials
    */
   async logout(): Promise<void> {
-    // Managed: refused before anything is unlinked, naming `account remove`.
+    // Managed: refused before anything is unlinked, naming `remove`.
     const { assertLegacyCodexLogoutPermitted } = await import("./accounts/management.js");
     assertLegacyCodexLogoutPermitted();
     const credPath = this.getCredentialsPath();

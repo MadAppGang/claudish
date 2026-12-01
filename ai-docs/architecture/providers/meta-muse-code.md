@@ -109,7 +109,7 @@ secret_schema_version`). The item observed on 2026-10-16 held only the three fie
 - **`api_key` is never used.** It is the CLI's current minted key, and it rotates under the CLI.
   On a synthetic 401 the CLI re-minted and rewrote the item: its `mdat` moved from
   `20261015131850Z` to `20261016023620Z` at the instant of the retry.
-- **claudish never writes the item.** `claudish logout muse` does not touch it.
+- **claudish never writes the item.** `claudish remove muse` does not touch it.
 
 ### Presence is free; a value read is a dialog
 
@@ -201,7 +201,7 @@ login without a dialog of its own:
 - An env handoff was rejected. A minted key in the environment cannot be re-minted by the child,
   and it would reach the child's Claude Code, whose Bash tool can print it.
 - The Muse CLI's own logout revokes the `dca:` token remotely. After that, the mint answers 401 and
-  the copy is useless. `claudish logout muse` deletes both files (`deleteMuseStores`).
+  the copy is useless. `claudish remove muse` deletes both files (`deleteMuseStores`).
 
 ### claudish's own login: `claudish login muse`
 

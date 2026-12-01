@@ -255,7 +255,7 @@ would delete rows a live session appended, and live sessions append to both all 
 **Credential files are SECRET entries.** `codex-oauth.json`, `grok-oauth.json`,
 `gemini-oauth.json`, `kimi-oauth.json`, the Muse stores, `accounts/state.json` and the dynamic
 models catalog key get no `.guard-backup` sidecar (a second plaintext copy of a real login that
-`claudish logout` never removes); the in-memory snapshot is the only restore path, and a restored
+`claudish remove` never removes); the in-memory snapshot is the only restore path, and a restored
 or kept secret is always 0600. A secret the run left VALID but different is KEPT, because Codex
 and Grok rotate refresh tokens: a concurrent claudish process may have refreshed during the run,
 and writing the old document back reinstates a consumed refresh token (`refresh_token_reused`,
@@ -617,11 +617,11 @@ binding's own service and account. `grant(mode)` returns a real grant over the f
   `reusePid(pid)` (same pid, another start time) and `psFails` drive `writerRunning`.
 - **The clock** is `fake.clock`; `sleep` advances it, so a step cap is crossed without waiting.
 
-`account use claude` is crashed at its four points with `CLAUDISH_ACCOUNTS_FAULT` set to
+`switch claude` is crashed at its four points with `CLAUDISH_ACCOUNTS_FAULT` set to
 `handoff-exit-after-save`, `handoff-exit-before-send`, `handoff-exit-after-item-write` or
 `handoff-exit-before-finish` (`HANDOFF_FAULTS`, `test-upstream.ts`), armed only with a valid
 loopback `CLAUDISH_TEST_UPSTREAM`; the process exits 70. Recovery is then driven with
-`account use claude --resume` (rows V12b and V12c in `accounts-validation.md`).
+`switch claude --resume` (rows V12b and V12c in `accounts-validation.md`).
 
 A scratch or smoke script follows the rule in `keychain.md`, *Claude Code's login item*: a throwing
 `setKeychainTestDeps` before any import, then the scratch environment.

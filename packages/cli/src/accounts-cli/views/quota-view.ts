@@ -1,38 +1,18 @@
 /**
- * Quota/usage subcommand for subscription providers.
+ * `claudish usage <provider>` for a provider with a quota adapter: the plan's
+ * windows as boxes, one per account for a pooled provider.
  *
- * Usage:
- *   claudish quota [provider]   - Show plan usage for a provider
- *   claudish usage [provider]   - Alias for quota
- *
- * All provider knowledge lives in the `auth/quota` registry — this module only
- * resolves what the user typed and renders what the adapter returns.
- *
- * ## What changed, and why
- *
- * The previous version kept its own `QUOTA_ADAPTERS` table where each entry was
- * a `handler: () => Promise<void>` that printed and then called `process.exit()`.
- * Two things followed from that:
- *
- * 1. There was no seam to get structured data out, so the same numbers could not
- *    also be published to a status line. That is the whole of MTL-76 §2.
- * 2. Window labels were hardcoded. Codex's two slots were rendered as
- *    "5h window" and "Weekly" — but Codex reports each slot's DURATION in
- *    `x-codex-*-window-minutes`, and on a real Pro account the primary slot is
- *    the WEEKLY window (10080 minutes) while the secondary is unused (0). So the
- *    old output mislabelled one bar and invented a second. Durations are now
- *    read, never assumed.
- *
- * Providers proven to expose no usage surface are registered too, so this
- * command answers "not supported" with a date rather than "Unknown provider",
- * which reads as a typo.
+ * All provider knowledge lives in the `auth/quota` registry; this view renders
+ * what the adapter returns and never assumes a window's duration: Codex reports
+ * each slot's duration in `x-codex-*-window-minutes`, and on a Pro account the
+ * primary slot is the weekly window.
  */
 
-import { getShortcuts } from "../providers/provider-definitions.js";
-import { cliAnsi } from "../theme/ansi.js";
-import type { AccountQuotaReading, QuotaAdapter } from "./quota/adapter.js";
-import { allQuotaAdapters, resolveQuotaAdapter } from "./quota/registry.js";
-import type { PlanUsage, ProbeRecord } from "./quota/types.js";
+import type { AccountQuotaReading, QuotaAdapter } from "../../auth/quota/adapter.js";
+import { resolveQuotaAdapter } from "../../auth/quota/registry.js";
+import type { PlanUsage } from "../../auth/quota/types.js";
+import { cliAnsi } from "../../theme/ansi.js";
+import { AccountCommandError } from "../errors.js";
 
 // Theme-aware ANSI escapes, shared by every render helper below. Refreshed at
 // command entry via refreshAnsi() — NEVER snapshotted at module load, because
@@ -68,29 +48,28 @@ const W = 58;
 // Entry point
 // ---------------------------------------------------------------------------
 
-export async function quotaCommand(provider?: string): Promise<void> {
+/** The lines this view prints; one buffer per call, read back at the end. */
+let sink: string[] = [];
+
+function print(line: string): void {
+  sink.push(line);
+}
+
+/**
+ * The quota adapter's reading for `providerId`, as lines. A provider that is not
+ * logged in, or whose read fails, is a refusal (exit 1).
+ */
+export async function quotaLines(providerId: string): Promise<string[]> {
   refreshAnsi();
-  const adapter = provider ? resolveAdapterFromInput(provider) : await promptForAdapter();
-
-  if (!adapter) {
-    printUnknownProvider(provider ?? "");
-    process.exit(1);
-  }
-
+  sink = [];
+  const adapter = resolveQuotaAdapter(providerId);
+  if (!adapter) throw new AccountCommandError(1, `${providerId} has no usage reader.`);
   const capability = adapter.capability();
-
-  if (capability.kind === "none") {
-    printUnsupported(adapter, capability.evidence);
-    return;
+  if (capability.kind === "none" || capability.kind === "unknown") {
+    throw new AccountCommandError(1, `${adapter.label} publishes no usage to read.`);
   }
-  if (capability.kind === "unknown") {
-    console.log(`\n  ${WHT}${adapter.label}${R} — usage support has not been researched yet.\n`);
-    return;
-  }
-
   if (!adapter.isAvailable()) {
-    console.error(`${RED}Not logged in for ${adapter.label}.${R} Run: ${B}claudish login${R}\n`);
-    process.exit(1);
+    throw new AccountCommandError(1, `not logged in for ${adapter.label}; run \`claudish login\`.`);
   }
 
   // A provider with an account pool reads each account: one box per account.
@@ -98,13 +77,12 @@ export async function quotaCommand(provider?: string): Promise<void> {
     let readings: AccountQuotaReading[];
     try {
       readings = await adapter.fetchAccounts();
-    } catch (err: any) {
-      console.error(`\n  ${RED}Failed to fetch usage:${R} ${err?.message ?? err}\n`);
-      process.exit(1);
+    } catch (err) {
+      throw new AccountCommandError(1, `could not read usage: ${errorText(err)}`);
     }
     if (readings.length === 0) {
-      console.log(`\n  ${D}No ${adapter.label} accounts are configured.${R}\n`);
-      return;
+      print(`\n  ${D}No ${adapter.label} accounts are configured.${R}\n`);
+      return sink;
     }
     for (const reading of readings) {
       if (reading.plan && reading.plan.windows.length > 0) {
@@ -113,116 +91,37 @@ export async function quotaCommand(provider?: string): Promise<void> {
           label: `${reading.plan.label} · ${reading.account}`,
         });
       } else {
-        console.log(
+        print(
           `\n  ${WHT}${reading.account}${R} ${D}${reading.error ?? "No usage data returned."}${R}\n`
         );
       }
     }
-    return;
+    return sink;
   }
 
   // The explicit path may spend quota where a provider has no cheaper reading;
-  // `poll` is the free one. Prefer whichever the adapter offers.
+  // \`poll\` is the free one. Prefer whichever the adapter offers.
   const fetch = adapter.fetchExplicit ?? adapter.poll;
   if (!fetch) {
-    console.log(`\n  ${WHT}${adapter.label}${R} — no way to read usage.\n`);
-    return;
+    print(`\n  ${WHT}${adapter.label}${R} — no way to read usage.\n`);
+    return sink;
   }
-
   let plan: PlanUsage | undefined;
   try {
     plan = await fetch.call(adapter);
-  } catch (err: any) {
-    console.error(`\n  ${RED}Failed to fetch usage:${R} ${err?.message ?? err}\n`);
-    process.exit(1);
+  } catch (err) {
+    throw new AccountCommandError(1, `could not read usage: ${errorText(err)}`);
   }
-
   if (!plan || plan.windows.length === 0) {
-    console.log(`\n  ${D}No usage data returned for ${adapter.label}.${R}\n`);
-    return;
+    print(`\n  ${D}No usage data returned for ${adapter.label}.${R}\n`);
+    return sink;
   }
-
   renderPlan(adapter, plan);
+  return sink;
 }
 
-/**
- * Resolve what the user typed to an adapter.
- *
- * Accepts the canonical provider id ("openai-codex") and every routing shortcut
- * ("cx", "codex", "ag"), because `getShortcuts()` already maps aliases onto
- * canonical ids. Reusing it means there is no second alias list to drift.
- */
-function resolveAdapterFromInput(input: string): QuotaAdapter | undefined {
-  const raw = input.toLowerCase().replace(/@+$/, "");
-
-  const direct = resolveQuotaAdapter(raw);
-  if (direct) return direct;
-
-  // Friendly names first. `getShortcuts()` covers ROUTING prefixes, which is not
-  // the same vocabulary users type at this command: "gpt"/"chatgpt"/"openai" are
-  // not routing shortcuts at all, and "gemini" routes to the direct-API provider
-  // (which has no quota adapter) rather than to the subscription one. All of
-  // these worked before this command was rewritten, so they are kept working.
-  const friendly = FRIENDLY_NAMES[raw];
-  if (friendly) {
-    const viaFriendly = resolveQuotaAdapter(friendly);
-    if (viaFriendly) return viaFriendly;
-  }
-
-  const canonical = getShortcuts()[raw];
-  if (canonical) {
-    const viaShortcut = resolveQuotaAdapter(canonical);
-    if (viaShortcut) return viaShortcut;
-  }
-  return undefined;
-}
-
-/**
- * User-facing names → canonical provider id.
- *
- * Deliberately separate from `getShortcuts()`: that table answers "which
- * provider does this @-prefix route to", a different question from "which
- * subscription does the user mean". `gemini` is the clearest divergence — as a
- * routing prefix it means the pay-per-use direct API, but someone typing
- * `claudish quota gemini` is asking about their subscription.
- */
-const FRIENDLY_NAMES: Record<string, string> = {
-  gpt: "openai-codex",
-  chatgpt: "openai-codex",
-  openai: "openai-codex",
-  gemini: "antigravity",
-  google: "antigravity",
-  glm: "glm-coding",
-  zai: "glm-coding",
-  kimi: "kimi-coding",
-  moonshot: "kimi-coding",
-  minimax: "minimax-coding",
-  sakana: "sakana-subscription",
-  fugu: "sakana-subscription",
-  zen: "opencode-zen-go",
-  qwen: "qwen-token-plan",
-  // Same divergence as `gemini` above, in the other direction: as a ROUTING
-  // prefix `grok` means the metered `x-ai` API, but someone typing
-  // `claudish quota grok` is asking about the subscription — the only one of
-  // the two that has a plan to report on. `xai` is deliberately absent: that
-  // spelling belongs unambiguously to the pay-per-token key.
-  grok: "grok-subscription",
-  supergrok: "grok-subscription",
-};
-
-async function promptForAdapter(): Promise<QuotaAdapter | undefined> {
-  const { select } = await import("@inquirer/prompts");
-  const choices = allQuotaAdapters().map((a) => {
-    const kind = a.capability().kind;
-    const status =
-      kind === "none"
-        ? `${GRY}not supported${R}`
-        : a.isAvailable()
-          ? `${GRN}logged in${R}`
-          : `${GRY}not logged in${R}`;
-    return { name: `${a.label} — ${status}`, value: a };
-  });
-  return select({ message: "Select provider:", choices });
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +129,7 @@ async function promptForAdapter(): Promise<QuotaAdapter | undefined> {
 // ---------------------------------------------------------------------------
 
 function renderPlan(adapter: QuotaAdapter, plan: PlanUsage): void {
-  console.log("");
+  print("");
   boxTop(plan.label);
   boxRow("Provider", adapter.providerId);
   boxRow("Windows", String(plan.windows.length));
@@ -240,11 +139,11 @@ function renderPlan(adapter: QuotaAdapter, plan: PlanUsage): void {
   // the user working, and averaging hides it.
   const peak = plan.windows.reduce((m, w) => Math.max(m, w.used_pct), 0);
   const peakColor = colorFor(peak);
-  console.log("");
-  console.log(
+  print("");
+  print(
     `  ${peakColor}${B}${peak}%${R} ${D}peak usage across ${plan.windows.length} window${plan.windows.length === 1 ? "" : "s"}${R}`
   );
-  console.log("");
+  print("");
 
   // Size the name column to the CONTENT, not a fixed width. The old constant
   // 14 was chosen when Antigravity reported four short gemini ids; the same
@@ -273,47 +172,16 @@ function renderPlan(adapter: QuotaAdapter, plan: PlanUsage): void {
     const bar = buildUsageBar(w.used_pct / 100, color, 24);
     const reset = w.resets_at ? formatRelativeReset(w.resets_at) : "";
     const name = w.id.length > nameWidth ? `${w.id.slice(0, nameWidth - 1)}…` : w.id;
-    console.log(
+    print(
       `  ${GRY}│${R} ${WHT}${name.padEnd(nameWidth)}${R}${bar}  ${color}${String(w.used_pct).padStart(3)}%${R}  ${GRY}${I}${reset}${R}`
     );
   }
 
-  console.log("");
-  console.log(
+  print("");
+  print(
     `  ${GRN}█${R}${GRY} <50%${R}   ${YEL}█${R}${GRY} 50-80%${R}   ${RED}█${R}${GRY} >80%${R}   ${D}░ available${R}`
   );
-  console.log("");
-}
-
-/**
- * Report a provider that has been researched and has nothing to report.
- *
- * Prints the date and the recheck condition, because the useful question about
- * a negative result is not "is it absent" but "how old is this verdict".
- */
-function printUnsupported(adapter: QuotaAdapter, evidence: ProbeRecord): void {
-  console.log("");
-  console.log(`  ${WHT}${B}${adapter.label}${R} ${D}— usage reporting not supported${R}`);
-  console.log("");
-  console.log(`  ${GRY}This provider exposes no usage endpoint and returns no rate-limit${R}`);
-  console.log(`  ${GRY}headers, so there is nothing for claudish to report.${R}`);
-  console.log("");
-  console.log(`  ${D}Probed ${evidence.researched_at}:${R}`);
-  for (const p of evidence.probed) {
-    console.log(`    ${GRY}· ${p.what}${R}`);
-    console.log(`      ${D}→ ${p.result}${R}`);
-  }
-  if (evidence.recheck_if) {
-    console.log("");
-    console.log(`  ${D}Re-check if: ${evidence.recheck_if}${R}`);
-  }
-  console.log("");
-}
-
-function printUnknownProvider(input: string): void {
-  const known = allQuotaAdapters().map((a) => a.providerId);
-  console.error(`Unknown provider: ${input}`);
-  console.error(`Available: ${known.join(", ")}`);
+  print("");
 }
 
 // ---------------------------------------------------------------------------
@@ -321,24 +189,22 @@ function printUnknownProvider(input: string): void {
 // ---------------------------------------------------------------------------
 
 function boxTop(title: string): void {
-  console.log(`  ${CYN}╭${"─".repeat(W)}╮${R}`);
+  print(`  ${CYN}╭${"─".repeat(W)}╮${R}`);
   const t = title.length > W - 2 ? title.slice(0, W - 3) : title;
-  console.log(
-    `  ${CYN}│${R} ${B}${WHT}${t}${R}${" ".repeat(Math.max(0, W - 1 - t.length))}${CYN}│${R}`
-  );
-  console.log(`  ${CYN}├${"─".repeat(W)}┤${R}`);
+  print(`  ${CYN}│${R} ${B}${WHT}${t}${R}${" ".repeat(Math.max(0, W - 1 - t.length))}${CYN}│${R}`);
+  print(`  ${CYN}├${"─".repeat(W)}┤${R}`);
 }
 
 function boxRow(label: string, value: string): void {
   const paddedLabel = label.padEnd(9);
   const visLen = paddedLabel.length + value.length;
-  console.log(
+  print(
     `  ${CYN}│${R} ${GRY}${paddedLabel}${R}${WHT}${value}${R}${" ".repeat(Math.max(0, W - 1 - visLen))}${CYN}│${R}`
   );
 }
 
 function boxBottom(): void {
-  console.log(`  ${CYN}╰${"─".repeat(W)}╯${R}`);
+  print(`  ${CYN}╰${"─".repeat(W)}╯${R}`);
 }
 
 function colorFor(usedPct: number): string {

@@ -8,7 +8,7 @@
  * 1. **A pin wins.** `acquire({pin})` is the 401 forced re-sign of the SAME
  *    account; honouring anything else there would re-sign a different account and
  *    the retry would prove nothing.
- * 1a. **The preferred account (`account use`), if eligible and under threshold.**
+ * 1a. **The preferred account (`switch`), if eligible and under threshold.**
  *    The user named it; once it is spent or over threshold the order below picks
  *    as before, and it is chosen again as soon as it is eligible.
  * 2. **The active account, if eligible and under threshold.** Stickiness is not a
@@ -118,7 +118,7 @@ export type SelectResult =
  *
  * A genuinely revoked token is therefore retried on this schedule rather than
  * pinned off after one failure. The cost is a bounded trickle of failed
- * exchanges and a persistent re-login line in `account status`; a false lockout
+ * exchanges and a persistent re-login line in `usage`; a false lockout
  * of a working paid account is strictly more expensive.
  */
 export function reauthRetryDelayMs(attempts: number): number {
@@ -239,7 +239,7 @@ function heldBlocker(candidate: AccountCandidate): AccountBlocker | null {
 /**
  * Why this account cannot serve, or null when it can.
  *
- * Exported because `account status` must be able to say why EACH account is
+ * Exported because `usage` must be able to say why EACH account is
  * blocked, whether or not some other account happens to be selectable — reading
  * the blocker list off a failed selection shows nothing at all whenever the pool
  * still has one working account, which is the case a user is most likely to be

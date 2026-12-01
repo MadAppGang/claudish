@@ -45,7 +45,13 @@ export interface AccountBackend {
   setFollow?(value: "on" | "off"): Promise<string[]>;
   usage?(
     ref: AccountRef | undefined,
-    o: { refresh: boolean; json: boolean; forecastMs?: number }
+    o: {
+      refresh: boolean;
+      json: boolean;
+      /** Every provider at once: local reads only, no vendor call and no detail lines. */
+      overview?: boolean;
+      forecastMs?: number;
+    }
   ): Promise<string[] | object>;
   stats(
     ref: AccountRef | undefined,

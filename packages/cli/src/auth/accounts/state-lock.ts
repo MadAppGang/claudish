@@ -21,7 +21,7 @@
  *     lock is dropped SILENTLY;
  *   - a SELECTION-RELEVANT update (threshold crossing, exhaustion, needsReauth,
  *     active, owner, handoff) that cannot take the lock is dropped LOUDLY: it is
- *     logged, surfaced in `account status` as "state not persisted — <field> for
+ *     logged, surfaced in `usage` as "state not persisted — <field> for
  *     <account>", and the request continues. The in-memory value is still used
  *     for this process's own selection.
  *

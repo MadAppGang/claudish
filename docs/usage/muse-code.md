@@ -165,7 +165,7 @@ could otherwise redirect your login to someone else's server.
 ## Logging out
 
 ```bash
-claudish logout muse
+claudish remove muse
 ```
 
 This deletes `~/.claudish/meta-muse-oauth.json` and `~/.claudish/meta-muse-borrowed.json`. It

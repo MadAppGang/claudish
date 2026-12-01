@@ -316,7 +316,7 @@ export function allowanceNotice(
   const hours = Math.round((end - start) / HOUR_MS);
   const remedy = remedyText(alert.remedy, start, formatTime);
   const advice = remedy ? ` ${remedy.charAt(0).toUpperCase()}${remedy.slice(1)}.` : "";
-  return `${vendor} allowance: at the current rate ${who} spent ${formatTime(start)} and blocked until ${formatTime(end)} (${hours} h).${advice} \`claudish account forecast\``;
+  return `${vendor} allowance: at the current rate ${who} spent ${formatTime(start)} and blocked until ${formatTime(end)} (${hours} h).${advice} \`claudish usage codex --forecast\``;
 }
 
 function emptyAlertsFile(): AlertsFile {
@@ -637,7 +637,7 @@ export class AllowanceService {
   }
 
   /**
-   * The `AllowanceReport` (§3.1), the single builder for `account forecast`,
+   * The `AllowanceReport` (§3.1), the single builder for `usage codex --forecast`,
    * its `--json` and the MCP tool: load, refresh, one alert evaluation (which
    * also refreshes the forecast), then the trajectory over `horizonMs` and the
    * contributions of each account's binding window. Validated against
@@ -675,7 +675,7 @@ export class AllowanceService {
   /**
    * The pool's active account as `state.json` says it NOW: the model's
    * `poolActive` is refreshed at most every REFRESH_MIN_MS, and the report's
-   * `accounts[].active` must match `account list`. Read from `statePath(this.env)`,
+   * `accounts[].active` must match `usage`. Read from `statePath(this.env)`,
    * not the process singleton, so a service built for another accounts dir reads
    * its own file. An unreadable or corrupt file falls back to the model's value.
    */
@@ -1472,9 +1472,9 @@ export function buildReport(input: ReportInput): AllowanceReport {
           })),
         lambda: null,
         calibration: { beta: g?.quality ?? "prior", kappa: k?.quality ?? null },
-        // `account list`'s predicate (pool.ts `isActive`); an active id outside `accounts[]` flags none.
+        // `usage`'s predicate (pool.ts `isActive`); an active id outside `accounts[]` flags none.
         active: poolActive !== null && v.account === poolActive,
-        // The registry position (`accountsEvent`), disabled accounts counted: `account list`'s number − 1.
+        // The registry position (`accountsEvent`), disabled accounts counted: `usage`'s number − 1.
         order: v.order,
         lostAtReset: lost
           ? {

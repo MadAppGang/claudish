@@ -14,7 +14,7 @@ Your existing `claudish login codex` keeps working unchanged. Nothing here happe
 ## Add an account
 
 ```bash
-claudish account add codex
+claudish add codex
 ```
 
 This opens a browser. Sign in with the ChatGPT account you want to add. claudish names the account after the
@@ -25,7 +25,7 @@ you add one, your existing login is kept as the account `default`.
 To choose the name yourself, pass `--label`:
 
 ```bash
-claudish account add codex --label work
+claudish add codex --label work
 ```
 
 A label holds letters, digits, `_`, `@`, `+`, `.`, `-` and spaces, starts with a letter, digit or `_`, and has at
@@ -36,7 +36,7 @@ Add only accounts you own. Vendor terms may restrict switching between subscript
 ## See your accounts
 
 ```bash
-claudish account status
+claudish usage
 ```
 
 ```
@@ -67,7 +67,7 @@ They are opt-in and do not yet beat `sticky` in simulation, so `sticky` stays th
 ## Forecast and warnings
 
 ```bash
-claudish account forecast
+claudish usage codex --forecast
 ```
 
 ```
@@ -95,10 +95,10 @@ Forecasts start rough and improve as history builds up: with no history they use
 
 ```bash
 claudish login codex jack@example.com    # sign in again
-claudish account disable codex jack@example.com   # stop using it, keep it configured
-claudish account enable codex jack@example.com
-claudish account remove codex jack@example.com
-claudish account rename codex jack@example.com work   # change only the name
+claudish remove codex jack@example.com --disable   # stop using it, keep it configured
+claudish login codex jack@example.com --enable
+claudish remove codex jack@example.com
+claudish login codex jack@example.com --rename work   # change only the name
 ```
 
 Signing an account in again resets its recorded usage and its "spent until" mark: claudish reads its windows as
@@ -117,7 +117,7 @@ same columns as a provider: the label, the status (`ready`, `re-login`, `exhaust
 (below); with none chosen every account shows `○`. The arrow keys move through provider rows and account rows
 alike, and the panel below shows the selected account's label, email, status, last contact and, per usage window,
 how much is used and left and when it resets, for example `7d  43% used · 57% left · resets in 6d 15h (Fri 5 Dec
-11:02)`. `claudish account list` prints the same window lines. With one account or none, the provider row looks
+11:02)`. `claudish usage` prints the same window lines. With one account or none, the provider row looks
 as before.
 
 Opening the tab reads every account's usage from Codex in the background, and `r` reads it again. The reading
@@ -126,9 +126,9 @@ costs no quota: it is the same read-only call the Codex CLI's `/status` makes.
 | Key | On the Codex row | On an account row |
 |---|---|---|
 | `l` | `claudish login codex` (asks which account) | `claudish login codex <label>` |
-| `a` | `claudish account add codex` | `claudish account add codex` |
+| `a` | `claudish add codex` | `claudish add codex` |
 | `d` | — | asks `Remove Codex account <label> (<email>)? Its login is deleted. y/N`; only `y` removes |
-| `p` | — | `claudish account use codex <label>` |
+| `p` | — | `claudish switch codex <label>` |
 | `r` | reads every account's usage | reads every account's usage |
 
 Each command runs in your terminal with the TUI closed, and the TUI comes back afterwards with the account rows
@@ -137,12 +137,12 @@ read again.
 ## Choose the account used first
 
 ```
-claudish account use codex <label>
+claudish switch codex <label>
 ```
 
 claudish then tries that account first on every request while it has allowance left. When it is spent, needs a
 login, is disabled or passes its switch threshold, claudish picks another account as usual, and comes back to it
-as soon as it can serve again. `account list` marks it `used first`. A disabled account cannot be chosen; enable
+as soon as it can serve again. `usage` marks it `used first`. A disabled account cannot be chosen; enable
 it first. Removing the account clears the choice.
 
 ## Usage after a login
@@ -151,7 +151,7 @@ After `claudish login codex` (with or without a label), claudish reads the accou
 prints it, for example `Usage now: 7d 3% (resets 11:02 (in 150h 3m)).` Usage belongs to the ChatGPT account, so
 logging in again does not reset it: an account that is still spent prints `Codex reports this account still spent
 (7d 100%); resets …` and stays `exhausted` until then. If the reading fails, the login still succeeds and the usage
-appears after the next request. `claudish quota codex` prints the same reading for every account.
+appears after the next request. `claudish usage codex` prints the same reading for every account.
 
 Every command takes the label or the login's email. An exact label wins. Otherwise the email must match exactly one
 account; if two accounts share it, the command fails and lists each label with its id, and you pass `--id <id>` to
@@ -169,6 +169,6 @@ so a subscription user is never moved to per-token billing by accident. Removing
 
 The usage record lives in `~/.claudish/accounts/usage/` (mode 0600), on your machine only. It holds numbers,
 model names, account labels and Claude Code session ids — never prompt text or tokens. Because the default label is
-your login's email, the email appears in this record, in claudish's logs, in `account list` and `account forecast`
+your login's email, the email appears in this record, in claudish's logs, in `usage` and `usage codex --forecast`
 output, and in error messages. It does not appear in telemetry. Pass `--label` to use a name without your email. Raw rows are kept 30 days,
 hourly totals after that. Set `CLAUDISH_ALLOWANCE_LEDGER=off` to stop recording.

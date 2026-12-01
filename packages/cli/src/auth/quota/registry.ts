@@ -19,7 +19,7 @@
  * `capability(): {kind: "none"}` carrying the probe evidence.
  *
  * Leaving them out would be less code, but a missing entry makes
- * `claudish quota glm-coding` answer "Unknown provider" — which reads as a
+ * `claudish usage glm-coding` answer "Unknown provider" — which reads as a
  * typo or an unimplemented feature, when the truth is a researched dead end.
  * It also guarantees the research gets repeated: the verdict lives next to the
  * decision, dated, with what was tried attached, so the next person can judge

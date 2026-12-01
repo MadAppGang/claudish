@@ -1,0 +1,74 @@
+/**
+ * The Codex pool behind the account verbs: transactional management
+ * (`management.ts`) for sign-in and rows, `preferred` for `switch`, and the
+ * allowance service for `usage --forecast`.
+ */
+
+import type { CodexManagementCommand } from "../../auth/accounts/management.js";
+import type { AccountBackend } from "../backend.js";
+import { poolRows, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
+
+export interface CodexBackendDeps {
+  /** The management's `run`; tests hand in a fake. */
+  run?: (command: CodexManagementCommand) => Promise<string[]>;
+  /** The quota adapter's live read, one box per account. */
+  liveUsage?: () => Promise<string[]>;
+}
+
+export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
+  const run =
+    deps.run ??
+    (async (command: CodexManagementCommand) => {
+      const { CodexAccountManagement } = await import("../../auth/accounts/management.js");
+      return new CodexAccountManagement().run(command);
+    });
+  const liveUsage =
+    deps.liveUsage ??
+    (async () => (await import("../views/quota-view.js")).quotaLines("openai-codex"));
+
+  return {
+    rows: async () => poolRows("openai-codex"),
+    signIn: (target) =>
+      translated(() =>
+        "ref" in target
+          ? run({ verb: "login", id: target.ref.id })
+          : run({
+              verb: "add",
+              ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
+            })
+      ),
+    edit: (ref, change) =>
+      translated(() =>
+        "enable" in change
+          ? run({ verb: "enable", id: ref.id })
+          : run({ verb: "rename", id: ref.id, newLabel: change.rename })
+      ),
+    remove: (ref, o) => {
+      if (!ref) throw new Error("names no Codex account.");
+      return translated(() =>
+        o.disable
+          ? run({ verb: "disable", id: ref.id })
+          : run({ verb: "remove", id: ref.id, yes: o.yes, deleteFile: o.deleteFile })
+      );
+    },
+    switchTo: (ref) => translated(() => run({ verb: "use", id: ref.id })),
+    usage: async (ref, o) => {
+      if (o.refresh) await refreshPoolCaches();
+      if (o.forecastMs !== undefined) return forecast(o.forecastMs, o.json);
+      const local = poolUsage("openai-codex", ref, { json: o.json, detailed: !o.overview });
+      if (o.overview || o.json || ref) return local;
+      return [...(local as string[]), ...(await liveUsage())];
+    },
+    stats: async () => ["No usage records yet."],
+  };
+}
+
+/** The allowance trajectory, alerts and sessions (`claudish.allowance.v1` with --json). */
+async function forecast(horizonMs: number, json: boolean): Promise<string[] | object> {
+  const { getAllowanceService } = await import("../../auth/accounts/allowance-service.js");
+  const report = await getAllowanceService().report("openai-codex", horizonMs);
+  if (json) return report;
+  const { renderForecast } = await import("../../account-forecast-render.js");
+  const { bad, dim, ok, strong, warn } = await import("../views/usage-view.js");
+  return renderForecast(report, { ok, warn, bad, dim, strong });
+}

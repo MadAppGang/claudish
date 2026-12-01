@@ -1773,7 +1773,7 @@ session lookup; `close_replay` ends it. The pane itself, its environment and its
 
 `allowance_status` is the read-only source of the mod's allowance band: `{contract_version,
 capabilities, allowance, reason?}`, where `allowance` is the `claudish.allowance.v1` report that
-`claudish account forecast --json` prints (the allowance service's `report()`), or `null` with a
+`claudish usage codex --forecast --json` prints (the allowance service's `report()`), or `null` with a
 `reason` when no Codex account is configured or the report fails. It is in `agentic`, not
 `session`, because it reads no session; it is not in `NESTED_MCP_TOOL_NAMES`, so a nested server
 never lists it. The answer is model-visible: no project path, session ids cut to 8 characters.

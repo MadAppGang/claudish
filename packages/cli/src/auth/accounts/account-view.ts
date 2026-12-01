@@ -49,7 +49,7 @@ export interface AccountView {
   legacyFile: boolean;
   enabled: boolean;
   active: boolean;
-  /** The account selection tries first (`claudish account use`). */
+  /** The account selection tries first (`claudish switch`). */
   preferred: boolean;
   status: AccountStatus;
   /** Email, else the ChatGPT account id — omitted when the label already says it. */
@@ -107,7 +107,7 @@ export function formatWindowReset(resetAt: number, now: number, timeZone?: strin
   return `resets in ${rel} (${when})`;
 }
 
-/** One window as the detail panel and `account list` show it: used, left, reset. */
+/** One window as the detail panel and `usage` show it: used, left, reset. */
 export function windowDetail(
   w: { displayId: string; usedFraction: number; resetAt?: number },
   now: number,
@@ -179,11 +179,11 @@ function unknownHolderCommand(
         ? `mv ${quotedPath(ownership.statePath)} ${quotedPath(`${ownership.statePath}.corrupt`)}`
         : `chmod 600 ${quotedPath(ownership.statePath)}`;
     case "handoff-open":
-      return "claudish account use claude --resume";
+      return "claudish switch claude --resume";
     case "owner-absent":
       return ownership.heldHere
         ? `claudish login claude ${shellWord(label)}`
-        : "claudish account import claude";
+        : "claudish add claude --from-claude-code";
   }
 }
 

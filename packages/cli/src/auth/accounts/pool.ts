@@ -109,7 +109,7 @@ export interface AccountLease {
   /** From the leased token record, never the config's display identity. */
   accountId?: string;
   selectionContext?: AccountSelectionContext;
-  /** Why the policy chose it — logged, and shown by `account status`. */
+  /** Why the policy chose it — logged, and shown by `usage`. */
   reason: SelectReason;
 }
 
@@ -382,7 +382,7 @@ function leaseFailureBlocker(ref: AccountRef, err: unknown): AccountBlocker | nu
   return null;
 }
 
-/** One row of `account list` / `account status`. */
+/** One row of `usage`. */
 export interface AccountDescription {
   ref: AccountRef;
   record: AccountRecord;
@@ -406,12 +406,12 @@ export interface PoolDescription {
   switchAtByWindow: Record<string, number>;
   /** The selection strategy in config (`sticky` when unset), allowance §2.5. */
   strategy: StrategyName;
-  /** The id of the account selection tries first (`account use`), when one is set. */
+  /** The id of the account selection tries first (`switch`), when one is set. */
   preferred?: string;
   poolEnabled: boolean;
   /** Selection-relevant state updates this process could not persist. */
   dropped: readonly { field: string; account: string; reason: string }[];
-  /** Account-list source states — `account status` must be able to SAY "failed". */
+  /** Account-list source states — `usage` must be able to SAY "failed". */
   sources: ReturnType<AccountRegistry["sources"]>;
   /** What an unknown holder's remedy depends on. Claude accounts only. */
   ownership?: {
@@ -1332,7 +1332,7 @@ export class AccountPool {
   /**
    * Record what a request learned about an account.
    *
-   * Errors are logged and surfaced through `account status` rather than
+   * Errors are logged and surfaced through `usage` rather than
    * swallowed: routing this through `capturePlanUsage`, whose body discards every
    * error as non-fatal, would make a failed `state.json` write invisible — and an
    * exhaustion that was never recorded is an account that gets picked again on
@@ -1451,7 +1451,7 @@ export class AccountPool {
     );
   }
 
-  /** Everything `account list` / `account status` renders. Read-only. */
+  /** Everything `usage` renders. Read-only. */
   describe(): PoolDescription {
     const settings = this.settings();
     const evaluation = this.evaluate({}, this.createSelectionContext());

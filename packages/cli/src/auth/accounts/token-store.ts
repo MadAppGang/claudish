@@ -161,7 +161,7 @@ export interface TokenStore {
   read(ref: AccountRef, opts?: ReadOptions): Promise<StoredTokenRecord | null>;
   write(ref: AccountRef, record: StoredTokenRecord): Promise<void>;
   delete(ref: AccountRef): Promise<void>;
-  /** For `account status` — never contains material. */
+  /** For `usage` — never contains material. */
   describe(): string;
 }
 
@@ -264,7 +264,7 @@ export interface FileTokenStoreOptions {
  * Plaintext, `0600`, in a `0700` directory.
  *
  * A genuine fallback where there is no Keychain (Linux/WSL) and the default in
- * tests. `account status` prints a visible plaintext warning wherever it is live,
+ * tests. `usage` prints a visible plaintext warning wherever it is live,
  * because a user who believes their token is encrypted at rest and is wrong has
  * been told something untrue by omission.
  */

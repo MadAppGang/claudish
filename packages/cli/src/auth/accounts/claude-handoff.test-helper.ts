@@ -1,5 +1,5 @@
 /**
- * A whole `account use claude` switch over {@link FakeClaudeCodeItem}: a
+ * A whole `switch claude` switch over {@link FakeClaudeCodeItem}: a
  * temporary config with two Claude rows, H (the login Claude Code holds) and T
  * (one claudish holds, with a stored login), a file token store, a state store
  * and a token exchange that answers without a network.

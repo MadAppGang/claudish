@@ -4,7 +4,7 @@
  * the deployed strategy, so opus H1 and gpt #2 cannot arise by construction
  * (revision 2 item 3) — except under `lookahead`, whose alerts simulate `ebr`
  * until its cold evaluation fits the budget (`alertStrategy`, disclosed in
- * `account forecast`).
+ * `usage codex --forecast`).
  *
  * - **`gaps`** simulates demand `d_k = ρ·f_{h(k)}` over `H = min(max(max_a R_g
  *   + 24h, now + 96h), now + SIM_MAX_STEPS h)` and returns EVERY blocked run,

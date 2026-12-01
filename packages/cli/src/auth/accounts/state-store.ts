@@ -49,7 +49,7 @@
  * worse than the mark being late. So an update that cannot be written is
  * dropped — **silently** when it is coalescible (a sub-threshold usage
  * movement), **loudly** when it is selection-relevant (a threshold crossing,
- * exhaustion, `needsReauth`, `active`): logged, and surfaced in `account status`
+ * exhaustion, `needsReauth`, `active`): logged, and surfaced in `usage`
  * as "state not persisted — <field> for <account>" until a later write carries it.
  * The pending value is still used for this process's own selection.
  *
@@ -124,7 +124,7 @@ export interface AccountState {
   owner?: OwnershipFields["owner"];
   heldItem?: OwnershipFields["heldItem"];
   boundAccess?: OwnershipFields["boundAccess"];
-  /** Epoch ms of the last outcome report, for `account status`'s "last seen". */
+  /** Epoch ms of the last outcome report, for `usage`'s "last seen". */
   lastSeenAt?: number;
   /**
    * Epoch ms of the last login. Usage, quota and exhaustion evidence observed
@@ -160,7 +160,7 @@ export function emptyState(): AccountsState {
   return { version: 1, providers: {} };
 }
 
-/** A dropped update, surfaced by `account status` until a later write carries it. */
+/** A dropped update, surfaced by `usage` until a later write carries it. */
 export interface DropRecord {
   field: string;
   account: string;
@@ -1215,7 +1215,7 @@ export class StateStore {
 
   /**
    * Write everything still pending now. Called on `beforeExit` and by
-   * `account status --refresh`. A failure leaves it pending, as any write does.
+   * `usage --refresh`. A failure leaves it pending, as any write does.
    */
   async flush(): Promise<void> {
     if (!this.hasPending()) return;

@@ -5,7 +5,7 @@
  * the ChatGPT backend (`/api/codex/usage` under any other base). Reading it
  * sends no inference request, so it spends nothing: claudish reads it after a
  * login, when `claudish config` shows the account list, on its refresh key, and
- * for `claudish quota codex`.
+ * for `claudish usage codex`.
  *
  * Usage belongs to the ChatGPT account, not to the token: a login does not
  * reset it. The reading taken right after a login is what the account list

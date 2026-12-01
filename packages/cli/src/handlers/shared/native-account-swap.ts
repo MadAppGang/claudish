@@ -225,7 +225,7 @@ export async function bindInboundBearer(
         result.kind === "bound"
           ? `[accounts] native-anthropic: Claude Code's login is ${result.account.label}`
           : "[accounts] native-anthropic: Claude Code's login is not the account claudish has for " +
-              "it, so its requests are not pooled; run `claudish account import claude`"
+              "it, so its requests are not pooled; run `claudish add claude --from-claude-code`"
       );
     } catch (err) {
       log(`[accounts] native-anthropic: login not attributed: ${bindFailureText(err)}`);

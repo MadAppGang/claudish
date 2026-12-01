@@ -89,7 +89,7 @@ export interface AccountRecord {
   /**
    * True for the Codex `default` account SYNTHESIZED in memory from
    * `~/.claudish/codex-oauth.json`. It is never written into `config.json`, and
-   * `account remove` refuses it without `--delete-file`.
+   * `remove` refuses it without `--delete-file`.
    */
   legacy: boolean;
 }
@@ -206,13 +206,13 @@ export interface SubscriptionAccountsEntry {
   switchAt?: number;
   /** Per-window override, keyed on `UsageWindow.slot`. */
   switchAtByWindow?: Record<string, number>;
-  /** ISO 8601 — the one-time notice shown on the first `account add`. */
+  /** ISO 8601 — the one-time notice shown on the first `add`. */
   noticeAcceptedAt?: string;
   /** Durable opt-out from synthesizing the legacy Codex file after removal. */
   legacyCodexSuppressed?: boolean;
   /** The allowance model's selection strategy. Absent means `sticky`. */
   strategy?: StrategyName;
-  /** The id of the account selection tries first while it is eligible (`account use`). */
+  /** The id of the account selection tries first while it is eligible (`switch`). */
   preferred?: string;
   /** Bumped by every account-list mutation, so a reader can detect one. */
   generation: number;

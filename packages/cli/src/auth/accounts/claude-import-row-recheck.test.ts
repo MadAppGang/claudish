@@ -1,5 +1,5 @@
 /**
- * `account import claude` adopts the row it registered only while that row is
+ * `add claude --from-claude-code` adopts the row it registered only while that row is
  * still configured, with the same id, store and account: a row removed while
  * the import waited for its gates gets no ownership mark.
  */
@@ -35,7 +35,7 @@ test("a row removed while import waited for its gates is not adopted", async () 
   const grant = s.fake.grant("write");
   const statePath = s.state.path();
   const stateBefore = readFileSync(statePath, "utf8");
-  // `account remove` of H lands just after import's own check of the state.
+  // `remove` of H lands just after import's own check of the state.
   class RemovedMeanwhile extends StateStore {
     private forced = 0;
     override ownershipSnapshot(opts: { force: boolean }) {

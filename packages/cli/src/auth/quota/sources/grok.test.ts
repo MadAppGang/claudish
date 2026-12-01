@@ -140,7 +140,7 @@ describe("Grok quota adapter registration", () => {
   });
 
   test("is resolvable and reportable through the quota registry", () => {
-    // Registration keeps `claudish quota grok` from misreporting a real feature as unknown.
+    // Registration keeps `claudish usage grok` from misreporting a real feature as unknown.
     expect(resolveQuotaAdapter("grok-subscription")).toBe(grokQuotaAdapter);
     expect(reportableQuotaAdapters()).toContain(grokQuotaAdapter);
   });

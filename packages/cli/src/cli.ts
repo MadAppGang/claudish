@@ -2554,7 +2554,6 @@ ${h("SUBCOMMANDS")}
   ${green("claudish config")}                        Open the interactive config TUI (profiles,
                                           ${dim("providers, routing, 1Password)")}
   ${green("claudish providers")} ${yellow("[--json]")}             Show provider credential status (no key material)
-  ${green("claudish quota")} ${yellow("[provider]")}              Show remaining quota/usage (alias: usage)
   ${green("claudish serve")} ${yellow("--port <n> --models <p>")}  Run the Claude Desktop redirect gateway
   ${green("claudish subscription models antigravity")} ${yellow("--raw --json")}
                                           Print the raw Antigravity fetchAvailableModels
@@ -2582,26 +2581,19 @@ ${h("SUBCOMMANDS")}
     ${green("claudish profile edit")} ${yellow("[name] [scope]")}    Edit a profile
     ${dim("scope = --local (.claudish.json) | --global (~/.claudish/config.json) | (prompted)")}
 
-  ${bold("Authentication:")}
-    ${green("claudish login")} ${yellow("[provider]")}              Login to an OAuth provider (interactive if omitted)
-    ${green("claudish logout")} ${yellow("[provider]")}             Clear OAuth credentials
-    ${dim("Providers: gemini, kimi")}
-
-  ${bold("Subscription accounts:")}
-    ${green("claudish account list")}                 Configured subscription accounts, per claudish provider
-    ${green("claudish account status")} ${yellow("[--json]")}       Usage per window, thresholds and blockers
-    ${green("claudish account add codex")} ${yellow("[--label <label>]")}     Log in a Codex account you own and add it ${dim("(label defaults to the login's email)")}
-    ${green("claudish login codex")} ${yellow("[label]")}         Log a Codex account in again ${dim("(label optional with one account)")}
-    ${green("claudish account enable|disable codex")} ${yellow("<label>")} Include or skip it in selection
-    ${green("claudish account rename codex")} ${yellow("<label> <new-label>")}  Give an account a new label
-    ${green("claudish account remove codex")} ${yellow("<label> [--yes] [--delete-file]")}
-    ${dim("A <label> may also be the account's email.")}
-    ${dim("--id <generated-id> may replace or confirm a label. Removing the legacy login (default)")}
-    ${dim("requires --delete-file. New accounts use the macOS Keychain, or protected plaintext files")}
-    ${dim("where there is none. No token input or export; Claude account mutations are not available.")}
-    ${dim("With several Codex accounts, 'claudish login codex' asks which one on a terminal.")}
-    ${dim("--refresh re-reads the account list and state past every cache — it contacts no vendor,")}
-    ${dim("because claudish never spends quota to measure quota.")}
+  ${bold("Accounts:")} ${dim("claude, codex: several accounts each; antigravity, grok, kimi, muse: one login each")}
+    ${green("claudish login|add")} ${yellow("[provider] [account]")}   Sign an account in again, or add a new one
+                                          ${dim("--enable, --rename <new> (no browser); --from-claude-code (claude)")}
+    ${green("claudish remove")} ${yellow("[provider] [account]")}      Remove an account or a login ${dim("(--disable keeps it; --yes)")}
+    ${green("claudish switch")} ${yellow("[provider] [account]")}      codex: use it first; claude: change Claude Code's login
+                                          ${dim("--resume settles an unfinished switch; --follow on|off")}
+    ${green("claudish usage")} ${yellow("[provider] [account]")}       What is left now ${dim("(--json, --refresh, --forecast)")}
+    ${green("claudish stats")} ${yellow("[provider] [account]")}       What was spent, from the usage ledger ${dim("(--json, --since)")}
+    ${dim("<account> is a label or the account's email; with none, a terminal opens a list to choose from.")}
+    ${dim("--id <generated-id> may replace or confirm it. Removing the legacy Codex login requires --delete-file.")}
+    ${dim("switch claude changes the login of every Claude Code on that config directory, sessions started")}
+    ${dim("outside claudish included. --refresh contacts no vendor: claudish never spends quota to measure it.")}
+    ${dim("Exit codes: 0 done or cancelled, 1 refused, 2 usage error, 3 outcome unknown.")}
 
 ${h("1PASSWORD")} ${dim("(SDK-based — no op CLI needed for secrets)")}
   ${dim("Auth via OP_SERVICE_ACCOUNT_TOKEN, or OP_ACCOUNT / onepasswordAccount config (DesktopAuth).")}

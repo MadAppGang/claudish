@@ -5,7 +5,7 @@
  * response, so the session's own traffic carries the numbers: `scrape` reads
  * them at no cost and no latency.
  *
- * `claudish quota codex` reads each configured account from the vendor's
+ * `claudish usage codex` reads each configured account from the vendor's
  * read-only usage endpoint instead (`accounts/usage/codex-wham.ts`), the one the
  * Codex CLI's `/status` reads. It sends no inference request and spends nothing.
  */
@@ -128,7 +128,7 @@ export function scrapeCodexHeaders(headers: Headers): PlanUsage | undefined {
   };
 }
 
-/** An account snapshot in the shape `claudish quota` renders. */
+/** An account snapshot in the shape `claudish usage` renders. */
 function planUsageOf(usage: UsageSnapshot): PlanUsage {
   return {
     label: usage.label ?? "Codex",
@@ -168,7 +168,7 @@ export const codexQuotaAdapter: QuotaAdapter = {
   },
 
   /**
-   * Serve `claudish quota codex`: each configured account's reading from the
+   * Serve `claudish usage codex`: each configured account's reading from the
    * vendor's read-only usage endpoint, recorded in the account's state as a
    * response's usage is. Costs no quota. A failed read is reported per account.
    */

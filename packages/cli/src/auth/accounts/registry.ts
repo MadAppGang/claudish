@@ -102,7 +102,7 @@ import {
  * because callers already import it from the account list.
  */
 export { LEGACY_CODEX_ACCOUNT_ID };
-/** What `account list` shows for it. */
+/** What `usage` shows for it. */
 export const LEGACY_CODEX_LABEL = "default";
 
 /** How a source read went. The three outcomes that must never collapse. */
@@ -511,7 +511,7 @@ export class AccountRegistry {
       if (!entry) continue;
       generation[provider] = entry.generation;
       // A vendor-level `enabled: false` disables the whole pool; the rows are
-      // still listed so `account status` can say WHY nothing is selectable.
+      // still listed so `usage` can say WHY nothing is selectable.
       for (const a of entry.accounts) {
         accounts[provider].push({
           id: a.id,
@@ -599,7 +599,7 @@ export class AccountRegistry {
     };
   }
 
-  /** Source states, for `account status` — it must be able to SAY "failed". */
+  /** Source states, for `usage` — it must be able to SAY "failed". */
   sources(): { config: SourceStatus; legacy: SourceStatus } {
     this.refreshConfig();
     this.refreshLegacySource();

@@ -290,13 +290,13 @@ item, or reuses it when it already holds the same fingerprint and generation.
 Claude Code keeps its login in a generic password item: service `Claude Code-credentials` with a
 `-<sha256(configDir)[0:8]>` suffix whenever `CLAUDE_CONFIG_DIR` is set, account `$USER`, data a JSON
 object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*).
-`account import claude` reads it and `account use claude` writes it. Nothing else in claudish
+`add claude --from-claude-code` reads it and `switch claude` writes it. Nothing else in claudish
 touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**.
 
 **The grant.** `grantClaudeCodeItemAccess(env, mode)` is the only way to obtain a
 `ClaudeCodeItemGrant`, and every read, write and lock function takes one; a grant is recognised by
 identity (a module-private `WeakMap`), so it cannot be forged by building the object. It is called
-only from `account-command.ts`. Mode `read` reads; only mode `write` may start a writer. The grant
+only from `accounts-cli/backends/pool-claude.ts`. Mode `read` reads; only mode `write` may start a writer. The grant
 picks one of three backends from positive evidence only (`claudeCodeItemBackend`):
 
 | Backend | Chosen when | Reached through | Extra refusals |

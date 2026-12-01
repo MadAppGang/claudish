@@ -17,7 +17,7 @@
  * A session asks what the model it runs has left: that is the model's own
  * record, and nothing else. When the active model has no record, this reports
  * NOTHING rather than another model's figure; see `selectBucket` for the
- * measurement that forced that rule. The `claudish quota` listing has no
+ * measurement that forced that rule. The `claudish usage` listing has no
  * session and asks about the account: that is the group summary.
  */
 
@@ -145,7 +145,7 @@ function windowFromBucket(bucket: QuotaBucket): QuotaWindow | undefined {
  * Turn a quota response into plan usage. Exported for testing.
  *
  * With an active model, reports that model's bucket ONLY (see `selectBucket`).
- * Without one — the `claudish quota` listing, which has no session context —
+ * Without one — the `claudish usage` listing, which has no session context —
  * reports every bucket, since there the user is asking about the account
  * rather than about what a running session is spending.
  */

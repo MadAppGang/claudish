@@ -1,0 +1,112 @@
+/**
+ * The Claude pool behind the account verbs: adoption of Claude Code's login,
+ * row management, and the switch of Claude Code's login.
+ *
+ * This module is the one place a grant to Claude Code's login item is made
+ * (`grantClaudeCodeItemAccess`). Only the verbs that read the item (adoption,
+ * add, login) get a read grant, and only `switch` gets a write grant, so a
+ * refused grant never blocks a row verb.
+ */
+
+import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
+import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
+import type { AccountBackend, AccountRef } from "../backend.js";
+import { poolRows, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
+
+type GrantAccess = (env: NodeJS.ProcessEnv, mode: "read" | "write") => ClaudeCodeItemGrant;
+
+export interface ClaudeBackendDeps {
+  /** Replaces `grantClaudeCodeItemAccess`; tests hand in a grant over a fake item. */
+  grantAccess?: GrantAccess;
+  env?: NodeJS.ProcessEnv;
+}
+
+async function grantFor(deps: ClaudeBackendDeps, mode: "read" | "write") {
+  const grant =
+    deps.grantAccess ??
+    (await import("../../auth/claude-code-credentials.js")).grantClaudeCodeItemAccess;
+  return grant(deps.env ?? process.env, mode);
+}
+
+async function configPath(): Promise<() => string> {
+  return (await import("../../profile-config.js")).activeConfigFile;
+}
+
+/** Row management; only `add` and `login` read Claude Code's item. */
+async function manage(deps: ClaudeBackendDeps, command: ClaudeManagementCommand) {
+  const { ClaudeAccountManagement } = await import("../../auth/accounts/claude-management.js");
+  const withItem = command.verb === "add" || command.verb === "login";
+  const grant = withItem ? await grantFor(deps, "read") : undefined;
+  const management = new ClaudeAccountManagement({
+    configPath: await configPath(),
+    ...(grant === undefined ? {} : { grant }),
+  });
+  return management.run(command);
+}
+
+/** Adopts the login Claude Code holds as a new account. */
+async function adopt(deps: ClaudeBackendDeps, label: string | undefined) {
+  const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
+  const grant = await grantFor(deps, "read");
+  return new ClaudeAccountImport({ grant, configPath: await configPath() }).run(
+    label === undefined ? {} : { label }
+  );
+}
+
+export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
+  const rows = async () => poolRows("native-anthropic");
+  return {
+    rows,
+    signIn: (target, o) =>
+      translated(async () => {
+        if ("ref" in target) return manage(deps, { verb: "login", id: target.ref.id });
+        // With no account Claude Code holds among the rows, a new account is
+        // Claude Code's own login; otherwise it is a fresh login of another.
+        const held = (await rows()).some((row) => row.holder === "held by Claude Code");
+        if (o.fromHarness || !held) return adopt(deps, target.newLabel);
+        return manage(deps, {
+          verb: "add",
+          ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
+        });
+      }),
+    edit: (ref, change) =>
+      translated(() =>
+        "enable" in change
+          ? manage(deps, { verb: "enable", id: ref.id })
+          : manage(deps, { verb: "rename", id: ref.id, newLabel: change.rename })
+      ),
+    remove: (ref: AccountRef | undefined, o) => {
+      if (!ref) throw new Error("names no Claude account.");
+      return translated(() =>
+        o.disable
+          ? manage(deps, { verb: "disable", id: ref.id })
+          : manage(deps, { verb: "remove", id: ref.id, yes: o.yes })
+      );
+    },
+    switchTo: (ref, o) =>
+      translated(async () => {
+        if (o.ifExhausted !== undefined) {
+          throw new Error("--if-exhausted is not available.");
+        }
+        const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
+        return runClaudeHandoff({
+          to: { id: ref.id, yes: o.yes },
+          grant: await grantFor(deps, "write"),
+          deps: { configPath: await configPath() },
+        });
+      }),
+    resume: () =>
+      translated(async () => {
+        const { resumeClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
+        return resumeClaudeHandoff({
+          grant: await grantFor(deps, "write"),
+          deps: { configPath: await configPath() },
+        });
+      }),
+    usage: async (ref, o) => {
+      if (o.refresh) await refreshPoolCaches();
+      return poolUsage("native-anthropic", ref, { json: o.json, detailed: !o.overview });
+    },
+    stats: async () => ["No usage records yet."],
+  };
+}

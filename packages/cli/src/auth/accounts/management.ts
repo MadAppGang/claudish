@@ -1,5 +1,5 @@
 /**
- * Explicit Codex account mutations: `claudish account add|login|enable|disable|remove|rename codex`.
+ * Explicit Codex account mutations: `claudish add|login|remove codex`.
  *
  * Every mutation is a short raw `config.json` transaction under the shared
  * config lock (`config-lock.ts`), never `loadConfig` + `saveConfig`. No lock is
@@ -83,8 +83,8 @@ export const OWNED_ACCOUNTS_NOTICE =
   "restricted by OpenAI's terms; this tool is not permission to bypass them. Accept and continue?";
 
 const LEGACY_LOGIN_REFUSED =
-  "Codex accounts are managed by `claudish account`, or the legacy login was removed. " +
-  "Run `claudish account add codex` for a new account, or " +
+  "Codex accounts are managed by `claudish add codex`, or the legacy login was removed. " +
+  "Run `claudish add codex` for a new account, or " +
   "`claudish login codex <label>` to log an existing one in again.";
 
 /** How long a finished legacy browser login waits for a busy config lock. */
@@ -295,7 +295,7 @@ function refuseDefaultConfigLegacyOwner(raw: Record<string, unknown>, defaultCon
   if (entry?.legacyCodexSuppressed) {
     throw new Error(
       `The default config (${defaultConfig}) removed the legacy Codex login. Run ` +
-        "`claudish account add codex` or `claudish login codex <label>` without --config."
+        "`claudish add codex` or `claudish login codex <label>` without --config."
     );
   }
 }
@@ -327,7 +327,7 @@ export function assertLegacyCodexLoginPermitted(configPath = activeConfigFile())
 }
 
 /**
- * `claudish logout codex` deletes the legacy credential file. While Codex rows
+ * `claudish remove codex` deletes the legacy credential file. While Codex rows
  * are configured that file may be an enrolled row's material, and removing a
  * row has its own contract (gate, suppression marker, `--delete-file`), so the
  * logout is refused and names the account verb. A legacy-only user passes.
@@ -340,9 +340,9 @@ export function assertLegacyCodexLogoutPermitted(configPath = activeConfigFile()
       throw new Error(
         legacy
           ? `The legacy Codex login is account ${legacy.label}. Remove it with ` +
-              `\`claudish account remove codex ${shellWord(legacy.label)} --delete-file\`.`
-          : "Codex accounts are managed by `claudish account`; remove one with " +
-              "`claudish account remove codex <label>`."
+              `\`claudish remove codex ${shellWord(legacy.label)} --delete-file\`.`
+          : "Codex accounts are managed by `claudish add codex`; remove one with " +
+              "`claudish remove codex <label>`."
       );
     }
     return { config: raw, result: undefined };
@@ -351,7 +351,7 @@ export function assertLegacyCodexLogoutPermitted(configPath = activeConfigFile()
 
 /**
  * After the browser: re-check and run the legacy merge write under the config
- * lock, so an `account add` enrolling the file or a remove suppressing it is
+ * lock, so an `add` enrolling the file or a remove suppressing it is
  * ordered against this write. Under an alternate config the default config's
  * lock is taken inside the active one's, and its check repeated there. A busy
  * lock is waited out (bounded): a completed browser login is not discarded
@@ -588,7 +588,7 @@ export class CodexAccountManagement {
     throw new Error(
       matches.length > 1
         ? "Ambiguous Codex account; name it with --id <generated-id>."
-        : "No such Codex account; run `claudish account list`."
+        : "No such Codex account; run `claudish usage`."
     );
   }
 
@@ -608,7 +608,7 @@ export class CodexAccountManagement {
     const { selector } = target;
     if (selector === undefined) {
       if (rows.length === 1) return rows[0];
-      throw new Error("No such Codex account; run `claudish account list`.");
+      throw new Error("No such Codex account; run `claudish usage`.");
     }
     const exact = rows.filter((row) => row.label === selector);
     if (exact.length === 1) return exact[0];
@@ -617,8 +617,7 @@ export class CodexAccountManagement {
     }
     const byEmail = rows.filter((row) => emailMatches(row.identity.email, selector));
     if (byEmail.length === 1) return byEmail[0];
-    if (byEmail.length === 0)
-      throw new Error("No such Codex account; run `claudish account list`.");
+    if (byEmail.length === 0) throw new Error("No such Codex account; run `claudish usage`.");
     throw new Error(
       `More than one Codex account has the email ${selector}: ${byEmail.map(named).join(", ")}. ` +
         "Name one by label, or pass --id <generated-id>." +
@@ -776,9 +775,7 @@ export class CodexAccountManagement {
     }
     if (command.verb === "rename") validLabel(command.newLabel);
     if (command.id !== undefined && !ACCOUNT_ID_PATTERN.test(command.id)) {
-      throw new Error(
-        "--id takes a generated account id, as `claudish account list --json` shows."
-      );
+      throw new Error("--id takes a generated account id, as `claudish usage --json` shows.");
     }
     if (command.selector === undefined && command.id === undefined) {
       throw new Error("Name the Codex account by label or email, or with --id <generated-id>.");
@@ -956,7 +953,7 @@ export class CodexAccountManagement {
     }
     throw new Error(
       `The add's outcome is unresolved: its token item (${store.kind}, id ${record.id}) was kept ` +
-        "because the account list could not confirm the row is absent. Run `claudish account list`. " +
+        "because the account list could not confirm the row is absent. Run `claudish usage`. " +
         `Cause: ${errorText(error)}`
     );
   }
@@ -997,7 +994,7 @@ export class CodexAccountManagement {
       throw new Error(
         opts.differentIdentity ??
           `This login is a different Codex identity than ${target.label}; ` +
-            "use `claudish account add codex` for a different account."
+            "use `claudish add codex` for a different account."
       );
     }
     await this.gate(target, async (holds) => {
@@ -1043,7 +1040,7 @@ export class CodexAccountManagement {
     if (!target.enabled) {
       throw new Error(
         `Codex account ${target.label} is disabled; enable it first with ` +
-          `\`claudish account enable codex ${shellWord(target.label)}\`.`
+          `\`claudish login codex ${shellWord(target.label)} --enable\`.`
       );
     }
     let changed = false;
@@ -1277,7 +1274,7 @@ export class CodexAccountManagement {
   }
 
   /**
-   * `account add|login|enable|disable|rename codex`: the legacy file move runs
+   * `add|login codex`: the legacy file move runs
    * first (MTL-372), so on a Keychain platform these verbs find the login
    * already a `keychain` row and never enrol the file as `legacy-codex-file`.
    * A deferral aborts before any browser or lock, naming the cause. Where the
@@ -1320,12 +1317,12 @@ export class CodexAccountManagement {
     }
     const relogin = (row: AccountRecord) => {
       const remove =
-        `claudish account remove codex ${shellWord(row.label)}` +
+        `claudish remove codex ${shellWord(row.label)}` +
         (row.store === "legacy-codex-file" ? " --delete-file" : "");
       return this.login(row, {
         differentIdentity:
           `This login is a different Codex identity than ${row.label}. Run ` +
-          `\`claudish account add codex\` to add it, or \`${remove}\` and then ` +
+          `\`claudish add codex\` to add it, or \`${remove}\` and then ` +
           "`claudish login codex` to replace it.",
       });
     };
@@ -1359,7 +1356,7 @@ export class CodexAccountManagement {
       }
     }
     const chosen = rows.find((row) => row.id === choice.id);
-    if (!chosen) throw new Error("No such Codex account; run `claudish account list`.");
+    if (!chosen) throw new Error("No such Codex account; run `claudish usage`.");
     return relogin(chosen);
   }
 

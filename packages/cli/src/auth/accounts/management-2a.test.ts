@@ -112,9 +112,10 @@ try {
     result = { kind: selected.kind, read, mode, runnerCalls, tokenExists: existsSync(accountTokenPath(ref.provider, ref.id)) };
     setKeychainTestDeps(null);
   } else if (scenario === "grammar") {
-    const { parseAccountMutation } = await import(src + "/account-command.ts");
-    const invalid = [[], ["add", "claude"], ["use", "codex", "work"], ["add", "codex", "extra"], ["add", "codex", "--id", ids[0]], ["add", "codex", "--token", "secret"], ["remove", "codex"], ["disable", "codex", "A", "--yes"], ["login", "codex", "A", "--delete-file"], ["add", "codex", "--label"], ["add", "codex", "--label", "A", "--label", "B"], ["remove", "codex", "A", "--id", "../invalid"]];
-    result = { refused: await Promise.all(invalid.map(args => catchFailure(() => management.run(parseAccountMutation(args))))), parsed: parseAccountMutation(["remove", "codex", "work", "--yes", "--id", ids[0]]), config: raw(), exchanges };
+    const { parseAccountArgv } = await import(src + "/accounts-cli/grammar.ts");
+    const invalid = [["add", "codex", "a", "extra"], ["add", "codex", "--token", "secret"], ["remove", "codex", "A", "--enable"], ["login", "codex", "A", "--delete-file"], ["login", "codex", "--rename"], ["login", "codex", "A", "--enable", "--rename", "B"], ["remove", "codex", "A", "--id", ids[0], "--id", ids[1]], ["switch", "codex", "--follow", "on"], ["usage", "codex", "--yes"], ["remove", "codex", "--delete-file", "--disable"]];
+    const parsed = parseAccountArgv(["remove", "codex", "work", "--yes", "--id", ids[0]]);
+    result = { refused: invalid.map(args => !parseAccountArgv(args).ok), parsed: parsed.ok ? { verb: parsed.command.verb, account: parsed.command.account, id: parsed.command.id, yes: parsed.command.yes, deleteFile: parsed.command.deleteFile } : null, config: raw(), exchanges };
   } else if (scenario.startsWith("concurrent-")) {
     const pendingCallbacks = [];
     const loginResult = id => ({ credentials: { access_token: "concurrent-access", refresh_token: "concurrent-refresh", expires_at: Date.now() + 3600000, account_id: id }, identity: { chatgptAccountId: id } });
@@ -554,7 +555,7 @@ test("C5 mutation grammar rejects malformed arguments before touching files", as
   expect(result.config.subscriptionAccounts).toBeUndefined();
   expect(result.parsed).toEqual({
     verb: "remove",
-    selector: "work",
+    account: "work",
     id: "aaaaaaaaaaaa",
     yes: true,
     deleteFile: false,

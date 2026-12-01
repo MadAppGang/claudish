@@ -95,7 +95,7 @@ export const ACCOUNTS_FAULTS = [
 ] as const;
 
 /**
- * The faults of `account use claude`, selected by the same variable and armed
+ * The faults of `switch claude`, selected by the same variable and armed
  * under the same condition as {@link ACCOUNTS_FAULTS}. Each one exits the
  * process at its point with no cleanup, as a crash there would.
  */
@@ -112,7 +112,7 @@ export const HANDOFF_FAULTS = [
 
 export type HandoffFault = (typeof HANDOFF_FAULTS)[number];
 
-/** Is this `account use claude` fault armed? Only with a valid loopback override. */
+/** Is this `switch claude` fault armed? Only with a valid loopback override. */
 export function handoffFaultArmed(
   name: HandoffFault,
   env: NodeJS.ProcessEnv = process.env

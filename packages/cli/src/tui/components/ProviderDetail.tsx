@@ -201,8 +201,8 @@ export function validTestNote(input: { isLocal: boolean; credential: "key" | "lo
 }
 
 /**
- * One account of a provider's account list: the same facts `claudish account
- * list` prints, in the fixed DETAIL_H box (five content lines).
+ * One account of a provider's account list: the same facts `claudish usage`
+ * prints, in the fixed DETAIL_H box (five content lines).
  */
 export function AccountDetail({
   providerName,

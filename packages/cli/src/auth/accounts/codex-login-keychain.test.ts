@@ -87,7 +87,7 @@ describe("claudish login codex Keychain routing (public management entry)", () =
     30_000
   );
   test(
-    "REQ-26 L7 different-identity PKCE login refuses without persistence and names both add and account-remove/login remedies",
+    "REQ-26 L7 different-identity PKCE login refuses without persistence and names both add and remove/login remedies",
     () => runIsolated("L7"),
     30_000
   );

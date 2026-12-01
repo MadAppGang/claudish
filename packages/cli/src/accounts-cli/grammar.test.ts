@@ -205,3 +205,9 @@ describe("verb or prompt", () => {
     });
   }
 });
+
+test("SUBCOMMAND_WORDS has every account verb and none of the removed words", async () => {
+  const { SUBCOMMAND_WORDS } = await import("../pane/pane-launch.js");
+  for (const verb of ACCOUNT_VERBS) expect(SUBCOMMAND_WORDS).toContain(verb);
+  for (const gone of ["account", "logout", "quota"]) expect(SUBCOMMAND_WORDS).not.toContain(gone);
+});

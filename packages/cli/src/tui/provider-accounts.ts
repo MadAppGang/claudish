@@ -33,9 +33,9 @@ export type ProviderAccounts = Readonly<Record<string, readonly AccountView[]>>;
  * Read every account list the Providers tab can show.
  *
  * `describe()` reads configuration and `state.json` only — the same read
- * `claudish account list` makes — so it never touches token material or prompts
+ * `claudish usage` makes — so it never touches token material or prompts
  * the Keychain. A list that cannot be read leaves its provider childless: the
- * provider row still shows its own status, and `claudish account status` is
+ * provider row still shows its own status, and `claudish usage` is
  * where "could not read" is explained.
  */
 export function readProviderAccounts(
@@ -163,7 +163,7 @@ export type AccountKeyOutcome =
 /**
  * `a` adds an account from the provider row or any of its account rows; `d`
  * removes the selected account row's account, after a question. Both run the
- * CLI verbs (`claudish account add|remove codex`), never logic of their own.
+ * CLI verbs (`claudish add|remove codex`), never logic of their own.
  * The removal is confirmed here, so the CLI is told `--yes` and asks nothing.
  * Null for a provider without an account list: the key does nothing there.
  */

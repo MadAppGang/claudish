@@ -228,7 +228,7 @@ describe("exit codes", () => {
       },
       terminal: { stdinTTY: false, stdoutTTY: false },
     });
-    expect(seen).toEqual(["claude", "codex", "antigravity", "grok"]);
+    expect(seen).toEqual(["claude", "codex"]);
     expect(result.exitCode).toBe(0);
   });
 

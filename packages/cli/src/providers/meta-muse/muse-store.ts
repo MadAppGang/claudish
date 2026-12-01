@@ -17,7 +17,7 @@
  * it parses and carries a non-empty string `access_token` ({@link isValidMuseStore}),
  * the one predicate every reader uses. Muse Code's own logout revokes the token
  * remotely, after which a mint answers 401 and the copy is useless;
- * `claudish logout muse` removes both files ({@link deleteMuseStores}).
+ * `claudish remove muse` removes both files ({@link deleteMuseStores}).
  */
 
 import {
@@ -126,7 +126,7 @@ export function writeBorrowedCopy(
   writeMuseStore("borrowed-copy", copy as unknown as MuseStoreRecord, dir);
 }
 
-/** Remove both claudish files (`claudish logout muse`). Never touches the Keychain. */
+/** Remove both claudish files (`claudish remove muse`). Never touches the Keychain. */
 export function deleteMuseStores(dir: string = defaultMuseStoreDir()): void {
   for (const kind of Object.keys(FILE_NAMES) as MuseStoreKind[]) {
     rmSync(museStorePath(kind, dir), { force: true });

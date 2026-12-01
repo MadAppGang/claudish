@@ -1,5 +1,5 @@
 /**
- * `claudish account use claude <label|email>`: hand Claude Code's login to
+ * `claudish switch claude <label|email>`: hand Claude Code's login to
  * another Claude account claudish holds, and the recovery of a switch that did
  * not finish.
  *
@@ -16,7 +16,7 @@
  * While the journal is open both accounts are `unknown` to every reader, so
  * neither is refreshed by anyone. Recovery settles it only from evidence: the
  * writer has stopped, and the item is exactly the login before or the login
- * after. Anything else is left to `claudish account import claude`.
+ * after. Anything else is left to `claudish add claude --from-claude-code`.
  */
 
 import { randomBytes } from "node:crypto";
@@ -122,8 +122,8 @@ const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 /** An armed fault exits with this code, as a crash would leave things. */
 const FAULT_EXIT_CODE = 70;
 
-const RESUME = "claudish account use claude --resume";
-const IMPORT = "claudish account import claude";
+const RESUME = "claudish switch claude --resume";
+const IMPORT = "claudish add claude --from-claude-code";
 
 /** A refusal or a failure of the switch. `exitCode` 3: the outcome is unknown and a journal may be open. */
 export class ClaudeHandoffError extends Error {
@@ -669,7 +669,7 @@ export function recoveryRefusal(
   }
 }
 
-/** `account use claude --resume`: exit 0 when nothing is left, 3 when not settled. */
+/** `switch claude --resume`: exit 0 when nothing is left, 3 when not settled. */
 export async function resumeClaudeHandoff(input: {
   grant: ClaudeCodeItemGrant;
   deps: ClaudeHandoffDeps;
@@ -712,14 +712,14 @@ function select(rows: readonly AccountRecord[], target: HandoffTarget): AccountR
   const pool = rows.filter((row) => target.id === undefined || row.id === target.id);
   if (target.selector === undefined) {
     if (pool.length === 1) return pool[0];
-    throw new ClaudeHandoffError("No such Claude account; run `claudish account list`.");
+    throw new ClaudeHandoffError("No such Claude account; run `claudish usage`.");
   }
   const exact = pool.filter((row) => row.label === target.selector);
   if (exact.length === 1) return exact[0];
   const byEmail = pool.filter((row) => emailMatches(row.identity.email, target.selector ?? ""));
   if (exact.length === 0 && byEmail.length === 1) return byEmail[0];
   if (exact.length === 0 && byEmail.length === 0) {
-    throw new ClaudeHandoffError("No such Claude account; run `claudish account list`.");
+    throw new ClaudeHandoffError("No such Claude account; run `claudish usage`.");
   }
   throw new ClaudeHandoffError(
     `More than one Claude account matches ${target.selector}. Name one by label, or pass --id <generated-id>.`
@@ -971,7 +971,7 @@ export class ClaudeHandoff {
   async run(target: HandoffTarget): Promise<string[]> {
     if (target.id !== undefined && !ACCOUNT_ID_PATTERN.test(target.id)) {
       throw new ClaudeHandoffError(
-        "--id takes a generated account id, as `claudish account list --json` shows."
+        "--id takes a generated account id, as `claudish usage --json` shows."
       );
     }
     if (this.grant.mode !== "write") {
@@ -1331,7 +1331,7 @@ export class ClaudeHandoff {
   }
 }
 
-/** `account use claude <label|email> [--id] [--yes]`. */
+/** `switch claude <label|email> [--id] [--yes]`. */
 export function runClaudeHandoff(input: {
   to: HandoffTarget;
   grant: ClaudeCodeItemGrant;

@@ -1050,17 +1050,12 @@ async function run(): Promise<void> {
           assert.match(error.message, /different Codex identity/i);
           assert.ok(error.message.includes("my-default"), "refusal must name the configured label");
           assert.ok(
-            error.message.includes("claudish account add codex"),
+            error.message.includes("claudish add codex"),
             "refusal must explain how to add the identity"
           );
           assert.ok(
-            error.message.includes("claudish account remove codex my-default"),
+            error.message.includes("claudish remove codex my-default"),
             "refusal must explain how to remove the configured identity"
-          );
-          assert.equal(
-            error.message.includes("claudish logout codex"),
-            false,
-            "refusal must not recommend the unsupported configured-row logout"
           );
           assert.ok(
             error.message.includes("claudish login codex"),
@@ -1326,29 +1321,18 @@ async function run(): Promise<void> {
       onAccountModelsListChanged((provider: string, list: unknown) => {
         if (list === null) forgotten.push(provider);
       });
-      const { loginCommand } = await import("../auth-commands.js");
-      const out: string[] = [];
-      const exits: (number | undefined)[] = [];
-      const realLog = console.log;
-      const realError = console.error;
-      const realExit = process.exit;
-      console.log = (...args: unknown[]) => out.push(args.map(String).join(" "));
-      console.error = (...args: unknown[]) => out.push(args.map(String).join(" "));
-      process.exit = ((code?: number) => {
-        exits.push(code);
-      }) as typeof process.exit;
+      const { LoginCancelledError } = await import("./errors.js");
+      let thrown: unknown = null;
       try {
-        await loginCommand("codex");
-      } finally {
-        console.log = realLog;
-        console.error = realError;
-        process.exit = realExit;
+        await facade.login({}, undefined);
+      } catch (err) {
+        thrown = err;
       }
-      const text = out.join("\n");
-      assert.deepEqual(exits, [0], "a cancelled login exits 0: " + text);
-      assert.ok(text.includes("Cancelled; nothing was logged in."), text);
-      assert.equal(/successful/i.test(text), false, "no success line after a cancel: " + text);
-      assert.equal(/failed/i.test(text), false, "a cancel is not a failure: " + text);
+      assert.ok(
+        thrown instanceof LoginCancelledError,
+        "a cancel is a LoginCancelledError: " + String(thrown)
+      );
+      assert.equal((thrown as Error).message, "Cancelled; nothing was logged in.");
       assert.deepEqual(forgotten, [], "a cancel keeps the stored model lists");
       assert.equal(reloads, 0, "a cancel does not reload the facade's credentials");
       assert.equal(readFileSync(activeConfig, "utf8"), beforeConfig, "a cancel writes no config");

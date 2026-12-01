@@ -1,7 +1,25 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+/**
+ * `claudish remove muse` in a child process with HOME set at process start:
+ * both local stores and the process key go, and nothing outside HOME is touched.
+ */
+
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { afterAll, afterEach, describe, expect, test } = await import("bun:test");
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = await import(
+  "node:fs"
+);
+const { tmpdir } = await import("node:os");
+const { join, resolve } = await import("node:path");
+
+afterAll(() => {
+  setKeychainTestDeps(null);
+});
 
 const children: ReturnType<typeof Bun.spawn>[] = [];
 async function waitForChild(child: ReturnType<typeof Bun.spawn>) {
@@ -110,6 +128,7 @@ let roles;
 let store;
 let core;
 let auth;
+let capabilities;
 let discovery;
 let probe;
 let providerProbe;
@@ -143,7 +162,8 @@ let discoveredId;
     // Exported MuseMint projection of the §8 confirmed capture.
     mint: async () => ({ apiKey: "LLM|TESTKEY0001", subsTierName: "Muse Code Power Usage" }),
     keychainLogin: async () => ({ kind: "absent" as const }) });
-  auth = await import(${JSON.stringify(resolve(import.meta.dir, "./auth-commands.js"))});
+  auth = await import(${JSON.stringify(resolve(import.meta.dir, "../accounts-cli/run.js"))});
+  capabilities = await import(${JSON.stringify(resolve(import.meta.dir, "../accounts-cli/capabilities.js"))});
   discovery = await import(${JSON.stringify(resolve(import.meta.dir, "../providers/model-discovery.js"))});
   probe = await import(${JSON.stringify(resolve(import.meta.dir, "../providers/transport/probe-discovery.js"))});
   providerProbe = await import(${JSON.stringify(resolve(import.meta.dir, "../providers/transport/provider-model-discovery.js"))});
@@ -177,13 +197,13 @@ function noExternalEffects() {
 const scenario = process.env.MUSE_SCENARIO;
 let result;
 if (scenario === "stores") {
-  assert.notEqual(auth.findProvider("muse"), null);
+  assert.notEqual(capabilities.resolveProvider("muse"), null);
   store.writeMuseStore("own-login", { access_token: "dca:TESTTOKEN0001" }, home);
   store.writeBorrowedCopy("dca:TESTTOKEN0001", "Muse Code Power Usage", home);
   const sentinel = join(home, "unrelated-sentinel.json"); writeFileSync(sentinel, "keep");
   await core.ensureMuseCredentialReady({ prompt: false });
   assert.equal(core.currentMuseState()?.key, "LLM|TESTKEY0001");
-  await auth.logoutCommand("muse");
+  exitCodes.push((await auth.accountsCli(["remove", "muse"])).exitCode);
   assert.deepEqual(exitCodes, [0]);
   const ownExists = existsSync(store.museStorePath("own-login", home));
   const borrowedExists = existsSync(store.museStorePath("borrowed-copy", home));
@@ -200,7 +220,7 @@ if (scenario === "stores") {
   assert.ok(warmed > 0);
   assert.equal((await discovery.discoverProviderModelsCatalog("meta-muse-code")).kind, "served");
   assert.equal(discoveryCalls, warmed);
-  await auth.logoutCommand("muse");
+  exitCodes.push((await auth.accountsCli(["remove", "muse"])).exitCode);
   assert.deepEqual(exitCodes, [0]);
   assert.equal(existsSync(store.museStorePath("own-login", home)), false);
   assert.equal(existsSync(store.museStorePath("borrowed-copy", home)), false);
@@ -228,7 +248,7 @@ if (scenario === "stores") {
   const baseline = installed("meta-muse-code");
   billing.recordSignedArm("meta-muse-code", baseline ? "metered" : "subscription");
   assert.equal(installed("meta-muse-code"), !baseline);
-  await auth.logoutCommand("muse");
+  exitCodes.push((await auth.accountsCli(["remove", "muse"])).exitCode);
   assert.deepEqual(exitCodes, [0]);
   assert.equal(installed("meta-muse-code"), baseline);
   result = { reset: installed("meta-muse-code") === baseline };
@@ -283,8 +303,8 @@ realExit(0);
   return outcome;
 }
 
-describe("L1: public Muse logout with HOME set at process start", () => {
-  test("findProvider recognizes muse and logout removes both local stores and process key", async () => {
+describe("L1: claudish remove muse with HOME set at process start", () => {
+  test("resolveProvider recognizes muse and remove muse removes both local stores and process key", async () => {
     const { result, writes } = await runLogoutScenario("stores");
     expect(result).toEqual({
       ownExists: false,
@@ -294,11 +314,11 @@ describe("L1: public Muse logout with HOME set at process start", () => {
     });
     expect(writes).toBeGreaterThan(0);
   });
-  test("L1: logout clears credentials; explicit invalidation refreshes discovery", async () => {
+  test("L1: remove clears credentials; explicit invalidation refreshes discovery", async () => {
     const { result } = await runLogoutScenario("discovery");
     expect(result).toEqual({ model: "muse-spark-1.2", ids: ["muse-spark-1.2"], refreshed: true });
   });
-  test("L1: logout clears the signed-arm record through the installed billing probe", async () => {
+  test("L1: remove clears the signed-arm record through the installed billing probe", async () => {
     const { result } = await runLogoutScenario("billing");
     expect(result).toEqual({ reset: true });
   });
