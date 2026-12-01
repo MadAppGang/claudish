@@ -29,6 +29,26 @@ async function handoffDeps(deps: ClaudeBackendDeps): Promise<ClaudeHandoffDeps> 
   return { configPath: await configPath(), ...deps.handoff };
 }
 
+async function stateOf(handoff: ClaudeHandoffDeps) {
+  return handoff.state ?? (await import("../../auth/accounts/state-store.js")).getStateStore();
+}
+
+/** A switch or `--resume` whose outcome is unknown (exit 3) suspends automatic follow. */
+async function suspendOnUnknown(
+  handoff: ClaudeHandoffDeps,
+  work: () => Promise<string[]>
+): Promise<string[]> {
+  try {
+    return await work();
+  } catch (err) {
+    if (err instanceof Error && (err as { exitCode?: unknown }).exitCode === 3) {
+      const { suspendFollow } = await import("../../auth/accounts/claude-follow.js");
+      await suspendFollow(await stateOf(handoff), err.message, (handoff.now ?? Date.now)());
+    }
+    throw err;
+  }
+}
+
 /** `switch claude --id <T> --if-exhausted <H> --item <key>`: one JSON line, exit 0, 1 or 3. */
 async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: string) {
   const { runClaudeFollow } = await import("../../auth/accounts/claude-follow.js");
@@ -115,19 +135,30 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
           return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
-        return runClaudeHandoff({
-          to: { id: ref.id, yes: o.yes },
-          grant: await grantFor(deps, "write"),
-          deps: await handoffDeps(deps),
-        });
+        const handoff = await handoffDeps(deps);
+        return suspendOnUnknown(handoff, async () =>
+          runClaudeHandoff({
+            to: { id: ref.id, yes: o.yes },
+            grant: await grantFor(deps, "write"),
+            deps: handoff,
+          })
+        );
       }),
     resume: () =>
       translated(async () => {
         const { resumeClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
-        return resumeClaudeHandoff({
-          grant: await grantFor(deps, "write"),
-          deps: await handoffDeps(deps),
-        });
+        const handoff = await handoffDeps(deps);
+        const lines = await suspendOnUnknown(handoff, async () =>
+          resumeClaudeHandoff({ grant: await grantFor(deps, "write"), deps: handoff })
+        );
+        const { clearFollowSuspension } = await import("../../auth/accounts/claude-follow.js");
+        try {
+          const cleared = await clearFollowSuspension(await stateOf(handoff));
+          return cleared ? [...lines, "Automatic follow is on again."] : lines;
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          return [...lines, `Automatic follow stays suspended: ${reason}`];
+        }
       }),
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();

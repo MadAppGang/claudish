@@ -322,6 +322,32 @@ async function settleClaim(
 }
 
 /**
+ * A switch's outcome is unknown: no automatic follow until `--resume` settles
+ * it. An earlier suspension is kept. Never throws; a failure is logged.
+ */
+export async function suspendFollow(state: StateStore, reason: string, at: number): Promise<void> {
+  try {
+    await state.commitFollow((current) => ({
+      ...current,
+      followSuspended: current.followSuspended ?? { at, reason },
+    }));
+  } catch (err) {
+    log(`[accounts] native-anthropic: the follow could not be suspended: ${errorText(err)}`);
+  }
+}
+
+/** `--resume` settled: the suspension is cleared. Returns whether there was one. */
+export async function clearFollowSuspension(state: StateStore): Promise<boolean> {
+  let had = false;
+  await state.commitFollow((current) => {
+    const { followSuspended, ...rest } = current;
+    had = followSuspended !== undefined;
+    return rest;
+  });
+  return had;
+}
+
+/**
  * Run one follow H -> T. Never asks: a condition that does not hold is
  * `skipped`. Throws nothing a caller must handle; every end is a result.
  */
