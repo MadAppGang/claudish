@@ -118,16 +118,16 @@ test("a narrower dialog drops PLAN first; ORGANIZATION and STATUS stay whole", a
   expect(frame).toContain("▶ i@madappgang.com     Jack Rudenko  31%      4d 20h    active");
   expect(frame).not.toContain("…");
   // The focused row's plan moves under the list.
-  expect(frame).toMatch(/│ Ultra\s+│/);
+  expect(frame).toMatch(/│ {3}Plan: Ultra\s+│/);
 });
 
-test("narrower still drops ORGANIZATION too, and the line under the list shows both", async () => {
+test("narrower still drops ORGANIZATION too, and the status area shows both", async () => {
   const frame = await frameAt(60);
   expect(frame).not.toContain("PLAN");
   expect(frame).not.toContain("ORGANIZATION");
   expect(frame).toContain("▶ i@madappgang.com     31%      4d 20h    active");
   expect(frame).not.toContain("…");
-  expect(frame).toContain("Jack Rudenko · Ultra");
+  expect(frame).toContain("Organization: Jack Rudenko   Plan: Ultra");
 });
 
 test("only when both are gone is a row cut from its end", async () => {

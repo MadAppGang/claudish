@@ -19,9 +19,13 @@
  * dim on a line of its own for {@link NOTICE_MS}, or until the next key.
  *
  * A table wider than the dialog drops whole columns, PLAN and then
- * ORGANIZATION ({@link DROPPABLE_COLUMNS}); the focused row's dropped values
- * show on the line under the list. Only a table still too wide after both is
- * cut from its end.
+ * ORGANIZATION ({@link DROPPABLE_COLUMNS}). Only a table still too wide after
+ * both is cut from its end.
+ *
+ * Below the rule under the list, so it never reads as one more row, a status
+ * area indented as far as the rows' text: the focused row's dropped values,
+ * each with its column's label (`Organization: …   Plan: Ultra`), and its
+ * detail; under them, a copy's notice.
  *
  * The claudish wordmark sits above the dialog when the terminal has the rows
  * for both ({@link logoFor}); the list always wins the rows.
@@ -193,14 +197,43 @@ export function fitTable(
   return { header: fittedHeader, lines: fitted, dropped: order };
 }
 
-/** The line's cells in `columns`, in the line's order, padding trimmed, empty ones left out. */
-function cellsOf(line: readonly RowSegment[], columns: readonly string[]): string[] {
+/**
+ * The line's cells in `columns` as `[column, text]`, in the line's order,
+ * padding trimmed, empty ones left out.
+ */
+function cellsOf(line: readonly RowSegment[], columns: readonly string[]): [string, string][] {
   const cells = new Map<string, string>();
   for (const s of line) {
     if (s.column === undefined || !columns.includes(s.column)) continue;
     cells.set(s.column, (cells.get(s.column) ?? "") + s.text);
   }
-  return [...cells.values()].map((text) => text.trim()).filter((text) => text !== "");
+  return [...cells.entries()]
+    .map(([column, text]): [string, string] => [column, text.trim()])
+    .filter(([, text]) => text !== "");
+}
+
+/** A column header as a label: `ORGANIZATION` reads `Organization`. */
+const labelOf = (column: string): string =>
+  column.charAt(0).toUpperCase() + column.slice(1).toLowerCase();
+
+/** The run between two items of the status area. */
+const STATUS_GAP = "   ";
+
+/**
+ * The status area's first line for the focused row: each value in `dropped`
+ * after its label (the label subtle, the value plain), then the row's detail.
+ */
+export function statusSegments(
+  line: readonly RowSegment[],
+  dropped: readonly string[],
+  detail: string | undefined
+): RowSegment[] {
+  const items: RowSegment[][] = cellsOf(line, dropped).map(([column, text]) => [
+    { text: `${labelOf(column)}: `, dim: true },
+    { text, dim: false },
+  ]);
+  if (detail) items.push([{ text: detail, dim: true }]);
+  return items.flatMap((item, i) => (i === 0 ? item : [{ text: STATUS_GAP, dim: false }, ...item]));
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
@@ -470,15 +503,16 @@ export function AccountPicker({
   const fittedHeader = fit.header;
   const lines = fit.lines;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
-  // Border, then the list view's lines (with the bottom and notice lines) or the
-  // name input's two, then the rule and hints.
+  // Border, then the list view's lines and rule, its status area's two lines and
+  // the hints; or the name input's two lines, the rule and the hints.
   const dialogRows =
-    view === "new" ? 2 + 2 + 2 : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 2 + 2;
+    view === "new"
+      ? 2 + 2 + 2
+      : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2 + 1;
   const logo = logoFor(termWidth, termHeight, dialogRows);
-  const bottomLine = [
-    ...(focused ? cellsOf(tableLines[cursor] ?? [], fit.dropped) : []),
-    ...(focused?.detail ? [focused.detail] : []),
-  ].join(" · ");
+  const statusLine = focused
+    ? clipSegments(statusSegments(tableLines[cursor] ?? [], fit.dropped, focused.detail), inner - 2)
+    : [];
 
   if (view === "new") {
     return (
@@ -563,17 +597,26 @@ export function AccountPicker({
             </text>
           </box>
         ) : null}
-        <box height={1} flexShrink={0}>
-          <text>
-            <span fg={tokens.subtle}>{truncate(bottomLine, inner)}</span>
-          </text>
-        </box>
-        <box height={1} flexShrink={0}>
-          <text>
-            <span fg={tokens.subtle}>{notice ? truncate(notice.text, inner) : ""}</span>
-          </text>
-        </box>
         <Rule />
+        <box height={1} flexShrink={0}>
+          <text>
+            <span fg={tokens.subtle}>{"  "}</span>
+            {statusLine.map((s, i) => (
+              <span
+                // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
+                key={i}
+                fg={s.dim ? tokens.subtle : tokens.text}
+              >
+                {s.text}
+              </span>
+            ))}
+          </text>
+        </box>
+        <box height={1} flexShrink={0}>
+          <text>
+            <span fg={tokens.subtle}>{notice ? `  ${truncate(notice.text, inner - 2)}` : ""}</span>
+          </text>
+        </box>
         <Hints
           hints={[
             { key: "↑↓", label: "move" },
