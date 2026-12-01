@@ -5,7 +5,8 @@
  */
 
 import type { CodexManagementCommand } from "../../auth/accounts/management.js";
-import type { AccountBackend } from "../backend.js";
+import { LEGACY_CODEX_ACCOUNT_ID, LEGACY_CODEX_LABEL } from "../../auth/accounts/registry.js";
+import type { AccountBackend, AccountRef } from "../backend.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
 export interface CodexBackendDeps {
@@ -13,6 +14,14 @@ export interface CodexBackendDeps {
   run?: (command: CodexManagementCommand) => Promise<string[]>;
   /** The quota adapter's live read, one box per account. */
   liveUsage?: () => Promise<string[]>;
+}
+
+/**
+ * How the management names a row: by generated id, except the synthesized
+ * legacy login, which has no generated id and is named by its label.
+ */
+function named(ref: AccountRef): { id: string } | { selector: string } {
+  return ref.id === LEGACY_CODEX_ACCOUNT_ID ? { selector: LEGACY_CODEX_LABEL } : { id: ref.id };
 }
 
 export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
@@ -31,7 +40,7 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
     signIn: (target) =>
       translated(() =>
         "ref" in target
-          ? run({ verb: "login", id: target.ref.id })
+          ? run({ verb: "login", ...named(target.ref) })
           : run({
               verb: "add",
               ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
@@ -40,18 +49,18 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
     edit: (ref, change) =>
       translated(() =>
         "enable" in change
-          ? run({ verb: "enable", id: ref.id })
-          : run({ verb: "rename", id: ref.id, newLabel: change.rename })
+          ? run({ verb: "enable", ...named(ref) })
+          : run({ verb: "rename", ...named(ref), newLabel: change.rename })
       ),
     remove: (ref, o) => {
       if (!ref) throw new Error("names no Codex account.");
       return translated(() =>
         o.disable
-          ? run({ verb: "disable", id: ref.id })
-          : run({ verb: "remove", id: ref.id, yes: o.yes, deleteFile: o.deleteFile })
+          ? run({ verb: "disable", ...named(ref) })
+          : run({ verb: "remove", ...named(ref), yes: o.yes, deleteFile: o.deleteFile })
       );
     },
-    switchTo: (ref) => translated(() => run({ verb: "use", id: ref.id })),
+    switchTo: (ref) => translated(() => run({ verb: "use", ...named(ref) })),
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();
       if (o.forecastMs !== undefined) return forecast(o.forecastMs, o.json);
