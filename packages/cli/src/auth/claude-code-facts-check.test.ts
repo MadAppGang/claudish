@@ -184,3 +184,105 @@ describe("the locks windows hash the helpers they call", () => {
     expect(texts["write lines"]).toContain('"hex"');
   });
 });
+
+describe("the helpers a helper calls are hashed too", () => {
+  /** The lock helper calls `dp`, defined beside it in the lock chunk. */
+  const nested = (dp: string): Bodies => ({
+    ...BODIES,
+    lock: `return dp(e)+r.stale}function dp(e){${dp}`,
+  });
+
+  test("a change to a helper's own helper changes every window that reaches it", () => {
+    const facts = factsOf(binary(NAMES, nested("return e+15000")));
+    const changed = binary(NAMES, nested("return e+99999"));
+    expect(lockMismatches(changed, facts).sort()).toEqual(["refresh lock taker", "write lock"]);
+  });
+
+  test("a helper's own helper the binary does not define cuts no window", () => {
+    const text = binary(NAMES, { ...BODIES, lock: "return dq(e)+r.stale" });
+    const read = readClaudeCodeLocks(text);
+    expect(read.windows["write lock"]).toBeNull();
+    expect(read.windows["refresh lock taker"]).toBeNull();
+  });
+
+  test("an unresolved helper three levels down cuts no window", () => {
+    const lock = "return d1(e)}function d1(e){return d2(e)}function d2(e){return d3(e)";
+    expect(
+      readClaudeCodeLocks(binary(NAMES, { ...BODIES, lock })).windows["write lock"]
+    ).toBeNull();
+  });
+
+  test("helpers that call each other are hashed once each, and still compare", () => {
+    const cycle = (n: string) =>
+      binary(NAMES, {
+        ...BODIES,
+        lock: `return da(e)}function da(e){return e>0?db(e-1):${n}}function db(e){return da(e)`,
+      });
+    const facts = factsOf(cycle("0"));
+    expect(lockMismatches(cycle("0"), facts)).toEqual([]);
+    expect(lockMismatches(cycle("1"), facts).sort()).toEqual(["refresh lock taker", "write lock"]);
+  });
+
+  test("a chain of helpers deeper than the limit cuts no window", () => {
+    const chain = Array.from({ length: 40 }, (_, i) => `return h${i}(e)}function h${i}(e){`);
+    const lock = `${chain.join("")}return e`;
+    expect(
+      readClaudeCodeLocks(binary(NAMES, { ...BODIES, lock })).windows["write lock"]
+    ).toBeNull();
+  });
+
+  test("a variable assigned at run time is hashed as its declaration", () => {
+    const lock =
+      'if(!e)throw TypeError("no path");return sb?.()??e+r.stale}var sb;function setSb(e){sb=e';
+    const texts = claudeCodeLockWindowTexts(binary(NAMES, { ...BODIES, lock }));
+    expect(texts["write lock"]).toContain("var #0");
+    expect(texts["write lock"]).not.toContain("TypeError (");
+  });
+
+  test("a chunk path a helper names as a string does not change the hash", () => {
+    const requiring = (n: Names) =>
+      binary(n, {
+        ...BODIES,
+        configCall: () => "Rq()",
+        configDir: `${BODIES.configDir}}function Rq(){return import.meta.require("/$bunfs/root/${n.lockChunk}.js")`,
+      });
+    const facts = factsOf(requiring(NAMES));
+    expect(lockMismatches(requiring(renamed()), facts)).toEqual([]);
+  });
+
+  test("renamed nested helpers still pass", () => {
+    const facts = factsOf(binary(NAMES, nested("return e+15000")));
+    const renamedNested: Bodies = {
+      ...BODIES,
+      lock: "return Zq(e)+r.stale}function Zq(e){return e+15000",
+    };
+    expect(lockMismatches(binary(renamed(), renamedNested), facts)).toEqual([]);
+  });
+});
+
+describe("a call a scope-flat reading would miss", () => {
+  const changedConfig = 'return "/elsewhere"';
+
+  test("a name an inner callback binds does not hide the call outside it", () => {
+    const shadowed = (configDir: string) =>
+      binary(NAMES, {
+        ...BODIES,
+        configDir,
+        configCall: (n) => `([1].map((${n.configDir})=>${n.configDir}),${n.configDir}())`,
+      });
+    const facts = factsOf(shadowed(BODIES.configDir));
+    expect(lockMismatches(shadowed(changedConfig), facts)).toEqual(["write lock"]);
+  });
+
+  test("an indirect (0,F)() call is hashed", () => {
+    const indirect = (configDir: string) =>
+      binary(NAMES, { ...BODIES, configDir, configCall: (n) => `(0,${n.configDir})()` });
+    const facts = factsOf(indirect(BODIES.configDir));
+    expect(lockMismatches(indirect(changedConfig), facts)).toEqual(["write lock"]);
+  });
+
+  test("a parameter called inside its own function is still local", () => {
+    // `r(o)` in the write lock caller calls its own parameter, not a helper.
+    expect(claudeCodeLockWindowTexts(binary())["write lock caller"]).not.toBeNull();
+  });
+});
