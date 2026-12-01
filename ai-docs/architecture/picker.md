@@ -35,9 +35,14 @@ Three structural rules follow, and each removes a class of defect:
 a resize with no code. The model picker and the account selector (`AccountPicker.tsx`) share it.
 The account selector's width is what its widest line needs (`accountDialogWidth`: a row with its
 cursor and reason, the title and status, the hints), capped at the terminal less two columns on
-each side; under 60 columns it takes the whole width and a row is cut from its end, so its first
-column, the email, is the last to go. `AccountPicker-centred.test.tsx` measures the border box's
-offsets at 120x40 and 80x24 and after a resize.
+each side; under 60 columns it takes the whole width. A table wider than the dialog drops whole
+columns, PLAN first and then ORGANIZATION (`fitTable`, `DROPPABLE_COLUMNS`), and the focused row's
+dropped values move to the line under the list (`Jack Rudenko · Ultra`). A cell is never shortened
+with `…`: a usage cell cut to `5…` or a status cut to `R…` reads as a different value, while a
+missing column reads as missing. Only a table still too wide after both drops is cut from its end,
+so its first column, the email, is the last to go. `AccountPicker-fit.test.tsx` pins the order.
+`AccountPicker-centred.test.tsx` measures the border box's offsets at 120x40 and 80x24 and after
+a resize.
 
 ## The provider list is the default screen, and nothing is prefetched
 

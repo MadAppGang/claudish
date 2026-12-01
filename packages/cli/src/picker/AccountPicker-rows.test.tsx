@@ -10,12 +10,10 @@ import { act } from "react";
 import { tokens } from "../tui/viz/tokens.js";
 import {
   AccountPicker,
-  ORGANIZATION_MIN,
   type PickerAccountRow,
   accountCount,
   alignCells,
   clipSegments,
-  fitColumn,
   segmentColor,
 } from "./AccountPicker.js";
 
@@ -104,42 +102,6 @@ test("a warn run draws in the warning colour and an ok run in the success colour
 
 test("a row the command cannot take keeps its status colour", () => {
   expect(segmentColor({ text: "active", dim: false, tone: "ok" }, true)).toBe(tokens.success);
-});
-
-test("a row too wide shortens the organization first, every row alike", () => {
-  const seg = (text: string, column?: string) => ({
-    text,
-    dim: false,
-    ...(column ? { column } : {}),
-  });
-  const header = [
-    seg("ACCOUNT", "ACCOUNT"),
-    seg("  "),
-    seg("ORGANIZATION         ", "ORGANIZATION"),
-    seg("  "),
-    seg("STATUS", "STATUS"),
-  ];
-  const rows = [
-    [
-      seg("a@b.c  ", "ACCOUNT"),
-      seg("  "),
-      seg("Passflow Organization", "ORGANIZATION"),
-      seg("  "),
-      seg("relogin required", "STATUS"),
-    ],
-  ];
-  const fitted = fitColumn([header, ...rows], "ORGANIZATION", 10);
-  const text = (line: readonly { text: string }[] | undefined) =>
-    (line ?? []).map((s) => s.text).join("");
-  expect(text(fitted[1])).toBe("a@b.c    Passflow O…  relogin required");
-  expect(text(fitted[0])).toBe("ACCOUNT  ORGANIZATI…  STATUS");
-  expect(text(fitted[1]).endsWith("relogin required")).toBe(true);
-});
-
-test("the organization never shrinks below its floor", () => {
-  const line = [{ text: "Passflow Organization", dim: false, column: "ORGANIZATION" }];
-  const fitted = fitColumn([line], "ORGANIZATION", 100);
-  expect(fitted[0]?.[0]?.text.length).toBe(ORGANIZATION_MIN);
 });
 
 test("clipping keeps a run's tone", () => {

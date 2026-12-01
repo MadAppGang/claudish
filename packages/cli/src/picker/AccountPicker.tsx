@@ -17,6 +17,11 @@
  * cell is whole however narrow the dialog drew it. It is offered only with a
  * header, since the header names the table's columns.
  *
+ * A table wider than the dialog drops whole columns, PLAN and then
+ * ORGANIZATION ({@link DROPPABLE_COLUMNS}); the focused row's dropped values
+ * show on the line under the list. Only a table still too wide after both is
+ * cut from its end.
+ *
  * The text is also selectable with the mouse: OpenTUI's renderer (with its
  * default `useMouse`) starts a selection on a left-button press over a text
  * node and emits `selection` on release. The selected text goes to the same
@@ -92,34 +97,80 @@ export function segmentColor(s: RowSegment, rowDisabled: boolean): string {
   return tokens.text;
 }
 
-/** The column a narrow dialog shortens first, and the width it keeps. */
-export const ORGANIZATION_COLUMN = "ORGANIZATION";
-export const ORGANIZATION_MIN = 8;
+/**
+ * The columns a dialog too narrow for the table drops, in the order it drops
+ * them: whole columns, the least important first.
+ */
+export const DROPPABLE_COLUMNS: readonly string[] = ["PLAN", "ORGANIZATION"];
+
+/** The run between two cells, in the accounts table and in {@link alignCells}. */
+const CELL_GAP = "  ";
+
+const blank = (s: RowSegment) => s.column === undefined && s.text.trim() === "";
 
 /**
- * The lines with one column narrowed by `by` characters, never below
- * {@link ORGANIZATION_MIN}, the same in every line so the columns stay aligned.
- * A cut cell ends in `…`. Lines without the column are returned unchanged.
+ * The lines without the cells of `columns`, each cell taken out with its gap,
+ * so the remaining columns stay aligned. A line whose last cell went loses its
+ * padding.
  */
-export function fitColumn(
+export function dropColumns(
   lines: readonly (readonly RowSegment[])[],
-  column: string,
-  by: number
+  columns: readonly string[]
 ): RowSegment[][] {
-  const width = Math.max(
-    0,
-    ...lines.flatMap((line) => line.filter((s) => s.column === column).map((s) => s.text.length))
+  if (columns.length === 0) return lines.map((line) => [...line]);
+  return lines.map((line) => {
+    const kept = line.filter(
+      (s) => !blank(s) && !(s.column !== undefined && columns.includes(s.column))
+    );
+    const out = kept.flatMap((s, i) => (i === 0 ? [s] : [{ text: CELL_GAP, dim: false }, s]));
+    const last = out[out.length - 1];
+    if (last) out[out.length - 1] = { ...last, text: last.text.trimEnd() };
+    return out;
+  });
+}
+
+const lineWidth = (line: readonly RowSegment[]) => line.reduce((n, s) => n + s.text.length, 0);
+
+/**
+ * The table fitted to `room` columns: {@link DROPPABLE_COLUMNS} dropped one at
+ * a time, each only while the widest line (a row with its `extra` reason
+ * width) is still too wide. `dropped` lists the dropped columns in the
+ * header's order. A table still too wide is left for the caller to cut.
+ */
+export function fitTable(
+  header: readonly RowSegment[] | undefined,
+  lines: readonly (readonly RowSegment[])[],
+  extra: readonly number[],
+  room: number
+): { header: RowSegment[] | undefined; lines: RowSegment[][]; dropped: string[] } {
+  const widest = (fitted: readonly (readonly RowSegment[])[]) =>
+    Math.max(0, ...fitted.map((line, i) => lineWidth(line) + (extra[i] ?? 0)));
+  const all = header ? [header, ...lines] : lines;
+  const present = new Set(all.flatMap((line) => line.flatMap((s) => (s.column ? [s.column] : []))));
+  const dropped: string[] = [];
+  let fittedHeader = header ? [...header] : undefined;
+  let fitted = lines.map((line) => [...line]);
+  for (const column of DROPPABLE_COLUMNS) {
+    const tooWide =
+      widest(fitted) > room || (fittedHeader ? lineWidth(fittedHeader) > room : false);
+    if (!tooWide) break;
+    if (!present.has(column)) continue;
+    dropped.push(column);
+    fitted = dropColumns(lines, dropped);
+    fittedHeader = header ? dropColumns([header], dropped)[0] : undefined;
+  }
+  const order = (header ?? lines[0] ?? []).flatMap((s) =>
+    s.column && dropped.includes(s.column) ? [s.column] : []
   );
-  const target = Math.max(ORGANIZATION_MIN, width - by);
-  if (target >= width) return lines.map((line) => [...line]);
-  return lines.map((line) =>
-    line.map((s) => {
-      if (s.column !== column) return s;
-      const text = s.text.trimEnd();
-      const cut = text.length > target ? `${text.slice(0, target - 1)}…` : text;
-      return { ...s, text: cut.padEnd(target) };
-    })
-  );
+  return { header: fittedHeader, lines: fitted, dropped: order };
+}
+
+/** The line's cells in `columns`, in the line's order, padding trimmed, empty ones left out. */
+function cellsOf(line: readonly RowSegment[], columns: readonly string[]): string[] {
+  return line
+    .filter((s) => s.column !== undefined && columns.includes(s.column))
+    .map((s) => s.text.trim())
+    .filter((text) => text !== "");
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
@@ -355,15 +406,19 @@ export function AccountPicker({
   ];
   const width = accountDialogWidth(termWidth, rowWidths, title, status);
   const inner = width - FRAME_COLUMNS;
-  // Too wide: the organization gives up room first, so the status stays whole.
-  const over = Math.max(0, ...rowWidths) - (inner - 2);
-  const fitted =
-    over > 0
-      ? fitColumn([...(header ? [header] : []), ...tableLines], ORGANIZATION_COLUMN, over)
-      : [...(header ? [header] : []), ...tableLines];
-  const fittedHeader = header ? fitted[0] : undefined;
-  const lines = header ? fitted.slice(1) : fitted;
+  const fit = fitTable(
+    header,
+    tableLines,
+    rows.map((row) => reasonOf(row).length),
+    inner - 2
+  );
+  const fittedHeader = fit.header;
+  const lines = fit.lines;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
+  const bottomLine = [
+    ...(focused ? cellsOf(tableLines[cursor] ?? [], fit.dropped) : []),
+    ...(focused?.detail ? [focused.detail] : []),
+  ].join(" · ");
 
   if (view === "new") {
     return (
@@ -450,7 +505,7 @@ export function AccountPicker({
             {notice ? (
               <span fg={tokens.success}>{truncate(notice, inner)}</span>
             ) : (
-              <span fg={tokens.subtle}>{truncate(focused?.detail ?? "", inner)}</span>
+              <span fg={tokens.subtle}>{truncate(bottomLine, inner)}</span>
             )}
           </text>
         </box>
