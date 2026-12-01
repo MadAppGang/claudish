@@ -31,7 +31,7 @@ import type { ClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account-label.js";
 import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
 import { ClaudeAccountImport, type ClaudeImportDeps, fillClaudeIdentity } from "./claude-import.js";
-import { CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
+import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
 import { type AccountOwner, claudeOwnership, sameItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { LoginCancelledError } from "./errors.js";
@@ -257,18 +257,17 @@ export class ClaudeHarnessLogin {
   }
 
   private async acceptNotice(): Promise<void> {
-    if (this.entry().noticeAcceptedAt) return;
-    const ask =
-      this.deps.confirm ??
-      (async (message: string) =>
-        (await import("@inquirer/prompts")).confirm({ message, default: false }));
-    if (!(await ask(CLAUDE_OWNED_ACCOUNTS_NOTICE))) {
-      throw new LoginCancelledError("Cancelled; no account was added.");
+    try {
+      await acceptClaudeNotice({
+        configPath: this.deps.configPath,
+        interactive: true,
+        ...(this.deps.confirm ? { confirm: this.deps.confirm } : {}),
+        now: this.now,
+      });
+    } catch (err) {
+      if (err instanceof ClaudeNoticeError) throw new LoginCancelledError(err.message);
+      throw err;
     }
-    const acceptedAt = new Date(this.now()).toISOString();
-    mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
-      entry.noticeAcceptedAt ??= acceptedAt;
-    });
   }
 
   private async readItem(): Promise<ClaudeCodeItem | null> {

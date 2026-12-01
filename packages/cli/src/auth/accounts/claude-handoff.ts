@@ -55,7 +55,7 @@ import type { ClaudeProfile } from "../claude-oauth.js";
 import { emailMatches } from "./account-label.js";
 import { findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import { requireClaudeCodeFacts } from "./claude-import.js";
-import { CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
+import { CLAUDE_NOTICE_DECLINED, CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
 import {
   type HandoffJournal,
   type OwnershipSnapshot,
@@ -1014,7 +1014,7 @@ export class ClaudeHandoff {
     // Step 1: notice, facts.
     if (!liveEntry(this.deps.configPath()).noticeAcceptedAt) {
       if (!(await this.ask(CLAUDE_OWNED_ACCOUNTS_NOTICE))) {
-        return ["Cancelled; Claude Code's login was not changed."];
+        return [CLAUDE_NOTICE_DECLINED];
       }
       const acceptedAt = new Date(this.now()).toISOString();
       mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {

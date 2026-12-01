@@ -45,8 +45,10 @@ import {
   recoveryRefusal,
 } from "./claude-handoff.js";
 import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
+import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
 import { parseItemBinding, sameItemBinding } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { LoginCancelledError } from "./errors.js";
 import { accountRefreshLockPath } from "./paths.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { getAccountRegistry } from "./registry.js";
@@ -77,10 +79,6 @@ import {
 
 const PROVIDER = "native-anthropic";
 type ConfigRow = SubscriptionAccountsEntry["accounts"][number];
-
-export const CLAUDE_IMPORT_NOTICE =
-  "Add only Claude accounts you own and pay for. Switching between subscriptions may be " +
-  "restricted by Anthropic's terms; this tool is not permission to bypass them.";
 
 export const NO_CLAUDE_CODE_LOGIN =
   "Claude Code has no login on this Mac. Run `claude`, use /login, then run " +
@@ -125,6 +123,10 @@ export interface ClaudeImportDeps {
   now?: () => number;
   newId?: () => string;
   print?: (line: string) => void;
+  /** Both stdin and stdout are a terminal: the owned-accounts notice can be asked. */
+  interactive?: boolean;
+  /** Asks the owned-accounts notice; answers whether it was accepted. */
+  confirm?: (message: string) => Promise<boolean>;
 }
 
 /** What an adoption may do beyond binding the item's account. */
@@ -747,6 +749,24 @@ export class ClaudeAccountImport {
     }
   }
 
+  /** The owned-accounts notice, asked once; refused without a terminal, a cancel when declined. */
+  private async acceptNotice(): Promise<void> {
+    try {
+      await acceptClaudeNotice({
+        configPath: this.deps.configPath,
+        interactive:
+          this.deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true),
+        ...(this.deps.confirm ? { confirm: this.deps.confirm } : {}),
+        now: this.now,
+      });
+    } catch (err) {
+      if (err instanceof ClaudeNoticeError && err.cancelled) {
+        throw new LoginCancelledError(err.message);
+      }
+      throw err instanceof ClaudeNoticeError ? new ClaudeImportError(err.message) : err;
+    }
+  }
+
   async run(opts: { label?: string } = {}): Promise<string[]> {
     return (await this.adopt(opts)).lines;
   }
@@ -756,7 +776,7 @@ export class ClaudeAccountImport {
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
     }
-    this.print(CLAUDE_IMPORT_NOTICE);
+    await this.acceptNotice();
     await this.checkFacts();
     const binding = this.deps.grant.binding;
 

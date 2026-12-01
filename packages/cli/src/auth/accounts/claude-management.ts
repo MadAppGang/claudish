@@ -38,9 +38,57 @@ export type ClaudeManagementCommand =
   | { verb: "remove"; selector?: string; id?: string; yes?: boolean }
   | { verb: "rename"; selector?: string; id?: string; newLabel: string };
 
-export const CLAUDE_OWNED_ACCOUNTS_NOTICE =
-  "Add only Claude accounts you own and pay for. Switching between subscriptions may be " +
-  "restricted by Anthropic's terms; this tool is not permission to bypass them. Accept and continue?";
+/** The owned-accounts notice, asked once per provider; `confirm` adds `(y/N)`. */
+export const CLAUDE_OWNED_ACCOUNTS_NOTICE = "Use only accounts you own and pay for. Continue?";
+
+/** The notice not yet accepted, and no terminal to ask it on. */
+export const CLAUDE_NOTICE_NEEDS_TERMINAL =
+  "Use only accounts you own and pay for. Run this in a terminal once to accept.";
+
+/** The notice declined. */
+export const CLAUDE_NOTICE_DECLINED = "Cancelled. Nothing changed.";
+
+/** The owned-accounts notice was not accepted, or could not be asked. */
+export class ClaudeNoticeError extends Error {
+  constructor(
+    message: string,
+    readonly cancelled: boolean
+  ) {
+    super(message);
+    this.name = "ClaudeNoticeError";
+  }
+}
+
+/**
+ * Asks the owned-accounts notice when the Claude entry has no
+ * `noticeAcceptedAt`, and records the acceptance. Once accepted it is never
+ * asked or printed again, by any verb. Without a terminal it refuses rather
+ * than accept on the user's behalf.
+ */
+export async function acceptClaudeNotice(deps: {
+  configPath: () => string;
+  interactive: boolean;
+  confirm?: (message: string) => Promise<boolean>;
+  now?: () => number;
+}): Promise<void> {
+  const accepted = withRawConfigTransaction(deps.configPath(), (raw) => ({
+    config: raw,
+    result: entryOf(raw).noticeAcceptedAt,
+  }));
+  if (accepted) return;
+  if (!deps.interactive) throw new ClaudeNoticeError(CLAUDE_NOTICE_NEEDS_TERMINAL, false);
+  const ask =
+    deps.confirm ??
+    (async (message: string) =>
+      (await import("@inquirer/prompts")).confirm({ message, default: false }));
+  if (!(await ask(CLAUDE_OWNED_ACCOUNTS_NOTICE))) {
+    throw new ClaudeNoticeError(CLAUDE_NOTICE_DECLINED, true);
+  }
+  const acceptedAt = new Date((deps.now ?? Date.now)()).toISOString();
+  mutateAccountsConfig(deps.configPath(), PROVIDER, (entry) => {
+    entry.noticeAcceptedAt ??= acceptedAt;
+  });
+}
 
 export interface ClaudeManagementDeps {
   configPath: () => string;

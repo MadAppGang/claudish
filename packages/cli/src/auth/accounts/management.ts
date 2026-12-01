@@ -78,9 +78,7 @@ export type CodexManagementCommand =
   | { verb: "remove"; selector?: string; id?: string; yes?: boolean; deleteFile?: boolean }
   | { verb: "rename"; selector?: string; id?: string; newLabel: string };
 
-export const OWNED_ACCOUNTS_NOTICE =
-  "Add only Codex accounts you own and pay for. Switching between subscriptions may be " +
-  "restricted by OpenAI's terms; this tool is not permission to bypass them. Accept and continue?";
+export const OWNED_ACCOUNTS_NOTICE = "Use only accounts you own and pay for. Continue?";
 
 const LEGACY_LOGIN_REFUSED =
   "Codex accounts are managed by `claudish add codex`, or the legacy login was removed. " +
