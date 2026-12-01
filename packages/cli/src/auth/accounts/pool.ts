@@ -604,6 +604,16 @@ export class AccountPool {
     return row ? this.refOf(row) : null;
   }
 
+  /**
+   * The account a bearer is known to belong to, held or not: bound in this
+   * process or named by `state.json`. Null when nothing is known.
+   */
+  boundAccountOf(inboundFor: InboundFor): string | null {
+    const native = this.nativePool(false);
+    if (!native) return null;
+    return this.inboundBindings.accountOf(inboundFor.inboundFingerprint) ?? null;
+  }
+
   /** The follow fields of `state.json`, from a cached read; null when it cannot be read. */
   followState(): FollowState | null {
     const followed = this.state.followSnapshot({ force: false });

@@ -231,6 +231,8 @@ export interface LastFollow {
   to: string;
   outcome: FollowOutcome;
   reason?: string;
+  /** The item binding key the follow was for. */
+  item?: string;
 }
 
 /** Set by any switch whose outcome is unknown; automatic follow stays off until `--resume` settles. */
@@ -284,7 +286,7 @@ function parseFollowClaim(raw: unknown): FollowClaim | undefined {
 
 function parseLastFollow(raw: unknown): LastFollow | undefined {
   if (!isRecord(raw)) return undefined;
-  const { at, from, to, outcome, reason } = raw;
+  const { at, from, to, outcome, reason, item } = raw;
   if (
     typeof at !== "number" ||
     !Number.isFinite(at) ||
@@ -301,6 +303,7 @@ function parseLastFollow(raw: unknown): LastFollow | undefined {
     to,
     outcome: outcome as FollowOutcome,
     ...(typeof reason === "string" ? { reason } : {}),
+    ...(typeof item === "string" ? { item } : {}),
   };
 }
 

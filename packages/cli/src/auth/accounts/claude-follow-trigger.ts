@@ -1,11 +1,17 @@
 /**
  * Automatic follow, the proxy's side: when to start the follow child, the
- * in-process gates that keep it to one at a time.
+ * in-process gates that keep it to one at a time, and the follow window.
  *
  * The proxy never writes Claude Code's item and never waits for the child: a
  * request that triggers a follow is answered as it would be without one. The
  * child, `claudish switch claude --id <T> --if-exhausted <H> --item <key>`,
  * checks everything again and takes the claim (`claude-follow.ts`).
+ *
+ * The follow window runs from the claim to 60 s after the switch committed.
+ * Inside it, Claude Code's sessions still send H's bearer until they adopt
+ * T's login: such a request is forwarded as it came, never signed with T's
+ * stored token, and H's quota rejection is answered with claudish's transient
+ * 429, which Claude Code retries.
  */
 
 import { spawn } from "node:child_process";
@@ -18,10 +24,12 @@ import type { ItemBinding } from "../claude-code-facts.js";
 import { claudishHome } from "./paths.js";
 import type { FollowState } from "./state-store.js";
 
-/** A claim this old may be replaced, whoever made it. */
+/** A claim this old may be replaced, whoever made it; the window ends with it. */
 export const FOLLOW_CLAIM_MS = 60_000;
 /** At most one follow in this long, in every process. */
 export const FOLLOW_SPACING_MS = 60_000;
+/** The window stays open this long after the switch committed. */
+export const FOLLOW_WINDOW_AFTER_MS = 60_000;
 /** After a refused follow, this process waits this long, doubling up to the cap. */
 export const FOLLOW_REFUSED_BACKOFF_MS = 10 * 60_000;
 export const FOLLOW_REFUSED_BACKOFF_CAP_MS = 2 * 3_600_000;
@@ -75,6 +83,24 @@ export function followTriggerDecision(f: FollowTriggerFacts): boolean {
   if (f.state.follow && f.now - f.state.follow.startedAt < FOLLOW_CLAIM_MS) return false;
   if (f.state.lastFollow && f.now - f.state.lastFollow.at < FOLLOW_SPACING_MS) return false;
   return true;
+}
+
+/**
+ * The account whose bearer is inside the follow window for `item`, or null:
+ * from the claim to {@link FOLLOW_WINDOW_AFTER_MS} after a committed switch.
+ */
+export function followWindowFrom(state: FollowState, item: string, now: number): string | null {
+  const claim = state.follow;
+  if (claim && claim.item === item && now - claim.startedAt < FOLLOW_CLAIM_MS) return claim.from;
+  const last = state.lastFollow;
+  if (
+    last?.outcome === "switched" &&
+    (last.item === undefined || last.item === item) &&
+    now - last.at < FOLLOW_WINDOW_AFTER_MS
+  ) {
+    return last.from;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

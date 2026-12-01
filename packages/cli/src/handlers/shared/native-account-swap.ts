@@ -17,6 +17,7 @@ import type { Context } from "hono";
 import {
   type FollowTrigger,
   followTriggerDecision,
+  followWindowFrom,
   itemBindingKey,
 } from "../../auth/accounts/claude-follow-trigger.js";
 import { reportAccountOutcome } from "../../auth/accounts/outcomes.js";
@@ -100,6 +101,32 @@ function inboundOf(c: Context, forward: ForwardRequest): InboundFor | null {
 }
 
 /**
+ * Is this bearer held back by the follow window: bound to the account Claude
+ * Code's login is being moved away from? Such a request goes out as it came,
+ * never on another account's stored token. Never throws.
+ */
+function heldByFollowWindow(inboundFor: InboundFor): boolean {
+  try {
+    const state = pool().followState();
+    if (!state) return false;
+    const from = followWindowFrom(state, itemBindingKey(inboundFor.item), Date.now());
+    return from !== null && pool().boundAccountOf(inboundFor) === from;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Should H's quota rejection to this request be answered with the transient
+ * 429? True inside the follow window for a bearer bound to H: Claude Code then
+ * retries, and the retry goes out on the login it holds by then.
+ */
+export function followWindowRetry(c: Context, forward: ForwardRequest): boolean {
+  const inboundFor = inboundOf(c, forward);
+  return inboundFor !== null && heldByFollowWindow(inboundFor);
+}
+
+/**
  * Start automatic follow when a request signed with claudish's stored token
  * for T was served while the account Claude Code holds is exhausted. Never
  * waits, never throws: the child is the trigger's to watch.
@@ -151,6 +178,7 @@ export async function selectNativeAccount(
   const inboundFor = inboundOf(c, forward);
   if (!inboundFor) return NONE;
   if (!pool().attributeInbound(inboundFor)) return NONE;
+  if (heldByFollowWindow(inboundFor)) return NONE;
   let lease: NativeLease;
   try {
     lease = await pool().acquire({
@@ -187,7 +215,7 @@ export async function retryNativeAccount(
   use: NativeAccountUse
 ): Promise<NativeSelection> {
   const { inboundFor } = use;
-  if (!pool().attributeInbound(inboundFor)) return NONE;
+  if (!pool().attributeInbound(inboundFor) || heldByFollowWindow(inboundFor)) return NONE;
   let lease: NativeLease;
   try {
     lease = await pool().acquire({

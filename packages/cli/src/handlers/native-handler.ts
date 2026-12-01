@@ -36,6 +36,7 @@ import {
   type NativeAccountUse,
   bindInboundBearer,
   followClaudeCodeLogin,
+  followWindowRetry,
   nativeCapacityError,
   reportNativeResponse,
   retryNativeAccount,
@@ -579,6 +580,10 @@ export class NativeHandler implements ModelHandler {
     if (selected.kind === "none") {
       const response = await post();
       void bindInboundBearer(c, forward, response.status);
+      if (this.followWindowAnswer(c, forward, response)) {
+        discard(response);
+        return { answer: this.capacityLeftAnswer(c) };
+      }
       return { response };
     }
     const requestId = randomUUID();
@@ -594,7 +599,11 @@ export class NativeHandler implements ModelHandler {
       await report(use, response);
       const retried = await retryNativeAccount(c, forward, use);
       // No second send: the first rejection, already reported, is the answer.
-      if (retried.kind === "none") return { response, use };
+      if (retried.kind === "none") {
+        if (!this.followWindowAnswer(c, forward, response)) return { response, use };
+        discard(response);
+        return { answer: this.capacityLeftAnswer(c) };
+      }
       discard(response);
       if (retried.kind === "failed") return { answer: this.accountsAnswer(c, retried.error) };
       use = retried.use;
@@ -614,6 +623,14 @@ export class NativeHandler implements ModelHandler {
     }
     followClaudeCodeLogin(use, response, this.followTrigger ?? getFollowTrigger());
     return { response, use };
+  }
+
+  /** A unified quota rejection to a bearer the follow window holds back. */
+  private followWindowAnswer(c: Context, forward: ForwardRequest, response: Response): boolean {
+    if (!isUnifiedQuotaRejection(response.status, response.headers)) return false;
+    if (!followWindowRetry(c, forward)) return false;
+    log("[Native] quota rejection inside the follow window: answered as a transient 429");
+    return true;
   }
 
   /**

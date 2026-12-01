@@ -291,6 +291,7 @@ async function settleClaim(
           to: result.to,
           outcome: result.outcome,
           ...(result.reason ? { reason: result.reason } : {}),
+          item: claim.item,
         },
         ...(result.outcome === "unknown"
           ? { followSuspended: current.followSuspended ?? { at, reason: result.reason ?? "" } }

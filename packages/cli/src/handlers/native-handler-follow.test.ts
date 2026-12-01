@@ -45,6 +45,8 @@ const { Hono } = await import("hono");
 const { NativeHandler } = await import("./native-handler.js");
 const { setNativePoolScope } = await import("./shared/native-account-swap.js");
 const { FollowTrigger, itemBindingKey } = await import("../auth/accounts/claude-follow-trigger.js");
+const { claudeAccountNode } = await import("../auth/accounts/state-store.js");
+const { fingerprintOf } = await import("../auth/accounts/token-store.js");
 const { H, INBOUND_BEARER, T, T_ACCESS, nativePoolSetup } = await import(
   "./shared/native-account-swap.test-helper.js"
 );
@@ -264,4 +266,101 @@ test("a child that exits 1 backs off; one that exits 0 waits 60 s", async () => 
   expect(trigger.fire({ item: "k", from: H, to: T })).toBe(false);
   now += 31_000;
   expect(trigger.fire({ item: "k", from: H, to: T })).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// The follow window
+// ---------------------------------------------------------------------------
+
+/** The switch H -> T has committed: T is Claude Code's, H's bearer stays bound to H. */
+async function switched(s: Setup, at: number): Promise<void> {
+  await s.state.commitOwnership((doc) => {
+    const held = claudeAccountNode(doc, H);
+    held.owner = "claudish";
+    delete held.heldItem;
+    held.boundAccess = fingerprintOf(INBOUND_BEARER);
+    const target = claudeAccountNode(doc, T);
+    target.owner = "claude-code";
+    target.heldItem = { ...s.b1 };
+    target.boundAccess = fingerprintOf("sk-ant-oat01-the-new-login");
+  });
+  await s.state.commitFollow(() => ({
+    lastFollow: { at, from: H, to: T, outcome: "switched", item: itemBindingKey(s.b1) },
+  }));
+}
+
+function claimOn(s: Setup, startedAt: number) {
+  return s.state.commitFollow(() => ({
+    follow: {
+      id: "claim",
+      from: H,
+      to: T,
+      item: itemBindingKey(s.b1),
+      pid: process.pid,
+      lstart: "x",
+      startedAt,
+    },
+  }));
+}
+
+test("in the window after the commit, H's quota rejection is the transient 429", async () => {
+  const h = await harness(() => quotaRejection());
+  await exhaustHeld(h.s);
+  await switched(h.s, Date.now());
+  const response = await h.send();
+  expect(response.status).toBe(429);
+  expect(response.headers.get("x-claudish-auth-verdict")).toBe("transient");
+  const body = await response.text();
+  expect(body).toContain("retry this request");
+  expect(body).not.toContain(INBOUND_BEARER);
+  expect(h.outbound).toEqual([`Bearer ${INBOUND_BEARER}`]);
+  expect(h.spawns).toEqual([]);
+});
+
+test("while the claim is open, H's bearer is never signed with T's stored token", async () => {
+  const h = await harness(() => quotaRejection());
+  await exhaustHeld(h.s);
+  await claimOn(h.s, Date.now());
+  const response = await h.send();
+  expect(h.outbound).toEqual([`Bearer ${INBOUND_BEARER}`]);
+  expect(h.outbound.some((auth) => auth.includes(T_ACCESS))).toBe(false);
+  expect(response.status).toBe(429);
+  expect(response.headers.get("x-claudish-auth-verdict")).toBe("transient");
+  expect(h.spawns).toEqual([]);
+});
+
+test("after the window, H's quota rejection reaches the client as it came", async () => {
+  const h = await harness(() => quotaRejection());
+  await exhaustHeld(h.s);
+  await switched(h.s, Date.now() - 120_000);
+  const response = await h.send();
+  expect(response.status).toBe(429);
+  expect(response.headers.get("x-claudish-auth-verdict")).toBeNull();
+  expect(response.headers.get("anthropic-ratelimit-unified-status")).toBe("rejected");
+});
+
+test("in the window, a bearer not bound to H gets its rejection as it came", async () => {
+  const h = await harness(() => quotaRejection());
+  await switched(h.s, Date.now());
+  const response = await h.send("sk-ant-oat01-somebody-else");
+  expect(response.status).toBe(429);
+  expect(response.headers.get("x-claudish-auth-verdict")).toBeNull();
+});
+
+test("in the window, a success with H's bearer is forwarded unchanged", async () => {
+  const h = await harness(() => ok());
+  await switched(h.s, Date.now());
+  const response = await h.send();
+  expect(response.status).toBe(200);
+  expect(h.outbound).toEqual([`Bearer ${INBOUND_BEARER}`]);
+});
+
+test("T's stored token echoed by the upstream never reaches the client", async () => {
+  const h = await harness(() => ok(`echo ${T_ACCESS}`));
+  await exhaustHeld(h.s);
+  const response = await h.send();
+  const body = await response.text();
+  expect(h.outbound).toEqual([`Bearer ${T_ACCESS}`]);
+  expect(body).not.toContain(T_ACCESS);
+  expect(h.spawns).toHaveLength(1);
 });
