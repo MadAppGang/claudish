@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.31.1] - 2026-12-01
+
+### Bug Fixes
+
+- record Claude Code trust for the pane root before a slot *(team)* ([`f71ea04`](https://github.com/MadAppGang/claudish/commit/f71ea0456d7ed77e7371cf731e50e84ed43ce021))
+- report the --add-dir trust dialog as first_run_dialog *(team)* ([`78d5b4a`](https://github.com/MadAppGang/claudish/commit/78d5b4a1752faf98926f7b568904d7a5bd81d077))
+
+### Documentation
+
+- update CHANGELOG.md for v14.31.0([`6cd45b3`](https://github.com/MadAppGang/claudish/commit/6cd45b305b37fba0dd25cfad2c2c770f1a3dcdb2))
+
 ## [14.31.0] - 2026-12-01
 
 ### Bug Fixes
