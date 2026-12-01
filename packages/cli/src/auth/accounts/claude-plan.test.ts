@@ -7,9 +7,9 @@ import { describe, expect, test } from "bun:test";
 import { claudePlanName } from "./claude-plan.js";
 
 describe("claudePlanName", () => {
-  test("the saved plan display name, as Claude <name>", () => {
-    expect(claudePlanName("Ultra")).toBe("Claude Ultra");
-    expect(claudePlanName("Max")).toBe("Claude Max");
+  test("the saved plan display name, as it is (Ultra)", () => {
+    expect(claudePlanName("Ultra")).toBe("Ultra");
+    expect(claudePlanName("Max")).toBe("Max");
   });
 
   test("a plan display name Claude Code would reject is not shown", () => {

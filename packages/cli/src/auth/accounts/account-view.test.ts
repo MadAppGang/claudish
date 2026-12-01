@@ -179,7 +179,7 @@ describe("accountView of a Claude row", () => {
       pool,
       NOW
     );
-    expect(v.plan).toBe("Claude Ultra");
+    expect(v.plan).toBe("Ultra");
   });
 
   test("with no plan name saved the plan is empty, never the subscription type's name", () => {

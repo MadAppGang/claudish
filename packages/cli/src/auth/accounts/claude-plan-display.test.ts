@@ -114,7 +114,7 @@ test("an adopted row keeps the organization's name and plan display name", async
   })).run();
   const identity = identityOf(s, "i@example.invalid");
   expect(identity).toMatchObject({ orgName: "Jack Rudenko", planName: "Ultra" });
-  expect(claudePlanName(identity?.planName)).toBe("Claude Ultra");
+  expect(claudePlanName(identity?.planName)).toBe("Ultra");
 });
 
 test("a profile with no plan: the item's subscriptionType and rateLimitTier stand in", async () => {
