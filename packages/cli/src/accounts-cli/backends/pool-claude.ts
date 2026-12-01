@@ -15,7 +15,7 @@ import type { ClaudeImportDeps } from "../../auth/accounts/claude-import.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
-import type { AccountBackend, AccountRef, AccountRow } from "../backend.js";
+import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "../backend.js";
 import { AccountCommandError } from "../errors.js";
 import type { ClaudeCodeShown } from "../views/usage-view.js";
 import type { ClaudeRowUsage } from "./claude-usage-read.js";
@@ -312,7 +312,16 @@ async function confirmAfterChange(
   });
 }
 
-async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) {
+/**
+ * `runLogin`: the runner the dispatcher hands in for a login started from a
+ * selector, which shows Claude Code's login in a dialog; a runner in
+ * `deps.login` (tests) wins over it.
+ */
+async function harnessLogin(
+  deps: ClaudeBackendDeps,
+  label: string | undefined,
+  runLogin?: LoginRunner
+) {
   const interactive =
     deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
   const { ClaudeHarnessLogin, ClaudeHarnessLoginError, NEEDS_TERMINAL } = await import(
@@ -325,6 +334,7 @@ async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) 
   const loginDeps = {
     configPath: await configPath(),
     ...(deps.env ? { env: deps.env } : {}),
+    ...(runLogin ? { runLogin } : {}),
     ...deps.login,
   };
   const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run(
@@ -470,7 +480,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       translated(async () => {
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
         // A named row or a new name alike: Claude Code's own login, then read.
-        return harnessLogin(deps, "ref" in target ? undefined : target.newLabel);
+        return harnessLogin(deps, "ref" in target ? undefined : target.newLabel, o.runLogin);
       }),
     edit: (ref, change) =>
       translated(() =>

@@ -43,6 +43,23 @@ Three structural rules follow, and each removes a class of defect:
    row the result line names (a login of an account already listed). `a` is a key of the list
    view only, so it is text in the new-name input. A provider whose new account needs a name
    first (Codex) offers no `a` in `switch`; its `login`/`add` keep the `New account…` row.
+
+   A login started from a selector (a row or `a` in the account selector, or a provider chosen
+   in the provider selector) runs Claude Code's `auth login` inside the login dialog
+   (`picker/login-dialog-run.tsx`, `LoginDialog.tsx`), not on the terminal: the dispatcher hands
+   `signIn` a `LoginRunner` (`loginRunner` in `accounts-cli/select.ts`), and `pool-claude.ts`
+   passes it to `ClaudeHarnessLogin` as its `runLogin`. Only that step is in the dialog; the
+   notice confirmation before it and a name question after it still ask on the terminal. The
+   child runs with piped stdio, which Claude Code 2.1.334 supports (read from its bundled
+   source, not measured live): with stdin or stdout not a terminal its readline runs with
+   `terminal: false`, it prints `Opening browser to sign in…`, `If the browser didn't open,
+   visit:` and the URL (wrapped in an OSC 8 link even when piped), then `Paste code here if
+   prompted > ` with no newline, and reads the code as a plain line; closing stdin does not
+   cancel a non-TTY login. `LoginOutput` drops escapes, starts a line after the prompt,
+   redacts with `redactSecrets`, and the dialog wraps the URL whole, takes a typed or pasted
+   code masked, copies the link on `^Y`, and stops the login on esc. A login that ends with 0
+   closes the dialog after `CLOSE_AFTER_MS`; one that does not waits for a key. A command
+   typed with its provider, or naming its account, keeps the login on the terminal.
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter

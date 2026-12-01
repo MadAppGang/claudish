@@ -7,7 +7,7 @@
  * every path that does not open the selector.
  */
 
-import type { AccountRow } from "./backend.js";
+import type { AccountRow, LoginRunner } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
 import { type TableSegment, accountTable } from "./views/account-table.js";
@@ -149,4 +149,16 @@ export async function selectProvider(
   });
   if (choice.kind !== "row") return null;
   return entries.find((entry) => entry.key === choice.id) ?? null;
+}
+
+/**
+ * The runner for a login started from a selector: the provider's own login
+ * program under the login dialog titled `title`, the renderer reached through
+ * a dynamic import as the selector's is.
+ */
+export function loginRunner(title: string): LoginRunner {
+  return async (binary, args, env) => {
+    const { runLoginDialog } = await import("../picker/login-dialog-run.js");
+    return runLoginDialog(title, binary, args, env);
+  };
 }

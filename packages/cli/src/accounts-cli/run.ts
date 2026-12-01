@@ -32,6 +32,8 @@ export async function accountsCli(
     selectAccount: async (input) => (await import("./select.js")).selectAccount(input),
     selectProvider: async (verb, entries) =>
       (await import("./select.js")).selectProvider(verb, entries),
+    loginRunner: (title) => async (binary, args, env) =>
+      (await import("./select.js")).loginRunner(title)(binary, args, env),
     terminal: {
       stdinTTY: process.stdin.isTTY === true,
       stdoutTTY: process.stdout.isTTY === true,

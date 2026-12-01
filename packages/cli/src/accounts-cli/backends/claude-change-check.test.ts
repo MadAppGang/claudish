@@ -209,3 +209,37 @@ test("the claude-swap lookup reads attributes only, never a value", async () => 
   });
   expect(await claudeSwapPresent()).toBe(false);
 });
+
+test("a runner handed to signIn runs Claude Code's login in place of the terminal's", async () => {
+  const s = await setup();
+  const ran: string[][] = [];
+  const { runLogin: _terminal, ...login } = {
+    ...s.deps,
+    newStore: () => s.store,
+    profile,
+    warn: () => {},
+    findClaude: async () => "/opt/claude/bin/claude",
+    runLogin: undefined,
+  };
+  const lines = await claudeBackend({
+    grantAccess: (_env, mode) => s.fake.grant(mode),
+    env: s.env,
+    interactive: true,
+    handoff: { ...s.deps, profile },
+    login,
+    check: { sleep: async () => {}, claudeSwapPresent: async () => false },
+  }).signIn(
+    { ref: TARGET },
+    {
+      fromHarness: false,
+      runLogin: async (binary, args) => {
+        ran.push([binary, ...args]);
+        s.fake.setItem(claudeCodeItemFor(T_LOGIN));
+        showInConfig(s, T_BLOCK);
+        return 0;
+      },
+    }
+  );
+  expect(ran).toEqual([["/opt/claude/bin/claude", "auth", "login", "--claudeai"]]);
+  expect(lines).toEqual(["Logged in again as target@example.invalid."]);
+});

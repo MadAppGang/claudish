@@ -31,6 +31,17 @@ export interface AccountRef {
 
 export type SignInTarget = { ref: AccountRef } | { newLabel?: string };
 
+/**
+ * Runs a provider's own login program (`claude auth login`); resolves to its
+ * exit code. Handed to `signIn` when the login was started from the selector,
+ * so its progress shows in a dialog instead of on the terminal.
+ */
+export type LoginRunner = (
+  binary: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv
+) => Promise<number>;
+
 export interface AccountBackend {
   /** Throws when the account list cannot be read; an empty list is never a failed read. */
   rows(): Promise<AccountRow[]>;
@@ -50,7 +61,7 @@ export interface AccountBackend {
   loginDecidesAccount?: true;
   signIn(
     target: SignInTarget,
-    o: { fromHarness: boolean; firstLogin?: boolean }
+    o: { fromHarness: boolean; firstLogin?: boolean; runLogin?: LoginRunner }
   ): Promise<string[]>;
   edit?(ref: AccountRef, change: { enable: true } | { rename: string }): Promise<string[]>;
   remove(

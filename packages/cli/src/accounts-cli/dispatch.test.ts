@@ -383,6 +383,77 @@ describe("an action chosen in the selector returns to the selector", () => {
   });
 });
 
+describe("a login started from a selector runs in the login dialog", () => {
+  type Choice = import("./dispatch.js").AccountChoice;
+  const TTY = { stdinTTY: true, stdoutTTY: true };
+  const runner = async () => 0;
+  const titles: string[] = [];
+  const tableOf = (row: Row, status?: string) => ({
+    ...row,
+    table: { account: row.email ?? row.label, windows: [], ...(status ? { status } : {}) },
+  });
+
+  async function dispatch(argv: string[], backend: Backend, choices: Choice[] = []) {
+    const parsed = parseAccountArgv(argv);
+    if (!parsed.ok) throw new Error(parsed.stderr);
+    let opened = 0;
+    return runAccountCommand(parsed.command, {
+      backendFor: async () => backend,
+      terminal: TTY,
+      selectAccount: async () => choices[opened++] ?? { kind: "cancel" },
+      selectProvider: async (_verb, entries) => entries.find((e) => e.key === "claude") ?? null,
+      loginRunner: (title) => {
+        titles.push(title);
+        return runner;
+      },
+    });
+  }
+
+  const signInOptions = (calls: { method: string; args: unknown[] }[]) =>
+    calls.filter((c) => c.method === "signIn").map((c) => c.args[1]);
+
+  test("a relogin required row chosen in switch hands the dialog's runner to signIn", async () => {
+    titles.length = 0;
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => [tableOf(WORK), tableOf(SIDE, "relogin required")],
+    });
+    await dispatch(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE, "relogin required") },
+    ]);
+    expect(signInOptions(f.calls)).toEqual([{ fromHarness: false, runLogin: runner }]);
+    expect(titles).toEqual(["login claude"]);
+  });
+
+  test("`add` in the switch selector runs in the dialog", async () => {
+    titles.length = 0;
+    const f = fakeBackend([WORK, SIDE], { loginDecidesAccount: true });
+    await dispatch(["switch", "claude"], f.backend, [{ kind: "add" }]);
+    expect(signInOptions(f.calls)).toEqual([{ fromHarness: false, runLogin: runner }]);
+    expect(titles).toEqual(["add claude"]);
+  });
+
+  test("a login whose provider was chosen in the provider selector runs in the dialog", async () => {
+    titles.length = 0;
+    const f = fakeBackend([WORK], { loginDecidesAccount: true });
+    await dispatch(["login"], f.backend);
+    expect(signInOptions(f.calls)).toEqual([{ fromHarness: false, runLogin: runner }]);
+    expect(titles).toEqual(["login claude"]);
+  });
+
+  test("a login typed with its provider, or naming its account, runs on the terminal", async () => {
+    const f = fakeBackend([WORK, SIDE], { loginDecidesAccount: true });
+    await dispatch(["login", "claude"], f.backend);
+    await dispatch(["login", "claude", "work"], f.backend);
+    expect(signInOptions(f.calls)).toEqual([{ fromHarness: false }, { fromHarness: false }]);
+  });
+
+  test("a switch chosen in the selector gets no runner", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    await dispatch(["switch", "claude"], f.backend, [{ kind: "row", row: tableOf(SIDE) }]);
+    expect(f.calls.map((c) => c.method)).toEqual(["switchTo"]);
+  });
+});
+
 describe("single-login providers", () => {
   test("login, remove, usage and stats take the one login", async () => {
     const f = fakeBackend([{ id: "default", label: "default" }]);

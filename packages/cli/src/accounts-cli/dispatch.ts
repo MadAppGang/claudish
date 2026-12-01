@@ -8,7 +8,7 @@
  * is unknown.
  */
 
-import type { AccountBackend, AccountRef, AccountRow } from "./backend.js";
+import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "./backend.js";
 import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./capabilities.js";
 import { AccountCancelled, AccountCommandError } from "./errors.js";
 import type { AccountCommand } from "./grammar.js";
@@ -53,6 +53,21 @@ export interface AccountDispatchDeps {
       rows: AccountRow[];
     } & SelectorExtras
   ): Promise<AccountChoice>;
+  /**
+   * The runner that shows a provider's own login inside a dialog titled
+   * `title`; used for a login started from a selector.
+   */
+  loginRunner?(title: string): LoginRunner;
+}
+
+/** The sign-in options of a login started from a selector: the dialog's runner, when there is one. */
+function inDialog(
+  deps: AccountDispatchDeps,
+  verb: "login" | "add",
+  entry: ProviderAccounts
+): { fromHarness: false; runLogin?: LoginRunner } {
+  const runLogin = deps.loginRunner?.(`${verb} ${entry.key}`);
+  return runLogin ? { fromHarness: false, runLogin } : { fromHarness: false };
 }
 
 const CANCELLED = "Cancelled; nothing was changed.";
@@ -166,13 +181,15 @@ async function withoutProvider(
   }
   const entry = await deps.selectProvider(command.verb, entries);
   if (!entry) return ok([CANCELLED]);
-  return withProvider({ ...command, provider: { typed: entry.key, entry } }, entry, deps);
+  return withProvider({ ...command, provider: { typed: entry.key, entry } }, entry, deps, true);
 }
 
+/** `viaSelector`: the provider was chosen in the provider selector. */
 async function withProvider(
   command: AccountCommand,
   entry: ProviderAccounts,
-  deps: AccountDispatchDeps
+  deps: AccountDispatchDeps,
+  viaSelector = false
 ): Promise<AccountCommandResult> {
   const backend = await deps.backendFor(entry);
 
@@ -244,17 +261,17 @@ async function withProvider(
     if (command.account !== undefined) {
       return ok(await backend.signIn({ newLabel: command.account }, { fromHarness: false }));
     }
-    if (backend.loginDecidesAccount) return ok(await backend.signIn({}, { fromHarness: false }));
+    const shown = inDialog(deps, command.verb, entry);
+    const direct = viaSelector ? shown : { fromHarness: false };
+    if (backend.loginDecidesAccount) return ok(await backend.signIn({}, direct));
     if (rows.length === 0) {
       const first = command.verb === "login" ? { firstLogin: true } : {};
-      return ok(await backend.signIn({}, { fromHarness: false, ...first }));
+      return ok(await backend.signIn({}, { ...direct, ...first }));
     }
     return inSelector(command, entry, rows, deps, backend, async (choice) => {
-      if (choice.kind === "new") {
-        return backend.signIn({ newLabel: choice.label }, { fromHarness: false });
-      }
-      if (choice.kind === "add") return backend.signIn({}, { fromHarness: false });
-      return backend.signIn({ ref: { id: choice.row.id } }, { fromHarness: false });
+      if (choice.kind === "new") return backend.signIn({ newLabel: choice.label }, shown);
+      if (choice.kind === "add") return backend.signIn({}, shown);
+      return backend.signIn({ ref: { id: choice.row.id } }, shown);
     });
   }
 
@@ -263,9 +280,9 @@ async function withProvider(
   if (command.verb === "switch") {
     if (row) return ok(await switchOrLogin(command, backend, row));
     return inSelector(command, entry, rows, deps, backend, async (choice) => {
-      if (choice.kind === "add") return backend.signIn({}, { fromHarness: false });
+      if (choice.kind === "add") return backend.signIn({}, inDialog(deps, "add", entry));
       if (choice.kind !== "row") return [CANCELLED];
-      return switchOrLogin(command, backend, choice.row);
+      return switchOrLogin(command, backend, choice.row, inDialog(deps, "login", entry));
     });
   }
   let target = row;
@@ -290,13 +307,14 @@ async function withProvider(
 async function switchOrLogin(
   command: AccountCommand,
   backend: AccountBackend,
-  target: AccountRow
+  target: AccountRow,
+  signIn: { fromHarness: false; runLogin?: LoginRunner } = { fromHarness: false }
 ): Promise<string[]> {
   const ref = { id: target.id };
   // An account whose login was rejected cannot be switched to: log it in,
   // and the login makes it the active one.
   if (target.table.status === RELOGIN_REQUIRED) {
-    return backend.signIn({ ref }, { fromHarness: false });
+    return backend.signIn({ ref }, signIn);
   }
   return need(backend.switchTo).call(backend, ref, {
     yes: command.yes,
