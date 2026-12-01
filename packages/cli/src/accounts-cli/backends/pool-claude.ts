@@ -44,9 +44,15 @@ type UsageReads = Map<string, ClaudeRowUsage>;
 /** A reading this recent is shown as it is; an older one, or none, is read again. */
 const FRESH_USAGE_MS = 5 * 60_000;
 
-/** The rows whose stored reading is missing, older than {@link FRESH_USAGE_MS} or past a reset. */
+/**
+ * The rows to read: a stored reading missing, older than {@link FRESH_USAGE_MS}
+ * or past a reset, or a row with no plan name or organization name saved, whose
+ * read also reads the profile that fills them.
+ */
 function needsUsageRead(now: number): (row: AccountDescription) => boolean {
   return (row) => {
+    const identity = row.record.identity;
+    if (!identity.planName || !identity.orgName) return true;
     const usage = row.state.usage;
     if (!usage || now - usage.observedAt > FRESH_USAGE_MS) return true;
     return usage.windows.some((w) => w.resetAt !== undefined && w.resetAt <= now);

@@ -1,6 +1,7 @@
 /**
  * Where the Claude usage read is made: `usage claude` reads the rows with no
- * fresh reading (only the named one when an account is named), the overview
+ * fresh reading, or with no plan or organization name saved (only the named
+ * one when an account is named), the overview
  * reads none, and the selector's rows carry a read only once the selector
  * opens. A failed read says "usage unavailable".
  */
@@ -13,7 +14,7 @@ const noSecurity = (): never => {
 setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
 
 const { afterAll, afterEach, beforeEach, expect, test } = await import("bun:test");
-const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { accountsCli } = await import("./run.js");
@@ -38,10 +39,10 @@ const NOW = Date.now();
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "claudish-claude-usage-wiring-"));
   const config = join(dir, "config.json");
-  const row = (id: string, label: string) => ({
+  const row = (id: string, label: string, shown: Record<string, string> = {}) => ({
     id,
     label,
-    identity: { accountUuid: `${id}-uuid`, email: `${label}@example.invalid` },
+    identity: { accountUuid: `${id}-uuid`, email: `${label}@example.invalid`, ...shown },
     store: "file",
     addedAt: "2026-12-01T00:00:00.000Z",
   });
@@ -51,7 +52,10 @@ beforeEach(() => {
       subscriptionAccounts: {
         "native-anthropic": {
           generation: 1,
-          accounts: [row("aaaaaaaaaaaa", "fresh"), row("bbbbbbbbbbbb", "stale")],
+          accounts: [
+            row("aaaaaaaaaaaa", "fresh", { orgName: "Acme", planName: "Max" }),
+            row("bbbbbbbbbbbb", "stale"),
+          ],
         },
       },
     })
@@ -150,6 +154,20 @@ test("usage claude reads only the rows with no fresh reading, and says unavailab
     terminal: { stdinTTY: false, stdoutTTY: false },
   });
   expect(verbose.stdout.join("\n").replace(sgr, "")).toMatch(/^ {2}HTTP 401$/m);
+});
+
+test("a fresh reading without its plan or organization name is read again, to fill them", async () => {
+  const config = join(dir, "config.json");
+  const saved = JSON.parse(readFileSync(config, "utf8"));
+  const fresh = saved.subscriptionAccounts["native-anthropic"].accounts[0];
+  delete fresh.identity.planName;
+  writeFileSync(config, JSON.stringify(saved));
+  const { asked, readUsage } = reader(UNAVAILABLE);
+  await accountsCli(["usage", "claude"], {
+    backendFor: async () => claudeBackend({ readUsage }),
+    terminal: { stdinTTY: false, stdoutTTY: false },
+  });
+  expect(asked).toEqual([["aaaaaaaaaaaa", "bbbbbbbbbbbb"]]);
 });
 
 test("usage claude <account> reads that account only", async () => {
