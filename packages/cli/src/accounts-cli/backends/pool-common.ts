@@ -11,12 +11,13 @@ import { getStateStore } from "../../auth/accounts/state-store.js";
 import { type AccountProvider, isAccountsError } from "../../auth/accounts/types.js";
 import type { AccountRef, AccountRow } from "../backend.js";
 import { AccountCancelled, AccountCommandError } from "../errors.js";
+import { RELOGIN_REQUIRED } from "../views/account-table.js";
 import {
   type ClaudeCodeShown,
   type ProviderReport,
   poolJson,
-  problemOf,
   renderPoolLines,
+  rowProblem,
   tableRowOf,
 } from "../views/usage-view.js";
 
@@ -51,8 +52,8 @@ export function poolRows(
   const pool = report.pool;
   return pool.accounts.map((row) => {
     const view = accountView(row, pool, now);
-    const problem = problemOf(view);
     const table = tableRowOf(row, view, unavailable.get(row.ref.id), shown);
+    const problem = rowProblem(view, table);
     return {
       id: row.ref.id,
       label: row.record.label,
@@ -65,7 +66,7 @@ export function poolRows(
       ...(provider === "native-anthropic" &&
       row.holder &&
       row.holder.kind !== "claudish" &&
-      table.status !== "login mismatch"
+      table.status !== RELOGIN_REQUIRED
         ? {
             notSwitchable:
               row.holder.kind === "claude-code" ? "already active" : "can't switch to it now",

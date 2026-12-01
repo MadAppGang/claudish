@@ -111,19 +111,32 @@ function shownRow(row: AccountDescription, shown: ConfigAccountIdentity | null):
  * Who uses the account now: Claude Code for a Claude account, the selection
  * for Codex. A Claude account is `active` only when Claude Code's login item
  * holds it and its config file names it too; when only one of the two names
- * it, `login mismatch`.
+ * it, `relogin required`: a new Claude Code login writes both again.
  */
 function claudeStatus(
   row: AccountDescription,
   view: AccountView,
   shown: ClaudeCodeShown
-): "active" | "login mismatch" | undefined {
+): "active" | typeof RELOGIN_REQUIRED | undefined {
   if (row.ref.provider !== "native-anthropic") return view.active ? "active" : undefined;
   const held = row.holder?.kind === "claude-code";
   if (shown === undefined) return held ? "active" : undefined;
   const named = shownRow(row, shown);
   if (held && named) return "active";
-  return held || named ? "login mismatch" : undefined;
+  return held || named ? RELOGIN_REQUIRED : undefined;
+}
+
+/** The login that writes both of Claude Code's records again; the browser decides the account. */
+const CLAUDE_CODE_RELOGIN = "Log in again: claudish login claude";
+
+/**
+ * What the user must do about a row: {@link problemOf}, or, for a Claude row
+ * whose status asks for a login although claudish's own copy works, the login.
+ */
+export function rowProblem(view: AccountView, row: TableRow): string | undefined {
+  const problem = problemOf(view);
+  if (problem) return problem;
+  return row.status === RELOGIN_REQUIRED ? CLAUDE_CODE_RELOGIN : undefined;
 }
 
 /** One account as a table row; `unavailable` set when its usage read just failed. */
@@ -254,18 +267,15 @@ export function renderPoolLines(
     return lines;
   }
   const views = rows.map((row) => accountView(row, pool, o.now));
-  const table = paintTable(
-    accountTable(
-      rows.map((row, i) =>
-        tableRowOf(row, views[i] as AccountView, o.unavailable?.get(row.ref.id), o.shown)
-      )
-    )
+  const tableRows = rows.map((row, i) =>
+    tableRowOf(row, views[i] as AccountView, o.unavailable?.get(row.ref.id), o.shown)
   );
+  const table = paintTable(accountTable(tableRows));
   lines.push(table[0] as string);
   rows.forEach((row, i) => {
     const view = views[i] as AccountView;
     lines.push(table[i + 1] as string);
-    const problem = problemOf(view);
+    const problem = rowProblem(view, tableRows[i] as TableRow);
     if (problem) lines.push(dim(`  ${problem}`));
     if (o.verbose) {
       for (const detail of detailLines(view, o.unavailable?.get(row.ref.id))) {

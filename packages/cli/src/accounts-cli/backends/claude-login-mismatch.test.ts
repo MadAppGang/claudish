@@ -2,7 +2,7 @@
  * `usage claude` and the account selector mark a Claude row `active` only when
  * both places Claude Code takes its account from name it: the login item and
  * `oauthAccount` in its config file. When they disagree, both rows involved say
- * `login mismatch`. Scratch HOME and CLAUDE_CONFIG_DIR; FakeClaudeCodeItem.
+ * `relogin required`. Scratch HOME and CLAUDE_CONFIG_DIR; FakeClaudeCodeItem.
  */
 
 import { setKeychainTestDeps } from "../../providers/keychain.js";
@@ -83,10 +83,16 @@ test("the item and the config file both name H: H is active", async () => {
   expect(await statuses(s)).toEqual({ [H]: "active", [T]: undefined });
 });
 
-test("the config file names T while the item holds H: both rows say login mismatch", async () => {
+test("the config file names T while the item holds H: both rows say relogin required", async () => {
   const s = await setup();
   writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify({ oauthAccount: T_BLOCK }));
-  expect(await statuses(s)).toEqual({ [H]: "login mismatch", [T]: "login mismatch" });
+  expect(await statuses(s)).toEqual({ [H]: "relogin required", [T]: "relogin required" });
+  const rows = await claudeBackend({ env: s.env, handoff: s.deps }).rows();
+  for (const id of [H, T]) {
+    expect(rows.find((row) => row.id === id)?.problem).toBe(
+      "Log in again: claudish login claude"
+    );
+  }
 });
 
 test("a mismatched active row can still be picked, so a switch to it can repair it", async () => {

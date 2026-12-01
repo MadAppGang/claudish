@@ -1197,8 +1197,13 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
   changed back is the same refusal ("Another program changed Claude Code's login back. Run this
   again.", naming claude-swap when its Keychain item exists).
 - **Status**: `usage claude` and the selector mark a row `active` only when the item holds it
-  and `oauthAccount` names it. When only one does, both rows involved say `login mismatch`, and the
-  held row stays pickable, since a switch to it is the repair.
+  and `oauthAccount` names it. When only one does, both rows involved say `relogin required`
+  (amber), with `Log in again: claudish login claude` under them, and the held row stays pickable,
+  since a switch to it also repairs it. A status names the action, never the cause: the user is
+  not expected to know that Claude Code keeps its login in two records. A row whose stored login
+  the vendor rejected says `relogin required` too, with its own `login` command. `active` is
+  green. `login claude` and `add claude` open no account list: the account the browser login
+  signs in to decides whether a row gets the new login or a row is added.
 - **claude-swap**: no notice is printed when it is installed. Since the switch no longer
   refreshes T, claudish does not rotate the refresh tokens claude-swap keeps copies of; only the
   after-change check names it, when its Keychain item exists.
@@ -1208,7 +1213,7 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 - **A second switching tool undoes claudish's changes.** Another program that rewrites Claude
   Code's login or `oauthAccount` (claude-swap was seen doing it right after a claudish login) puts
   a different account back. claudish detects it once after each change it makes (`login`, `add`,
-  `switch`), and `usage claude` shows `login mismatch` while the two disagree. A later change is caught by the next switch's own profile check, which refuses when
+  `switch`), and `usage claude` shows `relogin required` while the two disagree. A later change is caught by the next switch's own profile check, which refuses when
   the account in Claude Code's login is not the one recorded as active.
 - **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
   the code of each helper it calls directly, not the helpers those helpers call, and not a name

@@ -53,9 +53,10 @@ test("the account Claude Code holds stays active even when claudish's copy is de
   expect(statusCell(r)).toEqual({ text: "active", style: "ok" });
 });
 
-test("login mismatch is painted as a warning", () => {
-  const r = { account: "a@example.com", windows: [], status: "login mismatch" };
-  expect(statusCell(r)).toEqual({ text: "login mismatch", style: "warn" });
+test("Claude Code naming another account than its login holds says relogin required", () => {
+  const shown = { accountUuid: "u-2", organizationUuid: "o-2" };
+  const r = tableRowOf(row("claude-code"), view("ok"), undefined, shown as never);
+  expect(statusCell(r)).toEqual({ text: "relogin required", style: "warn" });
 });
 
 test("a disabled row says disabled, not relogin required", () => {

@@ -23,7 +23,7 @@ export type CellStyle = "plain" | "dim" | "strong" | "warn" | "ok";
 export const RELOGIN_REQUIRED = "relogin required";
 
 /** The statuses that ask the user to act. */
-const WARNED_STATUSES = new Set([RELOGIN_REQUIRED, "login mismatch"]);
+const WARNED_STATUSES = new Set([RELOGIN_REQUIRED]);
 
 function statusStyle(status: string | undefined): CellStyle {
   if (status === "active") return "ok";
@@ -54,7 +54,7 @@ export interface TableRow {
   usageNote?: string;
   /** The label, only when it is not the email. */
   name?: string;
-  /** `active`, `login mismatch`, `relogin required`, `disabled`. */
+  /** `active`, `relogin required`, `disabled`. */
   status?: string;
 }
 
