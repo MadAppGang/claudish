@@ -123,7 +123,7 @@ describe("accountView", () => {
       kind: "windows",
       windows: [
         {
-          text: "5h 95%",
+          text: expect.stringMatching(/^5h 95% ↻\d\d:\d\d$/),
           overThreshold: true,
           detail: expect.stringMatching(/^5h {2}95% used · 5% left · resets in 1m \(/),
         },

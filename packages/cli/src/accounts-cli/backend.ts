@@ -9,8 +9,11 @@ export interface AccountRow {
   id: string;
   label: string;
   email?: string;
+  /** The organization's name (a Claude account). */
+  orgName?: string;
+  /** The plan as shown (`Claude Max 20x`). */
   plan?: string;
-  /** Usage columns, already worded (`5h 41% ↺3h12m · 7d 12% ↺6d15h`). */
+  /** Usage columns, already worded (`5h 41% ↻14:05  7d 12% ↻Fri 09:00`). */
   usage?: string;
   /** `held by Claude Code`, `holder unknown: handoff open`. */
   holder?: string;

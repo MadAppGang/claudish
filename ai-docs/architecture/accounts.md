@@ -1490,9 +1490,26 @@ open (`AccountBackend.selectorRows`), never without a terminal.
 **The selector** (`picker/AccountPicker.tsx`, booted by `picker/account-picker-run.tsx`) opens
 only through the gate above, reached from `accounts-cli/select.ts` by dynamic import (pinned in
 `picker/import-direction.test.ts`). It follows `picker.md`: inline, one list and one cursor, plain
-aligned columns, stderr quiet while drawn. A row the verb cannot take (for `switch`: one claudish
-does not hold, or a disabled one) is dimmed with its reason and skipped by the cursor. `login` and
-`add` offer `New account…`; a name an existing row carries moves the cursor to that row.
+aligned columns, stderr quiet while drawn. A row reads `email  organization  plan  usage  label`
+(`pickerRowsFor`): `jack@passflow.cloud  Passflow  Claude Max 20x  5h 23% ↻14:05  7d 61% ↻Fri 09:00
+second`, the organization and the label dim, and the label last (the command line still takes it;
+the selector returns the account id). A row with no email leads with its label. A column empty in
+every row leaves no gap, and a narrow terminal cuts a row from its end, so the email is the last to
+go. Who holds an account is not a column (`usage claude` and its `--json` keep it); a row the verb
+cannot take (for `switch`: one claudish does not hold, or a disabled one) is dimmed with its reason
+and skipped by the cursor. The status reads `1 account`, `2 accounts`. `login` and `add` offer `New
+account…`; a name an existing row carries moves the cursor to that row. `usage claude` prints a
+Claude row with an email in the same order.
+
+**What a row shows.** A window is `5h 23% ↻14:05`: its use, then its reset in local time
+(`formatResetShort`: the clock today, the weekday and clock within the next 7 days, the day and
+month further on). A Claude plan is shown by rule, never from a table of names (`claudePlanName`,
+`claude-plan.ts`): a leading `claude_` dropped, each word capitalised, `Claude ` in front, as
+Claude Code spells it (the `plan display names` fact), and a multiplier the stored
+`identity.rateLimitTier` names (`default_claude_max_20x`) appended: `claude_max` reads `Claude Max
+20x`. The stored `identity.plan` and `identity.rateLimitTier` stay verbatim; both come from the
+profile read (`organization.organization_type`, `organization.rate_limit_tier`, the `profile plan
+fields` fact) and are filled in on a row that lacks them, as `orgName` is.
 
 **`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
 `state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up

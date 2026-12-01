@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatWindowReset, windowDetail } from "./account-view.js";
+import { formatResetShort, formatWindowReset, windowDetail } from "./account-view.js";
 
 // Local time is the user's; the tests name the zone instead of changing `TZ`,
 // which would leak into every later test of the process.
@@ -53,5 +53,26 @@ describe("windowDetail", () => {
     expect(windowDetail({ displayId: "5h", usedFraction: 0.2 }, NOW, TZ)).toBe(
       "5h  20% used · 80% left"
     );
+  });
+});
+
+describe("formatResetShort", () => {
+  test("today: the local clock", () => {
+    expect(formatResetShort(NOW + (2 * 60 + 5) * MIN, NOW, TZ)).toBe("↻22:05");
+  });
+
+  test("tomorrow and within 7 days: the local weekday and clock", () => {
+    // Sun 29 Nov 09:00 Sydney.
+    expect(formatResetShort(Date.parse("2026-11-28T22:00:00.000Z"), NOW, TZ)).toBe("↻Sun 09:00");
+    // Thu 3 Dec 09:00 Sydney: six days on, still within the week.
+    expect(formatResetShort(Date.parse("2026-12-02T22:00:00.000Z"), NOW, TZ)).toBe("↻Thu 09:00");
+  });
+
+  test("a week or more away: the day and month, not a weekday that repeats", () => {
+    expect(formatResetShort(Date.parse("2026-12-05T00:02:00.000Z"), NOW, TZ)).toBe("↻5 Dec");
+  });
+
+  test("a reset already passed reads now", () => {
+    expect(formatResetShort(NOW - MIN, NOW, TZ)).toBe("↻now");
   });
 });

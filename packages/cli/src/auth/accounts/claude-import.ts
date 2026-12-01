@@ -241,7 +241,7 @@ export function fillClaudeIdentity(
   configPath: string,
   id: string,
   key: ClaudeAccountKey,
-  details: { orgName?: string } = {}
+  details: { orgName?: string; rateLimitTier?: string } = {}
 ): ConfigRow | undefined {
   let filled: ConfigRow | undefined;
   mutateAccountsConfig(configPath, PROVIDER, (entry) => {
@@ -252,6 +252,9 @@ export function fillClaudeIdentity(
         ? { organizationUuid: key.organizationUuid }
         : {}),
       ...(!row.identity?.orgName && details.orgName ? { orgName: details.orgName } : {}),
+      ...(!row.identity?.rateLimitTier && details.rateLimitTier
+        ? { rateLimitTier: details.rateLimitTier }
+        : {}),
     };
     if (Object.keys(add).length === 0) return;
     row.identity = { ...row.identity, ...add };
@@ -479,6 +482,7 @@ export class ClaudeAccountImport {
     if (existing) {
       const filled = fillClaudeIdentity(this.deps.configPath(), existing.id, key, {
         ...(profile.orgName ? { orgName: profile.orgName } : {}),
+        ...(profile.rateLimitTier ? { rateLimitTier: profile.rateLimitTier } : {}),
       });
       return { row: filled ?? existing, added: false };
     }
@@ -498,6 +502,7 @@ export class ClaudeAccountImport {
         ...(profile.orgName ? { orgName: profile.orgName } : {}),
         ...(profile.email ? { email: profile.email } : {}),
         ...(profile.plan ? { plan: profile.plan } : {}),
+        ...(profile.rateLimitTier ? { rateLimitTier: profile.rateLimitTier } : {}),
       },
       store: store.kind,
       enabled: true,

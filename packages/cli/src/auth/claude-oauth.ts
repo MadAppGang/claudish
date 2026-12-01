@@ -29,6 +29,8 @@ export interface ClaudeProfile {
   orgName?: string;
   email?: string;
   plan?: string;
+  /** `organization.rate_limit_tier` (`default_claude_max_20x`), display only. */
+  rateLimitTier?: string;
 }
 
 export interface ClaudeProfileDeps {
@@ -86,12 +88,14 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   const plan = field(recordOf(organization).organization_type, (text) => PLAN.test(text));
   const organizationUuid = field(recordOf(organization).uuid, (text) => UUID.test(text));
   const orgName = field(recordOf(organization).name, isOrgName);
+  const rateLimitTier = field(recordOf(organization).rate_limit_tier, (text) => PLAN.test(text));
   return {
     accountUuid,
     ...(organizationUuid === undefined ? {} : { organizationUuid }),
     ...(orgName === undefined ? {} : { orgName }),
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
+    ...(rateLimitTier === undefined ? {} : { rateLimitTier }),
   };
 }
 

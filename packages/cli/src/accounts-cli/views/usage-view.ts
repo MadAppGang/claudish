@@ -63,7 +63,7 @@ function renderWindows(view: AccountView, unavailable: string | undefined): stri
   if (view.usage.kind === "unknown") {
     return unavailable === undefined ? dim(view.usage.text) : warn("usage unavailable");
   }
-  return view.usage.windows.map((w) => (w.overThreshold ? warn(w.text) : w.text)).join(" · ");
+  return view.usage.windows.map((w) => (w.overThreshold ? warn(w.text) : w.text)).join("  ");
 }
 
 export function renderRow(
@@ -77,13 +77,23 @@ export function renderRow(
   const marker = view.active ? ok("●") : dim("○");
   const legacy = view.legacy ? dim(" (legacy file)") : "";
   const disabled = view.enabled ? "" : dim(" disabled");
-  const plan = view.plan ? dim(` ${view.plan}`) : "";
-  const identity = view.identity ? dim(` ${view.identity}`) : "";
-  lines.push(
-    `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view, unavailable)}` +
-      (view.active ? dim("  active") : "") +
-      (view.preferred ? dim("  used first") : "")
-  );
+  const flags = (view.active ? dim("  active") : "") + (view.preferred ? dim("  used first") : "");
+  if (row.ref.provider === "native-anthropic" && view.email) {
+    // The selector's order: email, organization, plan, usage, then the label.
+    const org = view.orgName ? `  ${dim(view.orgName)}` : "";
+    const plan = view.plan ? `  ${view.plan}` : "";
+    const label =
+      view.label.toLowerCase() === view.email.toLowerCase() ? "" : `  ${dim(view.label)}`;
+    lines.push(
+      `  ${marker} ${strong(view.email)}${org}${plan}${disabled}  ${renderWindows(view, unavailable)}${label}${flags}`
+    );
+  } else {
+    const plan = view.plan ? dim(` ${view.plan}`) : "";
+    const identity = view.identity ? dim(` ${view.identity}`) : "";
+    lines.push(
+      `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view, unavailable)}${flags}`
+    );
+  }
   // Each window's used, left and reset, worded as the config TUI's detail panel.
   if (view.usage.kind === "windows") {
     for (const w of view.usage.windows) lines.push(`      ${dim(w.detail)}`);

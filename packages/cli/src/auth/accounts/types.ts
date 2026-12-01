@@ -74,6 +74,8 @@ export interface AccountIdentity {
   email?: string;
   /** Plan name as the vendor reports it (`pro`, `max`, `plus`) — display only. */
   plan?: string;
+  /** A Claude organization's rate-limit tier as reported (`default_claude_max_20x`) — display only. */
+  rateLimitTier?: string;
 }
 
 /**

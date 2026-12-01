@@ -88,7 +88,13 @@ function importer(s: Setup) {
     newId: () => "eeeeeeeeeeee",
     claudeCodeBinary: async () => "claude code",
     checkFacts: () => [],
-    profile: async () => ({ accountUuid: ACCOUNT, organizationUuid: ORG, orgName: "Passflow" }),
+    profile: async () => ({
+      accountUuid: ACCOUNT,
+      organizationUuid: ORG,
+      orgName: "Passflow",
+      plan: "claude_max",
+      rateLimitTier: "default_claude_max_20x",
+    }),
     print: () => {},
   });
 }
@@ -102,7 +108,16 @@ test("a new row keeps the organization's name", async () => {
     accountUuid: ACCOUNT,
     organizationUuid: ORG,
     orgName: "Passflow",
+    plan: "claude_max",
+    rateLimitTier: "default_claude_max_20x",
   });
+});
+
+test("the profile's rate-limit tier is read verbatim", async () => {
+  const profile = await fetchClaudeProfile("sk-ant-oat-x", {
+    fetch: profileAnswer({ rate_limit_tier: "default_claude_max_20x" }),
+  });
+  expect(profile.rateLimitTier).toBe("default_claude_max_20x");
 });
 
 test("a row without the name gets it from the next profile read", async () => {

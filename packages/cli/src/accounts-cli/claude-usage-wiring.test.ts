@@ -180,7 +180,7 @@ test("the selector shows rows with the read; without a terminal nothing is read"
   expect(result.exitCode).toBe(0);
   expect(asked).toEqual([["bbbbbbbbbbbb"]]);
   expect(shown.find((row) => row.label === "stale")?.usage).toBe("usage unavailable");
-  expect(shown.find((row) => row.label === "fresh")?.usage).toBe("5h 20%");
+  expect(shown.find((row) => row.label === "fresh")?.usage).toMatch(/^5h 20% ↻(\w{3} )?\d\d:\d\d$/);
 
   const quiet = reader(UNAVAILABLE);
   await accountsCli(["switch", "claude"], {

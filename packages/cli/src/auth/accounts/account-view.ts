@@ -12,6 +12,7 @@
 
 import { shellWord } from "./account-label.js";
 import type { Holder } from "./claude-ownership.js";
+import { claudePlanName } from "./claude-plan.js";
 import { liveWindows } from "./policy.js";
 import type { AccountDescription, PoolDescription } from "./pool.js";
 import { type AccountProvider, formatReset, printable } from "./types.js";
@@ -26,7 +27,7 @@ export type AccountStatus =
   | "unavailable";
 
 export interface AccountWindowView {
-  /** `5h 41%`. */
+  /** `5h 41% ↻14:05`; the reset part only when the reset is known. */
   text: string;
   /**
    * `7d  43% used · 57% left · resets in 6d 15h (Fri 5 Dec 11:02)`; a spent
@@ -54,6 +55,11 @@ export interface AccountView {
   status: AccountStatus;
   /** Email, else the ChatGPT account id — omitted when the label already says it. */
   identity: string | null;
+  /** The account's email, when it has one. */
+  email?: string;
+  /** The organization's name (a Claude account), never its uuid. */
+  orgName?: string;
+  /** The plan as shown: a Claude plan by `claudePlanName`, others as stored. */
   plan: string | null;
   usage: AccountUsageView;
   /** True when `state.json` could not be read: ranked last, never assumed fresh. */
@@ -107,6 +113,42 @@ export function formatWindowReset(resetAt: number, now: number, timeZone?: strin
   return `resets in ${rel} (${when})`;
 }
 
+/**
+ * When a window resets, short and in local time, for a row: `↻14:05` today,
+ * `↻Fri 09:00` within the next 7 days, `↻5 Dec` further on, `↻now` once passed.
+ */
+export function formatResetShort(resetAt: number, now: number, timeZone?: string): string {
+  if (resetAt <= now) return "↻now";
+  const format = (at: number) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      ...(timeZone ? { timeZone } : {}),
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(at));
+    const part = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? "";
+    return {
+      date: `${part("year")}-${part("month")}-${part("day")}`,
+      weekday: part("weekday"),
+      dayMonth: `${part("day")} ${part("month")}`,
+      clock: `${part("hour")}:${part("minute")}`,
+    };
+  };
+  const when = format(resetAt);
+  const today = format(now);
+  if (when.date === today.date) return `↻${when.clock}`;
+  // A weekday names one day only within the week and when it is not today's.
+  if (resetAt - now < 7 * 24 * 3_600_000 && when.weekday !== today.weekday) {
+    return `↻${when.weekday} ${when.clock}`;
+  }
+  return `↻${when.dayMonth}`;
+}
+
 /** One window as the detail panel and `usage` show it: used, left, reset. */
 export function windowDetail(
   w: { displayId: string; usedFraction: number; resetAt?: number },
@@ -139,7 +181,11 @@ function usageOf(row: AccountDescription, pool: PoolDescription, now: number): A
   return {
     kind: "windows",
     windows: windows.map((w) => ({
-      text: `${w.displayId} ${pct(w.usedFraction)}`,
+      text: `${w.displayId} ${pct(w.usedFraction)}${
+        w.resetAt !== undefined && Number.isFinite(w.resetAt)
+          ? ` ${formatResetShort(w.resetAt, now)}`
+          : ""
+      }`,
       detail: windowDetail(w, now),
       overThreshold: w.usedFraction >= (pool.switchAtByWindow[w.slot] ?? pool.switchAt),
     })),
@@ -223,7 +269,15 @@ export function accountView(
     preferred: pool.preferred !== undefined && pool.preferred === row.ref.id,
     status: statusOf(row),
     identity: who && who.toLowerCase() !== record.label.toLowerCase() ? printable(who) : null,
-    plan: record.identity.plan ? printable(record.identity.plan) : null,
+    ...(record.identity.email ? { email: printable(record.identity.email) } : {}),
+    ...(record.identity.orgName ? { orgName: printable(record.identity.orgName) } : {}),
+    plan: record.identity.plan
+      ? printable(
+          row.ref.provider === "native-anthropic"
+            ? claudePlanName(record.identity.plan, record.identity.rateLimitTier)
+            : record.identity.plan
+        )
+      : null,
     usage: usageOf(row, pool, now),
     stateUnreadable: row.stateFailed,
     resetText:

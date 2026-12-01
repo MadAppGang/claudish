@@ -11,11 +11,14 @@ import type { AccountRow } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice } from "./dispatch.js";
 
+/** One cell of a row; a dim cell is shown in the subtle colour. */
+export type SelectorCell = string | { text: string; dim: true };
+
 /** One selector row; the same shape `picker/AccountPicker.tsx` renders. */
 export interface SelectorRow {
   id: string;
   label: string;
-  columns: readonly string[];
+  columns: readonly SelectorCell[];
   disabledReason?: string;
   detail?: string;
 }
@@ -28,15 +31,29 @@ function refusalFor(verb: AccountVerb, row: AccountRow): string | undefined {
   return undefined;
 }
 
+/**
+ * A row reads `email  organization  plan  usage  [blocker]  label`: the email
+ * leads, so a narrow terminal cuts the row from its end and the email is the
+ * last to go; the label, which the command line also takes, ends it, dim. A
+ * row with no email leads with its label instead and does not repeat it. Who
+ * holds an account is not a column (`usage claude --json` keeps it); a row the
+ * verb cannot take still says why.
+ */
 export function pickerRowsFor(verb: AccountVerb, rows: readonly AccountRow[]): SelectorRow[] {
   return rows.map((row) => {
     const reason = refusalFor(verb, row);
     return {
       id: row.id,
       label: row.label,
-      columns: [row.label, row.plan ?? "", row.usage ?? "", row.blocker ?? row.holder ?? ""],
+      columns: [
+        row.email ?? row.label,
+        { text: row.orgName ?? "", dim: true },
+        row.plan ?? "",
+        row.usage ?? "",
+        row.blocker ?? "",
+        { text: row.email ? row.label : "", dim: true },
+      ],
       ...(reason === undefined ? {} : { disabledReason: reason }),
-      ...(row.email ? { detail: row.email } : {}),
     };
   });
 }

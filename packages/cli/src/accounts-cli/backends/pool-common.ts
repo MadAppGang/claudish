@@ -48,7 +48,7 @@ export function poolRows(
         ? unavailable.has(row.ref.id)
           ? "usage unavailable"
           : view.usage.text
-        : view.usage.windows.map((w) => w.text).join(" · ");
+        : view.usage.windows.map((w) => w.text).join("  ");
     const holder =
       row.holder?.kind === "claude-code"
         ? "held by Claude Code"
@@ -68,7 +68,8 @@ export function poolRows(
     return {
       id: row.ref.id,
       label: row.record.label,
-      ...(row.record.identity.email ? { email: row.record.identity.email } : {}),
+      ...(view.email ? { email: view.email } : {}),
+      ...(view.orgName ? { orgName: view.orgName } : {}),
       ...(view.plan ? { plan: view.plan } : {}),
       usage,
       ...(holder ? { holder } : {}),

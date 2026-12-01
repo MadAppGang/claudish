@@ -283,6 +283,12 @@ const TEXT_FACTS: readonly TextFact[] = [
       "organizationName:#?.organizationName??#.profile?.organization.name,accountEmail:"
     ),
   },
+  // `claudePlanName` follows this spelling by rule: "Claude " and the capitalised plan.
+  literalFact(
+    "login",
+    "plan display names",
+    'case"team":return"Claude Team";case"max":return"Claude Max";case"pro":return"Claude Pro"'
+  ),
   literalFact(
     "login",
     "plan names",

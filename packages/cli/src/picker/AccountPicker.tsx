@@ -20,13 +20,19 @@ import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
 import { Dialog, Hints, Rule } from "./chrome.js";
 
+/** One cell; a dim cell is drawn in the subtle colour. */
+export type PickerCell = string | { text: string; dim: true };
+
 export interface PickerAccountRow {
   /** Returned when the row is chosen. */
   id: string;
   /** Matched by the new-name input, case-insensitively. */
   label: string;
-  /** The row's columns, label first; padded to align across rows. */
-  columns: readonly string[];
+  /**
+   * The row's columns, padded to align across rows. A narrow terminal cuts a
+   * row from its end, so the first column is the last to go.
+   */
+  columns: readonly PickerCell[];
   /** Set when the command cannot take this row: the reason, shown dimmed. */
   disabledReason?: string;
   /** Shown under the list while the row is focused. */
@@ -48,20 +54,67 @@ export interface AccountPickerProps {
 
 const NEW_ROW = "New account…";
 
-/** Each row's columns padded to the widest cell of its column. */
-export function alignColumns(rows: readonly (readonly string[])[]): string[] {
+/** A run of a row's text in one style. */
+export interface RowSegment {
+  text: string;
+  dim: boolean;
+}
+
+const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
+
+/**
+ * Each row as styled runs, its cells padded to the widest cell of their column
+ * and two spaces apart. A column empty in every row is left out, so it leaves
+ * no gap; a row's trailing empty cells add no spaces.
+ */
+export function alignCells(rows: readonly (readonly PickerCell[])[]): RowSegment[][] {
   const widths: number[] = [];
   for (const cells of rows) {
     cells.forEach((cell, i) => {
-      widths[i] = Math.max(widths[i] ?? 0, cell.length);
+      widths[i] = Math.max(widths[i] ?? 0, cellText(cell).length);
     });
   }
-  return rows.map((cells) =>
-    cells
-      .map((cell, i) => (i === cells.length - 1 ? cell : cell.padEnd(widths[i] ?? 0)))
-      .join("  ")
-      .trimEnd()
-  );
+  return rows.map((cells) => {
+    const kept = cells.flatMap((cell, i) => ((widths[i] ?? 0) > 0 ? [{ cell, i }] : []));
+    let last = kept.length - 1;
+    while (last >= 0 && cellText(kept[last]?.cell ?? "") === "") last--;
+    const segments: RowSegment[] = [];
+    kept.slice(0, last + 1).forEach(({ cell, i }, j) => {
+      if (j > 0) segments.push({ text: "  ", dim: false });
+      const text = cellText(cell);
+      segments.push({
+        text: j === last ? text : text.padEnd(widths[i] ?? 0),
+        dim: typeof cell !== "string",
+      });
+    });
+    return segments;
+  });
+}
+
+/** {@link alignCells} as plain lines. */
+export function alignColumns(rows: readonly (readonly PickerCell[])[]): string[] {
+  return alignCells(rows).map((segments) => segments.map((s) => s.text).join(""));
+}
+
+/** The runs cut to `max` columns from the end, the cut marked with `…`. */
+export function clipSegments(segments: readonly RowSegment[], max: number): RowSegment[] {
+  const total = segments.reduce((n, s) => n + s.text.length, 0);
+  if (total <= max) return [...segments];
+  const out: RowSegment[] = [];
+  let room = Math.max(0, max - 1);
+  for (const s of segments) {
+    if (room <= 0) break;
+    const text = s.text.slice(0, room);
+    out.push({ text, dim: s.dim });
+    room -= text.length;
+  }
+  if (max > 0) out.push({ text: "…", dim: out.at(-1)?.dim ?? false });
+  return out;
+}
+
+/** `1 account`, `3 accounts`. */
+export function accountCount(n: number): string {
+  return `${n} account${n === 1 ? "" : "s"}`;
 }
 
 function printable(raw: string | undefined): boolean {
@@ -145,7 +198,7 @@ export function AccountPicker({ title, rows, newAccount, onDone }: AccountPicker
     }
   });
 
-  const lines = alignColumns(rows.map((row) => row.columns));
+  const lines = alignCells(rows.map((row) => row.columns));
   const inner = width - 4;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
 
@@ -182,17 +235,29 @@ export function AccountPicker({ title, rows, newAccount, onDone }: AccountPicker
   }
 
   return (
-    <Dialog title={title} status={`${rows.length} accounts`} width={width} marginLeft={0}>
+    <Dialog title={title} status={accountCount(rows.length)} width={width} marginLeft={0}>
       {rows.map((row, index) => {
         const here = index === cursor;
-        const text = `${lines[index] ?? ""}${row.disabledReason ? `  ${row.disabledReason}` : ""}`;
+        const segments = clipSegments(
+          [
+            ...(lines[index] ?? []),
+            ...(row.disabledReason ? [{ text: `  ${row.disabledReason}`, dim: true }] : []),
+          ],
+          inner - 2
+        );
         return (
           <box key={row.id} height={1} flexShrink={0}>
             <text>
               <span fg={tokens.accent}>{here ? "▶ " : "  "}</span>
-              <span fg={row.disabledReason ? tokens.subtle : tokens.text}>
-                {truncate(text, inner - 2)}
-              </span>
+              {segments.map((s, i) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
+                  key={i}
+                  fg={row.disabledReason || s.dim ? tokens.subtle : tokens.text}
+                >
+                  {s.text}
+                </span>
+              ))}
             </text>
           </box>
         );
