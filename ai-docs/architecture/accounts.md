@@ -1061,8 +1061,8 @@ The steps:
     and the item's creation date must still be the journal's `itemCreated`: `-U` creates an item
     when it finds none, so a different date means the item was gone and the write made a new one,
     which is exit 3 with no owner commit (`keychain.md`). Fault point `handoff-exit-before-finish`.
-14. `finishHandoff` with deadline 7.0 s: T becomes `owner: "claude-code"` with `heldItem`, H stays
-    `claudish`, the journal closes. Prints "now T; claudish holds H" and "Running sessions adopt it
+14. `finishHandoff` with deadline 7.0 s: T becomes `owner: "claude-code"` with `heldItem`, H becomes
+    `claudish`-held, the journal closes. Prints "now T; claudish holds H" and "Running sessions adopt it
     at their next request, within about 30 s."
 
 ### Failures and recovery
