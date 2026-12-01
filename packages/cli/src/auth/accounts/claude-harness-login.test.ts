@@ -110,11 +110,13 @@ test("MCP logins kept by Claude Code's login: no warning, and the item is never 
   expect(s.fake.calls.some((call) => call.op === "add-generic-password")).toBe(false);
 });
 
-test("MCP logins dropped by Claude Code's login: named on stderr by key only; not put back", async () => {
+test("MCP logins dropped by Claude Code's login: one plain sentence on stderr; not put back", async () => {
   const { s, login, warnings } = await harness();
   s.fake.setItem(claudeCodeItemFor(H_TOKENS, { other: MCP }));
   const lines = await login.run({ label: "side" });
-  expect(warnings).toEqual(["Claude Code's login dropped: mcpOAuth"]);
+  expect(warnings).toEqual([
+    "Your MCP logins are gone after this login. Log in to them again in Claude Code.",
+  ]);
   expect([...warnings, ...lines].join("\n")).not.toContain("mcp-secret-value");
   expect(s.fake.item()?.mcpOAuth).toBeUndefined();
   expect(s.fake.calls.some((call) => call.op === "add-generic-password")).toBe(false);
@@ -150,7 +152,8 @@ test("a new account is added held by Claude Code; H is saved and becomes claudis
     H_TOKENS.refresh
   );
   expect(s.fake.calls.some((call) => call.op === "add-generic-password")).toBe(false);
-  expect(lines.join("\n")).toMatch(/added .*side.*Claude Code now holds it.*claudish holds held/i);
+  // One line, naming the account by its email; nothing about the previous account.
+  expect(lines).toEqual(["Added new@example.invalid (active)."]);
 });
 
 test("no name: asks for one with the profile's email as the default", async () => {
@@ -202,7 +205,7 @@ test("H not registered: it is adopted first, then becomes claudish's after the l
   expect(record?.refreshToken).toBe(U_TOKENS.refresh);
 });
 
-test("a non-zero exit leaves H held by Claude Code and names the exit code", async () => {
+test("a non-zero exit leaves H held by Claude Code: Login didn't finish", async () => {
   const { s, login, rows } = await harness({ logsIn: null, exitCode: 7 });
   s.fake.setItem(claudeCodeItemFor(H_TOKENS));
   const err = await login.run({ label: "side" }).then(
@@ -210,19 +213,19 @@ test("a non-zero exit leaves H held by Claude Code and names the exit code", asy
     (e) => e
   );
   expect(err?.exitCode).toBe(1);
-  expect(String(err?.message)).toContain("7");
+  expect(String(err?.message)).toBe("Login didn't finish. Nothing changed.");
   expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
   expect(rows().map((row) => row.id)).toEqual([H, T]);
 });
 
-test("exit 0 with no login in the item: exit 1, Claude Code did not save a login", async () => {
+test("exit 0 with no login in the item: exit 1, Login didn't finish", async () => {
   const { s, login } = await harness({ logsIn: null });
   const err = await login.run({ label: "side" }).then(
     () => null,
     (e) => e
   );
   expect(err?.exitCode).toBe(1);
-  expect(String(err?.message)).toContain("Claude Code did not save a login");
+  expect(String(err?.message)).toBe("Login didn't finish. Nothing changed.");
   expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
 });
 
@@ -251,7 +254,7 @@ test("an open switch refuses before Claude Code's login runs", async () => {
 
 test("no Claude Code binary: refused before anything is saved", async () => {
   const { s, login, runs, rows } = await harness({ binary: null });
-  await expect(login.run({ label: "side" })).rejects.toThrow(/Claude Code was not found/);
+  await expect(login.run({ label: "side" })).rejects.toThrow(/Claude Code wasn't found/);
   expect(runs).toEqual([]);
   expect(rows().map((row) => row.id)).toEqual([H, T]);
   expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");

@@ -125,6 +125,6 @@ test("with no switch open, import removes the left locks and adopts the login", 
     print: () => {},
   }).run();
 
-  expect(lines[0]).toContain("Claude account held");
+  expect(lines).toEqual(["held is already added (active)."]);
   expect(claudeCodeLockPaths(grant.binding.configDir).some((path) => existsSync(path))).toBe(false);
 });

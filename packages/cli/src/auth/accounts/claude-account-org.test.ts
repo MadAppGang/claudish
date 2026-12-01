@@ -147,7 +147,7 @@ test("the switch tells the two organizations of one account apart", async () => 
   s.fake.setItem(claudeCodeItemFor({ access: "sk-ant-oat-unbound", refresh: "sk-ant-ort-x" }));
   s.deps.profile = async () => ({ accountUuid: PERSON, organizationUuid: TEAM });
 
-  await expect(runSwitch(s)).rejects.toThrow(/logged in to target, not held/);
+  await expect(runSwitch(s)).rejects.toThrow(/logged in to target now/);
 });
 
 test("the switch between two organizations of one account goes through", async () => {

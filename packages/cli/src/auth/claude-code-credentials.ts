@@ -318,11 +318,8 @@ export class ClaudeCodeLockHeldError extends Error {
   readonly path: string;
   readonly ageMs: number | null;
   constructor(path: string, ageMs: number | null) {
-    super(
-      `Claude Code's lock ${path} is taken` +
-        (ageMs === null ? "" : ` (made ${Math.max(0, Math.round(ageMs / 1000))} s ago)`) +
-        "; Claude Code is changing its login. Run the command again in a minute."
-    );
+    // The path and age stay on the error for the debug log; the message is the user's.
+    super("Claude Code is saving its login right now. Try again in a few seconds.");
     this.name = "ClaudeCodeLockHeldError";
     this.path = path;
     this.ageMs = ageMs;

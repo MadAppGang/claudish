@@ -22,7 +22,6 @@ import { type TokenStore, storeFor } from "./token-store.js";
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
-  type AccountIdentity,
   type AccountRecord,
   type AccountStoreKind,
   type SubscriptionAccountsEntry,
@@ -122,18 +121,9 @@ function asRecord(row: ConfigRow): AccountRecord {
   };
 }
 
+/** An account as messages name it: its email, else its name. */
 function named(row: AccountRecord): string {
-  return `${row.label} (id ${row.id})`;
-}
-
-function note(identity: AccountIdentity, label: string): string {
-  const email =
-    identity.email && identity.email.toLowerCase() !== label.toLowerCase()
-      ? printable(identity.email)
-      : "";
-  const plan = identity.plan ? printable(identity.plan) : "";
-  const text = [email, plan].filter(Boolean).join(", ");
-  return text ? ` (${text})` : "";
+  return row.identity.email ? printable(row.identity.email) : row.label;
 }
 
 /** The row resolved before a lock is still the same account under it. */
@@ -143,7 +133,7 @@ function sameTarget(current: AccountRecord, expected: AccountRecord): void {
     current.store !== expected.store ||
     !sameClaudeAccount(current.identity, expected.identity)
   ) {
-    throw new Error("The Claude account changed while the command was pending; retry it.");
+    throw new Error("The Claude account changed meanwhile. Nothing changed. Run this again.");
   }
 }
 
@@ -196,7 +186,9 @@ export class ClaudeAccountManagement {
   }
 
   private fence(holds: () => boolean): void {
-    if (!holds()) throw new Error("The account gate was lost; nothing more was changed.");
+    if (!holds()) {
+      throw new Error("Another claudish was saving the same account. Nothing more changed.");
+    }
   }
 
   private holderOf(id: string): Holder {
@@ -218,14 +210,14 @@ export class ClaudeAccountManagement {
     const { selector } = target;
     if (selector === undefined) {
       if (rows.length === 1) return rows[0];
-      throw new Error("No such Claude account; run `claudish usage`.");
+      throw new Error("No such Claude account. See them: claudish usage claude");
     }
     const exact = rows.filter((row) => row.label === selector);
     if (exact.length === 1) return exact[0];
     const byEmail = rows.filter((row) => emailMatches(row.identity.email, selector));
     if (exact.length === 0 && byEmail.length === 1) return byEmail[0];
     if (exact.length === 0 && byEmail.length === 0) {
-      throw new Error("No such Claude account; run `claudish usage`.");
+      throw new Error("No such Claude account. See them: claudish usage claude");
     }
     throw new Error(
       `More than one Claude account matches ${selector}: ${[...exact, ...byEmail].map(named).join(", ")}. ` +
@@ -242,7 +234,7 @@ export class ClaudeAccountManagement {
     }
     if (command.selector !== undefined) validSelector(command.selector);
     if (command.selector === undefined && command.id === undefined) {
-      throw new Error("Name the Claude account by label or email, or with --id <generated-id>.");
+      throw new Error("Name the Claude account by its name or email, or with --id <id>.");
     }
     const target = this.inspect((entry) => this.select(entry, command));
     if (command.verb === "rename") return this.rename(target, command.newLabel);
@@ -260,15 +252,13 @@ export class ClaudeAccountManagement {
     const snapshot = this.state().ownershipSnapshot({ force: true });
     if (!snapshot.readable) {
       throw new Error(
-        `claudish's account state (${this.state().path()}) could not be ${
-          snapshot.failure === "corrupt" ? "understood" : "read"
-        }, so who holds ${target.label} is unknown and it cannot be ${verb}. Nothing was changed.`
+        `claudish couldn't read its account file (${this.state().path()}), so ${named(target)} ` +
+          `can't be ${verb}. Nothing changed.`
       );
     }
     if (snapshot.handoff?.from === target.id || snapshot.handoff?.to === target.id) {
       throw new Error(
-        `A switch of Claude Code's login names ${target.label}, so it cannot be ${verb}; run ` +
-          "`claudish switch claude --resume` first."
+        `A switch of ${named(target)} stopped halfway. Finish it: claudish switch claude --resume`
       );
     }
   }
@@ -285,8 +275,9 @@ export class ClaudeAccountManagement {
       });
     });
     if (changed) await this.invalidate();
+    const state = enabled ? "on" : "off";
     return [
-      `Claude account ${named(target)} ${changed ? "" : "is already "}${enabled ? "enabled" : "disabled"}.`,
+      changed ? `Turned ${named(target)} ${state}.` : `${named(target)} is already ${state}.`,
     ];
   }
 
@@ -302,7 +293,7 @@ export class ClaudeAccountManagement {
         if (current.label === newLabel) return;
         const others = entry.accounts.filter((row) => row.id !== current.id).map((r) => r.label);
         if (labelTaken(others, newLabel)) {
-          throw new Error(`A Claude account labelled ${newLabel} already exists.`);
+          throw new Error(`A Claude account named ${newLabel} already exists.`);
         }
         const row = entry.accounts.find((a) => a.id === target.id);
         if (row) row.label = newLabel;
@@ -311,34 +302,28 @@ export class ClaudeAccountManagement {
     if (changed) await this.invalidate();
     return [
       changed
-        ? `Renamed Claude account ${named(target)} to ${newLabel}.`
-        : `Claude account ${named(target)} is already labelled ${newLabel}.`,
+        ? `Renamed ${named(target)} to ${newLabel}.`
+        : `${named(target)} is already named ${newLabel}.`,
     ];
   }
 
   // -- remove --------------------------------------------------------------
 
   private async remove(target: AccountRecord, yes: boolean): Promise<string[]> {
-    if (
-      !yes &&
-      !(await this.ask(
-        `Remove Claude account ${named(target)}${note(target.identity, target.label)}? ` +
-          "Claude Code's own login is left as it is. Requests already in flight cannot be recalled."
-      ))
-    ) {
-      return ["Cancelled; no account was removed."];
+    if (!yes && !(await this.ask(`Remove ${named(target)}?`))) {
+      return [CLAUDE_NOTICE_DECLINED];
     }
     const warnings: string[] = [];
+    let held = false;
     await this.gate(target, async (holds) => {
       this.refuseHandoff(target, "removed");
-      const held = this.holderOf(target.id).kind === "claude-code";
+      held = this.holderOf(target.id).kind === "claude-code";
       mutateAccountsConfig(this.deps.configPath(), PROVIDER, (entry) => {
         this.fence(holds);
         sameTarget(this.select(entry, { id: target.id }), target);
         if (held && entry.accounts.length > 1) {
           throw new Error(
-            `Claude account ${target.label} is the login Claude Code holds; it can be removed ` +
-              "only as the last Claude account."
+            `${named(target)} is active. Switch to another account first: claudish switch claude`
           );
         }
         entry.accounts = entry.accounts.filter((row) => row.id !== target.id);
@@ -347,28 +332,22 @@ export class ClaudeAccountManagement {
       await this.invalidate();
       try {
         if (!(await this.state().setActive(PROVIDER, target.id, target.id))) {
-          warnings.push(
-            "Clearing the active-account pointer is pending; state.json was not written."
-          );
+          warnings.push("claudish couldn't update its account file. Run claudish usage to check.");
         }
       } catch {
-        warnings.push(
-          "Clearing the active-account pointer is pending; state.json was not written."
-        );
+        warnings.push("claudish couldn't update its account file. Run claudish usage to check.");
       }
       try {
         this.fence(holds);
         await this.store(target.store).delete(target);
       } catch {
-        warnings.push(
-          `The removal is committed, but deleting ${target.label}'s token item (${target.store}) ` +
-            "failed; the account was not restored."
-        );
+        warnings.push(`The account is removed, but claudish couldn't delete its saved login.`);
       }
     });
     return [
-      `Removed Claude account ${named(target)}${note(target.identity, target.label)}. ` +
-        "Claude Code's own login was not changed.",
+      held
+        ? `Removed ${named(target)}. Claude Code stays logged in to it.`
+        : `Removed ${named(target)}.`,
       ...warnings,
     ];
   }

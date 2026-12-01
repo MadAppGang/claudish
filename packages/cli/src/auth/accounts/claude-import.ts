@@ -18,10 +18,8 @@ import { readFileSync, realpathSync } from "node:fs";
 import {
   type ClaudeCodeItem,
   type ClaudeCodeItemGrant,
-  ITEM_LINE_LIMIT,
   ITEM_READ_TIMEOUT_MS,
   itemFingerprints,
-  itemLineBytes,
   itemOrganizationUuid,
   itemTokens,
   readClaudeCodeItem,
@@ -36,7 +34,7 @@ import {
   type ItemBinding,
 } from "../claude-code-facts.js";
 import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../claude-oauth.js";
-import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken, shellWord } from "./account-label.js";
+import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken } from "./account-label.js";
 import {
   type RecoveryOutcome,
   claudeCodeLockLedger,
@@ -84,7 +82,7 @@ export const NO_CLAUDE_CODE_LOGIN =
   "Claude Code has no login on this Mac. Run `claude`, use /login, then run " +
   "`claudish add claude --from-claude-code`.";
 
-const RUN_AGAIN = "Nothing was changed; run `claudish add claude --from-claude-code` again.";
+const RUN_AGAIN = "Nothing changed. Run it again: claudish add claude --from-claude-code";
 
 /** Claude Code's first lock is waited for this long, before the import's clock starts. */
 const FIRST_LOCK_WAIT_MS = 10_000;
@@ -200,7 +198,7 @@ export async function requireClaudeCodeFacts(
   if (mismatches.length > 0) {
     throw new ClaudeImportError(
       `${which} does not match what claudish relies on: ` +
-        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing was changed.`
+        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing changed.`
     );
   }
 }
@@ -333,9 +331,9 @@ function importableLogin(item: ClaudeCodeItem | null): {
 } {
   if (item !== null && item.oauth === null && Object.keys(item.item).length > 0) {
     throw new ClaudeImportError(
-      `Claude Code's login item holds no ${CLAUDE_CODE_OAUTH_ITEM_KEY}` +
-        ("keychainOverflow" in item.item ? " (its login is kept in keychainOverflow)" : "") +
-        "; claudish cannot import it."
+      `Claude Code has no Claude.ai login saved (no ${CLAUDE_CODE_OAUTH_ITEM_KEY}` +
+        ("keychainOverflow" in item.item ? ", it uses keychainOverflow" : "") +
+        "), so claudish can't add it."
     );
   }
   const tokens = itemTokens(item);
@@ -343,8 +341,7 @@ function importableLogin(item: ClaudeCodeItem | null): {
   if (!oauth || tokens === null) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
   if (oauth.clientId !== undefined && oauth.clientId !== CLAUDE_OAUTH_CLIENT_ID) {
     throw new ClaudeImportError(
-      "Claude Code is logged in through another OAuth client (clientId in its login); claudish " +
-        "refreshes only logins of Claude Code's own client, so it cannot import this one."
+      "Claude Code is logged in through another app's login (clientId), so claudish can't add it."
     );
   }
   if (typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
@@ -441,7 +438,7 @@ export class ClaudeAccountImport {
     try {
       item = await readClaudeCodeItem(this.deps.grant, binding, ITEM_READ_TIMEOUT_MS);
     } catch (err) {
-      throw new ClaudeImportError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeImportError(`${errorText(err)} Nothing changed.`);
     }
     const { oauth, tokens } = importableLogin(item);
     let profile: ClaudeProfile;
@@ -450,11 +447,11 @@ export class ClaudeAccountImport {
     } catch (err) {
       if (err instanceof ClaudeProfileError && err.status === 401) {
         throw new ClaudeImportError(
-          "Claude Code's login was not accepted: open Claude Code once so it refreshes its " +
-            "login, then retry."
+          "Anthropic didn't accept Claude Code's login. Open Claude Code once so it renews it, " +
+            "then run this again."
         );
       }
-      throw new ClaudeImportError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeImportError(`${errorText(err)} Nothing changed.`);
     }
     return { item: item as ClaudeCodeItem, oauth, tokens, profile };
   }
@@ -499,9 +496,7 @@ export class ClaudeAccountImport {
     }
     const proven = await store.read(ref, { uncached: true });
     if (!proven || proven.writeId !== record.writeId || proven.fingerprint !== record.fingerprint) {
-      throw new ClaudeImportError(
-        "The imported login could not be read back from its store; no account was published."
-      );
+      throw new ClaudeImportError("claudish couldn't save the login. No account was added.");
     }
   }
 
@@ -567,7 +562,7 @@ export class ClaudeAccountImport {
       async (handle) => {
         if (await store.read(ref, { uncached: true })) {
           throw new ClaudeImportError(
-            "A token item already exists for the generated account id; retry the import."
+            "claudish picked an account id that's already in use. Run this again."
           );
         }
         let published: ConfigRow | undefined;
@@ -618,8 +613,8 @@ export class ClaudeAccountImport {
         await store.delete(ref);
       } catch (cleanup) {
         throw new ClaudeImportError(
-          `The import was not published, and its new token item (${store.kind}, id ${ref.id}) ` +
-            `could not be deleted: ${errorText(cleanup)}`
+          `The account wasn't added, and claudish couldn't delete the login it saved ` +
+            `(id ${ref.id}): ${errorText(cleanup)}`
         );
       }
       if (err !== null) throw err;
@@ -627,9 +622,8 @@ export class ClaudeAccountImport {
     }
     if (err === null) return;
     throw new ClaudeImportError(
-      `The import's outcome is unresolved: its token item (${store.kind}, id ${ref.id}) was kept ` +
-        "because the account list could not confirm the row is absent. Run `claudish usage`. " +
-        `Cause: ${errorText(err)}`
+      `claudish can't tell whether the account was added (id ${ref.id}). ` +
+        `Check with claudish usage claude. Cause: ${errorText(err)}`
     );
   }
 
@@ -704,18 +698,16 @@ export class ClaudeAccountImport {
   ): void {
     const snapshot = this.state.ownershipSnapshot({ force: true });
     if (!snapshot.readable) {
-      throw new ClaudeImportError(`claudish's account state changed while importing. ${RUN_AGAIN}`);
+      throw new ClaudeImportError(`claudish's account file changed while adding. ${RUN_AGAIN}`);
     }
     if (snapshot.handoff) {
       const journal = parseJournal(this.state.read(true).state.handoff);
       if (kept === undefined || journal === null || journal.id !== kept.id) {
-        throw new ClaudeImportError(
-          `A switch of Claude Code's login began while importing. ${RUN_AGAIN}`
-        );
+        throw new ClaudeImportError(`A switch started while adding. ${RUN_AGAIN}`);
       }
       if (writerRunning(this.deps.grant, journal.writer)) {
         throw new ClaudeImportError(
-          `The writer of the open switch (pid ${journal.writer.pid}) is still running. ${RUN_AGAIN}`,
+          `A switch is still saving Claude Code's login (pid ${journal.writer.pid}). ${RUN_AGAIN}`,
           3
         );
       }
@@ -742,7 +734,7 @@ export class ClaudeAccountImport {
       !sameClaudeAccount(now.identity, r.identity)
     ) {
       throw new ClaudeImportError(
-        `Claude account ${r.label} changed or was removed while importing. ${RUN_AGAIN}`
+        `${r.identity?.email ? printable(r.identity.email) : r.label} changed or was removed while adding. ${RUN_AGAIN}`
       );
     }
   }
@@ -781,9 +773,7 @@ export class ClaudeAccountImport {
     const before = this.state.ownershipSnapshot({ force: true });
     if (!before.readable) {
       throw new ClaudeImportError(
-        `claudish's account state (${this.state.path()}) could not be ${
-          before.failure === "corrupt" ? "understood" : "read"
-        }. Nothing was changed.`
+        `claudish couldn't read its account file (${this.state.path()}). Nothing changed.`
       );
     }
     const kept = before.handoff ? await this.recover() : undefined;
@@ -802,7 +792,7 @@ export class ClaudeAccountImport {
         snapshot.handoff.from === kept.from &&
         snapshot.handoff.to === kept.to);
     if (!snapshot.readable || !sameJournal) {
-      throw new ClaudeImportError(`claudish's account state changed while importing. ${RUN_AGAIN}`);
+      throw new ClaudeImportError(`claudish's account file changed while adding. ${RUN_AGAIN}`);
     }
     const heldNow = Object.entries(snapshot.accounts)
       .filter(
@@ -834,11 +824,13 @@ export class ClaudeAccountImport {
           }
           const now = itemFingerprints(again);
           if (now?.access !== fingerprints.access || now.refresh !== fingerprints.refresh) {
+            throw new ClaudeImportError(`Claude Code's login changed while adding. ${RUN_AGAIN}`);
+          }
+          if (!holds()) {
             throw new ClaudeImportError(
-              `Claude Code's login changed while importing. ${RUN_AGAIN}`
+              `Another claudish was saving the same account. ${RUN_AGAIN}`
             );
           }
-          if (!holds()) throw new ClaudeImportError(`An account gate was lost. ${RUN_AGAIN}`);
           this.requireRowUnchanged(r);
           try {
             await this.state.commitOwnership(
@@ -865,20 +857,10 @@ export class ClaudeAccountImport {
     });
 
     getAccountRegistry().invalidate();
-    const labelOf = (id: string) => rows.find((row) => row.id === id)?.label ?? id;
-    const email = r.identity?.email ? ` (${r.identity.email})` : "";
-    const lines = [
-      `Claude account ${r.label}${email} is the login Claude Code holds in ${binding.configDir}; ` +
-        "claudish does not refresh it while Claude Code holds it.",
-      `Claude Code's login item is ${itemLineBytes(binding, login.item.item)} bytes as a ` +
-        `\`security\` line (limit ${ITEM_LINE_LIMIT}).`,
-    ];
-    for (const id of displaced) {
-      lines.push(
-        `${labelOf(id)} is no longer the login in Claude Code's item; run ` +
-          `\`claudish login claude ${shellWord(labelOf(id))}\` to use it again.`
-      );
-    }
+    const shown = r.identity?.email ? printable(r.identity.email) : r.label;
+    // One line: the account Claude Code uses now. A displaced account is not
+    // mentioned: claudish keeps its login and can switch to it.
+    const lines = [added ? `Added ${shown} (active).` : `${shown} is already added (active).`];
     return { row: r, added, displaced, lines };
   }
 
@@ -890,7 +872,9 @@ export class ClaudeAccountImport {
   ): Promise<void> {
     const ref = claudeRecord(r);
     const store = this.deps.store?.(ref.store) ?? storeFor(ref.store, this.env);
-    if (!holds()) throw new ClaudeImportError("An account gate was lost; the login was not saved.");
+    if (!holds()) {
+      throw new ClaudeImportError("Another claudish was saving the same account. Run this again.");
+    }
     const previous = await store.read(ref, { uncached: true });
     await this.persist(store, ref, {
       accessToken: login.tokens.access,

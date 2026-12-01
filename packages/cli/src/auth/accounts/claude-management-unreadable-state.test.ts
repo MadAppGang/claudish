@@ -90,14 +90,14 @@ function rows(): Array<Record<string, unknown>> {
 
 test("disable is refused while state.json cannot be read", async () => {
   await expect(management.run({ verb: "disable", selector: "held" })).rejects.toThrow(
-    /could not be/
+    /couldn't read its account file/
   );
   expect(rows().every((row) => row.enabled === true)).toBe(true);
 });
 
 test("remove is refused while state.json cannot be read", async () => {
   await expect(management.run({ verb: "remove", selector: "held", yes: true })).rejects.toThrow(
-    /could not be/
+    /couldn't read its account file/
   );
   expect(rows()).toHaveLength(2);
 });

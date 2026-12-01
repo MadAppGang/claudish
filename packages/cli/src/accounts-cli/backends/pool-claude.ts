@@ -122,10 +122,15 @@ async function stateOf(handoff: ClaudeHandoffDeps) {
   return handoff.state ?? (await import("../../auth/accounts/state-store.js")).getStateStore();
 }
 
-/** A switch or `--resume` whose outcome is unknown (exit 3) suspends automatic follow. */
+/**
+ * A switch or `--resume` whose outcome is unknown (exit 3) suspends automatic
+ * follow. `plain`: a switch's exit 3 is told as one sentence, the cause going
+ * to the debug log; `--resume` keeps its cause, which says what to wait for.
+ */
 async function suspendOnUnknown(
   handoff: ClaudeHandoffDeps,
-  work: () => Promise<string[]>
+  work: () => Promise<string[]>,
+  o: { plain?: boolean } = {}
 ): Promise<string[]> {
   try {
     return await work();
@@ -133,6 +138,12 @@ async function suspendOnUnknown(
     if (err instanceof Error && (err as { exitCode?: unknown }).exitCode === 3) {
       const { suspendFollow } = await import("../../auth/accounts/claude-follow.js");
       await suspendFollow(await stateOf(handoff), err.message, (handoff.now ?? Date.now)());
+      if (o.plain) {
+        const { log } = await import("../../logger.js");
+        const { STOPPED_HALFWAY } = await import("../../auth/accounts/claude-handoff.js");
+        log(`[accounts] switch claude stopped halfway: ${err.message}`);
+        throw new AccountCommandError(3, STOPPED_HALFWAY);
+      }
     }
     throw err;
   }
@@ -308,12 +319,15 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         }
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
         const handoff = await handoffDeps(deps);
-        return suspendOnUnknown(handoff, async () =>
-          runClaudeHandoff({
-            to: { id: ref.id, yes: o.yes },
-            grant: await grantFor(deps, "write"),
-            deps: handoff,
-          })
+        return suspendOnUnknown(
+          handoff,
+          async () =>
+            runClaudeHandoff({
+              to: { id: ref.id, yes: o.yes },
+              grant: await grantFor(deps, "write"),
+              deps: handoff,
+            }),
+          { plain: true }
         );
       }),
     setFollow: (value) => setFollow(deps, value),

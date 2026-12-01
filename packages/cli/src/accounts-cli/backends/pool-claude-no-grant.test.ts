@@ -114,8 +114,8 @@ test("add claude with no terminal: exit 2 before any grant, read or login", asyn
   });
   expect(result.exitCode).toBe(2);
   expect(result.stderr).toEqual([
-    "claudish add claude: needs a terminal: it runs Claude Code's browser login " +
-      "(claude auth login --claudeai). Usage: claudish add claude [<account>], in a terminal.",
+    "claudish add claude: needs a terminal: it opens Claude Code's login in your browser. " +
+      "Run it in a terminal: claudish add claude [<account>]",
   ]);
   expect(rows()).toHaveLength(1);
 });

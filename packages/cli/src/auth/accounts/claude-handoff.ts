@@ -52,7 +52,7 @@ import {
   type ItemBinding,
 } from "../claude-code-facts.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
-import { emailMatches } from "./account-label.js";
+import { emailMatches, shellWord } from "./account-label.js";
 import { findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import { requireClaudeCodeFacts } from "./claude-import.js";
 import { CLAUDE_NOTICE_DECLINED, CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
@@ -119,6 +119,17 @@ const LOCKED_READ_MS = 1_000;
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 /** An armed fault exits with this code, as a crash would leave things. */
 const FAULT_EXIT_CODE = 70;
+
+/** A refusal while a switch is open, or when one stopped halfway (exit 3). */
+export const STOPPED_HALFWAY =
+  "The switch stopped halfway. Finish it: claudish switch claude --resume";
+
+const GATE_LOST = "Another claudish was saving the same account. Nothing changed. Run this again.";
+
+/** An account as messages name it: its email, else its name. */
+function who(row: { label: string; identity?: { email?: string } }): string {
+  return row.identity?.email ? printable(row.identity.email) : row.label;
+}
 
 const RESUME = "claudish switch claude --resume";
 const IMPORT = "claudish add claude --from-claude-code";
@@ -547,9 +558,7 @@ function readJournal(state: StateStore): HandoffJournal | null {
   const snapshot = state.ownershipSnapshot({ force: true });
   if (!snapshot.readable) {
     throw new ClaudeHandoffError(
-      `claudish's account state (${state.path()}) could not be ${
-        snapshot.failure === "corrupt" ? "understood" : "read"
-      }, so an open switch of Claude Code's login cannot be checked. Nothing was changed.`,
+      `claudish couldn't read its account file (${state.path()}). Nothing changed.`,
       3
     );
   }
@@ -557,8 +566,8 @@ function readJournal(state: StateStore): HandoffJournal | null {
   const journal = parseJournal(state.read(true).state.handoff);
   if (journal === null) {
     throw new ClaudeHandoffError(
-      `The open switch of Claude Code's login in ${state.path()} is not complete, so whether its ` +
-        "writer has stopped cannot be told. Nothing was changed.",
+      "A switch stopped halfway, and claudish can't tell whether it is still running. " +
+        "Nothing changed.",
       3
     );
   }
@@ -708,13 +717,9 @@ export async function resumeClaudeHandoff(input: {
   });
   const journal = readJournal(state);
   const outcome = await recoverClaudeHandoff(input);
-  if (outcome === "none") return ["No switch of Claude Code's login is open."];
-  if (outcome === "completed") {
-    return ["The open switch of Claude Code's login is finished: the account it wrote is held."];
-  }
-  if (outcome === "cleared") {
-    return ["The open switch of Claude Code's login is undone: nothing was written."];
-  }
+  if (outcome === "none") return ["No switch to finish."];
+  if (outcome === "completed") return ["The switch is finished."];
+  if (outcome === "cleared") return ["The switch was undone. Nothing changed."];
   throw new ClaudeHandoffError(recoveryRefusal(outcome, journal), 3);
 }
 
@@ -744,17 +749,17 @@ function select(rows: readonly AccountRecord[], target: HandoffTarget): AccountR
   const pool = rows.filter((row) => target.id === undefined || row.id === target.id);
   if (target.selector === undefined) {
     if (pool.length === 1) return pool[0];
-    throw new ClaudeHandoffError("No such Claude account; run `claudish usage`.");
+    throw new ClaudeHandoffError("No such Claude account. See them: claudish usage claude");
   }
   const exact = pool.filter((row) => row.label === target.selector);
   if (exact.length === 1) return exact[0];
   const byEmail = pool.filter((row) => emailMatches(row.identity.email, target.selector ?? ""));
   if (exact.length === 0 && byEmail.length === 1) return byEmail[0];
   if (exact.length === 0 && byEmail.length === 0) {
-    throw new ClaudeHandoffError("No such Claude account; run `claudish usage`.");
+    throw new ClaudeHandoffError("No such Claude account. See them: claudish usage claude");
   }
   throw new ClaudeHandoffError(
-    `More than one Claude account matches ${target.selector}. Name one by label, or pass --id <generated-id>.`
+    `More than one Claude account matches ${target.selector}. Name it by its name, or use --id <id>.`
   );
 }
 
@@ -802,8 +807,9 @@ export class ClaudeHandoff {
     });
     if (held.length !== 1) {
       throw new ClaudeHandoffError(
-        `${held.length === 0 ? "No" : "More than one"} Claude account is recorded as the login ` +
-          `Claude Code holds in ${printable(this.binding.configDir)}; run \`${IMPORT}\` first.`
+        held.length === 0
+          ? `Claude Code is logged in to an account claudish doesn't know. Add it first: ${IMPORT}`
+          : `claudish has more than one account marked active. Add the active one again: ${IMPORT}`
       );
     }
     return held[0];
@@ -812,25 +818,31 @@ export class ClaudeHandoff {
   /** Step 3's refusals of T, from one forced snapshot. */
   private async refuseTarget(t: AccountRecord, snapshot: OwnershipSnapshot): Promise<void> {
     const holder = claudeOwnership(snapshot, t);
-    const login = `run \`claudish login claude ${t.label}\``;
-    if (holder.kind !== "claudish") {
+    const login = `Log in again: claudish login claude ${shellWord(t.label)}`;
+    if (holder.kind === "claude-code") {
       throw new ClaudeHandoffError(
-        `Claude account ${t.label} is not one claudish holds (${
-          holder.kind === "unknown" ? holder.reason : "held by Claude Code"
-        }); ${login}.`
+        `${who(t)} is active in the Claude Code at ${printable(holder.item.configDir)}. Nothing changed.`
       );
     }
-    if (!t.enabled) throw new ClaudeHandoffError(`Claude account ${t.label} is disabled.`);
-    if (this.needsReauth(t.id)) {
-      throw new ClaudeHandoffError(`Claude account ${t.label} needs a login; ${login}.`);
+    if (holder.kind === "unknown") {
+      throw new ClaudeHandoffError(
+        holder.reason === "handoff-open"
+          ? STOPPED_HALFWAY
+          : holder.reason === "state-unreadable"
+            ? `claudish couldn't read its account file (${this.state.path()}). Nothing changed.`
+            : `claudish doesn't have ${who(t)}'s login. ${login}`
+      );
     }
+    if (!t.enabled) {
+      throw new ClaudeHandoffError(
+        `${who(t)} is turned off. Turn it on: claudish login claude ${shellWord(t.label)} --enable`
+      );
+    }
+    if (this.needsReauth(t.id))
+      throw new ClaudeHandoffError(`${who(t)} needs a new login. ${login}`);
     const record = await this.store(t.store).read(t, { uncached: true });
-    if (!record)
-      throw new ClaudeHandoffError(`Claude account ${t.label} has no stored login; ${login}.`);
-    if (!completeHarness(record.harness)) {
-      throw new ClaudeHandoffError(
-        `Claude account ${t.label}'s stored login lacks fields Claude Code writes at a login; ${login}.`
-      );
+    if (!record || !completeHarness(record.harness)) {
+      throw new ClaudeHandoffError(`${who(t)} needs a new login. ${login}`);
     }
   }
 
@@ -840,13 +852,12 @@ export class ClaudeHandoff {
     try {
       item = await readClaudeCodeItem(this.grant, this.binding, ITEM_READ_TIMEOUT_MS);
     } catch (err) {
-      throw new ClaudeHandoffError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeHandoffError(`${errorText(err)} Nothing changed.`);
     }
     const tokens = itemTokens(item);
     if (!tokens) {
       throw new ClaudeHandoffError(
-        `Claude Code has no login in ${printable(this.binding.configDir)}; run \`claude\`, use /login, ` +
-          `then \`${IMPORT}\`.`
+        `Claude Code isn't logged in. Log in with /login in Claude Code, then: ${IMPORT}`
       );
     }
     await this.refuseOtherAccount(h, rows, item);
@@ -866,8 +877,9 @@ export class ClaudeHandoff {
     if (!sameClaudeAccount(account, h.identity)) {
       const other = findClaudeRow(rows, account);
       throw new ClaudeHandoffError(
-        `Claude Code is logged in to ${other ? other.label : "another account"}, not ${h.label}; ` +
-          `run \`${IMPORT}\`.`
+        other
+          ? `Claude Code is logged in to ${who(other)} now. Add it first: ${IMPORT}`
+          : `Claude Code is logged in to an account claudish doesn't know. Add it first: ${IMPORT}`
       );
     }
   }
@@ -892,11 +904,11 @@ export class ClaudeHandoff {
     } catch (err) {
       if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {
         throw new ClaudeHandoffError(
-          `Claude account ${t.label}'s login was refused; run \`claudish login claude ${t.label}\`.`
+          `Anthropic refused ${who(t)}'s login. Log in again: claudish login claude ${shellWord(t.label)}`
         );
       }
       throw new ClaudeHandoffError(
-        `Claude account ${t.label} could not be refreshed: ${errorText(err)}. Nothing was changed.`
+        `claudish couldn't renew ${who(t)}'s login: ${errorText(err)}. Nothing changed.`
       );
     }
   }
@@ -905,11 +917,15 @@ export class ClaudeHandoff {
   private beforeExchange(t: AccountRecord): void {
     const snapshot = this.state.ownershipSnapshot({ force: true });
     if (claudeOwnership(snapshot, t).kind !== "claudish") {
-      throw new ClaudeHandoffError(`Claude account ${t.label} is no longer one claudish holds.`);
+      throw new ClaudeHandoffError(
+        `Another switch changed ${who(t)}. Nothing changed. Run this again.`
+      );
     }
     const current = this.rows().find((row) => row.id === t.id);
     if (!sameRow(current, t) || !current?.enabled) {
-      throw new ClaudeHandoffError(`Claude account ${t.label} was changed, disabled or removed.`);
+      throw new ClaudeHandoffError(
+        `${who(t)} was changed, turned off or removed. Nothing changed.`
+      );
     }
   }
 
@@ -919,9 +935,7 @@ export class ClaudeHandoff {
     const h = rows.find((row) => row.id === pair.h.id);
     const t = rows.find((row) => row.id === pair.t.id);
     if (!sameRow(h, pair.h) || !sameRow(t, pair.t) || !t?.enabled) {
-      throw new ClaudeHandoffError(
-        "A Claude account was changed while switching. Nothing was changed."
-      );
+      throw new ClaudeHandoffError("A Claude account changed while switching. Nothing changed.");
     }
     const snapshot = this.state.ownershipSnapshot({ force: true });
     const held = claudeOwnership(snapshot, pair.h);
@@ -933,7 +947,7 @@ export class ClaudeHandoff {
       claudeOwnership(snapshot, pair.t).kind !== "claudish"
     ) {
       throw new ClaudeHandoffError(
-        "Who holds the two Claude accounts changed while switching. Nothing was changed."
+        "Another switch changed the accounts while switching. Nothing changed. Run this again."
       );
     }
   }
@@ -942,13 +956,11 @@ export class ClaudeHandoff {
   private async targetRecord(t: AccountRecord): Promise<StoredTokenRecord> {
     const record = await this.store(t.store).read(t, { uncached: true });
     if (!record || record.journal || this.needsReauth(t.id)) {
-      throw new ClaudeHandoffError(
-        `Claude account ${t.label}'s login changed while switching. Nothing was changed.`
-      );
+      throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
     }
     if (record.expiresAt - this.now() < EXPIRY_MARGIN_MS || !completeHarness(record.harness)) {
       throw new ClaudeHandoffError(
-        `Claude account ${t.label}'s stored login is about to expire. Nothing was changed.`
+        `${who(t)}'s login is about to expire. Nothing changed. Run this again.`
       );
     }
     return record;
@@ -963,9 +975,7 @@ export class ClaudeHandoff {
     const oauth = item.oauth ?? {};
     const tokens = itemTokens(item);
     if (!tokens || typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
-      throw new ClaudeHandoffError(
-        "Claude Code's login has no complete tokens. Nothing was changed."
-      );
+      throw new ClaudeHandoffError("Claude Code's saved login is incomplete. Nothing changed.");
     }
     const store = this.store(h.store);
     const previous = await store.read(h, { uncached: true });
@@ -981,23 +991,23 @@ export class ClaudeHandoff {
       updatedAt: this.now(),
       writeId: randomBytes(16).toString("hex"),
     };
-    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+    if (!holds()) throw new ClaudeHandoffError(GATE_LOST);
     try {
       await store.write(h, record);
     } catch (err) {
       if (!(err instanceof TokenStoreAmbiguousWriteError)) {
         throw new ClaudeHandoffError(
-          `${h.label}'s login could not be saved: ${errorText(err)}. Nothing was changed.`
+          `claudish couldn't save ${who(h)}'s login: ${errorText(err)}. Nothing changed.`
         );
       }
     }
     const proven = await store.read(h, { uncached: true });
     if (!proven || proven.writeId !== record.writeId || proven.generation !== record.generation) {
       throw new ClaudeHandoffError(
-        `${h.label}'s login could not be read back from its store. Claude Code's login was not changed.`
+        `claudish couldn't save ${who(h)}'s login. Claude Code's login didn't change.`
       );
     }
-    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+    if (!holds()) throw new ClaudeHandoffError(GATE_LOST);
   }
 
   async run(target: HandoffTarget): Promise<string[]> {
@@ -1007,9 +1017,7 @@ export class ClaudeHandoff {
       );
     }
     if (this.grant.mode !== "write") {
-      throw new ClaudeHandoffError(
-        "Claude Code's login can only be read here. Nothing was changed."
-      );
+      throw new ClaudeHandoffError("Claude Code's login can only be read here. Nothing changed.");
     }
     // Step 1: notice, facts.
     if (!liveEntry(this.deps.configPath()).noticeAcceptedAt) {
@@ -1043,16 +1051,16 @@ export class ClaudeHandoff {
     const snapshot = this.state.ownershipSnapshot({ force: true });
     if (!snapshot.readable) {
       throw new ClaudeHandoffError(
-        `claudish's account state (${this.state.path()}) could not be read. Nothing was changed.`
+        `claudish couldn't read its account file (${this.state.path()}). Nothing changed.`
       );
     }
     const h = this.heldRow(rows, snapshot);
     this.recheck(target, { h, t });
     if (h.id === t.id) {
-      return [`Claude account ${t.label} is already the login Claude Code holds.`];
+      return [`${who(t)} is already active.`];
     }
     if (snapshot.handoff) {
-      throw new ClaudeHandoffError(`A switch of Claude Code's login is open; run \`${RESUME}\`.`);
+      throw new ClaudeHandoffError(STOPPED_HALFWAY);
     }
     await this.refuseTarget(t, snapshot);
 
@@ -1062,12 +1070,9 @@ export class ClaudeHandoff {
     // Step 5.
     if (
       !target.yes &&
-      !(await this.ask(
-        `This changes the login of every Claude Code on this Mac that uses ${printable(this.binding.configDir)}: ` +
-          `${h.label} -> ${t.label}. Continue?`
-      ))
+      !(await this.ask(`Switch every Claude Code on this computer from ${who(h)} to ${who(t)}?`))
     ) {
-      return ["Cancelled; Claude Code's login was not changed."];
+      return [CLAUDE_NOTICE_DECLINED];
     }
 
     // Step 6.
@@ -1105,11 +1110,11 @@ export class ClaudeHandoff {
     try {
       item = await readClaudeCodeItem(this.grant, this.binding, ITEM_READ_TIMEOUT_MS);
     } catch (err) {
-      throw new ClaudeHandoffError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeHandoffError(`${errorText(err)} Nothing changed.`);
     }
     const tokens = itemTokens(item);
     if (!item || !tokens) {
-      throw new ClaudeHandoffError("Claude Code's login is gone. Nothing was changed.");
+      throw new ClaudeHandoffError("Claude Code isn't logged in anymore. Nothing changed.");
     }
     if (fingerprintOf(tokens.refresh) !== refreshBefore) {
       await this.refuseOtherAccount(h, rows, item);
@@ -1147,7 +1152,7 @@ export class ClaudeHandoff {
       );
     } catch (err) {
       if (err instanceof ClaudeCodeLockHeldError) {
-        throw new ClaudeHandoffError(`${err.message} Nothing was changed.`);
+        throw new ClaudeHandoffError(`${err.message} Nothing changed.`);
       }
       throw err;
     }
@@ -1176,10 +1181,10 @@ export class ClaudeHandoff {
       }
       again = await readClaudeCodeItem(this.grant, this.binding, capUntil(hold, VERIFIED_BY_MS));
     } catch (err) {
-      throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login was not changed.`);
+      throw new ClaudeHandoffError(`${errorText(err)} Claude Code's login didn't change.`);
     }
     if (!again || again.raw !== before.raw || (dated && created === null)) {
-      throw new ClaudeHandoffError("Claude Code's login changed; retry.");
+      throw new ClaudeHandoffError("Claude Code's login changed. Run this again.");
     }
     return { read: again, created };
   }
@@ -1198,7 +1203,7 @@ export class ClaudeHandoff {
     const tooLate = (byMs: number, step: string) => {
       if (hold.elapsed() > byMs) {
         throw new ClaudeHandoffError(
-          `Switching took too long (${step}); Claude Code's login was not changed. Run it again.`
+          `Switching took too long (${step}); Claude Code's login didn't change. Run this again.`
         );
       }
     };
@@ -1211,7 +1216,7 @@ export class ClaudeHandoff {
     // The last ask before the write: a follow switched off while the locks
     // were awaited stops here, with Claude Code's login unchanged.
     recheck();
-    if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
+    if (!holds()) throw new ClaudeHandoffError(GATE_LOST);
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
 
     // Step 11.
@@ -1311,9 +1316,8 @@ export class ClaudeHandoff {
     getAccountRegistry().invalidate();
     // Step 15: the locks, then the gates, are released by the callers.
     return [
-      `Claude Code's login in ${printable(this.binding.configDir)} is now ${pair.t.label}; ` +
-        `claudish holds ${pair.h.label}.`,
-      "Running sessions adopt it at their next request, within about 30 s.",
+      `Switched to ${who(pair.t)} (active).`,
+      "Open Claude Code sessions move to it within 30 seconds.",
     ];
   }
 
@@ -1336,7 +1340,7 @@ export class ClaudeHandoff {
       );
     }
     throw new ClaudeHandoffError(
-      `The switch could not be recorded: ${errorText(cause)}. Claude Code's login was not changed.`
+      `The switch could not be recorded: ${errorText(cause)}. Claude Code's login didn't change.`
     );
   }
 
@@ -1361,7 +1365,7 @@ export class ClaudeHandoff {
       );
     }
     throw new ClaudeHandoffError(
-      `The switch stopped before writing (${why}); Claude Code's login was not changed. Run it again.`
+      `The switch stopped before writing (${why}); Claude Code's login didn't change. Run this again.`
     );
   }
 

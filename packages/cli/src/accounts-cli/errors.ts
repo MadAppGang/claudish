@@ -19,7 +19,7 @@ export class AccountCommandError extends Error {
 /** The user declined a prompt or closed the selector: exit 0, nothing changed. */
 export class AccountCancelled extends Error {
   constructor() {
-    super("Cancelled; nothing was changed.");
+    super("Cancelled. Nothing changed.");
     this.name = "AccountCancelled";
   }
 }

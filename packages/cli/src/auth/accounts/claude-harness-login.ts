@@ -55,8 +55,20 @@ export const CLAUDE_CODE_LOGIN_ARGS = ["auth", "login", "--claudeai"] as const;
 
 /** The usage refusal without a terminal; nothing is read or run before it. */
 export const NEEDS_TERMINAL =
-  "needs a terminal: it runs Claude Code's browser login (claude auth login --claudeai). " +
-  "Usage: claudish add claude [<account>], in a terminal.";
+  "needs a terminal: it opens Claude Code's login in your browser. " +
+  "Run it in a terminal: claudish add claude [<account>]";
+
+/** Claude Code's login exited non-zero, or saved no login. */
+export const LOGIN_NOT_FINISHED = "Login didn't finish. Nothing changed.";
+
+/** Claude Code's login dropped the item's MCP logins (`mcpOAuth`). */
+export const MCP_LOGINS_DROPPED =
+  "Your MCP logins are gone after this login. Log in to them again in Claude Code.";
+
+/** A row as messages name it: its email, else its name. */
+function shownName(row: { label: string; identity?: { email?: string } }): string {
+  return row.identity?.email ? printable(row.identity.email) : row.label;
+}
 
 /** A refusal or failure with its exit code: 1 nothing changed, 2 usage, 3 unknown. */
 export class ClaudeHarnessLoginError extends Error {
@@ -145,13 +157,11 @@ interface Held {
 export class ClaudeHarnessLogin {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
-  private readonly print: (line: string) => void;
   private readonly warn: (line: string) => void;
 
   constructor(private readonly deps: ClaudeHarnessLoginDeps) {
     this.env = deps.env ?? process.env;
     this.now = deps.now ?? Date.now;
-    this.print = deps.print ?? console.log;
     this.warn = deps.warn ?? console.error;
   }
 
@@ -181,18 +191,18 @@ export class ClaudeHarnessLogin {
     const snapshot = this.state().ownershipSnapshot({ force: true });
     if (!snapshot.readable) {
       throw new ClaudeHarnessLoginError(
-        `claudish's account state (${this.state().path()}) could not be read. Nothing was changed.`
+        `claudish couldn't read its account file (${this.state().path()}). Nothing changed.`
       );
     }
     if (snapshot.handoff) {
       throw new ClaudeHarnessLoginError(
-        "A switch of Claude Code's login is open; run `claudish switch claude --resume` first."
+        "The switch stopped halfway. Finish it: claudish switch claude --resume"
       );
     }
     const binary = await (this.deps.findClaude ?? findClaudeDefault)(this.env);
     if (binary === null) {
       throw new ClaudeHarnessLoginError(
-        "Claude Code was not found; install it, or set CLAUDE_PATH. Nothing was changed."
+        "Claude Code wasn't found. Install it, or set CLAUDE_PATH. Nothing changed."
       );
     }
 
@@ -202,10 +212,7 @@ export class ClaudeHarnessLogin {
     const keysBefore = Object.keys(before?.item ?? {});
     const held = await this.saveHeld(before);
 
-    // Step 2.
-    this.print(
-      "Starting Claude Code's login (claude auth login --claudeai); finish it in the browser."
-    );
+    // Step 2. Nothing is printed before Claude Code's own output.
     let code: number;
     try {
       code = await (this.deps.runLogin ?? runLoginDefault)(
@@ -214,26 +221,23 @@ export class ClaudeHarnessLogin {
         this.env
       );
     } catch (err) {
-      throw new ClaudeHarnessLoginError(`Claude Code's login could not start: ${errorText(err)}`);
-    }
-    if (code !== 0) {
       throw new ClaudeHarnessLoginError(
-        `Claude Code's login exited with code ${code}; ` +
-          (held ? `${held.row.label} stays the login Claude Code holds.` : "nothing was changed.")
+        `Claude Code's login couldn't start: ${errorText(err)}. Nothing changed.`
       );
     }
+    if (code !== 0) throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
 
     // Step 3.
     const after = await this.readItem();
-    if (!itemTokens(after)) {
-      throw new ClaudeHarnessLoginError(
-        "Claude Code did not save a login; no account holder was changed."
-      );
-    }
+    if (!itemTokens(after)) throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
     // claudish never writes the item here: a key Claude Code's login dropped
-    // is reported by name, never put back, and never shown by value.
+    // is reported, never put back, and never shown by value.
     const dropped = keysBefore.filter((key) => !(key in (after?.item ?? {})));
-    if (dropped.length > 0) this.warn(`Claude Code's login dropped: ${dropped.join(", ")}`);
+    if (dropped.includes("mcpOAuth")) this.warn(MCP_LOGINS_DROPPED);
+    const others = dropped.filter((key) => key !== "mcpOAuth");
+    if (others.length > 0) {
+      this.warn(`Claude Code's login removed these saved settings: ${others.join(", ")}.`);
+    }
     const result = await this.importer().adopt({
       ...(opts.label !== undefined && !this.labelUsed(opts.label) ? { label: opts.label } : {}),
       askLabel: (profile) => this.askLabel(profile),
@@ -241,7 +245,7 @@ export class ClaudeHarnessLogin {
       ...(held?.release ? { release: { id: held.row.id, access: held.access } } : {}),
     });
     getAccountRegistry().invalidate();
-    return [this.summary(result.row, result.added, held)];
+    return [this.summary(result.row, result.added)];
   }
 
   private labelUsed(label: string): boolean {
@@ -278,7 +282,7 @@ export class ClaudeHarnessLogin {
         ITEM_READ_TIMEOUT_MS
       );
     } catch (err) {
-      throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing changed.`);
     }
   }
 
@@ -300,7 +304,7 @@ export class ClaudeHarnessLogin {
         ...(this.deps.profile ? { profile: this.deps.profile } : {}),
       });
     } catch (err) {
-      throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing was changed.`);
+      throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing changed.`);
     }
     const access = fingerprintOf(tokens.access);
     const found = findClaudeRow(rows, key);
@@ -308,25 +312,26 @@ export class ClaudeHarnessLogin {
       found && key ? (fillClaudeIdentity(this.deps.configPath(), found.id, key) ?? found) : found;
     if (!row) {
       // The name given is the new login's; the held one gets a derived label.
+      // Nothing is printed about it: the login's one line names the new account.
       const adopted = await this.importer().adopt({});
-      this.print(
-        `Saved the login Claude Code held as Claude account ${adopted.row.label}` +
-          `${adopted.row.identity?.email ? ` (${printable(adopted.row.identity.email)})` : ""}.`
-      );
       return { row: adopted.row, access, release: true };
     }
     const holder = claudeOwnership(snapshot, asRecord(row));
     if (holder.kind === "claudish") return { row, access, release: false };
     if (holder.kind === "claude-code" && !sameItemBinding(holder.item, this.deps.grant.binding)) {
       throw new ClaudeHarnessLoginError(
-        `Claude account ${row.label} is the login Claude Code holds in ` +
-          `${printable(holder.item.configDir)}, not in ${printable(this.deps.grant.binding.configDir)}. ` +
-          "Nothing was changed."
+        `${shownName(row)} is active in the Claude Code at ${printable(holder.item.configDir)}, ` +
+          `not this one (${printable(this.deps.grant.binding.configDir)}). Nothing changed.`
+      );
+    }
+    if (holder.kind === "unknown" && holder.reason === "handoff-open") {
+      throw new ClaudeHarnessLoginError(
+        "The switch stopped halfway. Finish it: claudish switch claude --resume"
       );
     }
     if (holder.kind === "unknown" && holder.reason !== "owner-absent") {
       throw new ClaudeHarnessLoginError(
-        `Who holds ${row.label} is unknown (${holder.reason}). Nothing was changed.`
+        `claudish couldn't read its account file (${this.state().path()}). Nothing changed.`
       );
     }
     await this.saveItemLogin(row, item, holder.kind === "claude-code" ? "claude-code" : undefined);
@@ -344,7 +349,7 @@ export class ClaudeHarnessLogin {
     const tokens = itemTokens(item);
     if (!tokens || typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
       throw new ClaudeHarnessLoginError(
-        "Claude Code's login has no complete tokens. Nothing was changed."
+        "Claude Code's saved login is incomplete. Nothing changed."
       );
     }
     const store = this.deps.store?.(ref.store) ?? storeFor(ref.store, this.env);
@@ -357,7 +362,7 @@ export class ClaudeHarnessLogin {
         const still = owner === undefined ? now.kind === "unknown" : now.kind === owner;
         if (!still) {
           throw new ClaudeHarnessLoginError(
-            `Who holds ${row.label} changed meanwhile. Nothing was changed.`
+            `${shownName(row)} changed while claudish was saving it. Nothing changed. Run this again.`
           );
         }
         const previous = await store.read(ref, { uncached: true });
@@ -374,21 +379,23 @@ export class ClaudeHarnessLogin {
           writeId: randomBytes(16).toString("hex"),
         };
         if (!handle.holdsLock()) {
-          throw new ClaudeHarnessLoginError("An account gate was lost. Nothing was changed.");
+          throw new ClaudeHarnessLoginError(
+            "Another claudish was saving the same account. Nothing changed. Run this again."
+          );
         }
         try {
           await store.write(ref, record);
         } catch (err) {
           if (!(err instanceof TokenStoreAmbiguousWriteError)) {
             throw new ClaudeHarnessLoginError(
-              `${row.label}'s login could not be saved: ${errorText(err)}. Nothing was changed.`
+              `claudish couldn't save ${shownName(row)}'s login: ${errorText(err)}. Nothing changed.`
             );
           }
         }
         const proven = await store.read(ref, { uncached: true });
         if (!proven || proven.writeId !== record.writeId) {
           throw new ClaudeHarnessLoginError(
-            `${row.label}'s login could not be read back from its store. Nothing was changed.`
+            `claudish couldn't save ${shownName(row)}'s login. Nothing changed.`
           );
         }
       },
@@ -396,17 +403,10 @@ export class ClaudeHarnessLogin {
     );
   }
 
-  private summary(n: ConfigRow, added: boolean, held: Held | undefined): string {
-    const email = n.identity?.email ? ` (${printable(n.identity.email)})` : "";
-    const parts = [
-      added
-        ? `Added Claude account ${n.label}${email}`
-        : `Claude account ${n.label}${email}: login saved`,
-      "Claude Code now holds it",
-    ];
-    if (held && held.row.id !== n.id && held.release) {
-      parts.push(`claudish holds ${held.row.label}`);
-    }
-    return `${parts.join("; ")}.`;
+  /** The login's one line: the account it made active, and nothing about the previous one. */
+  private summary(n: ConfigRow, added: boolean): string {
+    return added
+      ? `Added ${shownName(n)} (active).`
+      : `Logged in again as ${shownName(n)} (active).`;
   }
 }
