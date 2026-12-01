@@ -14,6 +14,11 @@
  */
 
 import type { Context } from "hono";
+import {
+  type FollowTrigger,
+  followTriggerDecision,
+  itemBindingKey,
+} from "../../auth/accounts/claude-follow-trigger.js";
 import { reportAccountOutcome } from "../../auth/accounts/outcomes.js";
 import { type InboundFor, type NativeLease, getAccountPool } from "../../auth/accounts/pool.js";
 import { OwnershipNotPersistedError } from "../../auth/accounts/state-store.js";
@@ -85,6 +90,56 @@ function applyLease(c: Context, forward: ForwardRequest, lease: NativeLease): vo
   if (inbound) forward.headers.authorization = inbound;
 }
 
+/** The request's bearer and item, when the launch set a pool scope and it carries a Claude login. */
+function inboundOf(c: Context, forward: ForwardRequest): InboundFor | null {
+  const item = readCallVar<NativePoolScope>(c, POOL_SCOPE_KEY)?.item;
+  if (!item) return null;
+  const bearer = loginBearerOf(forward);
+  if (bearer === null) return null;
+  return { item, inboundFingerprint: fingerprintOf(bearer) };
+}
+
+/**
+ * Start automatic follow when a request signed with claudish's stored token
+ * for T was served while the account Claude Code holds is exhausted. Never
+ * waits, never throws: the child is the trigger's to watch.
+ */
+export function followClaudeCodeLogin(
+  use: NativeAccountUse,
+  response: { status: number; headers: Headers },
+  trigger: FollowTrigger
+): void {
+  try {
+    if (use.lease.source !== "store") return;
+    const held = pool().attributeInbound(use.inboundFor);
+    if (!held) return;
+    const facts = pool().nativeFollowFacts(held);
+    if (!facts) return;
+    const fire = followTriggerDecision({
+      now: Date.now(),
+      // A unified quota rejection, a per-minute 429 and a 401 all say T did not serve.
+      rejected: response.status === 401 || response.status === 429,
+      storeLease: true,
+      held:
+        facts.heldExhaustedUntil === undefined
+          ? { id: held.id }
+          : { id: held.id, exhaustedUntil: facts.heldExhaustedUntil },
+      to: use.lease.account.id,
+      setting: facts.setting,
+      accounts: facts.accounts,
+      state: facts.state,
+    });
+    if (!fire) return;
+    trigger.fire({
+      to: use.lease.account.id,
+      from: held.id,
+      item: itemBindingKey(use.inboundFor.item),
+    });
+  } catch (err) {
+    log(`[accounts] native-anthropic: follow not started: ${bindFailureText(err)}`);
+  }
+}
+
 /**
  * Choose the account for one request and sign `forward` with it. `none` leaves
  * `forward` untouched. A throw that is not an accounts error propagates.
@@ -93,11 +148,8 @@ export async function selectNativeAccount(
   c: Context,
   forward: ForwardRequest
 ): Promise<NativeSelection> {
-  const item = readCallVar<NativePoolScope>(c, POOL_SCOPE_KEY)?.item;
-  if (!item) return NONE;
-  const bearer = loginBearerOf(forward);
-  if (bearer === null) return NONE;
-  const inboundFor: InboundFor = { item, inboundFingerprint: fingerprintOf(bearer) };
+  const inboundFor = inboundOf(c, forward);
+  if (!inboundFor) return NONE;
   if (!pool().attributeInbound(inboundFor)) return NONE;
   let lease: NativeLease;
   try {

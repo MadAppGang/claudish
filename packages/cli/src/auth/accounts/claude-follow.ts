@@ -12,10 +12,15 @@
  * until `claudish switch claude --resume` settles it.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { log } from "../../logger.js";
 import { type ClaudeCodeItemGrant, writerRunning } from "../claude-code-credentials.js";
-import type { ItemBinding } from "../claude-code-facts.js";
+import {
+  FOLLOW_CLAIM_MS,
+  FOLLOW_SPACING_MS,
+  followEnabled,
+  itemBindingKey,
+} from "./claude-follow-trigger.js";
 import {
   ClaudeHandoff,
   type ClaudeHandoffDeps,
@@ -37,28 +42,9 @@ import type { AccountRef, SubscriptionAccountsEntry } from "./types.js";
 
 const PROVIDER = "native-anthropic";
 
-/** A claim this old may be replaced, whoever made it. */
-export const FOLLOW_CLAIM_MS = 60_000;
-/** At most one follow in this long. */
-export const FOLLOW_SPACING_MS = 60_000;
-
 const RESUME = "claudish switch claude --resume";
 
-/** The `--item` value naming one Claude Code login item: a hash of its binding. */
-export function itemBindingKey(binding: ItemBinding): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        binding.backend,
-        binding.service,
-        binding.keychainAccount,
-        binding.configDir,
-        binding.keychainFile ?? "",
-      ])
-    )
-    .digest("hex")
-    .slice(0, 16);
-}
+export { followEnabled, itemBindingKey };
 
 // ---------------------------------------------------------------------------
 // The decision: pure
@@ -96,11 +82,6 @@ export type FollowDecision = { kind: "follow" } | { kind: "skip"; reason: string
 
 function skip(reason: string): FollowDecision {
   return { kind: "skip", reason };
-}
-
-/** Is automatic follow on for this many accounts with this setting? */
-export function followEnabled(follow: "on" | "off" | undefined, accounts: number): boolean {
-  return follow !== "off" && accounts >= 2;
 }
 
 /** Why the setting, the notice, the item or the state stop a follow; null when none does. */

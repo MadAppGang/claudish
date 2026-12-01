@@ -67,6 +67,7 @@ import { withRefreshGate } from "./refresh-lock.js";
 import { type AccountRegistry, codexSourceFailed, getAccountRegistry } from "./registry.js";
 import {
   type AccountState,
+  type FollowState,
   OwnershipConflictError,
   type StateDoc,
   type StateStore,
@@ -601,6 +602,42 @@ export class AccountPool {
     const native = this.nativePool(false);
     const row = native && this.servableRow(native.records, native.snapshot, inboundFor);
     return row ? this.refOf(row) : null;
+  }
+
+  /** The follow fields of `state.json`, from a cached read; null when it cannot be read. */
+  followState(): FollowState | null {
+    const followed = this.state.followSnapshot({ force: false });
+    if (!followed.readable) return null;
+    const { readable: _readable, ...state } = followed;
+    return state;
+  }
+
+  /**
+   * What the automatic follow reads about the account list and the state, from
+   * cached reads: the follow setting, the number of accounts, H's exhaustion and
+   * the follow fields. Null when either document cannot be read.
+   */
+  nativeFollowFacts(held: AccountRef): {
+    setting: "on" | "off" | undefined;
+    accounts: number;
+    heldExhaustedUntil: number | undefined;
+    state: FollowState;
+  } | null {
+    const native = this.nativePool(false);
+    const state = this.followState();
+    if (!native || !state) return null;
+    let setting: "on" | "off" | undefined;
+    try {
+      setting = this.registry.snapshot(this.provider).settings[this.provider]?.follow;
+    } catch {
+      return null;
+    }
+    return {
+      setting,
+      accounts: native.records.length,
+      heldExhaustedUntil: this.state.stateFor(held).state.exhaustedUntil,
+      state,
+    };
   }
 
   /**

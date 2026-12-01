@@ -1,0 +1,248 @@
+/**
+ * Automatic follow, the proxy's side: when to start the follow child, the
+ * in-process gates that keep it to one at a time.
+ *
+ * The proxy never writes Claude Code's item and never waits for the child: a
+ * request that triggers a follow is answered as it would be without one. The
+ * child, `claudish switch claude --id <T> --if-exhausted <H> --item <key>`,
+ * checks everything again and takes the claim (`claude-follow.ts`).
+ */
+
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { join } from "node:path";
+import { log } from "../../logger.js";
+import { resolveClaudishSpawn } from "../../spawn-claudish.js";
+import type { ItemBinding } from "../claude-code-facts.js";
+import { claudishHome } from "./paths.js";
+import type { FollowState } from "./state-store.js";
+
+/** A claim this old may be replaced, whoever made it. */
+export const FOLLOW_CLAIM_MS = 60_000;
+/** At most one follow in this long, in every process. */
+export const FOLLOW_SPACING_MS = 60_000;
+/** After a refused follow, this process waits this long, doubling up to the cap. */
+export const FOLLOW_REFUSED_BACKOFF_MS = 10 * 60_000;
+export const FOLLOW_REFUSED_BACKOFF_CAP_MS = 2 * 3_600_000;
+/** A child that has not exited by then is treated as an unknown outcome. */
+export const FOLLOW_CHILD_WAIT_MS = 120_000;
+
+/** The `--item` value naming one Claude Code login item: a hash of its binding. */
+export function itemBindingKey(binding: ItemBinding): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        binding.backend,
+        binding.service,
+        binding.keychainAccount,
+        binding.configDir,
+        binding.keychainFile ?? "",
+      ])
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** Is automatic follow on for this many accounts with this setting? */
+export function followEnabled(follow: "on" | "off" | undefined, accounts: number): boolean {
+  return follow !== "off" && accounts >= 2;
+}
+
+// ---------------------------------------------------------------------------
+// When to start a child: pure
+// ---------------------------------------------------------------------------
+
+export interface FollowTriggerFacts {
+  now: number;
+  /** The response was a 429 (a unified quota rejection or a per-minute limit) or a 401. */
+  rejected: boolean;
+  /** The request was signed with claudish's stored token of `to`. */
+  storeLease: boolean;
+  /** The account Claude Code holds in the request's item, H. */
+  held: { id: string; exhaustedUntil?: number } | null;
+  to: string;
+  setting: "on" | "off" | undefined;
+  accounts: number;
+  state: FollowState;
+}
+
+/** Start a follow child? Only on a served request of T while H is exhausted. */
+export function followTriggerDecision(f: FollowTriggerFacts): boolean {
+  if (f.rejected || !f.storeLease || !f.held || f.held.id === f.to) return false;
+  if (f.held.exhaustedUntil === undefined || f.held.exhaustedUntil <= f.now) return false;
+  if (!followEnabled(f.setting, f.accounts) || f.state.followSuspended) return false;
+  if (f.state.follow && f.now - f.state.follow.startedAt < FOLLOW_CLAIM_MS) return false;
+  if (f.state.lastFollow && f.now - f.state.lastFollow.at < FOLLOW_SPACING_MS) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Starting the child: the in-process gates
+// ---------------------------------------------------------------------------
+
+export interface FollowArgs {
+  to: string;
+  from: string;
+  item: string;
+}
+
+/** Start the child; resolves with its exit code, null for a signal or no exit. */
+export type SpawnFollow = (args: FollowArgs) => Promise<number | null>;
+
+export interface FollowTriggerOptions {
+  spawn: SpawnFollow;
+  /** Records the suspension a child could not (a crash, a signal, no exit). */
+  suspend: (reason: string) => Promise<void>;
+  now?: () => number;
+  childWaitMs?: number;
+}
+
+/**
+ * One child per item at a time, and a next-attempt time per item: 60 s after
+ * exit 0 (switched or skipped), 10 min after exit 1 doubling to 2 h, never
+ * again after any other end, which also suspends the follow.
+ */
+export class FollowTrigger {
+  private readonly inFlight = new Set<string>();
+  private readonly nextAt = new Map<string, number>();
+  private readonly refusals = new Map<string, number>();
+  private readonly now: () => number;
+
+  constructor(private readonly opts: FollowTriggerOptions) {
+    this.now = opts.now ?? Date.now;
+  }
+
+  /** Start a child unless one runs or is not yet due. Never waits, never throws. */
+  fire(args: FollowArgs): boolean {
+    const { item } = args;
+    if (this.inFlight.has(item) || this.now() < (this.nextAt.get(item) ?? 0)) return false;
+    this.inFlight.add(item);
+    let exited: Promise<number | null>;
+    try {
+      exited = this.opts.spawn(args);
+    } catch (err) {
+      log(`[accounts] native-anthropic: the follow could not start: ${errorText(err)}`);
+      exited = Promise.resolve(1);
+    }
+    log(`[accounts] native-anthropic: follow ${args.from} -> ${args.to} started`);
+    void this.waitFor(exited).then((code) => this.settle(args, code));
+    return true;
+  }
+
+  private waitFor(exited: Promise<number | null>): Promise<number | null> {
+    const waitMs = this.opts.childWaitMs ?? FOLLOW_CHILD_WAIT_MS;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), waitMs);
+      timer.unref?.();
+      exited.then(
+        (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        }
+      );
+    });
+  }
+
+  private async settle(args: FollowArgs, code: number | null): Promise<void> {
+    const { item } = args;
+    this.inFlight.delete(item);
+    const outcome = code === 0 ? "done" : code === 1 ? "refused" : "unknown";
+    log(
+      `[accounts] native-anthropic: follow ${args.from} -> ${args.to}: ${outcome} ` +
+        `(exit ${code ?? "none"})`
+    );
+    if (code === 0) {
+      this.refusals.delete(item);
+      this.nextAt.set(item, this.now() + FOLLOW_SPACING_MS);
+      return;
+    }
+    if (code === 1) {
+      const streak = this.refusals.get(item) ?? 0;
+      this.refusals.set(item, streak + 1);
+      const wait = Math.min(FOLLOW_REFUSED_BACKOFF_MS * 2 ** streak, FOLLOW_REFUSED_BACKOFF_CAP_MS);
+      this.nextAt.set(item, this.now() + wait);
+      return;
+    }
+    this.nextAt.set(item, Number.POSITIVE_INFINITY);
+    try {
+      await this.opts.suspend(
+        code === null
+          ? "the follow child did not exit"
+          : `the follow child exited ${code}; its outcome is unknown`
+      );
+    } catch (err) {
+      log(`[accounts] native-anthropic: the follow could not be suspended: ${errorText(err)}`);
+    }
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+// ---------------------------------------------------------------------------
+// The real child
+// ---------------------------------------------------------------------------
+
+/**
+ * `claudish switch claude --id <T> --if-exhausted <H> --item <key>`, detached
+ * and unref'd, with stdout and stderr appended to a 0600
+ * `~/.claudish/logs/follow-<date>.log`: never the terminal, which Claude Code
+ * owns. A child that cannot start counts as refused.
+ */
+export function spawnFollowChild(
+  args: FollowArgs,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<number | null> {
+  const dir = join(claudishHome(env), "logs");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const day = new Date().toISOString().slice(0, 10);
+  const fd = openSync(join(dir, `follow-${day}.log`), "a", 0o600);
+  try {
+    const target = resolveClaudishSpawn(env);
+    const child = spawn(
+      target.command,
+      [
+        ...target.prefixArgs,
+        "switch",
+        "claude",
+        "--id",
+        args.to,
+        "--if-exhausted",
+        args.from,
+        "--item",
+        args.item,
+      ],
+      { detached: true, stdio: ["ignore", fd, fd], env, shell: false }
+    );
+    child.unref();
+    return new Promise((resolve) => {
+      child.once("error", () => resolve(1));
+      child.once("exit", (code, signal) => resolve(signal ? null : code));
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+let processTrigger: FollowTrigger | null = null;
+
+/** The process's trigger, starting real children. */
+export function getFollowTrigger(): FollowTrigger {
+  processTrigger ??= new FollowTrigger({
+    spawn: (args) => spawnFollowChild(args),
+    suspend: async (reason) => {
+      const { getStateStore } = await import("./state-store.js");
+      await getStateStore().commitFollow((current) => ({
+        ...current,
+        followSuspended: current.followSuspended ?? { at: Date.now(), reason },
+      }));
+    },
+  });
+  return processTrigger;
+}

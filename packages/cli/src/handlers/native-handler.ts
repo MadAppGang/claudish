@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { shellWord } from "../auth/accounts/account-label.js";
+import { type FollowTrigger, getFollowTrigger } from "../auth/accounts/claude-follow-trigger.js";
 import type { AccountsError } from "../auth/accounts/types.js";
 import { isUnifiedQuotaRejection } from "../auth/accounts/usage/anthropic.js";
 import { credentials } from "../auth/credentials/authority.js";
@@ -34,6 +35,7 @@ import {
 import {
   type NativeAccountUse,
   bindInboundBearer,
+  followClaudeCodeLogin,
   nativeCapacityError,
   reportNativeResponse,
   retryNativeAccount,
@@ -206,6 +208,8 @@ export class NativeHandler implements ModelHandler {
   private advisorModels?: string[];
   private advisorCollector?: string | null;
   private meter?: ClaudeApiMeter;
+  /** Starts automatic follow of Claude Code's login; the process's own unless injected. */
+  private followTrigger?: FollowTrigger;
 
   /**
    * Who signs a request is decided per request by the proxy and set on its
@@ -220,10 +224,12 @@ export class NativeHandler implements ModelHandler {
     apiKey?: string,
     advisorModels?: string[],
     advisorCollector?: string | null,
-    meter?: ClaudeApiMeter
+    meter?: ClaudeApiMeter,
+    options: { followTrigger?: FollowTrigger } = {}
   ) {
     this.apiKey = apiKey;
     this.meter = meter;
+    this.followTrigger = options.followTrigger;
     // Always forward to the real Anthropic API (the origin the advisor's Claude
     // call uses too). `resolveUpstreamUrl` is a no-op unless
     // CLAUDISH_TEST_UPSTREAM names a LOOPBACK target, which is how the
@@ -606,6 +612,7 @@ export class NativeHandler implements ModelHandler {
       discard(response);
       return { answer: this.rejectedLoginAnswer(c, use.lease.account.label) };
     }
+    followClaudeCodeLogin(use, response, this.followTrigger ?? getFollowTrigger());
     return { response, use };
   }
 
