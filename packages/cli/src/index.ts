@@ -403,7 +403,7 @@ const isProfileCommand =
   args.some((a, i) => a === "profile" && (i === 0 || !args[i - 1]?.startsWith("-")));
 // Find first positional (non-flag) arg — handles aliases like `claudish -y config`
 const firstPositional = args.find((a) => !a.startsWith("-"));
-// Check for telemetry management subcommand
+// Check for telemetry management subcommand (error reports; `telemetry stats` is usage-stats consent)
 const isTelemetryCommand = firstPositional === "telemetry";
 // Check for stats management subcommand
 const isStatsCommand = firstPositional === "stats";
@@ -635,8 +635,15 @@ if (isMcpMode) {
   import("./profile-commands.js").then((pc) =>
     pc.profileCommand(args.slice(profileArgIndex + 1)).catch(handlePromptExit)
   );
+} else if (isTelemetryCommand && args[args.indexOf("telemetry") + 1] === "stats") {
+  // Anonymous usage-stats consent: claudish telemetry stats on|off|status|reset
+  const subcommand = args[args.indexOf("telemetry") + 2] ?? "status";
+  import("./stats.js").then((stats) => {
+    stats.initStats({ interactive: true } as any);
+    return stats.handleStatsCommand(subcommand);
+  });
 } else if (isTelemetryCommand) {
-  // Telemetry management: claudish telemetry on|off|status|reset
+  // Error-report consent: claudish telemetry on|off|status|reset
   const subcommand = args[1] ?? "status";
   import("./telemetry.js").then((tel) => {
     tel.initTelemetry({ interactive: true } as any);
