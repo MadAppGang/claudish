@@ -333,11 +333,8 @@ export class CodexOAuth {
   private tokenRefreshMargin = 5 * 60 * 1000; // Refresh 5 minutes before expiry
   /** Test seam: clock/sleep/liveness/path overrides for the refresh gate. */
   private gateOverrides: Pick<AcquireGateOptions, "deps" | "path"> = {};
-  /** Test seam: the account question's prompts for the Keychain login. */
-  private accountLoginDeps: Pick<
-    AccountManagementDeps,
-    "interactive" | "chooseAccount" | "confirm"
-  > = {};
+  /** Test seam: the owned-accounts notice's prompt for the Keychain login. */
+  private accountLoginDeps: Pick<AccountManagementDeps, "confirm"> = {};
 
   /**
    * TEST SEAM. Reset in place and re-read the credential file from the current
@@ -368,12 +365,10 @@ export class CodexOAuth {
   }
 
   /**
-   * TEST SEAM. Answer the Keychain login's account question and notice without
-   * a terminal. Production passes nothing: the prompts read stdin.
+   * TEST SEAM. Answer the Keychain login's owned-accounts notice without a
+   * terminal. Production passes nothing: the prompts read stdin.
    */
-  _setAccountLoginDepsForTests(
-    deps: Pick<AccountManagementDeps, "interactive" | "chooseAccount" | "confirm"> | null
-  ): void {
+  _setAccountLoginDepsForTests(deps: Pick<AccountManagementDeps, "confirm"> | null): void {
     this.accountLoginDeps = { ...(deps ?? {}) };
   }
 
@@ -497,9 +492,10 @@ export class CodexOAuth {
     // A Keychain platform (MTL-372): the login is a `keychain` account row and
     // this file is never written. An existing file is moved into the Keychain
     // first; then the active config's single account is logged in again, or
-    // the first one is added. See `CodexAccountManagement.loginCodex`. A
-    // cancelled account question throws `LoginCancelledError` past this facade:
-    // nothing was saved, so nothing is reloaded or logged as saved.
+    // the first one is added; two or more are refused without a label. See
+    // `CodexAccountManagement.loginCodex`. A declined owned-accounts notice
+    // throws `LoginCancelledError` past this facade: nothing was saved, so
+    // nothing is reloaded or logged as saved.
     //
     // A label names one account of the account list, on every platform: that
     // account is logged in again through the per-account login.

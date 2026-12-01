@@ -25,7 +25,7 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, constants as fsConstants, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { confirm, select } from "@inquirer/prompts";
+import { confirm } from "@inquirer/prompts";
 import { log } from "../../logger.js";
 import { activeConfigFile } from "../../profile-config.js";
 import { redactSecrets } from "../../redact.js";
@@ -104,14 +104,6 @@ export interface LegacyMoveHooks {
   beforeDelete?: () => Promise<void> | void;
 }
 
-/** One answer to `claudish login codex`'s account question. */
-export type CodexLoginChoice = { kind: "row"; id: string } | { kind: "add" } | { kind: "cancel" };
-
-export interface CodexLoginChoiceConfig {
-  message: string;
-  choices: { name: string; value: CodexLoginChoice }[];
-}
-
 export interface AccountManagementDeps {
   configPath?: () => string;
   env?: NodeJS.ProcessEnv;
@@ -119,10 +111,6 @@ export interface AccountManagementDeps {
   newId?: () => string;
   pkce?: () => Promise<CodexPkceResult>;
   confirm?: (message: string) => Promise<boolean>;
-  /** Can the user be asked? Default: stdin and stdout are both a terminal. */
-  interactive?: () => boolean;
-  /** Ask which account `claudish login codex` logs in. Default: an `@inquirer/prompts` select. */
-  chooseAccount?: (config: CodexLoginChoiceConfig) => Promise<CodexLoginChoice>;
   print?: (message: string) => void;
   store?: (kind: AccountStoreKind) => TokenStore;
   newStore?: () => TokenStore;
@@ -526,8 +514,6 @@ export class CodexAccountManagement {
   private readonly now: () => number;
   private readonly ask: (message: string) => Promise<boolean>;
   private readonly print: (message: string) => void;
-  private readonly interactive: () => boolean;
-  private readonly chooseAccount: (config: CodexLoginChoiceConfig) => Promise<CodexLoginChoice>;
 
   constructor(private readonly deps: AccountManagementDeps = {}) {
     this.env = deps.env ?? process.env;
@@ -535,9 +521,6 @@ export class CodexAccountManagement {
     this.now = deps.now ?? Date.now;
     this.ask = deps.confirm ?? ((message) => confirm({ message, default: false }));
     this.print = deps.print ?? console.log;
-    this.interactive =
-      deps.interactive ?? (() => process.stdin.isTTY === true && process.stdout.isTTY === true);
-    this.chooseAccount = deps.chooseAccount ?? ((config) => select(config));
   }
 
   /**
@@ -1299,10 +1282,9 @@ export class CodexAccountManagement {
    *    - 0: a new account labelled `default`, store `keychain`, with no
    *      owned-accounts notice (one account never switches);
    *    - 1: that row is logged in again (same identity, or a refusal);
-   *    - 2 or more: on a terminal, the user picks a row (logged in again as
-   *      for one), "Add a new account" (the normal add, with its notice) or
-   *      cancel; without a terminal, refused before the browser. Cancel, and
-   *      a declined notice under add, throw `LoginCancelledError`.
+   *    - 2 or more: refused before the browser, naming the labelled login.
+   *      The account picker of `claudish login codex` chooses a row before
+   *      this is reached, and passes its label.
    *
    * With a `label` (or an account's email), that account is logged in again
    * whatever the row count, and nothing is asked. A label no account carries
@@ -1327,37 +1309,9 @@ export class CodexAccountManagement {
       });
     };
     if (rows.length === 1) return relogin(rows[0] as AccountRecord);
-    if (!this.interactive()) {
-      throw new Error(
-        `Codex has ${rows.length} accounts; log one in with \`claudish login codex <label>\`.`
-      );
-    }
-    const choice = await answerOrCancel(
-      this.chooseAccount({
-        message: "Which Codex account do you want to log in?",
-        choices: [
-          ...rows.map((row) => ({
-            name: `${row.label}${note(row.identity, row.label)}`,
-            value: { kind: "row", id: row.id } as CodexLoginChoice,
-          })),
-          { name: "Add a new account", value: { kind: "add" } },
-          { name: "Cancel", value: { kind: "cancel" } },
-        ],
-      }),
-      "Cancelled; nothing was logged in."
+    throw new Error(
+      `Codex has ${rows.length} accounts; log one in with \`claudish login codex <label>\`.`
     );
-    if (choice.kind === "cancel") throw new LoginCancelledError();
-    if (choice.kind === "add") {
-      try {
-        return await this.add();
-      } catch (err) {
-        if (err instanceof LoginCancelledError) throw new LoginCancelledError();
-        throw err;
-      }
-    }
-    const chosen = rows.find((row) => row.id === choice.id);
-    if (!chosen) throw new Error("No such Codex account; run `claudish usage`.");
-    return relogin(chosen);
   }
 
   /** `claudish login codex <label>`: the per-account login, after a named refusal. */
