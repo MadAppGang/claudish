@@ -387,6 +387,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         await claudeCodeShown(deps)
       );
     },
+    loginDecidesAccount: true,
     signIn: (target, o) =>
       translated(async () => {
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);

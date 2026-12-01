@@ -92,6 +92,31 @@ describe("pooled providers", () => {
     expect(adopt.calls[0]).toEqual({ method: "signIn", args: [{}, { fromHarness: true }] });
   });
 
+  test("login and add naming no account open no list when the browser login decides the account", async () => {
+    for (const verb of ["login", "add"]) {
+      for (const terminal of [
+        { stdinTTY: true, stdoutTTY: true },
+        { stdinTTY: false, stdoutTTY: false },
+      ]) {
+        let listed = false;
+        const f = fakeBackend([WORK, SIDE], { loginDecidesAccount: true });
+        const parsed = parseAccountArgv([verb, "claude"]);
+        if (!parsed.ok) throw new Error(parsed.stderr);
+        const result = await runAccountCommand(parsed.command, {
+          backendFor: async () => f.backend,
+          terminal,
+          selectAccount: async () => {
+            listed = true;
+            return { kind: "cancel" };
+          },
+        });
+        expect(listed).toBe(false);
+        expect(result).toEqual({ stdout: ["signIn done"], stderr: [], exitCode: 0 });
+        expect(f.calls).toEqual([{ method: "signIn", args: [{}, { fromHarness: false }] }]);
+      }
+    }
+  });
+
   test("--enable and --rename edit without a browser", async () => {
     const f = fakeBackend([WORK]);
     await run(["login", "codex", "work", "--enable"], f.backend);

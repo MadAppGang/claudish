@@ -43,6 +43,11 @@ export interface AccountBackend {
    * `firstLogin`: `login <provider>` naming no account, with no account
    * configured; a provider with a login of its own for that case runs it.
    */
+  /**
+   * The account a browser login signs in to decides which row it updates or
+   * adds, so `login` and `add` naming no account sign in at once, with no list.
+   */
+  loginDecidesAccount?: true;
   signIn(
     target: SignInTarget,
     o: { fromHarness: boolean; firstLogin?: boolean }

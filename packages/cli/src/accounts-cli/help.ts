@@ -26,7 +26,8 @@ relogin required = claudish's saved login for the account no longer works; log i
 
 login and add are one verb: an account that exists is logged in again, a new name is added.
   claude: runs Claude Code's own login (claude auth login --claudeai) in this terminal, and the
-  account you log in to becomes active. With no name, you are asked for one; the email is offered.
+  account you log in to becomes active. No list opens first: an account already in the list
+  gets the new login, and a new account is added, asking its name (the email is offered).
   --enable             turn a disabled account back on (no browser)
   --rename <new>       rename an account (no browser)
   --from-claude-code   add the account Claude Code uses now, with no browser (claude)
