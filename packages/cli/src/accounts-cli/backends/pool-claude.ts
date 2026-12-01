@@ -112,9 +112,9 @@ async function readUsages(
     itemLogin: () => itemLogin(deps),
     fetchUsage: (token) => fetchClaudeUsage(token),
     fetchProfile: (token) => fetchClaudeProfile(token),
-    saveIdentity: (id, profile) => {
-      fillClaudeIdentity(config, id, loginKeyOf(profile, null), displayFieldsOf(profile, null));
-    },
+    saveIdentity: (id, profile) =>
+      fillClaudeIdentity(config, id, loginKeyOf(profile, null), displayFieldsOf(profile, null)) !==
+      undefined,
     record: (ref, usage) => pool.report(ref, { kind: "usage", usage }),
   });
   await getStateStore()

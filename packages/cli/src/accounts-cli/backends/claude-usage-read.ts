@@ -23,6 +23,7 @@ import { type Holder, sameItemBinding } from "../../auth/accounts/claude-ownersh
 import { type AccountRef, type UsageSnapshot, printable } from "../../auth/accounts/types.js";
 import type { ItemBinding } from "../../auth/claude-code-facts.js";
 import type { ClaudeProfile, ClaudeUsageRead } from "../../auth/claude-oauth.js";
+import { log } from "../../logger.js";
 
 /** The whole read waits at most this long. */
 export const CLAUDE_USAGE_DEADLINE_MS = 3_000;
@@ -57,8 +58,13 @@ export interface ClaudeUsageSources {
    * retry), beside the usage read and under the same deadline. Absent: none.
    */
   fetchProfile?(accessToken: string): Promise<ClaudeProfile>;
-  /** Saves a profile's fields onto row `id`, only while the profile is that row's login. */
-  saveIdentity?(id: string, profile: ClaudeProfile): Promise<void> | void;
+  /**
+   * Saves a profile's fields onto row `id`, only while the profile is that
+   * row's login; false when nothing was saved.
+   */
+  saveIdentity?(id: string, profile: ClaudeProfile): Promise<boolean> | boolean;
+  /** A debug-log line; default the debug log. */
+  debug?: (line: string) => void;
   record(ref: AccountRef, usage: UsageSnapshot): Promise<void>;
   deadlineMs?: number;
 }
@@ -123,12 +129,13 @@ async function readRow(
   item: () => ReturnType<ClaudeUsageSources["itemLogin"]>
 ): Promise<ClaudeRowUsage> {
   const got = await tokenFor(row, src, item);
-  if ("unavailable" in got) return { kind: "unavailable", reason: got.unavailable };
   const identity = row.record.identity;
-  const repair =
-    src.fetchProfile && (!identity.planName || !identity.orgName)
-      ? repairIdentity(row, src, got.token)
-      : Promise.resolve();
+  const wantsProfile = src.fetchProfile !== undefined && (!identity.planName || !identity.orgName);
+  if ("unavailable" in got) {
+    if (wantsProfile) debugOf(src)(`[usage] ${row.record.id}: no profile read: ${got.unavailable}`);
+    return { kind: "unavailable", reason: got.unavailable };
+  }
+  const repair = wantsProfile ? repairIdentity(row, src, got.token) : Promise.resolve();
   const [read] = await Promise.all([src.fetchUsage(got.token), repair]);
   if (!read.ok) return { kind: "unavailable", reason: read.reason };
   try {
@@ -139,17 +146,47 @@ async function readRow(
   return { kind: "read", usage: read.usage };
 }
 
-/** The profile read of a row missing a display field; any failure leaves the row as it is. */
+function debugOf(src: ClaudeUsageSources): (line: string) => void {
+  return src.debug ?? ((line) => log(line));
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The profile read of a row missing a display field; any failure leaves the
+ * row as it is, and each one is written to the debug log.
+ */
 async function repairIdentity(
   row: ClaudeUsageRow,
   src: ClaudeUsageSources,
   token: string
 ): Promise<void> {
+  const debug = debugOf(src);
+  const id = row.record.id;
+  let profile: ClaudeProfile | undefined;
   try {
-    const profile = await src.fetchProfile?.(token);
-    if (profile) await src.saveIdentity?.(row.record.id, profile);
-  } catch {
-    // Display fields only: the usage reading is shown without them.
+    profile = await src.fetchProfile?.(token);
+  } catch (err) {
+    debug(`[usage] ${id}: profile read failed: ${messageOf(err)}`);
+    return;
+  }
+  if (!profile) return;
+  const missing = [
+    ...(profile.planName ? [] : ["no plan name"]),
+    ...(profile.orgName ? [] : ["no organization name"]),
+  ];
+  if (missing.length > 0) debug(`[usage] ${id}: the profile has ${missing.join(", ")}`);
+  try {
+    const saved = await src.saveIdentity?.(id, profile);
+    if (saved === false) {
+      debug(
+        `[usage] ${id}: profile fields not saved: the profile is another login, or nothing changed`
+      );
+    }
+  } catch (err) {
+    debug(`[usage] ${id}: profile fields not saved: ${messageOf(err)}`);
   }
 }
 

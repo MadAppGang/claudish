@@ -17,7 +17,7 @@ setKeychainTestDeps({
   spawnAsync: noSecurity,
 });
 
-const { afterAll, expect, test } = await import("bun:test");
+const { afterAll, describe, expect, test } = await import("bun:test");
 const { readClaudeUsages, USAGE_REASON } = await import("./claude-usage-read.js");
 type Sources = Parameters<typeof readClaudeUsages>[0];
 type ClaudeUsageRead = import("../../auth/claude-oauth.js").ClaudeUsageRead;
@@ -255,6 +255,7 @@ test("a row without its plan name or organization name reads the profile with th
     },
     saveIdentity: async (id, profile) => {
       saved.push({ id, ...(profile.email ? { email: profile.email } : {}) });
+      return true;
     },
   });
   const read = await readClaudeUsages(s.src);
@@ -307,4 +308,66 @@ test("a row with no token reads no profile", async () => {
   });
   const read = await readClaudeUsages(s.src);
   expect(read.get("mine")?.kind).toBe("unavailable");
+});
+
+describe("every skipped or empty profile repair is logged, with the row and the cause", () => {
+  async function debugOf(over: Partial<Sources>): Promise<string[]> {
+    const lines: string[] = [];
+    const s = sources({
+      rows: [row("mine", { kind: "claudish" })],
+      debug: (line) => lines.push(line),
+      ...over,
+    });
+    await readClaudeUsages(s.src);
+    return lines;
+  }
+
+  test("no token", async () => {
+    expect(
+      await debugOf({ ownToken: async () => null, fetchProfile: async () => PROFILE })
+    ).toEqual([`[usage] mine: no profile read: ${USAGE_REASON.noLongerClaudish}`]);
+  });
+
+  test("a failed profile read", async () => {
+    const lines = await debugOf({
+      fetchProfile: async () => {
+        throw new Error("HTTP 403");
+      },
+    });
+    expect(lines).toEqual(["[usage] mine: profile read failed: HTTP 403"]);
+  });
+
+  test("a profile without the missing fields", async () => {
+    const lines = await debugOf({
+      fetchProfile: async () => ({ accountUuid: "mine-uuid", organizationUuid: ORG }),
+      saveIdentity: async () => true,
+    });
+    expect(lines).toEqual(["[usage] mine: the profile has no plan name, no organization name"]);
+  });
+
+  test("a save that matched no row", async () => {
+    const lines = await debugOf({
+      fetchProfile: async () => PROFILE,
+      saveIdentity: async () => false,
+    });
+    expect(lines).toEqual([
+      "[usage] mine: profile fields not saved: the profile is another login, or nothing changed",
+    ]);
+  });
+
+  test("a save that failed", async () => {
+    const lines = await debugOf({
+      fetchProfile: async () => PROFILE,
+      saveIdentity: async () => {
+        throw new Error("config locked");
+      },
+    });
+    expect(lines).toEqual(["[usage] mine: profile fields not saved: config locked"]);
+  });
+
+  test("a saved profile logs nothing", async () => {
+    expect(
+      await debugOf({ fetchProfile: async () => PROFILE, saveIdentity: async () => true })
+    ).toEqual([]);
+  });
 });
