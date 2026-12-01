@@ -3,12 +3,17 @@
  * Bootstrap and teardown of the account selector, reached only through a
  * dynamic import from `accounts-cli/select.ts`.
  *
- * The same three rules as `model-picker-run.tsx`, for the same reasons:
- * inline (`screenMode: "main-screen"`) so the question stays in the scrollback,
+ * Inline (`screenMode: "main-screen"`) as in `model-picker-run.tsx`,
  * `exitOnCtrlC: false` because Ctrl+C here means cancel and returns a value,
  * and `setStderrQuiet(true)` for as long as the renderer owns the screen, so a
  * log line cannot interleave with a frame. The `finally` unmounts React before
  * it destroys the renderer, each step guarded on its own.
+ *
+ * Unlike the model picker, the selector clears its screen when it closes
+ * (`clearOnShutdown`: the renderer ends with `ESC[H ESC[J`). What the chosen
+ * row runs next (Claude Code's login in this terminal, a switch's lines) is
+ * printed right after; with the last frame left in place it would be written
+ * over the dialog's leftovers.
  */
 
 import { createCliRenderer } from "@opentui/core";
@@ -21,6 +26,12 @@ import {
   type AccountPickerProps,
 } from "./AccountPicker.js";
 
+export const ACCOUNT_SELECTOR_RENDERER_CONFIG = {
+  screenMode: "main-screen",
+  clearOnShutdown: true,
+  exitOnCtrlC: false,
+} as const;
+
 export async function runAccountPicker(
   props: Omit<AccountPickerProps, "onDone">
 ): Promise<AccountPickerChoice> {
@@ -28,11 +39,7 @@ export async function runAccountPicker(
   let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
   let root: ReturnType<typeof createRoot> | undefined;
   try {
-    renderer = await createCliRenderer({
-      screenMode: "main-screen",
-      clearOnShutdown: false,
-      exitOnCtrlC: false,
-    });
+    renderer = await createCliRenderer({ ...ACCOUNT_SELECTOR_RENDERER_CONFIG });
     await applyRendererThemeMode(renderer);
     const mounted = createRoot(renderer);
     root = mounted;

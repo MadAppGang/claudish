@@ -22,7 +22,12 @@ Three structural rules follow, and each removes a class of defect:
 
 1. **Inline** — `screenMode: "main-screen"`, never the alternate screen. The shell prompt and
    the claudish banner stay above the dialog. (`@opentui/core@0.1.107` renamed
-   `useAlternateScreen` to `screenMode`; the old key is silently ignored.)
+   `useAlternateScreen` to `screenMode`; the old key is silently ignored.) The model picker
+   keeps its last frame (`clearOnShutdown: false`). The account selector clears it
+   (`clearOnShutdown: true`, which ends with `ESC[H ESC[J`, measured under a pty): the row it
+   returns runs a command on the same terminal at once (Claude Code's login prints its browser
+   URL and code prompt), and over a kept frame those lines were written into the dialog's
+   leftovers.
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
