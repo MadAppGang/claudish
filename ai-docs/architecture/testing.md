@@ -27,7 +27,7 @@ still runs alone. CI does not use this script; its jobs write their own junit th
 
 Every pull request and the pre-tag gate (`bun run test:macos`) run the **essential** tier. The
 **full** tier (every file) runs in `bun run test:macos --full`. The **weekly** tier (full minus
-essential) runs on the owner's Mac, one of 7 parts a night. The **github** tier runs on Linux
+essential) runs on the owner's second Mac, m1, one of 7 parts a night. The **github** tier runs on Linux
 every Sunday (`weekly-tests.yml`) and on a manual dispatch of `test.yml`: the essential files
 plus every weekly file measured under `githubMaxSeconds` (10 s) in `test-tiers.json`, or not
 measured yet (a file `ci-test-times.json` lacks weighs 1 s and is kept). `bun run
@@ -183,7 +183,10 @@ stayed at 87% or more. The pane group took 52 minutes that way: a lower budget b
 Earlier, a fixed 8 per slice (up to 136 concurrent tests on 18 cores) failed five time-bound tests
 (two 5000 ms timeouts, a 10 s timeout, a timing-ratio test and a sandbox resource limit).
 
-The macOS weekly run works in a clone of its own, `~/Library/Caches/claudish-weekly-tests/repo`:
+The weekly run is installed on m1, not on the Mac sessions work on: a nightly part that hangs
+holds about 8 cores until it is stopped (part 6 on 2026-12-01 hung for 14 hours in a pane test
+at 800% CPU), and that load fails the sessions' own `test:macos` runs. Its results, RED markers
+and `--check` are read on m1 over `ssh m1`. The macOS weekly run works in a clone of its own, `~/Library/Caches/claudish-weekly-tests/repo`:
 cloned once, then fetched and hard-reset to `origin/main` inside that clone only, so no checkout
 or worktree is touched. `bun scripts/install-weekly-macos-tests.ts` writes and loads the agent
 (`~/Library/LaunchAgents/com.madappgang.claudish.weekly-macos-tests.plist`), and `--uninstall`
