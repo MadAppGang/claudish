@@ -3659,7 +3659,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
 
 // ─── Tool Group Resolution ───────────────────────────────────────────────────
 
-function resolveToolGroups(mode: string): Set<ToolGroup> {
+export function resolveToolGroups(mode: string): Set<ToolGroup> {
   switch (mode) {
     case "low-level":
       return new Set(["low-level"]);
@@ -3674,6 +3674,29 @@ function resolveToolGroups(mode: string): Set<ToolGroup> {
       // everything. `channel` gets no alias: a rename removes the old name.
       return new Set(["low-level", "agentic", "session", "debug"]);
   }
+}
+
+/**
+ * The tools this server registers: every tool of an enabled group, and inside a
+ * nested session only the one-shot tools of NESTED_MCP_TOOL_NAMES. Building the
+ * definitions touches no session; `sessionManager` is used only when a tool runs.
+ */
+export function enabledToolDefinitions(
+  sessionManager: SessionManager,
+  nested: boolean,
+  enabledGroups: Set<ToolGroup>
+): ToolDefinition[] {
+  const nestedNames: readonly string[] = NESTED_MCP_TOOL_NAMES;
+  return defineTools(sessionManager, nested).filter(
+    (t) => enabledGroups.has(t.group) && (!nested || nestedNames.includes(t.name))
+  );
+}
+
+/** One `tools/list` entry: the fields a host sees for a tool. */
+export function listedTool(
+  t: ToolDefinition
+): Pick<ToolDefinition, "name" | "description" | "inputSchema"> {
+  return { name: t.name, description: t.description, inputSchema: t.inputSchema };
 }
 
 /** Every value `CLAUDISH_MCP_TOOLS` recognises, in the order the docs list them. */
@@ -3789,11 +3812,7 @@ async function main() {
   const progressIntervalMs = resolveProgressIntervalMs();
 
   // Build tool registry
-  const allTools = defineTools(sessionManager, nested);
-  const nestedNames: readonly string[] = NESTED_MCP_TOOL_NAMES;
-  const enabledTools = allTools.filter(
-    (t) => enabledGroups.has(t.group) && (!nested || nestedNames.includes(t.name))
-  );
+  const enabledTools = enabledToolDefinitions(sessionManager, nested, enabledGroups);
   const toolMap = new Map(enabledTools.map((t) => [t.name, t]));
 
   console.error(
@@ -3802,11 +3821,7 @@ async function main() {
 
   // Register ListTools handler
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: enabledTools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-    })),
+    tools: enabledTools.map(listedTool),
   }));
 
   // Register CallTool handler
