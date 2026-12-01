@@ -28,7 +28,7 @@ const ENV_KEYS = [
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const { afterAll, afterEach, expect, test } = await import("bun:test");
-const { mkdirSync, mkdtempSync, rmSync } = await import("node:fs");
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const scratch = mkdtempSync(join(tmpdir(), "claudish-change-check-"));
@@ -39,11 +39,12 @@ mkdirSync(process.env.HOME, { recursive: true });
 process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 
-const { H, H_TOKENS, T, T_TOKENS, switchSetup } = await import(
+const { H, H_BLOCK, H_TOKENS, T, T_BLOCK, T_TOKENS, switchSetup } = await import(
   "../../auth/accounts/claude-handoff.test-helper.js"
 );
 const { claudeCodeItemFor } = await import("../../auth/claude-code-item.test-helper.js");
 const { claudeBackend } = await import("./pool-claude.js");
+const { claudeCodeGlobalConfigPath } = await import("../../auth/claude-code-facts.js");
 const { claudeOwnership } = await import("../../auth/accounts/claude-ownership.js");
 const { CHANGED_BACK, CHANGED_BACK_BY_SWAP, claudeSwapPresent } = await import(
   "../../auth/accounts/claude-change-check.js"
@@ -104,7 +105,9 @@ function backend(s: Setup, settle: () => void, swap = false) {
       warn: () => {},
       findClaude: async () => "/opt/claude/bin/claude",
       runLogin: async () => {
+        // Claude Code's /login writes both: the item and oauthAccount.
         s.fake.setItem(claudeCodeItemFor(T_LOGIN));
+        showInConfig(s, T_BLOCK);
         return 0;
       },
     },
@@ -116,6 +119,10 @@ function backend(s: Setup, settle: () => void, swap = false) {
 }
 
 const TARGET = { provider: "native-anthropic", id: T, label: "target" } as const;
+
+function showInConfig(s: Setup, block: Record<string, unknown>): void {
+  writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify({ oauthAccount: block }));
+}
 
 function holderOf(s: Setup, id: string) {
   return claudeOwnership(s.state.ownershipSnapshot({ force: true }), {
@@ -140,6 +147,19 @@ test("a switch changed back right after fails and records the login Claude Code 
   await expect(run).rejects.toThrow(CHANGED_BACK);
   expect(holderOf(s, H)).toBe("claude-code");
   expect(holderOf(s, T)).toBe("claudish");
+});
+
+test("a switch whose config file is changed back right after fails; the item stays T's", async () => {
+  const s = await setup();
+  const run = backend(s, () => showInConfig(s, H_BLOCK)).switchTo?.(TARGET, { yes: true });
+  await expect(run).rejects.toThrow(CHANGED_BACK);
+  expect(holderOf(s, T)).toBe("claude-code");
+});
+
+test("a login whose config file still shows the old account fails", async () => {
+  const s = await setup();
+  const run = backend(s, () => showInConfig(s, H_BLOCK)).signIn({ ref: TARGET }, {} as never);
+  await expect(run).rejects.toThrow(CHANGED_BACK);
 });
 
 test("claude-swap is named when its Keychain item exists", async () => {

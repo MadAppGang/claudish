@@ -286,12 +286,14 @@ async function confirmAfterChange(
   importDeps: CheckImportDeps
 ): Promise<void> {
   const { confirmClaudeCodeAccount } = await import("../../auth/accounts/claude-change-check.js");
+  const env = importDeps.env ?? deps.env;
   const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
   await confirmClaudeCodeAccount({
     grant,
     configPath: importDeps.configPath,
     ...(importDeps.state ? { state: importDeps.state } : {}),
     ...(importDeps.profile ? { profile: importDeps.profile } : {}),
+    ...(env ? { env } : {}),
     adoptItem: () =>
       new ClaudeAccountImport({
         ...importDeps,

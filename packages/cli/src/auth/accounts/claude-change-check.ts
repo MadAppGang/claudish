@@ -1,12 +1,13 @@
 /**
  * After claudish changes Claude Code's login (a login through Claude Code, a
- * switch), it reads the login once more and checks that the account is still
- * the one it recorded as active. Another program that rewrites Claude Code's
+ * switch), it reads both places Claude Code takes its account from once more:
+ * the login item, and `oauthAccount` in its config file (the account Claude
+ * Code shows). Both must still name the account it recorded as active. Another program that rewrites Claude Code's
  * login can change it back right after: claude-swap was seen doing that just
  * after a claudish login, and claudish then reported a success that was gone.
  *
- * On a mismatch nothing more is committed for the change, and the owner rule
- * is restored from what Claude Code's login really holds (the
+ * On a mismatch nothing more is committed for the change. When the item holds
+ * another login, the owner rule is restored from what it really holds (the
  * `add claude --from-claude-code` adoption), so claudish never refreshes the
  * login Claude Code really uses. The command then fails with one sentence.
  *
@@ -16,12 +17,15 @@
 
 import { log } from "../../logger.js";
 import { findGenericPasswordPresence } from "../../providers/keychain.js";
+import { readClaudeCodeConfig } from "../claude-code-config-file.js";
 import {
   type ClaudeCodeItemGrant,
   accountOfItem,
   readClaudeCodeItem,
 } from "../claude-code-credentials.js";
+import { claudeCodeGlobalConfigPath } from "../claude-code-facts.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
+import { blockNamesAccount } from "./claude-config-account.js";
 import { sameClaudeAccount } from "./claude-identity.js";
 import { saveProfileIdentity } from "./claude-import.js";
 import { claudeOwnership, sameItemBinding } from "./claude-ownership.js";
@@ -65,6 +69,8 @@ export interface ClaudeChangeCheckDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Whether a claude-swap Keychain item exists, by its attributes only. */
   claudeSwapPresent?: () => Promise<boolean>;
+  /** Where Claude Code's config file is found. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -111,6 +117,7 @@ export async function confirmClaudeCodeAccount(deps: ClaudeChangeCheckDeps): Pro
   const binding = deps.grant.binding;
   let rows: AccountRecord[];
   let matches: boolean;
+  let shown = true;
   try {
     rows = rowsOf(deps.configPath());
     const snapshot = state.ownershipSnapshot({ force: true });
@@ -127,18 +134,30 @@ export async function confirmClaudeCodeAccount(deps: ClaudeChangeCheckDeps): Pro
       onProfile: (profile) => saveProfileIdentity(deps.configPath(), rows, profile, item),
     });
     matches = key !== null && sameClaudeAccount(key, active.identity);
+    const config = readClaudeCodeConfig(claudeCodeGlobalConfigPath(deps.env ?? process.env));
+    shown =
+      config.kind === "ok" &&
+      blockNamesAccount(config.account, {
+        accountUuid: active.identity.accountUuid,
+        organizationUuid: active.identity.organizationUuid,
+      });
   } catch (err) {
     log(`[accounts] native-anthropic: the check after the change could not run: ${errorText(err)}`);
     return;
   }
-  if (matches) return;
+  if (matches && shown) return;
 
-  try {
-    await deps.adoptItem();
-  } catch (err) {
-    log(
-      `[accounts] native-anthropic: recording Claude Code's login after it changed back failed: ${errorText(err)}`
-    );
+  // The item holds another login: claudish records it, so it never refreshes
+  // the login Claude Code really uses. Only the config file changed: the item
+  // and its owner are right, and Claude Code just shows another account.
+  if (!matches) {
+    try {
+      await deps.adoptItem();
+    } catch (err) {
+      log(
+        `[accounts] native-anthropic: recording Claude Code's login after it changed back failed: ${errorText(err)}`
+      );
+    }
   }
   const swap = await (deps.claudeSwapPresent ?? claudeSwapPresent)();
   throw new ClaudeLoginChangedBackError(swap ? CHANGED_BACK_BY_SWAP : CHANGED_BACK);
