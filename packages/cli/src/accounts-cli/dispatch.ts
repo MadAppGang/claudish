@@ -14,6 +14,7 @@ import { AccountCancelled, AccountCommandError } from "./errors.js";
 import type { AccountCommand } from "./grammar.js";
 import { accountHelp } from "./help.js";
 import { openAccountSelector } from "./selector-gate.js";
+import { RELOGIN_REQUIRED } from "./views/account-table.js";
 
 export interface AccountCommandResult {
   stdout: string[];
@@ -261,6 +262,11 @@ async function withProvider(
         deleteFile: command.deleteFile,
       })
     );
+  }
+  // An account whose login was rejected cannot be switched to: log it in,
+  // and the login makes it the active one.
+  if (target.table.status === RELOGIN_REQUIRED) {
+    return ok(await backend.signIn({ ref }, { fromHarness: false }));
   }
   return ok(
     await need(backend.switchTo).call(backend, ref, {

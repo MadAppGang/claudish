@@ -151,6 +151,23 @@ describe("pooled providers", () => {
     ]);
   });
 
+  test("switch to a relogin required account logs it in instead of switching", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => [
+        { ...WORK, table: { account: WORK.email as string, windows: [] } },
+        {
+          ...SIDE,
+          table: { account: SIDE.email as string, windows: [], status: "relogin required" },
+        },
+      ],
+    });
+    const result = await run(["switch", "claude", "side"], f.backend);
+    expect(result.exitCode).toBe(0);
+    expect(f.calls).toEqual([
+      { method: "signIn", args: [{ ref: { id: SIDE.id } }, { fromHarness: false }] },
+    ]);
+  });
+
   test("--id names the row without a label", async () => {
     const f = fakeBackend([WORK, SIDE]);
     await run(

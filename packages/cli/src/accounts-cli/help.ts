@@ -37,6 +37,7 @@ remove deletes an account, or a single-login provider's login.
 switch codex makes claudish try that account first while it has usage left.
 switch claude makes the account active for every Claude Code on this computer, including
   sessions started outside claudish. Open sessions move to it within 30 seconds.
+  An account marked relogin required is logged in instead, and becomes active.
   --resume             finish a switch that stopped halfway; turns automatic switching back on
   --follow on|off      with two or more Claude accounts, claudish switches by itself when the
                        active account hits a limit (on by default). After a switch that
