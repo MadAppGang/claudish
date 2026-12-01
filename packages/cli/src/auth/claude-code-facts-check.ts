@@ -20,14 +20,11 @@ import {
   CLAUDE_CODE_LOCK_FACTS,
   CLAUDE_CODE_OAUTH_FIELDS,
   CLAUDE_CODE_OAUTH_ITEM_KEY,
-  CLAUDE_OAUTH_AUTHORIZE_URL,
   CLAUDE_OAUTH_CLIENT_ID,
-  CLAUDE_OAUTH_MANUAL_REDIRECT_URL,
   CLAUDE_OAUTH_PROFILE_URL,
   CLAUDE_OAUTH_TOKEN_URL,
   CLAUDE_REFRESH_SCOPES,
   CLAUDE_REFRESH_SCOPES_IF_GRANTED,
-  CLAUDE_SUBSCRIPTION_SCOPES,
   type ClaudeCodeLockFacts,
   type ClaudeCodeLockWindow,
 } from "./claude-code-facts.js";
@@ -193,13 +190,7 @@ const STORED_LOGIN = new RegExp(
 
 const TEXT_FACTS: readonly TextFact[] = [
   literalFact("login", "client id", `CLIENT_ID:"${CLAUDE_OAUTH_CLIENT_ID}"`),
-  literalFact("login", "authorize URL", `CLAUDE_AI_AUTHORIZE_URL:"${CLAUDE_OAUTH_AUTHORIZE_URL}"`),
   literalFact("login", "token URL", `TOKEN_URL:"${CLAUDE_OAUTH_TOKEN_URL}"`),
-  literalFact(
-    "login",
-    "manual redirect URL",
-    `MANUAL_REDIRECT_URL:"${CLAUDE_OAUTH_MANUAL_REDIRECT_URL}"`
-  ),
   literalFact(
     "login",
     "profile URL host",
@@ -235,33 +226,6 @@ const TEXT_FACTS: readonly TextFact[] = [
     "plan names",
     '[["claude_max","max"],["claude_pro","pro"],["claude_enterprise","enterprise"],["claude_team","team"]]'
   ),
-  {
-    group: "login",
-    name: "authorize request",
-    expected: "code=true, client_id, response_type, redirect_uri, scope, S256, state",
-    near: '"code_challenge_method","S256"',
-    pattern: new RegExp(
-      [
-        '\\("code","true"\\)',
-        `\\("client_id",${ID}\\?\\.clientId\\?\\?${ID}\\(\\)\\.CLIENT_ID\\)`,
-        '\\("response_type","code"\\)',
-        '\\("redirect_uri",',
-        '\\("scope",',
-        '\\("code_challenge",',
-        '\\("code_challenge_method","S256"\\)',
-        '\\("state",',
-      ].join(".{1,260}?")
-    ),
-  },
-  {
-    group: "login",
-    name: "exchange body",
-    expected: "grant_type, code, redirect_uri, client_id, code_verifier, state",
-    near: 'grant_type:"authorization_code"',
-    pattern: shape(
-      '{grant_type:"authorization_code",code:#,redirect_uri:#?#().MANUAL_REDIRECT_URL:`http://localhost:${#}/callback`,client_id:#??#().CLIENT_ID,code_verifier:#,state:#}'
-    ),
-  },
   {
     group: "login",
     name: "refresh body",
@@ -357,7 +321,6 @@ function scopeMismatches(source: string): ClaudeCodeFactMismatch[] {
     if (found?.join(" ") === expected.join(" ")) return;
     mismatches.push({ group: "login", name, expected: expected.join(" ") });
   };
-  compare("subscription scopes", CLAUDE_SUBSCRIPTION_SCOPES, read?.login ?? null);
   compare("refresh scopes", CLAUDE_REFRESH_SCOPES, read?.refresh ?? null);
   compare(
     "conditional refresh scopes",

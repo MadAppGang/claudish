@@ -120,14 +120,8 @@ export const CLAUDE_CODE_STATIC_FACTS_VERSION = "2.1.332";
 /** Claude Code's production OAuth client id. Static. */
 export const CLAUDE_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
-/** The authorize page of a Claude subscription login (not the Console's). Static. */
-export const CLAUDE_OAUTH_AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize";
-
-/** Exchange and refresh, both a JSON POST. Static. */
+/** The refresh, a JSON POST. Static. */
 export const CLAUDE_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
-
-/** The redirect of a login that pastes the code instead of listening. Static. */
-export const CLAUDE_OAUTH_MANUAL_REDIRECT_URL = "https://platform.claude.com/oauth/code/callback";
 
 /**
  * The account a token belongs to: `GET` with the bearer. Claude Code reads it
@@ -137,24 +131,6 @@ export const CLAUDE_OAUTH_MANUAL_REDIRECT_URL = "https://platform.claude.com/oau
  * answer was observed.
  */
 export const CLAUDE_OAUTH_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
-
-/** The scope the profile read needs. Static. */
-export const CLAUDE_PROFILE_SCOPE = "user:profile";
-
-/**
- * The scopes a Claude Code login asks for, in its order. One list for a
- * subscription and a Console login: only the authorize page differs. Static.
- */
-export const CLAUDE_SUBSCRIPTION_SCOPES: readonly string[] = [
-  "org:create_api_key",
-  "user:profile",
-  "user:inference",
-  "user:sessions:claude_code",
-  "user:mcp_servers",
-  "user:file_upload",
-  "user:plugins",
-  "user:privacy_consents:write",
-];
 
 /** The scopes every refresh asks for. Static. */
 export const CLAUDE_REFRESH_SCOPES: readonly string[] = [
@@ -176,17 +152,6 @@ export const CLAUDE_REFRESH_SCOPES_IF_GRANTED: readonly string[] = [
 // ---------------------------------------------------------------------------
 // The item: what a login writes, and which item it is
 // ---------------------------------------------------------------------------
-
-/** Profile `organization.organization_type` to stored `subscriptionType`; any other is null. Static. */
-export const CLAUDE_SUBSCRIPTION_TYPES: Readonly<Record<string, string>> = {
-  claude_max: "max",
-  claude_pro: "pro",
-  claude_enterprise: "enterprise",
-  claude_team: "team",
-};
-
-/** A login whose exchange names no refresh token lifetime is stored with 30 days. Static. */
-export const CLAUDE_LOGIN_REFRESH_LIFETIME_MS = 2_592_000_000;
 
 /** Where a Claude Code login takes the value of one stored field. */
 export interface ClaudeCodeOAuthField {
