@@ -15,7 +15,8 @@
  *
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
- * header, since the header names the table's columns.
+ * header, since the header names the table's columns. What a copy did shows
+ * dim on a line of its own for {@link NOTICE_MS}, or until the next key.
  *
  * A table wider than the dialog drops whole columns, PLAN and then
  * ORGANIZATION ({@link DROPPABLE_COLUMNS}); the focused row's dropped values
@@ -75,10 +76,15 @@ export interface AccountPickerProps {
   newAccount?: { validate: (label: string) => string | null };
   /** Puts text on the clipboard; false when the terminal did not take it. */
   copy?: (text: string) => boolean;
+  /** How long a copy's notice stays, in milliseconds; {@link NOTICE_MS} by default. */
+  noticeMs?: number;
   onDone: (choice: AccountPickerChoice) => void;
 }
 
 const NEW_ROW = "New account…";
+
+/** How long a copy's notice stays before it hides by itself. */
+export const NOTICE_MS = 2000;
 
 /** A run of a row's text in one style. */
 export interface RowSegment {
@@ -314,6 +320,7 @@ export function AccountPicker({
   rows,
   newAccount,
   copy,
+  noticeMs = NOTICE_MS,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -330,17 +337,27 @@ export function AccountPicker({
   const [view, setView] = useState<"list" | "new">("list");
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; seq: number } | null>(null);
+  // Each copy restarts the notice's timer, even when its text repeats.
+  const showNotice = (text: string) => setNotice((n) => ({ text, seq: (n?.seq ?? 0) + 1 }));
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), noticeMs);
+    return () => clearTimeout(timer);
+  }, [notice, noticeMs]);
 
   useEffect(() => {
     const onSelection = (selection: { getSelectedText(): string } | null) => {
       const text = selection?.getSelectedText() ?? "";
       if (text.trim() === "") return;
-      setNotice(
-        writeRef.current(text)
+      const copied = writeRef.current(text);
+      setNotice((n) => ({
+        text: copied
           ? "Copied the selection."
-          : "Could not copy: the terminal did not take the clipboard write."
-      );
+          : "Could not copy: the terminal did not take the clipboard write.",
+        seq: (n?.seq ?? 0) + 1,
+      }));
     };
     renderer.on("selection", onSelection);
     return () => {
@@ -354,7 +371,7 @@ export function AccountPicker({
       tableCells(header, header),
       rows.map((row) => tableCells(header, row.segments ?? []))
     );
-    setNotice(
+    showNotice(
       writeText(text)
         ? `Copied ${accountCount(rows.length)} as a Markdown table.`
         : "Could not copy: the terminal did not take the clipboard write."
@@ -453,9 +470,10 @@ export function AccountPicker({
   const fittedHeader = fit.header;
   const lines = fit.lines;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
-  // Border, then the list view's lines or the name input's two, then the rule and hints.
+  // Border, then the list view's lines (with the bottom and notice lines) or the
+  // name input's two, then the rule and hints.
   const dialogRows =
-    view === "new" ? 2 + 2 + 2 : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2;
+    view === "new" ? 2 + 2 + 2 : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 2 + 2;
   const logo = logoFor(termWidth, termHeight, dialogRows);
   const bottomLine = [
     ...(focused ? cellsOf(tableLines[cursor] ?? [], fit.dropped) : []),
@@ -547,11 +565,12 @@ export function AccountPicker({
         ) : null}
         <box height={1} flexShrink={0}>
           <text>
-            {notice ? (
-              <span fg={tokens.success}>{truncate(notice, inner)}</span>
-            ) : (
-              <span fg={tokens.subtle}>{truncate(bottomLine, inner)}</span>
-            )}
+            <span fg={tokens.subtle}>{truncate(bottomLine, inner)}</span>
+          </text>
+        </box>
+        <box height={1} flexShrink={0}>
+          <text>
+            <span fg={tokens.subtle}>{notice ? truncate(notice.text, inner) : ""}</span>
           </text>
         </box>
         <Rule />
