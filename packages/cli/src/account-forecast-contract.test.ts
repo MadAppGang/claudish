@@ -223,7 +223,7 @@ describe("usage codex --forecast CLI contract", () => {
       expect(r.code).toBe(0);
       expect(r.stdout).toStartWith("Usage:");
       expect(r.stdout).toContain(
-        "claudish usage  [<provider>] [<account>] [--json] [--refresh] [--forecast [--horizon <h|d>]]"
+        "claudish usage  [<provider>] [<account>] [--json] [--verbose] [--refresh] [--forecast [--horizon <h|d>]]"
       );
       expect(r.stderr).toBe("");
     }, 30_000);
