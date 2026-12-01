@@ -247,6 +247,15 @@ function ownershipOf(row: AccountDescription, pool: PoolDescription): AccountVie
   };
 }
 
+function planOf(row: AccountDescription): string | null {
+  const { identity } = row.record;
+  const plan =
+    row.ref.provider === "native-anthropic"
+      ? claudePlanName(identity.plan, identity.planName)
+      : (identity.plan ?? null);
+  return plan ? printable(plan) : null;
+}
+
 export function accountView(
   row: AccountDescription,
   pool: PoolDescription,
@@ -271,13 +280,7 @@ export function accountView(
     identity: who && who.toLowerCase() !== record.label.toLowerCase() ? printable(who) : null,
     ...(record.identity.email ? { email: printable(record.identity.email) } : {}),
     ...(record.identity.orgName ? { orgName: printable(record.identity.orgName) } : {}),
-    plan: record.identity.plan
-      ? printable(
-          row.ref.provider === "native-anthropic"
-            ? claudePlanName(record.identity.plan, record.identity.rateLimitTier)
-            : record.identity.plan
-        )
-      : null,
+    plan: planOf(row),
     usage: usageOf(row, pool, now),
     stateUnreadable: row.stateFailed,
     resetText:

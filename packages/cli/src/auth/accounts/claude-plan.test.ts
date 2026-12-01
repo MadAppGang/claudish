@@ -1,30 +1,33 @@
 /**
- * A Claude plan as it is shown: by rule from the stored value, never a table
- * of names. The stored value itself stays verbatim.
+ * A Claude plan is named as Claude Code names it: the organization's plan
+ * display name first, else the subscription type's name, else nothing.
  */
 import { describe, expect, test } from "bun:test";
 import { claudePlanName } from "./claude-plan.js";
 
 describe("claudePlanName", () => {
-  test("strips claude_, capitalises, and prefixes Claude", () => {
+  test("the organization's plan display name wins, as Claude <name>", () => {
+    expect(claudePlanName("claude_max", "Ultra")).toBe("Claude Ultra");
+    expect(claudePlanName(undefined, "Max")).toBe("Claude Max");
+  });
+
+  test("a plan display name Claude Code would reject is not shown", () => {
+    expect(claudePlanName("claude_max", " Ultra")).toBe("Claude Max");
+    expect(claudePlanName("claude_max", "Ultra\u001b[31m")).toBe("Claude Max");
+    expect(claudePlanName("claude_max", "x".repeat(41))).toBe("Claude Max");
+  });
+
+  test("without one, the profile's organization type or the item's subscription type", () => {
     expect(claudePlanName("claude_max")).toBe("Claude Max");
+    expect(claudePlanName("max")).toBe("Claude Max");
+    expect(claudePlanName("claude_pro")).toBe("Claude Pro");
     expect(claudePlanName("team")).toBe("Claude Team");
-    expect(claudePlanName("pro")).toBe("Claude Pro");
     expect(claudePlanName("claude_enterprise")).toBe("Claude Enterprise");
   });
 
-  test("a plan name never seen before follows the same rule", () => {
-    expect(claudePlanName("claude_ultra_plus")).toBe("Claude Ultra Plus");
-  });
-
-  test("a rate-limit tier with _<n>x adds the multiplier", () => {
-    expect(claudePlanName("claude_max", "default_claude_max_20x")).toBe("Claude Max 20x");
-    expect(claudePlanName("max", "default_claude_max_5x")).toBe("Claude Max 5x");
-    expect(claudePlanName("pro", "default_claude_ai")).toBe("Claude Pro");
-    expect(claudePlanName("pro", null)).toBe("Claude Pro");
-  });
-
-  test("an already displayed name is not prefixed twice", () => {
-    expect(claudePlanName("Claude Max")).toBe("Claude Max");
+  test("no name is made up: not from a rate-limit tier, not for an unknown type", () => {
+    expect(claudePlanName("default_claude_max_20x")).toBeNull();
+    expect(claudePlanName("claude_ultra_plus")).toBeNull();
+    expect(claudePlanName(undefined)).toBeNull();
   });
 });

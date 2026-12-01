@@ -76,6 +76,11 @@ export interface AccountIdentity {
   plan?: string;
   /** A Claude organization's rate-limit tier as reported (`default_claude_max_20x`) — display only. */
   rateLimitTier?: string;
+  /**
+   * A Claude organization's plan name as Anthropic names it for display
+   * (`organization.plan_display_name`, shown as `Claude <planName>`) — display only.
+   */
+  planName?: string;
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   CLAUDE_OAUTH_PROFILE_URL,
   CLAUDE_OAUTH_USAGE_TIMEOUT_MS,
   CLAUDE_OAUTH_USAGE_URL,
+  CLAUDE_PLAN_DISPLAY_NAME,
   CLAUDE_USAGE_WINDOWS,
 } from "./claude-code-facts.js";
 
@@ -31,6 +32,8 @@ export interface ClaudeProfile {
   plan?: string;
   /** `organization.rate_limit_tier` (`default_claude_max_20x`), display only. */
   rateLimitTier?: string;
+  /** `organization.plan_display_name`, as Claude Code accepts it; display only. */
+  planName?: string;
 }
 
 export interface ClaudeProfileDeps {
@@ -89,6 +92,9 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   const organizationUuid = field(recordOf(organization).uuid, (text) => UUID.test(text));
   const orgName = field(recordOf(organization).name, isOrgName);
   const rateLimitTier = field(recordOf(organization).rate_limit_tier, (text) => PLAN.test(text));
+  const planName = field(recordOf(organization).plan_display_name, (text) =>
+    CLAUDE_PLAN_DISPLAY_NAME.test(text)
+  );
   return {
     accountUuid,
     ...(organizationUuid === undefined ? {} : { organizationUuid }),
@@ -96,6 +102,7 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
     ...(rateLimitTier === undefined ? {} : { rateLimitTier }),
+    ...(planName === undefined ? {} : { planName }),
   };
 }
 

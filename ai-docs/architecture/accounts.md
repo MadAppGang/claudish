@@ -1503,13 +1503,20 @@ Claude row with an email in the same order.
 
 **What a row shows.** A window is `5h 23% ↻14:05`: its use, then its reset in local time
 (`formatResetShort`: the clock today, the weekday and clock within the next 7 days, the day and
-month further on). A Claude plan is shown by rule, never from a table of names (`claudePlanName`,
-`claude-plan.ts`): a leading `claude_` dropped, each word capitalised, `Claude ` in front, as
-Claude Code spells it (the `plan display names` fact), and a multiplier the stored
-`identity.rateLimitTier` names (`default_claude_max_20x`) appended: `claude_max` reads `Claude Max
-20x`. The stored `identity.plan` and `identity.rateLimitTier` stay verbatim; both come from the
-profile read (`organization.organization_type`, `organization.rate_limit_tier`, the `profile plan
-fields` fact) and are filled in on a row that lacks them, as `orgName` is.
+month further on). A Claude plan is named the way Claude Code names it (`claudePlanName`, `claude-plan.ts`; the
+`plan display name`, `plan display name source`, `plan display name pattern` and `plan display
+names` facts, read from Claude Code 2.1.333's `Mx` and `mti`): the profile's
+`organization.plan_display_name`, kept as `identity.planName` when it matches Claude Code's own
+pattern (`CLAUDE_PLAN_DISPLAY_NAME`), is shown as `Claude <planName>` (`Claude Ultra`); without
+one, the subscription type picks from Claude Code's table (`enterprise`, `team`, `max`, `pro` →
+`Claude Enterprise`, `Claude Team`, `Claude Max`, `Claude Pro`); any other type shows no plan.
+claudish never builds a name: the rate-limit tier (`default_claude_max_20x`) is a code and is
+never shown. `identity.plan` (the profile's `organization.organization_type`, else the item's
+`claudeAiOauth.subscriptionType`), `identity.planName`, `identity.rateLimitTier` (the profile's,
+else the item's) and `identity.orgName` are display fields: every profile read of `add`, `login`
+and `--from-claude-code` sets them to the read's values (`fillClaudeIdentity`), so a renamed
+organization or a changed plan shows after the next read; the organization's uuid is only ever
+added, never changed.
 
 **`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
 `state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up

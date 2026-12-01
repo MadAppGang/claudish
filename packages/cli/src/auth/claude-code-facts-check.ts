@@ -26,6 +26,7 @@ import {
   CLAUDE_OAUTH_TOKEN_URL,
   CLAUDE_OAUTH_USAGE_TIMEOUT_MS,
   CLAUDE_OAUTH_USAGE_URL,
+  CLAUDE_PLAN_DISPLAY_NAME,
   CLAUDE_REFRESH_SCOPES,
   CLAUDE_REFRESH_SCOPES_IF_GRANTED,
   CLAUDE_USAGE_WINDOWS,
@@ -283,11 +284,32 @@ const TEXT_FACTS: readonly TextFact[] = [
       "organizationName:#?.organizationName??#.profile?.organization.name,accountEmail:"
     ),
   },
-  // `claudePlanName` follows this spelling by rule: "Claude " and the capitalised plan.
+  // `claudePlanName` copies this table (`CLAUDE_PLAN_DISPLAY_NAMES`), used with no plan display name.
   literalFact(
     "login",
     "plan display names",
-    'case"team":return"Claude Team";case"max":return"Claude Max";case"pro":return"Claude Pro"'
+    'case"enterprise":return"Claude Enterprise";case"team":return"Claude Team";' +
+      'case"max":return"Claude Max";case"pro":return"Claude Pro";default:return"Claude API"'
+  ),
+  // The server's name wins: `Claude <planDisplayName>` when it passes the pattern below.
+  {
+    group: "login",
+    name: "plan display name",
+    expected: "Claude <organization.plan_display_name>, ahead of the subscription type",
+    near: "?.planDisplayName;return ",
+    pattern: shape("let @=#?.planDisplayName;return #&&!#()&&#()&&#(#)?`Claude ${#}`:null"),
+  },
+  {
+    group: "login",
+    name: "plan display name source",
+    expected: "organization.plan_display_name of the profile",
+    near: "?.organization?.plan_display_name;",
+    pattern: shape("let #=#?.organization?.plan_display_name;if(#===void 0||#===null)return null"),
+  },
+  literalFact(
+    "login",
+    "plan display name pattern",
+    `.regex(${CLAUDE_PLAN_DISPLAY_NAME.toString()})`
   ),
   literalFact(
     "login",

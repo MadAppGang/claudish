@@ -161,6 +161,23 @@ export const CLAUDE_OAUTH_USAGE_TIMEOUT_MS = 5000;
  * `seven_day_oauth_apps`) are parts of `seven_day`, not windows of the plan, and
  * are not read. Static.
  */
+/**
+ * The plan name Claude Code shows: the profile's `organization.plan_display_name`,
+ * kept only when it matches this pattern, is shown as `Claude <name>`; without
+ * one, the subscription type names it (`CLAUDE_PLAN_DISPLAY_NAMES`), and any
+ * other type is not a subscription. Static, from Claude Code's own code (the
+ * `plan display name` and `plan display names` facts).
+ */
+export const CLAUDE_PLAN_DISPLAY_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} .+-]{0,38}[\p{L}\p{N}+])?$/u;
+
+/** Claude Code's name for each subscription type, used when no plan display name is known. */
+export const CLAUDE_PLAN_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  enterprise: "Claude Enterprise",
+  team: "Claude Team",
+  max: "Claude Max",
+  pro: "Claude Pro",
+};
+
 export const CLAUDE_USAGE_WINDOWS: Readonly<Record<string, { slot: string; minutes: number }>> = {
   five_hour: { slot: "5h", minutes: 300 },
   seven_day: { slot: "7d", minutes: 10_080 },

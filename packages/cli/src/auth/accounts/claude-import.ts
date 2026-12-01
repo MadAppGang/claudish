@@ -68,6 +68,7 @@ import {
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
+  type AccountIdentity,
   type AccountRecord,
   type AccountStoreKind,
   type SubscriptionAccountsEntry,
@@ -234,32 +235,67 @@ export function loginKeyOf(profile: ClaudeProfile, item: ClaudeCodeItem | null):
   return { accountUuid: profile.accountUuid, ...(organizationUuid ? { organizationUuid } : {}) };
 }
 
+/** What a row shows beside its login, from a profile read; display only. */
+export type ClaudeDisplayFields = Pick<
+  AccountIdentity,
+  "orgName" | "plan" | "planName" | "rateLimitTier"
+>;
+
+/** A string field of the item's `claudeAiOauth` that prints as itself. */
+function itemText(item: ClaudeCodeItem | null, key: string): string | undefined {
+  const value = item?.oauth?.[key];
+  return typeof value === "string" && value.length <= 40 && /^[\w .+-]+$/.test(value)
+    ? value
+    : undefined;
+}
+
 /**
- * Adds to the row `id` what a profile read said and the row lacks (a row
- * registered before rows kept the organization or its name), only while it is
- * still the same login. Nothing it already names is changed.
+ * The display fields of a login: the profile's, with the item's
+ * `subscriptionType` and `rateLimitTier` (which Claude Code wrote from its own
+ * profile read) standing in for a plan or tier the profile did not give.
+ */
+export function displayFieldsOf(
+  profile: ClaudeProfile,
+  item: ClaudeCodeItem | null
+): ClaudeDisplayFields {
+  const plan = profile.plan ?? itemText(item, "subscriptionType");
+  const rateLimitTier = profile.rateLimitTier ?? itemText(item, "rateLimitTier");
+  return {
+    ...(profile.orgName ? { orgName: profile.orgName } : {}),
+    ...(plan ? { plan } : {}),
+    ...(profile.planName ? { planName: profile.planName } : {}),
+    ...(rateLimitTier ? { rateLimitTier } : {}),
+  };
+}
+
+/**
+ * Updates the row `id` from a profile read, only while it is still the same
+ * login: the organization is added when the row lacks it (a row registered
+ * before rows kept it) and never changed; the display fields take the read's
+ * values, so a renamed organization or a changed plan shows on the next read.
  */
 export function fillClaudeIdentity(
   configPath: string,
   id: string,
   key: ClaudeAccountKey,
-  details: { orgName?: string; rateLimitTier?: string } = {}
+  details: ClaudeDisplayFields = {}
 ): ConfigRow | undefined {
   let filled: ConfigRow | undefined;
   mutateAccountsConfig(configPath, PROVIDER, (entry) => {
     const row = entry.accounts.find((r) => r.id === id);
     if (!row || !sameClaudeAccount(row.identity, key)) return;
-    const add = {
-      ...(!row.identity?.organizationUuid && key.organizationUuid
+    const current: AccountIdentity = row.identity ?? {};
+    const add: AccountIdentity = {
+      ...(!current.organizationUuid && key.organizationUuid
         ? { organizationUuid: key.organizationUuid }
         : {}),
-      ...(!row.identity?.orgName && details.orgName ? { orgName: details.orgName } : {}),
-      ...(!row.identity?.rateLimitTier && details.rateLimitTier
-        ? { rateLimitTier: details.rateLimitTier }
-        : {}),
     };
+    for (const field of ["orgName", "plan", "planName", "rateLimitTier"] as const) {
+      const value = details[field];
+      if (value !== undefined && current[field] !== value) add[field] = value;
+    }
     if (Object.keys(add).length === 0) return;
-    row.identity = { ...row.identity, ...add };
+    row.identity = { ...current, ...add };
     filled = row;
   });
   return filled;
@@ -483,10 +519,12 @@ export class ClaudeAccountImport {
     const key = loginKeyOf(profile, login.item);
     const existing = findClaudeRow(this.rows(), key);
     if (existing) {
-      const filled = fillClaudeIdentity(this.deps.configPath(), existing.id, key, {
-        ...(profile.orgName ? { orgName: profile.orgName } : {}),
-        ...(profile.rateLimitTier ? { rateLimitTier: profile.rateLimitTier } : {}),
-      });
+      const filled = fillClaudeIdentity(
+        this.deps.configPath(),
+        existing.id,
+        key,
+        displayFieldsOf(profile, login.item)
+      );
       return { row: filled ?? existing, added: false };
     }
 
@@ -502,10 +540,8 @@ export class ClaudeAccountImport {
       label: "",
       identity: {
         ...key,
-        ...(profile.orgName ? { orgName: profile.orgName } : {}),
         ...(profile.email ? { email: profile.email } : {}),
-        ...(profile.plan ? { plan: profile.plan } : {}),
-        ...(profile.rateLimitTier ? { rateLimitTier: profile.rateLimitTier } : {}),
+        ...displayFieldsOf(profile, login.item),
       },
       store: store.kind,
       enabled: true,
