@@ -216,7 +216,10 @@ async function withProvider(
     if (command.account !== undefined) {
       return ok(await backend.signIn({ newLabel: command.account }, { fromHarness: false }));
     }
-    if (rows.length === 0) return ok(await backend.signIn({}, { fromHarness: false }));
+    if (rows.length === 0) {
+      const first = command.verb === "login" ? { firstLogin: true } : {};
+      return ok(await backend.signIn({}, { fromHarness: false, ...first }));
+    }
     const choice = await choose(command, entry, rows, deps);
     if ("result" in choice) return choice.result;
     if (choice.kind === "new") {

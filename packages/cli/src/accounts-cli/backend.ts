@@ -31,7 +31,14 @@ export type SignInTarget = { ref: AccountRef } | { newLabel?: string };
 export interface AccountBackend {
   /** Throws when the account list cannot be read; an empty list is never a failed read. */
   rows(): Promise<AccountRow[]>;
-  signIn(target: SignInTarget, o: { fromHarness: boolean }): Promise<string[]>;
+  /**
+   * `firstLogin`: `login <provider>` naming no account, with no account
+   * configured; a provider with a login of its own for that case runs it.
+   */
+  signIn(
+    target: SignInTarget,
+    o: { fromHarness: boolean; firstLogin?: boolean }
+  ): Promise<string[]>;
   edit?(ref: AccountRef, change: { enable: true } | { rename: string }): Promise<string[]>;
   remove(
     ref: AccountRef | undefined,

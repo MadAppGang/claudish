@@ -36,6 +36,8 @@ const { LEGACY_CODEX_ACCOUNT_ID, LEGACY_CODEX_LABEL, getAccountRegistry } = awai
   "../../auth/accounts/registry.js"
 );
 const { setConfigFileOverride } = await import("../../config-override.js");
+const { parseAccountArgv } = await import("../grammar.js");
+const { runAccountCommand } = await import("../dispatch.js");
 type Command = import("../../auth/accounts/management.js").CodexManagementCommand;
 
 afterAll(() => {
@@ -49,14 +51,45 @@ afterAll(() => {
 
 function recorder() {
   const seen: Command[] = [];
+  const firstLogins: number[] = [];
   const backend = codexBackend({
     run: async (command) => {
       seen.push(command);
       return [];
     },
+    firstLogin: async () => {
+      firstLogins.push(1);
+    },
   });
-  return { seen, backend };
+  return { seen, firstLogins, backend };
 }
+
+async function dispatchOnEmptyPool(argv: string[]) {
+  const parsed = parseAccountArgv(argv);
+  if (!parsed.ok) throw new Error(parsed.stderr);
+  const { seen, firstLogins, backend } = recorder();
+  const result = await runAccountCommand(parsed.command, {
+    backendFor: async () => ({ ...backend, rows: async () => [] }),
+    terminal: { stdinTTY: false, stdoutTTY: false },
+  });
+  return { result, seen, firstLogins };
+}
+
+describe("an empty Codex pool", () => {
+  test("login codex runs the single-account Codex login", async () => {
+    const { result, seen, firstLogins } = await dispatchOnEmptyPool(["login", "codex"]);
+    expect(result.exitCode).toBe(0);
+    expect(firstLogins).toHaveLength(1);
+    expect(seen).toEqual([]);
+  });
+
+  test("add codex adds a pool account", async () => {
+    const { result, seen, firstLogins } = await dispatchOnEmptyPool(["add", "codex"]);
+    expect(result.exitCode).toBe(0);
+    expect(firstLogins).toHaveLength(0);
+    expect(seen).toEqual([{ verb: "add" }]);
+  });
+});
 
 const legacy = { id: LEGACY_CODEX_ACCOUNT_ID };
 

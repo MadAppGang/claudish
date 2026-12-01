@@ -14,6 +14,8 @@ export interface CodexBackendDeps {
   run?: (command: CodexManagementCommand) => Promise<string[]>;
   /** The quota adapter's live read, one box per account. */
   liveUsage?: () => Promise<string[]>;
+  /** The single-account Codex login, which prints its own lines; tests hand in a fake. */
+  firstLogin?: () => Promise<unknown>;
 }
 
 /**
@@ -35,17 +37,26 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
     deps.liveUsage ??
     (async () => (await import("../views/quota-view.js")).quotaLines("openai-codex"));
 
+  const firstLogin =
+    deps.firstLogin ??
+    (async () => (await import("../../auth/codex-oauth.js")).CodexOAuth.getInstance().login());
+
   return {
     rows: async () => poolRows("openai-codex"),
-    signIn: (target) =>
-      translated(() =>
-        "ref" in target
-          ? run({ verb: "login", ...named(target.ref) })
-          : run({
-              verb: "add",
-              ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
-            })
-      ),
+    signIn: (target, o) =>
+      translated(async () => {
+        if ("ref" in target) return run({ verb: "login", ...named(target.ref) });
+        // `login codex` with no account at all is the single-account login:
+        // the legacy file where there is no Keychain, else the first row.
+        if (o.firstLogin && target.newLabel === undefined) {
+          await firstLogin();
+          return [];
+        }
+        return run({
+          verb: "add",
+          ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
+        });
+      }),
     edit: (ref, change) =>
       translated(() =>
         "enable" in change
