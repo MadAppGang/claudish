@@ -1129,6 +1129,14 @@ A kept journal another process settled meanwhile is refused, never closed again.
   Code and claudish then hold two logins of one account, and whether one grant's refresh revokes
   the other's is not known from the code. No lock can cover it, since `/login` can run at any
   later time.
+- **One request on T's stored token after a switch to T commits, accepted.** `selectNativeAccount`
+  checks the owner (`nativeLeaseHeld`, `native-account-swap.ts`), signs synchronously and sends;
+  nothing waits on I/O in between, but another process's switch to T can commit in that interval.
+  The request then goes out once with T's stored access token, which is still valid and is the
+  same token the switch writes into Claude Code's item. No refresh can happen on it: the pool's
+  refresh checks the owner again under the account gate (`pool.ts`), which the switch holds. Holding
+  the gate through `fetch` instead would put a file lock on every pooled request and stall requests
+  for up to 7 to 20 s during a switch, which costs more than the one request.
 - **A writer killed mid-write.** Another program killing `security` as its line is submitted can
   leave the item in a state recovery reads as `other-item-state`; adoption then takes
   whatever the item holds.
