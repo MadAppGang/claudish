@@ -90,7 +90,7 @@ import {
   type PickerDataSource,
   type PickerProviderChoice,
 } from "./PickerDataSource.js";
-import { Dialog, FilterRow, Hints, type LoadTask, LoadTasks, Rule } from "./chrome.js";
+import { Centred, Dialog, FilterRow, Hints, type LoadTask, LoadTasks, Rule } from "./chrome.js";
 import { type ContextWindowChoice, contextWindowChoices } from "./context-window-choices.js";
 import { DescriptionBlock, type ProviderFacts, ProviderLine, SelectionLine } from "./detail.js";
 import { useModelDescriptions } from "./hooks/useModelDescriptions.js";
@@ -1221,45 +1221,6 @@ export function ModelPicker({
         />
       </Dialog>
     </Centred>
-  );
-}
-
-/**
- * The full-height flex root that puts the dialog in the MIDDLE of the terminal.
- *
- * "why we not showing provider first and let show it in a middle of the screen".
- * The dialog used to be pinned to row one with the rest of a 45-row terminal
- * painted black below it, which is what "inline" bought — and it bought nothing,
- * because `CliRendererConfig` at `@opentui/core@0.1.107` has no `height` key, so
- * the renderer is sized to `stdout.rows` in `main-screen` mode exactly as it is in
- * the alternate screen. The region was always the whole terminal; only the dialog
- * was at the top.
- *
- * FLEXBOX, NOT SPACER BOXES. `justifyContent="center"` on a column root centres it
- * vertically and `alignItems="center"` horizontally, so neither axis needs the
- * margin arithmetic the previous build did by hand — and both re-centre on a
- * resize with no code at all. The dialog is a fixed-width, content-height flex
- * item, which is what makes it centre rather than stretch.
- */
-function Centred({
-  width,
-  height,
-  children,
-}: {
-  width: number;
-  height: number;
-  children: ReactNode;
-}): ReactNode {
-  return (
-    <box
-      flexDirection="column"
-      width={Math.max(1, Math.floor(width))}
-      height={Math.max(1, Math.floor(height))}
-      justifyContent="center"
-      alignItems="center"
-    >
-      {children}
-    </box>
   );
 }
 

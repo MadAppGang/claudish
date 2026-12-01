@@ -28,6 +28,17 @@ Three structural rules follow, and each removes a class of defect:
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
    left is the credential sweep's `done/total`, which is real progress over countable work.
 
+**Centred.** `main-screen` gives the renderer the whole terminal (`CliRendererConfig` has no
+`height` key), so a dialog drawn at row one leaves the rest blank. Every dialog sits inside
+`Centred` (`chrome.tsx`): a full-size column box with `justifyContent` and `alignItems` set to
+`center`, which centres a fixed-width, content-height dialog on both axes and centres it again on
+a resize with no code. The model picker and the account selector (`AccountPicker.tsx`) share it.
+The account selector's width is what its widest line needs (`accountDialogWidth`: a row with its
+cursor and reason, the title and status, the hints), capped at the terminal less two columns on
+each side; under 60 columns it takes the whole width and a row is cut from its end, so its first
+column, the email, is the last to go. `AccountPicker-centred.test.tsx` measures the border box's
+offsets at 120x40 and 80x24 and after a resize.
+
 ## The provider list is the default screen, and nothing is prefetched
 
 An intermediate build opened on a flat cross-provider list and warmed the cloud models catalog

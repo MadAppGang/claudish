@@ -18,7 +18,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useState } from "react";
 import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
-import { Dialog, Hints, Rule } from "./chrome.js";
+import { Centred, Dialog, Hints, Rule } from "./chrome.js";
 
 /** One cell; a dim cell is drawn in the subtle colour. */
 export type PickerCell = string | { text: string; dim: true };
@@ -121,9 +121,38 @@ function printable(raw: string | undefined): boolean {
   return raw !== undefined && raw.length === 1 && raw >= " " && raw !== "\u007f";
 }
 
+/** Columns the border and the padding take from the dialog's width. */
+const FRAME_COLUMNS = 4;
+/** Columns left free on each side once the terminal is wide enough to spare them. */
+const SIDE_MARGIN = 2;
+const NEW_ACCOUNT_HINT = "a name for the account; an existing name signs it in";
+
+/**
+ * The dialog's width: what its widest line needs (a row with its cursor and
+ * reason, the title and status, the hints), never more than the terminal less
+ * a margin on each side. On a terminal too narrow to spare the margin it takes
+ * the whole width, and each row is cut from its end.
+ */
+export function accountDialogWidth(
+  termWidth: number,
+  rowWidths: readonly number[],
+  title: string,
+  status: string
+): number {
+  const term = Number.isFinite(termWidth) ? Math.max(1, Math.floor(termWidth)) : 80;
+  const cap = term >= 60 ? term - 2 * SIDE_MARGIN : term;
+  const content = Math.max(
+    ...rowWidths.map((w) => w + 2),
+    title.length + status.length + 8,
+    NEW_ACCOUNT_HINT.length,
+    NEW_ROW.length + 2,
+    36
+  );
+  return Math.min(cap, content + FRAME_COLUMNS);
+}
+
 export function AccountPicker({ title, rows, newAccount, onDone }: AccountPickerProps): ReactNode {
-  const { width: termWidth } = useTerminalDimensions();
-  const width = Math.max(40, Math.min(termWidth - 2, 110));
+  const { width: termWidth, height: termHeight } = useTerminalDimensions();
   const count = rows.length + (newAccount ? 1 : 0);
   const choosable = (index: number) => index >= rows.length || !rows[index]?.disabledReason;
   const firstChoosable = Array.from({ length: count }, (_, i) => i).find(choosable) ?? 0;
@@ -199,90 +228,103 @@ export function AccountPicker({ title, rows, newAccount, onDone }: AccountPicker
   });
 
   const lines = alignCells(rows.map((row) => row.columns));
-  const inner = width - 4;
+  const status = view === "new" ? "new account" : accountCount(rows.length);
+  const width = accountDialogWidth(
+    termWidth,
+    rows.map(
+      (row, i) =>
+        (lines[i] ?? []).reduce((n, s) => n + s.text.length, 0) +
+        (row.disabledReason ? row.disabledReason.length + 2 : 0)
+    ),
+    title,
+    status
+  );
+  const inner = width - FRAME_COLUMNS;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
 
   if (view === "new") {
     return (
-      <Dialog title={title} status="new account" width={width} marginLeft={0}>
+      <Centred width={termWidth} height={termHeight}>
+        <Dialog title={title} status={status} width={width} marginLeft={0}>
+          <box height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.accent}>{"› "}</span>
+              <span fg={tokens.text}>{draft}</span>
+              <span fg={tokens.accent}>▍</span>
+            </text>
+          </box>
+          <box height={1} flexShrink={0}>
+            <text>
+              {problem ? (
+                <span fg={tokens.warn}>{truncate(problem, inner)}</span>
+              ) : (
+                <span fg={tokens.subtle}>{NEW_ACCOUNT_HINT}</span>
+              )}
+            </text>
+          </box>
+          <Rule />
+          <Hints
+            hints={[
+              { key: "⏎", label: "add" },
+              { key: "esc", label: "back" },
+            ]}
+          />
+        </Dialog>
+      </Centred>
+    );
+  }
+
+  return (
+    <Centred width={termWidth} height={termHeight}>
+      <Dialog title={title} status={status} width={width} marginLeft={0}>
+        {rows.map((row, index) => {
+          const here = index === cursor;
+          const segments = clipSegments(
+            [
+              ...(lines[index] ?? []),
+              ...(row.disabledReason ? [{ text: `  ${row.disabledReason}`, dim: true }] : []),
+            ],
+            inner - 2
+          );
+          return (
+            <box key={row.id} height={1} flexShrink={0}>
+              <text>
+                <span fg={tokens.accent}>{here ? "▶ " : "  "}</span>
+                {segments.map((s, i) => (
+                  <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
+                    key={i}
+                    fg={row.disabledReason || s.dim ? tokens.subtle : tokens.text}
+                  >
+                    {s.text}
+                  </span>
+                ))}
+              </text>
+            </box>
+          );
+        })}
+        {newAccount ? (
+          <box height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.accent}>{cursor === rows.length ? "▶ " : "  "}</span>
+              <span fg={tokens.text}>{NEW_ROW}</span>
+            </text>
+          </box>
+        ) : null}
         <box height={1} flexShrink={0}>
           <text>
-            <span fg={tokens.accent}>{"› "}</span>
-            <span fg={tokens.text}>{draft}</span>
-            <span fg={tokens.accent}>▍</span>
-          </text>
-        </box>
-        <box height={1} flexShrink={0}>
-          <text>
-            {problem ? (
-              <span fg={tokens.warn}>{truncate(problem, inner)}</span>
-            ) : (
-              <span fg={tokens.subtle}>
-                {"a name for the account; an existing name signs it in"}
-              </span>
-            )}
+            <span fg={tokens.subtle}>{truncate(focused?.detail ?? "", inner)}</span>
           </text>
         </box>
         <Rule />
         <Hints
           hints={[
-            { key: "⏎", label: "add" },
-            { key: "esc", label: "back" },
+            { key: "↑↓", label: "move" },
+            { key: "⏎", label: "choose" },
+            { key: "esc", label: "cancel" },
           ]}
         />
       </Dialog>
-    );
-  }
-
-  return (
-    <Dialog title={title} status={accountCount(rows.length)} width={width} marginLeft={0}>
-      {rows.map((row, index) => {
-        const here = index === cursor;
-        const segments = clipSegments(
-          [
-            ...(lines[index] ?? []),
-            ...(row.disabledReason ? [{ text: `  ${row.disabledReason}`, dim: true }] : []),
-          ],
-          inner - 2
-        );
-        return (
-          <box key={row.id} height={1} flexShrink={0}>
-            <text>
-              <span fg={tokens.accent}>{here ? "▶ " : "  "}</span>
-              {segments.map((s, i) => (
-                <span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
-                  key={i}
-                  fg={row.disabledReason || s.dim ? tokens.subtle : tokens.text}
-                >
-                  {s.text}
-                </span>
-              ))}
-            </text>
-          </box>
-        );
-      })}
-      {newAccount ? (
-        <box height={1} flexShrink={0}>
-          <text>
-            <span fg={tokens.accent}>{cursor === rows.length ? "▶ " : "  "}</span>
-            <span fg={tokens.text}>{NEW_ROW}</span>
-          </text>
-        </box>
-      ) : null}
-      <box height={1} flexShrink={0}>
-        <text>
-          <span fg={tokens.subtle}>{truncate(focused?.detail ?? "", inner)}</span>
-        </text>
-      </box>
-      <Rule />
-      <Hints
-        hints={[
-          { key: "↑↓", label: "move" },
-          { key: "⏎", label: "choose" },
-          { key: "esc", label: "cancel" },
-        ]}
-      />
-    </Dialog>
+    </Centred>
   );
 }
