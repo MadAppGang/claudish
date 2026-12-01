@@ -9,7 +9,12 @@ export interface CopySegment {
   text: string;
   /** The table column the run belongs to; absent on a gap and on a usage note. */
   column?: string;
+  /** A badge (`badge-ok`, `badge-warn`) copies as its text in parentheses. */
+  tone?: string;
 }
+
+const copyText = (s: CopySegment): string =>
+  s.tone?.startsWith("badge-") ? `(${s.text.trim()})` : s.text;
 
 /**
  * One line's cells in the header's column order, padding trimmed. The runs of
@@ -26,7 +31,7 @@ export function tableCells(header: readonly CopySegment[], line: readonly CopySe
     if (s.column !== undefined) {
       const at = columns.indexOf(s.column);
       if (at < 0) continue;
-      cells[at] = (cells[at] ?? "") + s.text;
+      cells[at] = (cells[at] ?? "") + copyText(s);
       next = at + 1;
     } else if (s.text.trim() !== "" && next < cells.length) {
       cells[next] = s.text;

@@ -43,6 +43,8 @@ switch claude makes the account active for every Claude Code on this computer, i
                        stopped halfway (exit 3) it waits for claudish switch claude --resume.
 usage shows each account's usage now: percent used and time until it resets.
   5H, 7D = percent of the 5-hour and the 7-day limit used (time until it resets); - = no data.
+  green 7D reset = under 30% of the week used and it resets within 2 days: use this account first.
+  amber 7D reset = over 70% of the week used and more than 2 days left: it runs out before the reset.
   --verbose            each account's details and the switching settings
   --refresh            read the account list and saved usage again (asks no provider)
   --forecast           codex: where usage is heading, alerts and sessions

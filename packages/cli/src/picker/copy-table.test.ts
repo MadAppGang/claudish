@@ -46,3 +46,22 @@ test("a usage cell of several runs copies as one Markdown cell", () => {
     "active",
   ]);
 });
+
+test("a badged reset copies as its plain text in parentheses", () => {
+  const table = accountPickerFor("login", [
+    {
+      id: "a1",
+      label: "work",
+      enabled: true,
+      table: {
+        account: "w@example.com",
+        windows: [
+          { name: "week", usedPercent: 20, resetsIn: "1d 21h", resetsInMs: 45 * 3_600_000 },
+        ],
+      },
+    },
+  ] as AccountRow[]);
+  const segments = table.rows[0]?.segments ?? [];
+  expect(segments.find((s) => s.tone === "badge-ok")?.text).toBe(" 1d 21h ");
+  expect(tableCells(table.header, segments)).toEqual(["w@example.com", "20% (1d 21h)"]);
+});

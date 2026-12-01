@@ -126,6 +126,7 @@ describe("accountView", () => {
           name: "session",
           usedPercent: 95,
           resetsIn: "1m",
+          resetsInMs: 1000,
           text: "session 95% used, resets in 1m",
           overThreshold: true,
           detail: expect.stringMatching(/^session 95% used, resets in 1m \(\d\d:\d\d\)$/),

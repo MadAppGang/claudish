@@ -10,6 +10,9 @@
  *
  * A window's cell is its percent used, then the time to its reset in
  * parentheses, dim; a window with no known reset shows the percent alone.
+ * The week's reset is drawn as a badge instead when the account's week
+ * should be used first (little used, resetting soon: `badge-ok`) or will run
+ * out before it resets (mostly used, far from its reset: `badge-warn`).
  *
  * Pure and colour-free: a cell is one or more runs, each with a style, and
  * each surface paints them. Every run of a cell carries the cell's column.
@@ -19,9 +22,17 @@
 
 /**
  * How a cell is painted: the header and secondary text dim, a window at its
- * limit and a status the user must act on warned, the active account ok.
+ * limit and a status the user must act on warned, the active account ok. A
+ * badge is drawn on a background colour: `badge-ok` green, `badge-warn` amber.
  */
-export type CellStyle = "plain" | "dim" | "strong" | "warn" | "ok";
+export type CellStyle = "plain" | "dim" | "strong" | "warn" | "ok" | "badge-ok" | "badge-warn";
+
+/** Below this percent of the week used, a week resetting soon is left to waste. */
+export const WEEK_UNDERUSED_PERCENT = 30;
+/** Above this percent of the week used, a week far from its reset will run out first. */
+export const WEEK_OVERUSED_PERCENT = 70;
+/** A week's reset within this many milliseconds (48 h) is soon; beyond it, far. */
+export const WEEK_RESET_SOON_MS = 48 * 3_600_000;
 
 /** The status of an account whose stored login the vendor rejected; painted as a warning. */
 export const RELOGIN_REQUIRED = "relogin required";
@@ -46,6 +57,8 @@ export interface TableWindow {
   name: string;
   usedPercent: number;
   resetsIn?: string;
+  /** Milliseconds until the reset; the week's badge needs it. */
+  resetsInMs?: number;
   /** At or past the account's switch threshold. */
   overThreshold?: boolean;
 }
@@ -101,12 +114,33 @@ function windowHeader(window: string): string {
   return window.toUpperCase();
 }
 
-/** A window's cell: `16% (4h 34m)`, `16%` with no reset, `-` with no window. */
+/**
+ * The badge of a week's reset, or undefined: green when less than
+ * {@link WEEK_UNDERUSED_PERCENT} is used and it resets within
+ * {@link WEEK_RESET_SOON_MS}, amber when more than {@link WEEK_OVERUSED_PERCENT}
+ * is used and the reset is further away. Only the week is badged.
+ */
+function weekBadge(w: TableWindow): "badge-ok" | "badge-warn" | undefined {
+  if (w.name !== "week" || w.resetsInMs === undefined) return undefined;
+  const soon = w.resetsInMs <= WEEK_RESET_SOON_MS;
+  if (soon && w.usedPercent < WEEK_UNDERUSED_PERCENT) return "badge-ok";
+  if (!soon && w.usedPercent > WEEK_OVERUSED_PERCENT) return "badge-warn";
+  return undefined;
+}
+
+/**
+ * A window's cell: `16% (4h 34m)`, `16%` with no reset, `-` with no window.
+ * A badged reset is ` 1d 21h ` on its colour, as wide as `(1d 21h)`.
+ */
 function windowCell(w: TableWindow | undefined): Run[] {
   if (!w) return [{ text: NONE, style: "dim" }];
   const used: Run = { text: `${w.usedPercent}%`, style: w.overThreshold ? "warn" : "plain" };
   if (!w.resetsIn) return [used];
-  return [used, { text: " ", style: "plain" }, { text: `(${w.resetsIn})`, style: "dim" }];
+  const badge = weekBadge(w);
+  const reset: Run = badge
+    ? { text: ` ${w.resetsIn} `, style: badge }
+    : { text: `(${w.resetsIn})`, style: "dim" };
+  return [used, { text: " ", style: "plain" }, reset];
 }
 
 function columnsFor(rows: readonly TableRow[]): Column[] {

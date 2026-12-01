@@ -379,6 +379,7 @@ describe("the reading after a login", () => {
           name: "week",
           usedPercent: 3,
           resetsIn: expect.stringMatching(/^\d+d( \d+h)?$/),
+          resetsInMs: expect.any(Number),
           text: expect.stringMatching(/^week 3% used, resets in \d+d( \d+h)?$/),
           overThreshold: false,
           // The reading's own reset (2100-01-01): a week or more away reads as its day and month.

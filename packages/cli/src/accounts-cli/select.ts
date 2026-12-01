@@ -19,8 +19,11 @@ export type SelectorCell = string | { text: string; dim: true };
 export interface SelectorSegment {
   text: string;
   dim: boolean;
-  /** A status the user must act on (`warn`), or the active account (`ok`). */
-  tone?: "warn" | "ok";
+  /**
+   * A status the user must act on (`warn`), or the active account (`ok`); a
+   * week's reset drawn as a badge (`badge-ok`, `badge-warn`).
+   */
+  tone?: "warn" | "ok" | "badge-ok" | "badge-warn";
   /** The table column the run belongs to, so a narrow dialog shortens the right one. */
   column?: string;
 }
@@ -48,7 +51,9 @@ function selectorSegments(segments: readonly TableSegment[]): SelectorSegment[] 
   return segments.map((s) => ({
     text: s.text,
     dim: s.style === "dim",
-    ...(s.style === "warn" || s.style === "ok" ? { tone: s.style } : {}),
+    ...(s.style === "warn" || s.style === "ok" || s.style === "badge-ok" || s.style === "badge-warn"
+      ? { tone: s.style }
+      : {}),
     ...(s.column ? { column: s.column } : {}),
   }));
 }

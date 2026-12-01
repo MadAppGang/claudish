@@ -32,6 +32,8 @@ export interface AccountWindowView {
   usedPercent: number;
   /** `2h 10m`, `4d 3h`, `now`; absent when the reset is unknown. */
   resetsIn?: string;
+  /** Milliseconds until the reset; absent when the reset is unknown. */
+  resetsInMs?: number;
   /** `session 41% used, resets in 2h 10m`; the reset part only when it is known. */
   text: string;
   /** {@link text} with the local reset time: `week 61% used, resets in 4d 3h (Fri 09:00)`. */
@@ -184,7 +186,12 @@ function usageOf(row: AccountDescription, pool: PoolDescription, now: number): A
       return {
         name: windowName(w.displayId),
         usedPercent: Math.round(w.usedFraction * 100),
-        ...(known ? { resetsIn: formatResetsIn(w.resetAt as number, now) } : {}),
+        ...(known
+          ? {
+              resetsIn: formatResetsIn(w.resetAt as number, now),
+              resetsInMs: (w.resetAt as number) - now,
+            }
+          : {}),
         text: windowDetail(w, now),
         detail: windowDetail(w, now, { detailed: true }),
         overThreshold: w.usedFraction >= (pool.switchAtByWindow[w.slot] ?? pool.switchAt),

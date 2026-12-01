@@ -71,9 +71,24 @@ function pct(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
 
+/**
+ * A badge: the text on a background colour, in the badge ink. With no colours
+ * (NO_COLOR) the badge reads as the plain reset, in parentheses.
+ */
+function badge(text: string, tone: "ok" | "warn"): string {
+  const c = cliAnsi();
+  const bg = tone === "ok" ? c.BG_GREEN : c.BG_YELLOW;
+  if (bg === "") return `(${text.trim()})`;
+  return `${bg}${c.BADGE_INK}${text}${c.RESET}`;
+}
+
 /** A table segment in the CLI's colours. */
 function paint(segment: TableSegment): string {
   switch (segment.style) {
+    case "badge-ok":
+      return badge(segment.text, "ok");
+    case "badge-warn":
+      return badge(segment.text, "warn");
     case "dim":
       return dim(segment.text);
     case "strong":
@@ -160,6 +175,7 @@ export function tableRowOf(
             name: w.name,
             usedPercent: w.usedPercent,
             ...(w.resetsIn ? { resetsIn: w.resetsIn } : {}),
+            ...(w.resetsInMs !== undefined ? { resetsInMs: w.resetsInMs } : {}),
             overThreshold: w.overThreshold,
           }))
         : [],

@@ -90,3 +90,46 @@ test("a row with a working login has no status", () => {
   const r = tableRowOf(row("claudish"), view("ok"), undefined);
   expect(r.status).toBeUndefined();
 });
+
+test("a row carries each window's time to its reset, for the week badge", () => {
+  const v = {
+    ...view("ok"),
+    usage: {
+      kind: "windows",
+      windows: [
+        {
+          name: "week",
+          usedPercent: 20,
+          resetsIn: "1d 6h",
+          resetsInMs: 30 * 3_600_000,
+          overThreshold: false,
+        },
+      ],
+    },
+  } as unknown as View;
+  const r = tableRowOf(row("claudish"), v, undefined);
+  expect(r.windows[0]?.resetsInMs).toBe(30 * 3_600_000);
+  const badge = (accountTable([r])[1] ?? []).find((s) => s.column === "7D" && s.text === " 1d 6h ");
+  expect(badge?.style).toBe("badge-ok");
+});
+
+test("the text painter draws a badge with a background colour", async () => {
+  const { paintTable } = await import("./usage-view.js");
+  const saved = process.env.NO_COLOR;
+  delete process.env.NO_COLOR;
+  try {
+    const [ok = "", warn = ""] = paintTable([
+      [{ text: " 1d 6h ", style: "badge-ok" }],
+      [{ text: " 4d ", style: "badge-warn" }],
+    ]);
+    // 40-47 is a classic background colour, 48;2 a truecolor one.
+    const ESC = String.fromCharCode(27);
+    const sgr = `${ESC}\\[[\\d;]*m`;
+    const background = `${ESC}\\[(4[0-7]|48;2;[\\d;]+)m(${sgr})*`;
+    expect(ok).toMatch(new RegExp(`${background} 1d 6h `));
+    expect(warn).toMatch(new RegExp(`${background} 4d `));
+    expect(ok).not.toBe(warn);
+  } finally {
+    if (saved !== undefined) process.env.NO_COLOR = saved;
+  }
+});

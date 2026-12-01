@@ -39,6 +39,12 @@ export interface CliAnsi {
   /** Emphasized text — classic white (37) on dark/unknown, near-black on light.
    *  The replacement for hardcoded `\x1b[37m`, which vanishes on a light page. */
   STRONG: string;
+  /** Background of a green badge. */
+  BG_GREEN: string;
+  /** Background of an amber badge. */
+  BG_YELLOW: string;
+  /** Text drawn on a badge's background. */
+  BADGE_INK: string;
 }
 
 /** Truecolor foreground escape for a `#rrggbb` hex. */
@@ -71,6 +77,9 @@ const CLASSIC: CliAnsi = {
   MAGENTA: "\x1b[35m",
   GRAY: "\x1b[90m",
   STRONG: "\x1b[37m",
+  BG_GREEN: "\x1b[42m",
+  BG_YELLOW: "\x1b[43m",
+  BADGE_INK: "\x1b[30m",
 };
 
 /** Deep vivid accents for a light page — the same hexes the TUI's LIGHT
@@ -89,6 +98,9 @@ const LIGHT: CliAnsi = {
   MAGENTA: fgHex("#9333ea"),
   GRAY: fgHex("#6b7280"),
   STRONG: fgHex("#111827"),
+  BG_GREEN: bgHex("#86efac"),
+  BG_YELLOW: bgHex("#fcd34d"),
+  BADGE_INK: fgHex("#111827"),
 };
 
 const NONE: CliAnsi = {
@@ -105,6 +117,9 @@ const NONE: CliAnsi = {
   MAGENTA: "",
   GRAY: "",
   STRONG: "",
+  BG_GREEN: "",
+  BG_YELLOW: "",
+  BADGE_INK: "",
 };
 
 /** The escape set for the CURRENT detected theme. Resolve at call time. */

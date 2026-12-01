@@ -84,8 +84,11 @@ const NEW_ROW = "New account…";
 export interface RowSegment {
   text: string;
   dim: boolean;
-  /** A status the user must act on (`warn`), or the active account (`ok`). */
-  tone?: "warn" | "ok";
+  /**
+   * A status the user must act on (`warn`), or the active account (`ok`); a
+   * week's reset drawn as a badge (`badge-ok`, `badge-warn`).
+   */
+  tone?: "warn" | "ok" | "badge-ok" | "badge-warn";
   /** The table column the run belongs to; absent on the gap between cells. */
   column?: string;
 }
@@ -95,10 +98,18 @@ export interface RowSegment {
  * subtle, except its status, which keeps its colour.
  */
 export function segmentColor(s: RowSegment, rowDisabled: boolean): string {
+  if (s.tone === "badge-ok" || s.tone === "badge-warn") return tokens.ink;
   if (s.tone === "warn") return tokens.warn;
   if (s.tone === "ok") return tokens.success;
   if (rowDisabled || s.dim) return tokens.subtle;
   return tokens.text;
+}
+
+/** A badge's background, read at render time; undefined for a run with no badge. */
+export function segmentBackground(s: RowSegment): string | undefined {
+  if (s.tone === "badge-ok") return tokens.success;
+  if (s.tone === "badge-warn") return tokens.warn;
+  return undefined;
 }
 
 /**
@@ -517,6 +528,7 @@ export function AccountPicker({
                     // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
                     key={i}
                     fg={segmentColor(s, row.disabledReason !== undefined)}
+                    bg={segmentBackground(s)}
                   >
                     {s.text}
                   </span>
