@@ -21,6 +21,8 @@ export interface SelectorSegment {
   dim: boolean;
   /** A status the user must act on (`warn`), or the active account (`ok`). */
   tone?: "warn" | "ok";
+  /** The table column the run belongs to, so a narrow dialog shortens the right one. */
+  column?: string;
 }
 
 /** One selector row; the same shape `picker/AccountPicker.tsx` renders. */
@@ -47,6 +49,7 @@ function selectorSegments(segments: readonly TableSegment[]): SelectorSegment[] 
     text: s.text,
     dim: s.style === "dim",
     ...(s.style === "warn" || s.style === "ok" ? { tone: s.style } : {}),
+    ...(s.column ? { column: s.column } : {}),
   }));
 }
 

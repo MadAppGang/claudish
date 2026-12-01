@@ -113,4 +113,7 @@ test("the selector keeps the STATUS colours: active ok, relogin required warn", 
     picker.rows[i]?.segments?.find((s) => s.text.trim() === text)?.tone;
   expect(toneOf(0, "active")).toBe("ok");
   expect(toneOf(1, "relogin required")).toBe("warn");
+  expect(picker.rows[0]?.segments?.find((s) => s.text.trim() === "a@example.com")?.column).toBe(
+    "ACCOUNT"
+  );
 });

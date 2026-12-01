@@ -33,6 +33,8 @@ function statusStyle(status: string | undefined): CellStyle {
 export interface TableSegment {
   text: string;
   style: CellStyle;
+  /** The header of the column a cell belongs to; absent on the gap between cells. */
+  column?: string;
 }
 
 export interface TableWindow {
@@ -149,29 +151,39 @@ export function accountTable(rows: readonly TableRow[]): TableSegment[][] {
     usageAt.reduce((n, i) => n + (widths[i] ?? 0), 0) +
     GAP.length * Math.max(0, usageAt.length - 1);
 
-  const line = (cells: { text: string; style: CellStyle; width: number }[]): TableSegment[] => {
+  type Cell = { text: string; style: CellStyle; width: number; column?: string };
+  const line = (cells: Cell[]): TableSegment[] => {
     let end = cells.length - 1;
     while (end >= 0 && cells[end]?.text === "") end--;
     const out: TableSegment[] = [];
     cells.slice(0, end + 1).forEach((cell, j) => {
       if (j > 0) out.push({ text: GAP, style: "plain" });
-      out.push({ text: j === end ? cell.text : cell.text.padEnd(cell.width), style: cell.style });
+      out.push({
+        text: j === end ? cell.text : cell.text.padEnd(cell.width),
+        style: cell.style,
+        ...(cell.column ? { column: cell.column } : {}),
+      });
     });
     return out;
   };
 
   const header = line(
-    columns.map((c, i) => ({ text: c.header, style: "dim", width: widths[i] ?? 0 }))
+    columns.map((c, i) => ({
+      text: c.header,
+      style: "dim",
+      width: widths[i] ?? 0,
+      column: c.header,
+    }))
   );
   const body = rows.map((r) => {
-    const cells: { text: string; style: CellStyle; width: number }[] = [];
+    const cells: Cell[] = [];
     columns.forEach((c, i) => {
       if (c.usage && noted(r)) {
         if (i === usageAt[0])
           cells.push({ text: r.usageNote ?? "", style: "dim", width: spanWidth });
         return;
       }
-      cells.push({ ...c.cell(r), width: widths[i] ?? 0 });
+      cells.push({ ...c.cell(r), width: widths[i] ?? 0, column: c.header });
     });
     return line(cells);
   });

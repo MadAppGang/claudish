@@ -64,14 +64,49 @@ export interface RowSegment {
   dim: boolean;
   /** A status the user must act on (`warn`), or the active account (`ok`). */
   tone?: "warn" | "ok";
+  /** The table column the run belongs to; absent on the gap between cells. */
+  column?: string;
 }
 
-/** A run's colour, read at render time; a row the command cannot take is all subtle. */
+/**
+ * A run's colour, read at render time. A row the command cannot take is
+ * subtle, except its status, which keeps its colour.
+ */
 export function segmentColor(s: RowSegment, rowDisabled: boolean): string {
-  if (rowDisabled || s.dim) return tokens.subtle;
   if (s.tone === "warn") return tokens.warn;
   if (s.tone === "ok") return tokens.success;
+  if (rowDisabled || s.dim) return tokens.subtle;
   return tokens.text;
+}
+
+/** The column a narrow dialog shortens first, and the width it keeps. */
+export const ORGANIZATION_COLUMN = "ORGANIZATION";
+export const ORGANIZATION_MIN = 8;
+
+/**
+ * The lines with one column narrowed by `by` characters, never below
+ * {@link ORGANIZATION_MIN}, the same in every line so the columns stay aligned.
+ * A cut cell ends in `…`. Lines without the column are returned unchanged.
+ */
+export function fitColumn(
+  lines: readonly (readonly RowSegment[])[],
+  column: string,
+  by: number
+): RowSegment[][] {
+  const width = Math.max(
+    0,
+    ...lines.flatMap((line) => line.filter((s) => s.column === column).map((s) => s.text.length))
+  );
+  const target = Math.max(ORGANIZATION_MIN, width - by);
+  if (target >= width) return lines.map((line) => [...line]);
+  return lines.map((line) =>
+    line.map((s) => {
+      if (s.column !== column) return s;
+      const text = s.text.trimEnd();
+      const cut = text.length > target ? `${text.slice(0, target - 1)}…` : text;
+      return { ...s, text: cut.padEnd(target) };
+    })
+  );
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
@@ -254,23 +289,25 @@ export function AccountPicker({
   });
 
   const aligned = alignCells(rows.map((row) => row.columns));
-  const lines = rows.map((row, i) => row.segments ?? aligned[i] ?? []);
+  const tableLines = rows.map((row, i) => row.segments ?? aligned[i] ?? []);
   const status = view === "new" ? "new account" : accountCount(rows.length);
   const segmentsWidth = (segments: readonly RowSegment[]) =>
     segments.reduce((n, s) => n + s.text.length, 0);
-  const width = accountDialogWidth(
-    termWidth,
-    [
-      ...rows.map(
-        (row, i) =>
-          segmentsWidth(lines[i] ?? []) + (row.disabledReason ? row.disabledReason.length + 2 : 0)
-      ),
-      ...(header ? [segmentsWidth(header)] : []),
-    ],
-    title,
-    status
-  );
+  const reasonOf = (row: PickerAccountRow) => (row.disabledReason ? `  ${row.disabledReason}` : "");
+  const rowWidths = [
+    ...rows.map((row, i) => segmentsWidth(tableLines[i] ?? []) + reasonOf(row).length),
+    ...(header ? [segmentsWidth(header)] : []),
+  ];
+  const width = accountDialogWidth(termWidth, rowWidths, title, status);
   const inner = width - FRAME_COLUMNS;
+  // Too wide: the organization gives up room first, so the status stays whole.
+  const over = Math.max(0, ...rowWidths) - (inner - 2);
+  const fitted =
+    over > 0
+      ? fitColumn([...(header ? [header] : []), ...tableLines], ORGANIZATION_COLUMN, over)
+      : [...(header ? [header] : []), ...tableLines];
+  const fittedHeader = header ? fitted[0] : undefined;
+  const lines = header ? fitted.slice(1) : fitted;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
 
   if (view === "new") {
@@ -312,7 +349,7 @@ export function AccountPicker({
           <box height={1} flexShrink={0}>
             <text>
               <span fg={tokens.subtle}>
-                {`  ${clipSegments(header, inner - 2)
+                {`  ${clipSegments(fittedHeader ?? header, inner - 2)
                   .map((s) => s.text)
                   .join("")}`}
               </span>
@@ -324,7 +361,7 @@ export function AccountPicker({
           const segments = clipSegments(
             [
               ...(lines[index] ?? []),
-              ...(row.disabledReason ? [{ text: `  ${row.disabledReason}`, dim: true }] : []),
+              ...(reasonOf(row) ? [{ text: reasonOf(row), dim: true }] : []),
             ],
             inner - 2
           );
