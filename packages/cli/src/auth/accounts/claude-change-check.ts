@@ -23,6 +23,7 @@ import {
 } from "../claude-code-credentials.js";
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { sameClaudeAccount } from "./claude-identity.js";
+import { saveProfileIdentity } from "./claude-import.js";
 import { claudeOwnership, sameItemBinding } from "./claude-ownership.js";
 import { withRawConfigTransaction } from "./config-lock.js";
 import { type StateStore, getStateStore } from "./state-store.js";
@@ -123,6 +124,7 @@ export async function confirmClaudeCodeAccount(deps: ClaudeChangeCheckDeps): Pro
     const key = await accountOfItem(item, snapshot, {
       rows,
       ...(deps.profile ? { profile: deps.profile } : {}),
+      onProfile: (profile) => saveProfileIdentity(deps.configPath(), rows, profile, item),
     });
     matches = key !== null && sameClaudeAccount(key, active.identity);
   } catch (err) {

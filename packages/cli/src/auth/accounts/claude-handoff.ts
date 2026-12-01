@@ -54,7 +54,7 @@ import {
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { emailMatches, shellWord } from "./account-label.js";
 import { findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
-import { requireClaudeCodeFacts } from "./claude-import.js";
+import { requireClaudeCodeFacts, saveProfileIdentity } from "./claude-import.js";
 import { CLAUDE_NOTICE_DECLINED, CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
 import {
   type HandoffJournal,
@@ -873,6 +873,7 @@ export class ClaudeHandoff {
     const account = await accountOfItem(item, this.state.ownershipSnapshot({ force: true }), {
       rows,
       ...(this.deps.profile ? { profile: this.deps.profile } : {}),
+      onProfile: (profile) => saveProfileIdentity(this.deps.configPath(), rows, profile, item),
     });
     if (!sameClaudeAccount(account, h.identity)) {
       const other = findClaudeRow(rows, account);

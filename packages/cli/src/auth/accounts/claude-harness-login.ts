@@ -30,7 +30,12 @@ import {
 import type { ClaudeProfile } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account-label.js";
 import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
-import { ClaudeAccountImport, type ClaudeImportDeps, fillClaudeIdentity } from "./claude-import.js";
+import {
+  ClaudeAccountImport,
+  type ClaudeImportDeps,
+  fillClaudeIdentity,
+  saveProfileIdentity,
+} from "./claude-import.js";
 import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
 import { type AccountOwner, claudeOwnership, sameItemBinding } from "./claude-ownership.js";
 import { withRawConfigTransaction } from "./config-lock.js";
@@ -302,6 +307,7 @@ export class ClaudeHarnessLogin {
       key = await accountOfItem(item, snapshot, {
         rows: rows.map(asRecord),
         ...(this.deps.profile ? { profile: this.deps.profile } : {}),
+        onProfile: (profile) => saveProfileIdentity(this.deps.configPath(), rows, profile, item),
       });
     } catch (err) {
       throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing changed.`);

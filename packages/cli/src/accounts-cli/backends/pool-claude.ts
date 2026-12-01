@@ -67,10 +67,12 @@ async function itemLogin(deps: ClaudeBackendDeps) {
   const tokens = credentials.itemTokens(item);
   if (!tokens) return null;
   const rows = getAccountRegistry().snapshot("native-anthropic").accounts["native-anthropic"];
+  const { saveProfileIdentity } = await import("../../auth/accounts/claude-import.js");
+  const config = (await configPath())();
   const key = await credentials.accountOfItem(
     item,
     getStateStore().ownershipSnapshot({ force: true }),
-    { rows }
+    { rows, onProfile: (profile) => saveProfileIdentity(config, rows, profile, item) }
   );
   return { key, accessToken: tokens.access, binding: grant.binding };
 }
@@ -85,6 +87,7 @@ async function readUsages(
 ): Promise<UsageReads> {
   if (deps.readUsage) return deps.readUsage(pick);
   const { getAccountPool } = await import("../../auth/accounts/pool.js");
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
   const { getStateStore } = await import("../../auth/accounts/state-store.js");
   const pool = getAccountPool("native-anthropic");
   let accounts: AccountDescription[];
@@ -96,18 +99,28 @@ async function readUsages(
   const rows = accounts.filter(pick);
   if (rows.length === 0) return new Map();
   const { readClaudeUsages } = await import("./claude-usage-read.js");
-  const { fetchClaudeUsage } = await import("../../auth/claude-oauth.js");
+  const { fetchClaudeProfile, fetchClaudeUsage } = await import("../../auth/claude-oauth.js");
+  const { displayFieldsOf, fillClaudeIdentity, loginKeyOf } = await import(
+    "../../auth/accounts/claude-import.js"
+  );
+  const config = (await configPath())();
   const reads = await readClaudeUsages({
     rows,
     identities: accounts.map((row) => row.record),
     ownToken: (ref) => pool.ownAccessToken(ref.id),
     itemLogin: () => itemLogin(deps),
     fetchUsage: (token) => fetchClaudeUsage(token),
+    fetchProfile: (token) => fetchClaudeProfile(token),
+    saveIdentity: (id, profile) => {
+      fillClaudeIdentity(config, id, loginKeyOf(profile, null), displayFieldsOf(profile, null));
+    },
     record: (ref, usage) => pool.report(ref, { kind: "usage", usage }),
   });
   await getStateStore()
     .flush()
     .catch(() => {});
+  // A saved display field shows in this same listing.
+  getAccountRegistry().invalidate();
   return reads;
 }
 

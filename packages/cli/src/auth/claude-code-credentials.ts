@@ -1399,6 +1399,8 @@ export async function accountOfItem(
   opts: {
     rows: readonly { id: string; identity: ClaudeAccountKey }[];
     profile?: (accessToken: string) => Promise<ClaudeProfile>;
+    /** Called with the profile when one was read, so the caller can save its display fields. */
+    onProfile?: (profile: ClaudeProfile) => void;
   }
 ): Promise<ClaudeAccountKey | null> {
   const tokens = itemTokens(item);
@@ -1411,6 +1413,7 @@ export async function accountOfItem(
   }
   try {
     const profile = await (opts.profile ?? fetchClaudeProfile)(tokens.access);
+    opts.onProfile?.(profile);
     const organizationUuid = profile.organizationUuid ?? itemOrganizationUuid(item);
     return {
       accountUuid: profile.accountUuid,

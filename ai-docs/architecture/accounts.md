@@ -1489,6 +1489,10 @@ item is read once under a read grant, and its access token reads only the row it
 row, a 401, a body with no plan window and a failed token are unavailable (the table says
 `usage not available` across the row's usage columns; `--verbose` adds the reason in plain words
 from `USAGE_REASON`, `--json` a `usageUnavailable` field), with one request and no retry. A
+row that lacks its plan name or organization name (one registered before claudish kept them) also
+gets one profile read (`fetchClaudeProfile`, `CLAUDE_OAUTH_PROFILE_URL`) with the token that reads
+its usage, beside that read and under the same deadline, no retry; its fields are saved onto the row
+only when the profile is that row's login (`fillClaudeIdentity`), and a failure changes nothing. A
 reading is recorded through `pool.report` (`kind: "usage"`), so the next `usage claude` and the
 selection policy see the same numbers. The selector's rows are read only once the selector is to
 open (`AccountBackend.selectorRows`), never without a terminal.
@@ -1547,7 +1551,11 @@ never shown. `identity.plan` (the profile's `organization.organization_type`, el
 `claudeAiOauth.subscriptionType`), `identity.planName`, `identity.rateLimitTier` (the profile's,
 else the item's) and `identity.orgName` are display fields: every profile read of `add`, `login`
 and `--from-claude-code` sets them to the read's values (`fillClaudeIdentity`), so a renamed
-organization or a changed plan shows after the next read; the organization's uuid is only ever
+organization or a changed plan shows after the next read. So does every other profile read that
+names a row's login (`saveProfileIdentity`): the switch's account check, the check after a change,
+the login's read of the account it replaces, the usage read's item login (`accountOfItem`'s
+`onProfile`) and the usage read's repair above. The email is refreshed the same way. A read on the
+fingerprint fast path reads no profile and changes nothing; the organization's uuid is only ever
 added, never changed.
 
 **The words.** Every message names an account by its email (its name when it has none), and the

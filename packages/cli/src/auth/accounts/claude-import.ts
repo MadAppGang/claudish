@@ -15,6 +15,7 @@
 
 import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
+import { log } from "../../logger.js";
 import {
   type ClaudeCodeItem,
   type ClaudeCodeItemGrant,
@@ -238,7 +239,7 @@ export function loginKeyOf(profile: ClaudeProfile, item: ClaudeCodeItem | null):
 /** What a row shows beside its login, from a profile read; display only. */
 export type ClaudeDisplayFields = Pick<
   AccountIdentity,
-  "orgName" | "plan" | "planName" | "rateLimitTier"
+  "email" | "orgName" | "plan" | "planName" | "rateLimitTier"
 >;
 
 /** A string field of the item's `claudeAiOauth` that prints as itself. */
@@ -261,6 +262,7 @@ export function displayFieldsOf(
   const plan = profile.plan ?? itemText(item, "subscriptionType");
   const rateLimitTier = profile.rateLimitTier ?? itemText(item, "rateLimitTier");
   return {
+    ...(profile.email ? { email: profile.email } : {}),
     ...(profile.orgName ? { orgName: profile.orgName } : {}),
     ...(plan ? { plan } : {}),
     ...(profile.planName ? { planName: profile.planName } : {}),
@@ -290,7 +292,7 @@ export function fillClaudeIdentity(
         ? { organizationUuid: key.organizationUuid }
         : {}),
     };
-    for (const field of ["orgName", "plan", "planName", "rateLimitTier"] as const) {
+    for (const field of ["email", "orgName", "plan", "planName", "rateLimitTier"] as const) {
       const value = details[field];
       if (value !== undefined && current[field] !== value) add[field] = value;
     }
@@ -299,6 +301,30 @@ export function fillClaudeIdentity(
     filled = row;
   });
   return filled;
+}
+
+/**
+ * Saves what a profile read gave onto the row that is its login
+ * (`findClaudeRow`), under the config lock: the read that names a login also
+ * repairs a row registered before claudish kept these fields. A profile no row
+ * is changes nothing. Returns the updated row, or undefined when nothing changed.
+ */
+export function saveProfileIdentity(
+  configPath: string,
+  rows: readonly { id: string; identity?: ClaudeAccountKey }[],
+  profile: ClaudeProfile,
+  item: ClaudeCodeItem | null
+): ConfigRow | undefined {
+  const key = loginKeyOf(profile, item);
+  const row = findClaudeRow(rows, key);
+  if (!row) return undefined;
+  try {
+    return fillClaudeIdentity(configPath, row.id, key, displayFieldsOf(profile, item));
+  } catch (err) {
+    // Display fields only: the command goes on without them.
+    log(`[accounts] native-anthropic: saving a profile's fields failed: ${errorText(err)}`);
+    return undefined;
+  }
 }
 
 /** `claudeAiOauth` without the three token fields: what a stored record keeps beside them. */

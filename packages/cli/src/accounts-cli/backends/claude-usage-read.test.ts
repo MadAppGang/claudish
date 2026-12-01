@@ -235,3 +235,76 @@ test("no output carries a token", async () => {
   expect(text).not.toContain(OWN);
   expect(text).not.toContain(ITEM);
 });
+
+const PROFILE = {
+  accountUuid: "mine-uuid",
+  organizationUuid: ORG,
+  email: "mine@example.invalid",
+  orgName: "Passflow",
+  planName: "Ultra",
+};
+
+test("a row without its plan name or organization name reads the profile with the same token once", async () => {
+  const profileTokens: string[] = [];
+  const saved: { id: string; email?: string }[] = [];
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    fetchProfile: async (token) => {
+      profileTokens.push(token);
+      return PROFILE;
+    },
+    saveIdentity: async (id, profile) => {
+      saved.push({ id, ...(profile.email ? { email: profile.email } : {}) });
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")).toEqual({ kind: "read", usage: USAGE });
+  expect(profileTokens).toEqual([OWN]);
+  expect(saved).toEqual([{ id: "mine", email: "mine@example.invalid" }]);
+});
+
+test("a row with its plan name and organization name reads no profile", async () => {
+  const full = row("mine", { kind: "claudish" });
+  const s = sources({
+    rows: [
+      {
+        ...full,
+        record: {
+          ...full.record,
+          identity: { ...full.record.identity, planName: "Ultra", orgName: "Passflow" },
+        },
+      },
+    ],
+    fetchProfile: async () => {
+      throw new Error("a profile was read for a complete row");
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")).toEqual({ kind: "read", usage: USAGE });
+});
+
+test("a failed profile read leaves the usage reading as it is", async () => {
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    fetchProfile: async () => {
+      throw new Error("profile down");
+    },
+    saveIdentity: async () => {
+      throw new Error("nothing to save");
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")).toEqual({ kind: "read", usage: USAGE });
+});
+
+test("a row with no token reads no profile", async () => {
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    ownToken: async () => null,
+    fetchProfile: async () => {
+      throw new Error("a profile was read without a token");
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")?.kind).toBe("unavailable");
+});
