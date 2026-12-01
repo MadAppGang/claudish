@@ -23,6 +23,28 @@ slow files in its own log. The exit code is `bun test`'s. A file given as `bun r
 still runs alone. CI does not use this script; its jobs write their own junit through
 `ci-tests.ts --run`.
 
+## Test slots: at most two runs at once on the machine
+
+Many sessions share one Mac, each in its own worktree, and each starts test runs on its own.
+Five concurrent `bun test` runs took the load average to 74-134 and failed pane tests on time
+alone. So `ci-tests.ts --local`, `ci-tests.ts --run` and `bun run test:macos` each take one
+machine-wide test slot before they start any `bun test`, and a run that finds every slot taken
+waits for one. It prints who holds the slots (pid, working directory), then a line a minute, then
+the slot it took. It never fails for lack of a slot.
+
+- `CLAUDISH_TEST_SLOTS` sets the number (default 2); anything but a whole number of 1 or more
+  stops the run.
+- The slots are `flock(2)` locks on `~/.claudish/test-slots/slot-<i>.lock`, from the passwd
+  home, so a run under a throwaway `HOME` (`test:safe`, the gate's steps) shares them.
+  `CLAUDISH_TEST_SLOT_DIR` moves them; tests always point it at a temp directory. The kernel
+  frees a slot when its process exits, however it exits: a crashed run leaves no slot taken,
+  and nothing is ever killed.
+- A run that holds a slot sets `CLAUDISH_TEST_SLOT_HELD=1` for everything it starts. A run that
+  sees it takes no slot, so the gate's one slot covers its `ci-tests.ts` children, and a test
+  that starts `ci-tests.ts` cannot wait on its own parent.
+- `--list`, `--plan`, `--update-times` and `test:macos --dry-run` take no slot.
+- Code: `packages/cli/scripts/test-slots.ts`; tests: `test-slots.test.ts` beside it.
+
 ## Test tiers: essential on every run, everything once a week
 
 Every pull request and the pre-tag gate (`bun run test:macos`) run the **essential** tier. The

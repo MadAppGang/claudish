@@ -200,6 +200,8 @@ negative case: if you are about to type one of those words, stop and use the lef
 
 - `bun run build` — CLI and macOS bridge bundles. `bun run dev` — development mode.
 - `bun run test` — full suite. `bun run test:safe` — same, guarded against touching the real config.
+  A run waits for a free machine-wide test slot (`CLAUDISH_TEST_SLOTS`, default 2;
+  `testing.md` § Test slots), as do `ci-tests.ts --run` and `test:macos`.
 - `bun run test:macos` — the macOS gate (`scripts/test-macos.ts`), on the ESSENTIAL tier: idle,
   pane and rest through `ci-tests.ts --tier essential` (sliced: idle 3, pane 6, rest 8),
   macos-bridge, `scripts/*.test.ts`, the Claude Code boot canary (`scripts/boot-canary.ts` on

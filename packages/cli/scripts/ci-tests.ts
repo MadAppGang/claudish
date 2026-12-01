@@ -25,6 +25,10 @@
  * `--local` is the package's `test` script: a plain `bun test` that also writes a junit report
  * and prints the slowest files from it, so a slow local run names its slow files.
  *
+ * `--local` and `--run` first take a machine-wide test slot (test-slots.ts): at most
+ * `CLAUDISH_TEST_SLOTS` (default 2) runs at once across every worktree, and a run that finds
+ * none free waits. `--list`, `--plan` and `--update-times` take none.
+ *
  * `--run` takes groups (`rest`) and slices (`pane@2/6`: the 2nd of 6 slices of `pane`). Several
  * run as concurrent `bun test` processes, each output line prefixed with its label. `--jobs N`
  * runs at most N of them at once, in the listed order; without it they all start together. `{label}` in
@@ -44,6 +48,7 @@
  */
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { takeTestSlot } from "./test-slots.ts";
 
 const CLI = join(import.meta.dir, "..");
 const TIMES = join(import.meta.dir, "ci-test-times.json");
@@ -500,7 +505,9 @@ async function local(outfile: string, bunArgs: string[]): Promise<number> {
   rmSync(out, { force: true });
   const proc = Bun.spawn(
     [process.execPath, "test", "--reporter=junit", `--reporter-outfile=${out}`, ...bunArgs],
-    { cwd: CLI, stdout: "inherit", stderr: "inherit" }
+    // `env` spelled out: Bun.spawn's default is the environment this process STARTED with,
+    // without the held-slot marker takeTestSlot set since.
+    { cwd: CLI, env: { ...process.env }, stdout: "inherit", stderr: "inherit" }
   );
   const code = await proc.exited;
   let times: Record<string, number> = {};
@@ -543,6 +550,7 @@ async function run(
   const started = performance.now();
   const proc = Bun.spawn([process.execPath, "test", ...args, ...files], {
     cwd: CLI,
+    env: { ...process.env },
     stdout: prefixed ? "pipe" : "inherit",
     stderr: prefixed ? "pipe" : "inherit",
   });
@@ -604,6 +612,20 @@ function takeTier(own: string[]): { tier: Tier; rest: string[] } {
   return { tier: name as Tier, rest: [...own.slice(0, at), ...own.slice(at + 2)] };
 }
 
+/**
+ * Takes a machine-wide test slot (test-slots.ts) for the rest of this process, waiting for one
+ * when every slot is held; exits 2 on an invalid `CLAUDISH_TEST_SLOTS`. The kernel frees the
+ * slot when this process exits, however it exits.
+ */
+async function takeSlotOrExit(): Promise<void> {
+  try {
+    await takeTestSlot();
+  } catch (err) {
+    console.error(`[ci-tests] ${(err as Error).message}`);
+    process.exit(2);
+  }
+}
+
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const dash = argv.indexOf("--");
@@ -662,6 +684,7 @@ if (import.meta.main) {
     console.log(`[ci-tests] ${Object.keys(sorted).length} files timed in ${TIMES}`);
   } else if (command === "--local" && value) {
     // `bun run test <file>` appends the file with no `--`, so it arrives as our own argument.
+    await takeSlotOrExit();
     process.exit(await local(value, [...own.slice(2), ...bunArgs]));
   } else if (command === "--run" && value) {
     const wanted = value.split(",").filter(Boolean);
@@ -674,6 +697,7 @@ if (import.meta.main) {
       }
     }
     console.log(`[ci-tests] tier ${tier}`);
+    await takeSlotOrExit();
     // A slice of a group the tier has thinned can be empty; the group's files are all in the
     // other slices, so it has nothing to run and nothing to fail.
     const codes = await runPool(runs, jobs ?? runs.length, (r) => {
