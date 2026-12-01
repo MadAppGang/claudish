@@ -12,13 +12,19 @@
  * `New account…` (when offered) opens a one-line name input. A name another row
  * already carries moves the cursor to that row instead, since signing that
  * account in again is what the name asks for.
+ *
+ * `c` copies the list as a Markdown table, built from the rows' data so every
+ * cell is whole however narrow the dialog drew it. It is offered only with a
+ * header, since the header names the table's columns.
  */
 
-import { useKeyboard, useTerminalDimensions } from "@opentui/react";
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useState } from "react";
 import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
 import { Centred, Dialog, Hints, Rule } from "./chrome.js";
+import { writeClipboard } from "./clipboard.js";
+import { markdownTable, tableCells } from "./copy-table.js";
 
 /** One cell; a dim cell is drawn in the subtle colour. */
 export type PickerCell = string | { text: string; dim: true };
@@ -53,6 +59,8 @@ export interface AccountPickerProps {
   rows: readonly PickerAccountRow[];
   /** Offers `New account…`; `validate` returns the refusal for a bad name, or null. */
   newAccount?: { validate: (label: string) => string | null };
+  /** Puts text on the clipboard; false when the terminal did not take it. */
+  copy?: (text: string) => boolean;
   onDone: (choice: AccountPickerChoice) => void;
 }
 
@@ -211,9 +219,12 @@ export function AccountPicker({
   header,
   rows,
   newAccount,
+  copy,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
+  const renderer = useRenderer();
+  const writeText = copy ?? ((text: string) => writeClipboard(renderer, text));
   const count = rows.length + (newAccount ? 1 : 0);
   const choosable = (index: number) => index >= rows.length || !rows[index]?.disabledReason;
   const firstChoosable = Array.from({ length: count }, (_, i) => i).find(choosable) ?? 0;
@@ -222,6 +233,20 @@ export function AccountPicker({
   const [view, setView] = useState<"list" | "new">("list");
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const copyTable = () => {
+    if (!header) return;
+    const text = markdownTable(
+      tableCells(header, header),
+      rows.map((row) => tableCells(header, row.segments ?? []))
+    );
+    setNotice(
+      writeText(text)
+        ? `Copied ${accountCount(rows.length)} as a Markdown table.`
+        : "Could not copy: the terminal did not take the clipboard write."
+    );
+  };
 
   const step = (from: number, delta: number): number => {
     for (let i = from + delta; i >= 0 && i < count; i += delta) if (choosable(i)) return i;
@@ -268,8 +293,13 @@ export function AccountPicker({
       }
       return;
     }
+    setNotice(null);
     if (name === "escape") {
       onDone({ kind: "cancel" });
+      return;
+    }
+    if (name === "c" && !key.ctrl && !key.meta && !key.shift && header) {
+      copyTable();
       return;
     }
     if (name === "up" || name === "down") {
@@ -392,7 +422,11 @@ export function AccountPicker({
         ) : null}
         <box height={1} flexShrink={0}>
           <text>
-            <span fg={tokens.subtle}>{truncate(focused?.detail ?? "", inner)}</span>
+            {notice ? (
+              <span fg={tokens.success}>{truncate(notice, inner)}</span>
+            ) : (
+              <span fg={tokens.subtle}>{truncate(focused?.detail ?? "", inner)}</span>
+            )}
           </text>
         </box>
         <Rule />
@@ -400,6 +434,7 @@ export function AccountPicker({
           hints={[
             { key: "↑↓", label: "move" },
             { key: "⏎", label: "choose" },
+            ...(header ? [{ key: "c", label: "copy" }] : []),
             { key: "esc", label: "cancel" },
           ]}
         />
