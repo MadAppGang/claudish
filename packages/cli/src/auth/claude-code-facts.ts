@@ -176,11 +176,23 @@ export const CLAUDE_OAUTH_USAGE_TIMEOUT_MS = 5000;
  */
 /**
  * The plan name Claude Code shows: the profile's `organization.plan_display_name`,
- * kept only when it matches this pattern, is shown as `Claude <name>`. claudish
- * shows a plan only by that saved name, never by the subscription type. Static,
+ * kept only when it matches this pattern, is shown as `Claude <name>`. Static,
  * from Claude Code's own code (the `plan display name` facts).
  */
 export const CLAUDE_PLAN_DISPLAY_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} .+-]{0,38}[\p{L}\p{N}+])?$/u;
+
+/**
+ * The name Claude Code shows for a subscription with no plan display name, by
+ * the organization type the profile reports (`claude_team`). Claude Code shows
+ * `Claude Team` and `Claude Enterprise` for these (2.1.333, static). Only the
+ * types the profile sends without a display name are listed: a Max or Pro
+ * subscription carries one (`Ultra`), so a missing name there means it was not
+ * read yet, and naming it by type would show the wrong plan.
+ */
+export const CLAUDE_SUBSCRIPTION_NAMES: Readonly<Record<string, string>> = {
+  claude_team: "Team",
+  claude_enterprise: "Enterprise",
+};
 
 export const CLAUDE_USAGE_WINDOWS: Readonly<Record<string, { slot: string; minutes: number }>> = {
   five_hour: { slot: "5h", minutes: 300 },
