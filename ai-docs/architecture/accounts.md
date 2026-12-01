@@ -1144,6 +1144,11 @@ A kept journal another process settled meanwhile is refused, never closed again.
 
 ### Known gaps
 
+- **A second switching tool undoes claudish's changes.** Another program that rewrites Claude
+  Code's login (claude-swap was seen doing it right after a claudish login) puts a different
+  account back. claudish detects it once after each change it makes (`login`, `add`, `switch`),
+  not later. A later change is caught by the next switch's own profile check, which refuses when
+  the account in Claude Code's login is not the one recorded as active.
 - **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
   the code of each helper it calls directly, not the helpers those helpers call, and not a name
   shadowed in a nested scope or a `(0,F)()` call. A release that changes lock behaviour only below
@@ -1567,6 +1572,20 @@ one; a Claude row names the account id alone, and a single login is shown as `de
 provider of the capability table writes rows: Codex and the single logins from `ComposedHandler`,
 the Claude pool from `NativeHandler` (`NativeLedger`); `allowance.md`, "The usage ledger", has
 the table. A provider with no row in the period prints ``<provider>: no usage records yet.``
+
+**The check after a change** (`auth/accounts/claude-change-check.ts`, `confirmClaudeCodeAccount`).
+After `login claude`, `add claude` (Claude Code's own login) and a manual `switch claude`, claudish
+waits 2 s and reads Claude Code's login again under the same grant. It names the account the way
+every reader does (`accountOfItem`: the bound access fingerprint, else a profile read) and compares
+it with the row recorded as active for that login. A match changes nothing. A mismatch means
+another program put a different account back: the command prints no success, the
+`--from-claude-code` adoption records what the login really holds (so claudish never refreshes the
+login Claude Code uses, and the row it had made active returns to claudish), and it exits 1 with
+``Another program changed Claude Code's login back. Run this again.`` When a Keychain item with
+service `claude-swap` exists (an attribute lookup, `find-generic-password -s claude-swap` without
+`-w`; its value is never read) the line is ``Another program changed Claude Code's login back. Quit
+it (claude-swap?) and run this again.`` A second read that fails proves nothing and is only logged.
+The automatic switch does not run this check.
 
 **Who makes the item grant.** `accounts-cli/backends/pool-claude.ts` is the only caller of
 `grantClaudeCodeItemAccess`: a read grant for adoption, `add` and `login`, a write grant for

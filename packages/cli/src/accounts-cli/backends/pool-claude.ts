@@ -8,8 +8,10 @@
  * refused grant never blocks a row verb.
  */
 
+import type { ClaudeChangeCheckDeps } from "../../auth/accounts/claude-change-check.js";
 import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
 import type { ClaudeHarnessLoginDeps } from "../../auth/accounts/claude-harness-login.js";
+import type { ClaudeImportDeps } from "../../auth/accounts/claude-import.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
@@ -30,6 +32,8 @@ export interface ClaudeBackendDeps {
   interactive?: boolean;
   /** The login's dependencies; tests hand in the runner, so Claude Code is never started. */
   login?: Partial<Omit<ClaudeHarnessLoginDeps, "grant" | "interactive">>;
+  /** The re-read after a change; tests hand in the wait and the claude-swap lookup. */
+  check?: Partial<Pick<ClaudeChangeCheckDeps, "settleMs" | "sleep" | "claudeSwapPresent">>;
   /** Replaces the usage read of the rows `pick` keeps; tests hand in a fixed answer. */
   readUsage?: (pick: (row: AccountDescription) => boolean) => Promise<UsageReads>;
 }
@@ -255,6 +259,37 @@ async function manage(_deps: ClaudeBackendDeps, command: ClaudeManagementCommand
  * claudish only reads Claude Code's item. No terminal is a usage error, found
  * before any grant or read.
  */
+/** What the adoption after a changed-back login needs: the import's own dependencies. */
+type CheckImportDeps = Omit<ClaudeImportDeps, "grant">;
+
+/**
+ * Reads Claude Code's login again after a change and fails when it no longer
+ * holds the account just made active (`confirmClaudeCodeAccount`). The
+ * adoption that records what it really holds runs under the same grant.
+ */
+async function confirmAfterChange(
+  deps: ClaudeBackendDeps,
+  grant: ClaudeCodeItemGrant,
+  importDeps: CheckImportDeps
+): Promise<void> {
+  const { confirmClaudeCodeAccount } = await import("../../auth/accounts/claude-change-check.js");
+  const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
+  await confirmClaudeCodeAccount({
+    grant,
+    configPath: importDeps.configPath,
+    ...(importDeps.state ? { state: importDeps.state } : {}),
+    ...(importDeps.profile ? { profile: importDeps.profile } : {}),
+    adoptItem: () =>
+      new ClaudeAccountImport({
+        ...importDeps,
+        grant,
+        interactive: false,
+        print: () => {},
+      }).run({}),
+    ...deps.check,
+  });
+}
+
 async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) {
   const interactive =
     deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
@@ -265,13 +300,24 @@ async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) 
   const grant = await grantFor(deps, "read").catch((err: unknown) => {
     throw new ClaudeHarnessLoginError(err instanceof Error ? err.message : String(err));
   });
-  return new ClaudeHarnessLogin({
-    grant,
+  const loginDeps = {
     configPath: await configPath(),
-    interactive,
     ...(deps.env ? { env: deps.env } : {}),
     ...deps.login,
-  }).run(label === undefined ? {} : { label });
+  };
+  const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run(
+    label === undefined ? {} : { label }
+  );
+  const {
+    askLabel: _askLabel,
+    confirm: _confirm,
+    findClaude: _findClaude,
+    runLogin: _runLogin,
+    warn: _warn,
+    ...importDeps
+  } = loginDeps;
+  await confirmAfterChange(deps, grant, importDeps);
+  return lines;
 }
 
 /** Adopts the login Claude Code holds as a new account. */
@@ -319,16 +365,24 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         }
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
         const handoff = await handoffDeps(deps);
-        return suspendOnUnknown(
+        const grant = await grantFor(deps, "write");
+        const lines = await suspendOnUnknown(
           handoff,
-          async () =>
-            runClaudeHandoff({
-              to: { id: ref.id, yes: o.yes },
-              grant: await grantFor(deps, "write"),
-              deps: handoff,
-            }),
+          () => runClaudeHandoff({ to: { id: ref.id, yes: o.yes }, grant, deps: handoff }),
           { plain: true }
         );
+        await confirmAfterChange(deps, grant, {
+          configPath: handoff.configPath,
+          ...(handoff.env ? { env: handoff.env } : {}),
+          ...(handoff.state ? { state: handoff.state } : {}),
+          ...(handoff.store ? { store: handoff.store } : {}),
+          ...(handoff.profile ? { profile: handoff.profile } : {}),
+          ...(handoff.checkFacts ? { checkFacts: handoff.checkFacts } : {}),
+          ...(handoff.claudeCodeBinary ? { claudeCodeBinary: handoff.claudeCodeBinary } : {}),
+          ...(handoff.gateOptions ? { gateOptions: handoff.gateOptions } : {}),
+          ...(handoff.now ? { now: handoff.now } : {}),
+        });
+        return lines;
       }),
     setFollow: (value) => setFollow(deps, value),
     resume: () =>
