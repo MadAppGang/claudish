@@ -18,7 +18,7 @@ setKeychainTestDeps({
 });
 
 const { afterAll, expect, test } = await import("bun:test");
-const { readClaudeUsages } = await import("./claude-usage-read.js");
+const { readClaudeUsages, USAGE_REASON } = await import("./claude-usage-read.js");
 type Sources = Parameters<typeof readClaudeUsages>[0];
 type ClaudeUsageRead = import("../../auth/claude-oauth.js").ClaudeUsageRead;
 
@@ -119,6 +119,51 @@ test("the item holding another account leaves the row unavailable and sends noth
   const read = await readClaudeUsages(s.src);
   expect(read.get("other")?.kind).toBe("unavailable");
   expect(s.fetched).toEqual([]);
+});
+
+test("each cause of a missing reading has its own plain reason", async () => {
+  const held = row("held", { kind: "claude-code", item: BINDING });
+  const reasons = async (over: Partial<Sources>) => {
+    const s = sources({ rows: [held], ...over });
+    return (await readClaudeUsages(s.src)).get("held");
+  };
+  expect(await reasons({ itemLogin: async () => null })).toEqual({
+    kind: "unavailable",
+    reason: USAGE_REASON.itemEmpty,
+  });
+  expect(
+    await reasons({
+      itemLogin: async () => {
+        throw new Error(`security failed for ${ITEM}`);
+      },
+    })
+  ).toEqual({ kind: "unavailable", reason: USAGE_REASON.itemUnreadable });
+  // The item's login is another configured row: named by its email.
+  expect(
+    await reasons({
+      identities: [
+        { id: "held", identity: { accountUuid: "held-uuid-2", organizationUuid: ORG } },
+        {
+          id: "mine",
+          identity: { accountUuid: "held-uuid", organizationUuid: ORG, email: "i@example.invalid" },
+        },
+      ],
+    })
+  ).toEqual({
+    kind: "unavailable",
+    reason:
+      "Claude Code is logged in to i@example.invalid, and claudish has no login for this one.",
+  });
+  // The item's login is no configured row.
+  expect(
+    await reasons({
+      itemLogin: async () => ({
+        key: { accountUuid: "stranger-uuid" },
+        accessToken: ITEM,
+        binding: BINDING,
+      }),
+    })
+  ).toEqual({ kind: "unavailable", reason: USAGE_REASON.unknownAccount });
 });
 
 test("the item of another configuration directory is not read for a row held there", async () => {

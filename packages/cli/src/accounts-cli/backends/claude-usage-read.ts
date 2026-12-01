@@ -20,7 +20,7 @@
 
 import { type ClaudeAccountKey, findClaudeRow } from "../../auth/accounts/claude-identity.js";
 import { type Holder, sameItemBinding } from "../../auth/accounts/claude-ownership.js";
-import type { AccountRef, UsageSnapshot } from "../../auth/accounts/types.js";
+import { type AccountRef, type UsageSnapshot, printable } from "../../auth/accounts/types.js";
 import type { ItemBinding } from "../../auth/claude-code-facts.js";
 import type { ClaudeUsageRead } from "../../auth/claude-oauth.js";
 
@@ -41,7 +41,7 @@ export interface ClaudeUsageSources {
   /** The rows to read. */
   rows: readonly ClaudeUsageRow[];
   /** Every configured row, to tell which one the item's login is; default `rows`. */
-  identities?: readonly { id: string; identity: ClaudeAccountKey }[];
+  identities?: readonly { id: string; identity: ClaudeAccountKey & { email?: string } }[];
   /** A row claudish holds: its access token, or null when claudish no longer holds it. */
   ownToken(ref: AccountRef): Promise<string | null>;
   /** Claude Code's item, read under a read grant: its login and access token, or null. */
@@ -55,12 +55,21 @@ export interface ClaudeUsageSources {
   deadlineMs?: number;
 }
 
-const NOT_HELD = "not held by claudish, and not the login in Claude Code's item";
-
-function errorName(err: unknown): string {
-  // A message can quote a token; the error's class name cannot.
-  return err instanceof Error ? err.name : "error";
-}
+/**
+ * Why a row has no reading, in the words `usage --verbose` prints. Each names
+ * one cause, so a reader can tell them apart; none carries a token.
+ */
+export const USAGE_REASON = {
+  itemUnreadable: "Claude Code's login could not be read.",
+  itemEmpty: "Claude Code has no login saved.",
+  otherConfigDir: "Claude Code uses this account in another configuration folder.",
+  unknownAccount:
+    "Claude Code is logged in to an account claudish doesn't know, and claudish has no login for this one.",
+  otherAccount: (who: string) =>
+    `Claude Code is logged in to ${who}, and claudish has no login for this one.`,
+  noLongerClaudish: "claudish no longer has this account's login.",
+  loginUnusable: "claudish couldn't use this account's login.",
+} as const;
 
 async function tokenFor(
   row: ClaudeUsageRow,
@@ -71,24 +80,33 @@ async function tokenFor(
   if (holder.kind === "claudish") {
     try {
       const token = await src.ownToken(row.ref);
-      return token ? { token } : { unavailable: "no longer held by claudish" };
-    } catch (err) {
-      return { unavailable: `its login could not be used (${errorName(err)})` };
+      return token ? { token } : { unavailable: USAGE_REASON.noLongerClaudish };
+    } catch {
+      return { unavailable: USAGE_REASON.loginUnusable };
     }
   }
   let login: Awaited<ReturnType<ClaudeUsageSources["itemLogin"]>>;
   try {
     login = await item();
-  } catch (err) {
-    return { unavailable: `Claude Code's login could not be read (${errorName(err)})` };
+  } catch {
+    return { unavailable: USAGE_REASON.itemUnreadable };
   }
-  if (!login) return { unavailable: NOT_HELD };
+  if (!login) return { unavailable: USAGE_REASON.itemEmpty };
   if (holder.kind === "claude-code" && !sameItemBinding(holder.item, login.binding)) {
-    return { unavailable: "held by Claude Code in another configuration directory" };
+    return { unavailable: USAGE_REASON.otherConfigDir };
   }
   const identities = src.identities ?? src.rows.map((r) => r.record);
-  if (findClaudeRow(identities, login.key)?.id !== row.record.id) return { unavailable: NOT_HELD };
-  return { token: login.accessToken };
+  const itemRow = findClaudeRow(identities, login.key);
+  if (itemRow?.id === row.record.id) return { token: login.accessToken };
+  const who = itemRow && "email" in itemRow.identity ? itemRow.identity.email : undefined;
+  return {
+    unavailable:
+      typeof who === "string" && who !== ""
+        ? USAGE_REASON.otherAccount(printable(who))
+        : itemRow
+          ? USAGE_REASON.otherAccount("another account")
+          : USAGE_REASON.unknownAccount,
+  };
 }
 
 async function readRow(
@@ -124,7 +142,7 @@ export async function readClaudeUsages(
   });
   const reads = src.rows.map(async (row) => {
     const usage = await readRow(row, src, item).catch(
-      (err): ClaudeRowUsage => ({ kind: "unavailable", reason: errorName(err) })
+      (): ClaudeRowUsage => ({ kind: "unavailable", reason: USAGE_REASON.loginUnusable })
     );
     results.set(row.ref.id, usage);
   });
@@ -134,7 +152,7 @@ export async function readClaudeUsages(
     if (!results.has(row.ref.id)) {
       results.set(row.ref.id, {
         kind: "unavailable",
-        reason: `no answer within ${Math.round(deadlineMs / 100) / 10} s`,
+        reason: `No answer from Anthropic within ${Math.round(deadlineMs / 100) / 10} s.`,
       });
     }
   }
