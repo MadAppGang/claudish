@@ -52,3 +52,26 @@ test("no source file or document names a removed command", () => {
   }
   expect(hits).toEqual([]);
 });
+
+/**
+ * A command built as an argv array (`["account", "add", "codex"]`) names the
+ * removed word as an array's first string, on one line or across several.
+ */
+const REMOVED_ARGV = /\[\s*["'](?:account|logout|quota)["']\s*,/g;
+
+test("no argv array starts with a removed command word", () => {
+  const hits: string[] = [];
+  for (const root of ROOTS) {
+    for (const path of files(root)) {
+      const shown = relative(PACKAGE, path);
+      // Tests may list the removed words to assert they are gone.
+      if (isRecording(path) || !/\.tsx?$/.test(path) || /\.test\.tsx?$/.test(path)) continue;
+      const text = readFileSync(path, "latin1");
+      for (const match of text.matchAll(REMOVED_ARGV)) {
+        const line = text.slice(0, match.index).split("\n").length;
+        hits.push(`${shown}:${line}: ${match[0].replace(/\s+/g, " ")}`);
+      }
+    }
+  }
+  expect(hits).toEqual([]);
+});

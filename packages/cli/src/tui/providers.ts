@@ -117,10 +117,9 @@ export function loginArgs(action: Exclude<ProviderLoginAction, { kind: "gcloud-a
     case "claudish-account-login":
       return ["login", action.vendor, action.label];
     case "claudish-account-add":
-      return ["account", "add", action.vendor];
+      return ["add", action.vendor];
     case "claudish-account-remove":
       return [
-        "account",
         "remove",
         action.vendor,
         action.label,
@@ -128,7 +127,7 @@ export function loginArgs(action: Exclude<ProviderLoginAction, { kind: "gcloud-a
         ...(action.deleteFile ? ["--delete-file"] : []),
       ];
     case "claudish-account-use":
-      return ["account", "use", action.vendor, action.label];
+      return ["switch", action.vendor, action.label];
   }
 }
 

@@ -1,9 +1,17 @@
-import { describe, expect, test } from "bun:test";
 import type { AccountView } from "../auth/accounts/account-view.js";
 import type { AccountDescription, PoolDescription } from "../auth/accounts/pool.js";
 import type { AccountProvider } from "../auth/accounts/types.js";
-import {
-  type ProviderAccounts,
+import { setKeychainTestDeps } from "../providers/keychain.js";
+import type { ProviderAccounts } from "./provider-accounts.js";
+import type { ProviderDef } from "./providers.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { describe, expect, test } = await import("bun:test");
+const {
   accountKeyAction,
   confirmsAccountRemoval,
   moveProviderCursor,
@@ -11,14 +19,19 @@ import {
   readProviderAccounts,
   refreshProviderUsage,
   selectedAccountOf,
-} from "./provider-accounts.js";
-import {
-  type ProviderDef,
-  loginArgs,
-  loginCommandText,
-  providerAccountLoginAction,
-  providerLoginAction,
-} from "./providers.js";
+} = await import("./provider-accounts.js");
+const { loginArgs, loginCommandText, providerAccountLoginAction, providerLoginAction } =
+  await import("./providers.js");
+const { parseAccountArgv } = await import("../accounts-cli/grammar.js");
+
+/** The argv the TUI spawns, as the account verbs parse it. */
+function parsedVerb(argv: string[] | false) {
+  if (!argv) throw new Error("no argv");
+  const parsed = parseAccountArgv(argv);
+  if (!parsed.ok) throw new Error(parsed.stderr);
+  const { verb, provider, account, yes, deleteFile } = parsed.command;
+  return { verb, provider: provider?.entry.key, account, yes, deleteFile };
+}
 
 const NOW = Date.parse("2026-09-12T12:00:00.000Z");
 
@@ -222,11 +235,9 @@ describe("accountKeyAction", () => {
       kind: "run",
       action: { kind: "claudish-account-add", vendor: "codex" },
     });
-    expect(outcome?.kind === "run" && loginArgs(outcome.action)).toEqual([
-      "account",
-      "add",
-      "codex",
-    ]);
+    const argv = outcome?.kind === "run" && loginArgs(outcome.action);
+    expect(argv).toEqual(["add", "codex"]);
+    expect(parsedVerb(argv)).toMatchObject({ verb: "add", provider: "codex", account: undefined });
   });
 
   test("a on an account row also adds an account", () => {
@@ -255,26 +266,29 @@ describe("accountKeyAction", () => {
         deleteFile: false,
       },
     });
-    expect(outcome?.kind === "confirm" && loginArgs(outcome.action)).toEqual([
-      "account",
-      "remove",
-      "codex",
-      "work",
-      "--yes",
-    ]);
+    const argv = outcome?.kind === "confirm" && loginArgs(outcome.action);
+    expect(argv).toEqual(["remove", "codex", "work", "--yes"]);
+    expect(parsedVerb(argv)).toMatchObject({
+      verb: "remove",
+      provider: "codex",
+      account: "work",
+      yes: true,
+      deleteFile: false,
+    });
   });
 
   test("removing the legacy-file login passes --delete-file", () => {
     const legacy = { ...(work as AccountView), label: "default", legacyFile: true };
     const outcome = accountKeyAction("d", codex, legacy);
-    expect(outcome?.kind === "confirm" && loginArgs(outcome.action)).toEqual([
-      "account",
-      "remove",
-      "codex",
-      "default",
-      "--yes",
-      "--delete-file",
-    ]);
+    const argv = outcome?.kind === "confirm" && loginArgs(outcome.action);
+    expect(argv).toEqual(["remove", "codex", "default", "--yes", "--delete-file"]);
+    expect(parsedVerb(argv)).toMatchObject({
+      verb: "remove",
+      provider: "codex",
+      account: "default",
+      yes: true,
+      deleteFile: true,
+    });
   });
 
   test("only y confirms a removal; N, Enter and anything else keep the account", () => {
@@ -296,12 +310,9 @@ describe("accountKeyAction", () => {
       kind: "run",
       action: { kind: "claudish-account-use", vendor: "codex", label: "work" },
     });
-    expect(outcome?.kind === "run" && loginArgs(outcome.action)).toEqual([
-      "account",
-      "use",
-      "codex",
-      "work",
-    ]);
+    const argv = outcome?.kind === "run" && loginArgs(outcome.action);
+    expect(argv).toEqual(["switch", "codex", "work"]);
+    expect(parsedVerb(argv)).toMatchObject({ verb: "switch", provider: "codex", account: "work" });
   });
 
   test("p on the provider row, the preferred account or a disabled one runs nothing", () => {
