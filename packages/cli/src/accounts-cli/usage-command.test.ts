@@ -190,10 +190,10 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toMatch(/WEEK\s+RESET 7D/);
+      expect(output).toMatch(/7D\s+RESET 7D/);
       expect(output).toMatch(/codex-work\s+14%\s+5d/);
       expect(output).not.toContain("91%");
-      expect(output).not.toContain("SESSION");
+      expect(output).not.toContain("RESET 5H");
       expect(output).not.toContain("have reset since");
 
       // Mutation caught: print an expired window or discard every window in an old reading.
@@ -236,7 +236,7 @@ describe("account command usage window freshness", () => {
 
       expect(output).toContain("codex-work");
       // The week has no reset time, and no row has one: its RESET 7D column is dropped.
-      expect(output).toMatch(/SESSION\s+RESET 5H\s+WEEK$/m);
+      expect(output).toMatch(/5H\s+RESET 5H\s+7D$/m);
       expect(output).toMatch(/codex-work\s+41%\s+1h\s+14%$/m);
       expect(output).not.toContain("have reset since");
       expect(output).not.toContain("No usage seen");
@@ -287,8 +287,8 @@ describe("account command usage window freshness", () => {
       expect(output).not.toContain("No usage seen");
       expect(output).not.toContain("91%");
       expect(output).not.toContain("73%");
-      expect(output).not.toContain("SESSION");
-      expect(output).not.toContain("WEEK");
+      expect(output).not.toContain("RESET 5H");
+      expect(output).not.toContain("RESET 7D");
 
       // Mutation caught: label fully reset usage as unknown or keep a reset window's percentage.
     });

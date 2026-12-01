@@ -42,7 +42,7 @@ switch claude makes the account active for every Claude Code on this computer, i
                        active account hits a limit (on by default). After a switch that
                        stopped halfway (exit 3) it waits for claudish switch claude --resume.
 usage shows each account's usage now: percent used and time until it resets.
-  session = the 5-hour limit, week = the 7-day limit; - = no data.
+  5H = the 5-hour limit, 7D = the 7-day limit, RESET = time until it resets; - = no data.
   --verbose            each account's details and the switching settings
   --refresh            read the account list and saved usage again (asks no provider)
   --forecast           codex: where usage is heading, alerts and sessions

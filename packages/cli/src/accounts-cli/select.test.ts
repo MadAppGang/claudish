@@ -51,12 +51,12 @@ describe("accountPickerFor", () => {
   test("the same table as claudish usage: one header, then aligned rows", () => {
     const table = accountPickerFor("login", ROWS);
     expect(textOf(table.header)).toBe(
-      "ACCOUNT        ORGANIZATION  PLAN        SESSION  RESET 5H  WEEK  RESET 7D  NAME  STATUS"
+      "ACCOUNT        ORGANIZATION  PLAN        5H   RESET 5H  7D   RESET 7D  NAME  STATUS"
     );
     expect(table.rows.map((row) => textOf(row.segments))).toEqual([
-      "w@example.com  Passflow      Claude Max  40%      2h 10m    61%   4d 3h     work",
-      "side                                     usage not available                      active",
-      "old                                      -        -         -     -               disabled",
+      "w@example.com  Passflow      Claude Max  40%  2h 10m    61%  4d 3h     work",
+      "side                                     usage not available                 active",
+      "old                                      -    -         -    -               disabled",
     ]);
     expect(table.header.every((s) => s.dim || s.text.trim() === "")).toBe(true);
   });

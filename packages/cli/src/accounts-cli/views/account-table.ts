@@ -3,9 +3,9 @@
  * header row, then one row per account, columns aligned across rows.
  *
  * ```
- * ACCOUNT              ORGANIZATION  PLAN   SESSION  RESET 5H  WEEK  RESET 7D  NAME    STATUS
- * jack@passflow.cloud  Passflow      Max    12%      2h 10m    61%   4d 3h     second
- * i@madappgang.com     Jack Rudenko  Ultra  -        -         31%   4d 20h            active
+ * ACCOUNT              ORGANIZATION  PLAN   5H   RESET 5H  7D   RESET 7D  NAME    STATUS
+ * jack@passflow.cloud  Passflow      Max    12%  2h 10m    61%  4d 3h     second
+ * i@madappgang.com     Jack Rudenko  Ultra  -    -         31%  4d 20h            active
  * ```
  *
  * Pure and colour-free: a cell carries a style, and each surface paints it.
@@ -82,23 +82,36 @@ function windowNames(rows: readonly TableRow[]): string[] {
   return names.sort((a, b) => rank(a) - rank(b));
 }
 
-/** The reset column of a window, named by the window's length: `RESET 5H`, `RESET 7D`. */
+/** A window's column, named by its length: `5H` for the session, `7D` for the week. */
+function windowHeader(window: string): string {
+  if (window === "session") return "5H";
+  if (window === "week") return "7D";
+  return window.toUpperCase();
+}
+
+/** The reset column of a window: `RESET 5H`, `RESET 7D`. */
 function resetHeader(window: string): string {
-  if (window === "session") return "RESET 5H";
-  if (window === "week") return "RESET 7D";
-  return `RESET ${window.toUpperCase()}`;
+  return `RESET ${windowHeader(window)}`;
 }
 
 function columnsFor(rows: readonly TableRow[]): Column[] {
   const columns: Column[] = [
-    { header: "ACCOUNT", usage: false, cell: (r) => ({ text: r.account, style: "strong" }) },
+    {
+      header: "ACCOUNT",
+      usage: false,
+      // The account takes its status colour, so the active one stands out at a glance.
+      cell: (r) => {
+        const style = statusStyle(r.status);
+        return { text: r.account, style: style === "plain" ? "strong" : style };
+      },
+    },
     { header: "ORGANIZATION", usage: false, cell: (r) => ({ text: r.org ?? "", style: "dim" }) },
     { header: "PLAN", usage: false, cell: (r) => ({ text: r.plan ?? "", style: "plain" }) },
   ];
   for (const name of windowNames(rows)) {
     columns.push(
       {
-        header: name.toUpperCase(),
+        header: windowHeader(name),
         usage: true,
         cell: (r) => {
           const w = windowOf(r, name);

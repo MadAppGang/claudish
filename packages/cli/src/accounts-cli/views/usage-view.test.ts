@@ -65,6 +65,13 @@ test("no line under a relogin required row repeats the status", () => {
   expect(rowProblem(v, tableRowOf(row("claudish"), v, undefined))).toBeUndefined();
 });
 
+test("the ACCOUNT cell takes the status colour: active ok, relogin required warn", () => {
+  const accountCell = (r: ReturnType<typeof tableRowOf>) => (accountTable([r])[1] ?? [])[0]?.style;
+  expect(accountCell(tableRowOf(row("claude-code"), view("ok"), undefined))).toBe("ok");
+  expect(accountCell(tableRowOf(row("claudish"), view("needs-login"), undefined))).toBe("warn");
+  expect(accountCell(tableRowOf(row("claudish"), view("ok"), undefined))).toBe("strong");
+});
+
 test("a disabled row says disabled, not relogin required", () => {
   const r = tableRowOf(row("claudish"), view("needs-login", false), undefined);
   expect(r.status).toBe("disabled");
