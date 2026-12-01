@@ -72,6 +72,15 @@ test("the ACCOUNT cell takes the status colour: active ok, relogin required warn
   expect(accountCell(tableRowOf(row("claudish"), view("ok"), undefined))).toBe("strong");
 });
 
+test("a rejected login says relogin required while the pool's retry window is open", () => {
+  // The pool lifts the blocker for one retry; the stored rejection still stands.
+  const r = {
+    ...row("claudish"),
+    state: { needsReauth: { since: 1, attempts: 13, lastReason: "invalid_grant" } },
+  } as unknown as Row;
+  expect(tableRowOf(r, view("ready"), undefined).status).toBe("relogin required");
+});
+
 test("a disabled row says disabled, not relogin required", () => {
   const r = tableRowOf(row("claudish"), view("needs-login", false), undefined);
   expect(r.status).toBe("disabled");

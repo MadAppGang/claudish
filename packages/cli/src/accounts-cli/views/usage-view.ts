@@ -145,10 +145,11 @@ export function tableRowOf(
   const account = view.email ?? row.record.identity.chatgptAccountId ?? view.label;
   const named = view.label.toLowerCase() !== account.toLowerCase();
   // Who uses the account outranks the state of claudish's own copy of its login.
+  // A rejected login stays a rejected login while the pool lets one retry through.
+  const loginRejected = view.status === "needs-login" || row.state?.needsReauth != null;
   const status = !view.enabled
     ? "disabled"
-    : (claudeStatus(row, view, shown) ??
-      (view.status === "needs-login" ? RELOGIN_REQUIRED : undefined));
+    : (claudeStatus(row, view, shown) ?? (loginRejected ? RELOGIN_REQUIRED : undefined));
   return {
     account,
     ...(view.orgName ? { org: view.orgName } : {}),
