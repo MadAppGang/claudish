@@ -15,7 +15,8 @@ const { parseAccountArgv } = await import("./grammar.js");
 const { runAccountCommand } = await import("./dispatch.js");
 const { AccountCommandError, AccountCancelled } = await import("./errors.js");
 type Backend = import("./backend.js").AccountBackend;
-type Row = import("./backend.js").AccountRow;
+/** A row as these tests write it; the table cells are derived. */
+type Row = Omit<import("./backend.js").AccountRow, "table">;
 
 interface Call {
   method: string;
@@ -33,7 +34,10 @@ function fakeBackend(rows: Row[] | Error, overrides: Partial<Backend> = {}) {
   const backend: Backend = {
     rows: async () => {
       if (rows instanceof Error) throw rows;
-      return rows;
+      return rows.map((row) => ({
+        ...row,
+        table: { account: row.email ?? row.label, windows: [] },
+      }));
     },
     signIn: record("signIn"),
     edit: record("edit"),
@@ -138,13 +142,11 @@ describe("pooled providers", () => {
     const f = fakeBackend([WORK, SIDE]);
     expect(await run(["switch", "claude"], f.backend)).toEqual({
       stdout: [],
-      stderr: [
-        "claudish switch claude needs an account: work, side. Example: claudish switch claude side.",
-      ],
+      stderr: ["Name the account: claudish switch claude <account>\nAccounts: work, side"],
       exitCode: 2,
     });
     expect((await run(["add", "codex"], f.backend)).stderr).toEqual([
-      "claudish add codex needs a name for a new account, or one of: work, side.",
+      "Name the account: claudish add codex <account>\nAccounts: work, side",
     ]);
     expect((await run(["remove", "codex"], f.backend)).exitCode).toBe(2);
     expect(f.calls).toEqual([]);

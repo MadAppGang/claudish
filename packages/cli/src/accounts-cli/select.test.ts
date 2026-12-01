@@ -4,12 +4,10 @@
 import { describe, expect, test } from "bun:test";
 import type { AccountRow } from "./backend.js";
 import { resolveProvider } from "./capabilities.js";
-import { type SelectorCell, pickerRowsFor, providerRowsFor } from "./select.js";
+import { accountPickerFor, pickerRowsFor, providerRowsFor } from "./select.js";
 
 const claude = resolveProvider("claude");
 if (!claude) throw new Error("the claude row is missing from the table");
-
-const text = (cell: SelectorCell | undefined) => (typeof cell === "string" ? cell : cell?.text);
 
 const ROWS: AccountRow[] = [
   {
@@ -17,54 +15,67 @@ const ROWS: AccountRow[] = [
     label: "work",
     email: "w@example.com",
     orgName: "Passflow",
-    plan: "Claude Max 20x",
-    usage: "5h 40% ↻14:05  7d 61% ↻Fri 09:00",
+    plan: "Claude Max",
+    table: {
+      account: "w@example.com",
+      org: "Passflow",
+      plan: "Claude Max",
+      windows: [
+        { name: "session", usedPercent: 40, resetsIn: "2h 10m" },
+        { name: "week", usedPercent: 61, resetsIn: "4d 3h" },
+      ],
+      name: "work",
+    },
     enabled: true,
   },
   {
     id: "a2",
     label: "side",
-    usage: "unknown",
-    holder: "held by Claude Code",
-    notSwitchable: "held by Claude Code",
+    table: { account: "side", windows: [], usageNote: "usage not available", status: "active" },
+    notSwitchable: "already active",
+    problem: "Log in again: claudish login claude side",
     enabled: true,
   },
-  { id: "a3", label: "old", usage: "unknown", blocker: "disabled", enabled: false },
+  {
+    id: "a3",
+    label: "old",
+    table: { account: "old", windows: [], status: "disabled" },
+    enabled: false,
+  },
 ];
 
-describe("pickerRowsFor", () => {
+const textOf = (segments: readonly { text: string }[] | undefined) =>
+  (segments ?? []).map((s) => s.text).join("");
+
+describe("accountPickerFor", () => {
+  test("the same table as claudish usage: one header, then aligned rows", () => {
+    const table = accountPickerFor("login", ROWS);
+    expect(textOf(table.header)).toBe(
+      "ACCOUNT        ORGANIZATION  PLAN        SESSION  RESETS IN  WEEK  RESETS IN  NAME  STATUS"
+    );
+    expect(table.rows.map((row) => textOf(row.segments))).toEqual([
+      "w@example.com  Passflow      Claude Max  40%      2h 10m     61%   4d 3h      work",
+      "side                                     usage not available                        active",
+      "old                                      -        -          -     -                disabled",
+    ]);
+    expect(table.header.every((s) => s.dim || s.text.trim() === "")).toBe(true);
+  });
+
   test("switch dims a row it cannot take, and a disabled one", () => {
     const rows = pickerRowsFor("switch", ROWS);
-    expect(rows.map((r) => r.disabledReason)).toEqual([
-      undefined,
-      "held by Claude Code",
-      "disabled",
-    ]);
+    expect(rows.map((r) => r.disabledReason)).toEqual([undefined, "already active", "disabled"]);
     expect(rows[0]).toMatchObject({ id: "a1", label: "work" });
   });
 
-  test("email, organization, plan, usage, then the label, dim and last", () => {
-    const [row] = pickerRowsFor("switch", ROWS);
-    expect(row?.columns).toEqual([
-      "w@example.com",
-      { text: "Passflow", dim: true },
-      "Claude Max 20x",
-      "5h 40% ↻14:05  7d 61% ↻Fri 09:00",
-      "",
-      { text: "work", dim: true },
-    ]);
+  test("what the user must do shows under the list for the focused row", () => {
+    expect(pickerRowsFor("login", ROWS)[1]?.detail).toBe(
+      "Log in again: claudish login claude side"
+    );
   });
 
-  test("a row with no email leads with its label and does not repeat it", () => {
-    const row = pickerRowsFor("login", ROWS)[1];
-    expect(text(row?.columns[0])).toBe("side");
-    expect(text(row?.columns.at(-1))).toBe("");
-  });
-
-  test("no row shows who holds it", () => {
+  test("no row uses internal words", () => {
     for (const row of pickerRowsFor("login", ROWS)) {
-      expect(row.columns.map(text).join(" ")).not.toContain("held by");
-      expect(row.detail ?? "").not.toContain("held by");
+      expect(textOf(row.segments)).not.toMatch(/held by|holder|owner|↻|●/);
     }
   });
 
@@ -72,10 +83,6 @@ describe("pickerRowsFor", () => {
     for (const verb of ["login", "remove", "usage", "stats"] as const) {
       expect(pickerRowsFor(verb, ROWS).every((r) => r.disabledReason === undefined)).toBe(true);
     }
-  });
-
-  test("a row's blocker is shown before its label", () => {
-    expect(text(pickerRowsFor("login", ROWS)[2]?.columns.at(-2))).toBe("disabled");
   });
 });
 

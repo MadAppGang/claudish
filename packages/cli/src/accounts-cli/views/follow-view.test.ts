@@ -42,6 +42,8 @@ const labels = new Map([
   [T, "side"],
 ]);
 const AT = Date.parse("2026-12-01T14:02:00");
+const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+const stripped = (lines: string[]) => lines.map((line) => line.replace(sgr, ""));
 
 afterAll(() => {
   setKeychainTestDeps(null);
@@ -52,31 +54,38 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-test("a switched follow names both accounts and the time", () => {
-  const lines = followLines(
-    { lastFollow: { at: AT, from: H, to: T, outcome: "switched" } },
-    { labels, setting: undefined, accounts: 2 }
-  );
-  expect(lines.join("\n")).toContain("work -> side at 14:02");
+test("an automatic switch names both accounts and the limit; --verbose adds the time", () => {
+  const state = { lastFollow: { at: AT, from: H, to: T, outcome: "switched" as const } };
+  const limitOf = (id: string) => (id === H ? "weekly" : undefined);
+  const lines = followLines(state, { labels, limitOf, setting: undefined, accounts: 2 });
+  expect(stripped(lines)).toEqual(["Switched to side. work hit its weekly limit."]);
+  const verbose = followLines(state, {
+    labels,
+    limitOf,
+    setting: undefined,
+    accounts: 2,
+    verbose: true,
+  });
+  expect(stripped(verbose)).toEqual(["Switched to side. work hit its weekly limit. (14:02)"]);
 });
 
-test("a follow that did not switch shows its outcome and reason", () => {
-  const lines = followLines(
-    { lastFollow: { at: AT, from: H, to: T, outcome: "refused", reason: "locks held" } },
-    { labels, setting: undefined, accounts: 2 }
-  );
+test("an automatic switch that did not happen shows only under --verbose", () => {
+  const state = {
+    lastFollow: { at: AT, from: H, to: T, outcome: "refused" as const, reason: "locks held" },
+  };
+  expect(followLines(state, { labels, setting: undefined, accounts: 2 })).toEqual([]);
+  const lines = followLines(state, { labels, setting: undefined, accounts: 2, verbose: true });
   expect(lines.join("\n")).toMatch(/refused.*locks held/);
 });
 
-test("a suspension names --resume", () => {
-  const lines = followLines(
-    { followSuspended: { at: AT, reason: "the item was created" } },
-    { labels, setting: undefined, accounts: 2 }
-  );
-  const text = lines.join("\n");
-  expect(text).toContain("suspended");
-  expect(text).toContain("the item was created");
-  expect(text).toContain("claudish switch claude --resume");
+test("a stopped switch says how to finish it; the cause only under --verbose", () => {
+  const state = { followSuspended: { at: AT, reason: "the item was created" } };
+  const lines = followLines(state, { labels, setting: undefined, accounts: 2 });
+  expect(stripped(lines)).toEqual([
+    "The switch stopped halfway. Finish it: claudish switch claude --resume",
+  ]);
+  const verbose = followLines(state, { labels, setting: undefined, accounts: 2, verbose: true });
+  expect(verbose.join("\n")).toContain("the item was created");
 });
 
 test("follow off is said; nothing at all with one account and no history", () => {
@@ -148,8 +157,11 @@ test("usage claude prints the last follow and the suspension", async () => {
       terminal: { stdinTTY: false, stdoutTTY: false },
     });
   const text = (await cli(["usage", "claude"])).stdout.join("\n");
-  expect(text).toContain("work -> side");
-  expect(text).toContain("claudish switch claude --resume");
+  expect(text).toContain("The switch stopped halfway. Finish it: claudish switch claude --resume");
+  const verbose = (await cli(["usage", "claude", "--verbose"])).stdout.join("\n");
+  expect(verbose).toMatch(
+    /Automatic switch from work to side at \d\d:\d\d: unknown \(item created\)/
+  );
   const json = JSON.parse((await cli(["usage", "claude", "--json"])).stdout.join("\n"));
   expect(json.follow.followSuspended.reason).toBe("item created");
 });

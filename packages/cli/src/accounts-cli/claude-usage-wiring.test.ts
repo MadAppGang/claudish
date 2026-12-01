@@ -139,9 +139,17 @@ test("usage claude reads only the rows with no fresh reading, and says unavailab
     terminal: { stdinTTY: false, stdoutTTY: false },
   });
   expect(asked).toEqual([["bbbbbbbbbbbb"]]);
-  const text = result.stdout.join("\n");
-  expect(text).toContain("usage unavailable");
-  expect(text).toContain("usage read: HTTP 401");
+  const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+  const text = result.stdout.join("\n").replace(sgr, "");
+  expect(text).toMatch(/^stale@example\.invalid\s+usage not available\s+stale$/m);
+  // The reason is a detail: only --verbose prints it.
+  expect(text).not.toContain("HTTP 401");
+
+  const verbose = await accountsCli(["usage", "claude", "--verbose"], {
+    backendFor: async () => claudeBackend({ readUsage: reader(UNAVAILABLE).readUsage }),
+    terminal: { stdinTTY: false, stdoutTTY: false },
+  });
+  expect(verbose.stdout.join("\n").replace(sgr, "")).toMatch(/^ {2}HTTP 401$/m);
 });
 
 test("usage claude <account> reads that account only", async () => {
@@ -179,8 +187,10 @@ test("the selector shows rows with the read; without a terminal nothing is read"
   });
   expect(result.exitCode).toBe(0);
   expect(asked).toEqual([["bbbbbbbbbbbb"]]);
-  expect(shown.find((row) => row.label === "stale")?.usage).toBe("usage unavailable");
-  expect(shown.find((row) => row.label === "fresh")?.usage).toMatch(/^5h 20% ↻(\w{3} )?\d\d:\d\d$/);
+  expect(shown.find((row) => row.label === "stale")?.table.usageNote).toBe("usage not available");
+  expect(shown.find((row) => row.label === "fresh")?.table.windows).toEqual([
+    expect.objectContaining({ name: "session", usedPercent: 20, resetsIn: expect.any(String) }),
+  ]);
 
   const quiet = reader(UNAVAILABLE);
   await accountsCli(["switch", "claude"], {

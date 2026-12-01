@@ -84,7 +84,8 @@ function installPools(now = Date.parse("2026-09-12T12:00:00.000Z")): void {
 
 /**
  * The old `list` is `usage`; the old `status` (detail lines for every pool) is
- * `usage claude` then `usage codex`; `--json` is the overview's JSON.
+ * `usage claude --verbose` then `usage codex --verbose`; `--json` is the
+ * overview's JSON.
  */
 async function capture(args: string[]): Promise<string> {
   const json = args.includes("--json");
@@ -93,8 +94,8 @@ async function capture(args: string[]): Promise<string> {
     ? [["usage", "--json"]]
     : verb === "status"
       ? [
-          ["usage", "claude"],
-          ["usage", "codex"],
+          ["usage", "claude", "--verbose"],
+          ["usage", "codex", "--verbose"],
         ]
       : [["usage"]];
   const lines: string[] = [];
@@ -189,10 +190,11 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("7d 14%");
+      expect(output).toMatch(/WEEK\s+RESETS IN/);
+      expect(output).toMatch(/codex-work\s+14%\s+5d/);
       expect(output).not.toContain("91%");
-      expect(output).not.toContain("5h");
-      expect(output).not.toContain("refilled since last seen");
+      expect(output).not.toContain("SESSION");
+      expect(output).not.toContain("have reset since");
 
       // Mutation caught: print an expired window or discard every window in an old reading.
     });
@@ -233,10 +235,11 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("5h 41%");
-      expect(output).toContain("7d 14%");
-      expect(output).not.toContain("refilled since last seen");
-      expect(output).not.toContain("usage unknown");
+      // The week has no reset time, and no row has one: its RESETS IN column is dropped.
+      expect(output).toMatch(/SESSION\s+RESETS IN\s+WEEK$/m);
+      expect(output).toMatch(/codex-work\s+41%\s+1h\s+14%$/m);
+      expect(output).not.toContain("have reset since");
+      expect(output).not.toContain("No usage seen");
 
       // Mutation caught: hide future windows or treat a missing reset time as expired.
     });
@@ -278,12 +281,14 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("refilled since last seen");
-      expect(output).not.toContain("usage unknown");
+      if (command === "status") {
+        expect(output).toContain("Its limits have reset since its last use.");
+      }
+      expect(output).not.toContain("No usage seen");
       expect(output).not.toContain("91%");
       expect(output).not.toContain("73%");
-      expect(output).not.toContain("5h");
-      expect(output).not.toContain("7d");
+      expect(output).not.toContain("SESSION");
+      expect(output).not.toContain("WEEK");
 
       // Mutation caught: label fully reset usage as unknown or keep a reset window's percentage.
     });
@@ -303,8 +308,9 @@ describe("read-only account command", () => {
     const output = await capture(["list"]);
 
     expect(output).toContain("codex");
-    expect(output).toContain("default (legacy file)");
-    expect(output).toContain("never contacted · isolated test store");
+    expect(output).toMatch(/^acct-legacy\s+default$/m);
+    expect(output).not.toContain("never contacted");
+    expect(output).not.toContain("isolated test store");
     expect(() => readFileSync(configPath, "utf8")).toThrow();
 
     // Mutation caught: omit legacy synthesis from list, or persist it as a config
@@ -383,12 +389,10 @@ describe("read-only account command", () => {
     const output = await capture(["status"]);
 
     expect(output).toContain("claude-work");
-    expect(output).toContain("codex-work");
-    expect(output).toContain("7d 81%");
-    expect(output).toContain("active");
-    expect(output).toContain("codex-spare");
-    expect(output).toMatch(/resets .*\(in 1h 0m\)/);
-    expect(output).toContain("switch at 90% (per window: primary 80%)");
+    expect(output).toMatch(/^codex-work\s+pro\s+81%\s+active$/m);
+    expect(output).toMatch(/^codex-spare\s+-$/m);
+    expect(output).toMatch(/Limit reached; resets .*\(in 1h 0m\)\./);
+    expect(output).toContain("Moves to the next account when one is 90% used (primary 80%).");
 
     // Mutation caught: render only one-account/legacy shapes, omit blocker detail,
     // or key the displayed threshold by displayId instead of the primary slot.
@@ -404,7 +408,7 @@ describe("read-only account command", () => {
     expect(output).toContain(configPath);
     expect(output).toContain("invalid JSON");
     expect(output).toContain("Repair the named config field");
-    expect(output).not.toContain("No subscription accounts are configured");
+    expect(output).not.toContain("No accounts yet");
 
     // Mutation caught: catch the registry error as an empty report, which prints
     // the reassuring but false `No subscription accounts` message.
@@ -422,7 +426,7 @@ describe("read-only account command", () => {
         expect(output).toContain("Could not read the");
         expect(output).toContain(configPath);
         expect(output).toContain("Refusing to treat an unreadable account list as an empty one");
-        expect(output).not.toContain("No subscription accounts are configured");
+        expect(output).not.toContain("No accounts yet");
       } finally {
         chmodSync(configPath, 0o600);
       }
@@ -513,12 +517,12 @@ describe("account list shows each Codex account's identity", () => {
     installPools();
 
     const output = await capture(["list"]);
-    const rowOf = (label: string) =>
-      output.split("\n").find((line) => new RegExp(`^\\s*[●○] ${label}(\\s|$)`).test(line)) ?? "";
+    const rowOf = (account: string) =>
+      output.split("\n").find((line) => line.startsWith(`${account} `) || line === account) ?? "";
 
-    expect(rowOf("work")).toContain("work-owner@example.test");
-    expect(rowOf("spare")).toContain("acct-spare-0002");
-    const me = rowOf("me@example\\.test");
+    expect(rowOf("work-owner@example.test")).toMatch(/\swork$/);
+    expect(rowOf("acct-spare-0002")).toMatch(/\sspare$/);
+    const me = rowOf("me@example.test");
     expect(me).not.toBe("");
     expect(me.split("me@example.test")).toHaveLength(2);
 

@@ -76,8 +76,12 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();
       if (o.forecastMs !== undefined) return forecast(o.forecastMs, o.json);
-      const local = poolUsage("openai-codex", ref, { json: o.json, detailed: !o.overview });
-      if (o.overview || o.json || ref) return local;
+      const local = poolUsage("openai-codex", ref, {
+        json: o.json,
+        verbose: o.verbose === true,
+      });
+      // The live quota read is a detail: only --verbose asks for it.
+      if (o.overview || o.json || ref || !o.verbose) return local;
       return [...(local as string[]), ...(await liveUsage())];
     },
     stats: (ref, o) => poolStats("openai-codex", ref, o),

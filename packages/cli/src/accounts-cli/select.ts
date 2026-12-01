@@ -10,15 +10,24 @@
 import type { AccountRow } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice } from "./dispatch.js";
+import { type TableSegment, accountTable } from "./views/account-table.js";
 
 /** One cell of a row; a dim cell is shown in the subtle colour. */
 export type SelectorCell = string | { text: string; dim: true };
+
+/** A run of an aligned row's text; the same shape `picker/AccountPicker.tsx` renders. */
+export interface SelectorSegment {
+  text: string;
+  dim: boolean;
+}
 
 /** One selector row; the same shape `picker/AccountPicker.tsx` renders. */
 export interface SelectorRow {
   id: string;
   label: string;
   columns: readonly SelectorCell[];
+  /** The row already aligned with the others (the accounts table). */
+  segments?: readonly SelectorSegment[];
   disabledReason?: string;
   detail?: string;
 }
@@ -31,31 +40,41 @@ function refusalFor(verb: AccountVerb, row: AccountRow): string | undefined {
   return undefined;
 }
 
+function selectorSegments(segments: readonly TableSegment[]): SelectorSegment[] {
+  return segments.map((s) => ({ text: s.text, dim: s.style === "dim" }));
+}
+
 /**
- * A row reads `email  organization  plan  usage  [blocker]  label`: the email
- * leads, so a narrow terminal cuts the row from its end and the email is the
- * last to go; the label, which the command line also takes, ends it, dim. A
- * row with no email leads with its label instead and does not repeat it. Who
- * holds an account is not a column (`usage claude --json` keeps it); a row the
- * verb cannot take still says why.
+ * The accounts as the same table `claudish usage` prints (`account-table.ts`):
+ * the header once, then one row per account. The email leads, so a narrow
+ * terminal cuts a row from its end and the email is the last to go. A row the
+ * verb cannot take says why; what the user must do about the focused row
+ * (`Log in again: …`) shows under the list.
  */
+export function accountPickerFor(
+  verb: AccountVerb,
+  rows: readonly AccountRow[]
+): { header: SelectorSegment[]; rows: SelectorRow[] } {
+  const [header = [], ...lines] = accountTable(rows.map((row) => row.table));
+  return {
+    header: selectorSegments(header),
+    rows: rows.map((row, i) => {
+      const reason = refusalFor(verb, row);
+      return {
+        id: row.id,
+        label: row.label,
+        columns: [],
+        segments: selectorSegments(lines[i] ?? []),
+        ...(reason === undefined ? {} : { disabledReason: reason }),
+        ...(row.problem ? { detail: row.problem } : {}),
+      };
+    }),
+  };
+}
+
+/** The rows of {@link accountPickerFor}, without the header. */
 export function pickerRowsFor(verb: AccountVerb, rows: readonly AccountRow[]): SelectorRow[] {
-  return rows.map((row) => {
-    const reason = refusalFor(verb, row);
-    return {
-      id: row.id,
-      label: row.label,
-      columns: [
-        row.email ?? row.label,
-        { text: row.orgName ?? "", dim: true },
-        row.plan ?? "",
-        row.usage ?? "",
-        row.blocker ?? "",
-        { text: row.email ? row.label : "", dim: true },
-      ],
-      ...(reason === undefined ? {} : { disabledReason: reason }),
-    };
-  });
+  return accountPickerFor(verb, rows).rows;
 }
 
 export function providerRowsFor(entries: readonly ProviderAccounts[]): SelectorRow[] {
@@ -78,9 +97,11 @@ export async function selectAccount(input: {
 }): Promise<AccountChoice> {
   const { runAccountPicker } = await import("../picker/account-picker-run.js");
   const { ACCOUNT_LABEL_PATTERN } = await import("../auth/accounts/account-label.js");
+  const table = accountPickerFor(input.verb, input.rows);
   const choice = await runAccountPicker({
     title: `${input.verb} ${input.entry.key}`,
-    rows: pickerRowsFor(input.verb, input.rows),
+    header: table.header,
+    rows: table.rows,
     ...(offersNew(input.verb)
       ? {
           newAccount: {

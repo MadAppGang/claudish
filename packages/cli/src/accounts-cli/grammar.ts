@@ -6,7 +6,7 @@
  *   login|add [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
  *   remove    [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
  *   switch    [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
- *   usage     [<provider>] [<account>] [--id <id>] [--json] [--refresh] [--forecast [--horizon <h|d>]]
+ *   usage     [<provider>] [<account>] [--id <id>] [--json] [--verbose] [--refresh] [--forecast [--horizon <h|d>]]
  *   stats     [<provider>] [<account>] [--id <id>] [--json] [--since <h|d>]
  *
  * `switch claude --id <id> --if-exhausted <id> --item <key>` is the form the
@@ -40,6 +40,8 @@ export interface AccountCommand {
   ifExhausted?: string;
   item?: string;
   json: boolean;
+  /** `usage --verbose`: each row's details and the pool's settings. */
+  verbose: boolean;
   refresh: boolean;
   forecast: boolean;
   horizonMs?: number;
@@ -68,7 +70,7 @@ const SWITCH_FLAGS: Record<AccountVerb, readonly string[]> = {
   add: ["--enable", "--from-claude-code"],
   remove: ["--yes", "--disable", "--delete-file"],
   switch: ["--yes", "--resume"],
-  usage: ["--json", "--refresh", "--forecast"],
+  usage: ["--json", "--verbose", "--refresh", "--forecast"],
   stats: ["--json"],
 };
 
@@ -117,6 +119,7 @@ function blank(verb: AccountVerb): AccountCommand {
     deleteFile: false,
     resume: false,
     json: false,
+    verbose: false,
     refresh: false,
     forecast: false,
   };
@@ -260,6 +263,7 @@ export function parseAccountArgv(argv: readonly string[]): ParsedAccountArgv {
     }
     case "usage": {
       command.json = flags.has("--json");
+      command.verbose = flags.has("--verbose");
       command.refresh = flags.has("--refresh");
       command.forecast = flags.has("--forecast");
       const horizon = values.get("--horizon");

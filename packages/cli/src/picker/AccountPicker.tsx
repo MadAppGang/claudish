@@ -33,6 +33,8 @@ export interface PickerAccountRow {
    * row from its end, so the first column is the last to go.
    */
   columns: readonly PickerCell[];
+  /** The row already aligned (the accounts table); used instead of `columns`. */
+  segments?: readonly RowSegment[];
   /** Set when the command cannot take this row: the reason, shown dimmed. */
   disabledReason?: string;
   /** Shown under the list while the row is focused. */
@@ -46,6 +48,8 @@ export type AccountPickerChoice =
 
 export interface AccountPickerProps {
   title: string;
+  /** One dim line above the rows, aligned with their `segments`: the table's header. */
+  header?: readonly RowSegment[];
   rows: readonly PickerAccountRow[];
   /** Offers `New account…`; `validate` returns the refusal for a bad name, or null. */
   newAccount?: { validate: (label: string) => string | null };
@@ -151,7 +155,13 @@ export function accountDialogWidth(
   return Math.min(cap, content + FRAME_COLUMNS);
 }
 
-export function AccountPicker({ title, rows, newAccount, onDone }: AccountPickerProps): ReactNode {
+export function AccountPicker({
+  title,
+  header,
+  rows,
+  newAccount,
+  onDone,
+}: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
   const count = rows.length + (newAccount ? 1 : 0);
   const choosable = (index: number) => index >= rows.length || !rows[index]?.disabledReason;
@@ -227,15 +237,20 @@ export function AccountPicker({ title, rows, newAccount, onDone }: AccountPicker
     }
   });
 
-  const lines = alignCells(rows.map((row) => row.columns));
+  const aligned = alignCells(rows.map((row) => row.columns));
+  const lines = rows.map((row, i) => row.segments ?? aligned[i] ?? []);
   const status = view === "new" ? "new account" : accountCount(rows.length);
+  const segmentsWidth = (segments: readonly RowSegment[]) =>
+    segments.reduce((n, s) => n + s.text.length, 0);
   const width = accountDialogWidth(
     termWidth,
-    rows.map(
-      (row, i) =>
-        (lines[i] ?? []).reduce((n, s) => n + s.text.length, 0) +
-        (row.disabledReason ? row.disabledReason.length + 2 : 0)
-    ),
+    [
+      ...rows.map(
+        (row, i) =>
+          segmentsWidth(lines[i] ?? []) + (row.disabledReason ? row.disabledReason.length + 2 : 0)
+      ),
+      ...(header ? [segmentsWidth(header)] : []),
+    ],
     title,
     status
   );
@@ -277,6 +292,17 @@ export function AccountPicker({ title, rows, newAccount, onDone }: AccountPicker
   return (
     <Centred width={termWidth} height={termHeight}>
       <Dialog title={title} status={status} width={width} marginLeft={0}>
+        {header ? (
+          <box height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.subtle}>
+                {`  ${clipSegments(header, inner - 2)
+                  .map((s) => s.text)
+                  .join("")}`}
+              </span>
+            </text>
+          </box>
+        ) : null}
         {rows.map((row, index) => {
           const here = index === cursor;
           const segments = clipSegments(

@@ -1,6 +1,8 @@
 /**
- * `claudish usage` for a pooled provider: one block per account, from the
- * account list and `state.json`. Pure renderers over a `PoolDescription`.
+ * `claudish usage` for a pooled provider: the provider's name, then one table
+ * row per account (`account-table.ts`), from the account list and `state.json`.
+ * A dim line under a row appears only when the user must act; `--verbose` adds
+ * each row's details in plain words. Pure renderers over a `PoolDescription`.
  *
  * ## `--refresh` does not spend quota
  *
@@ -23,10 +25,15 @@ import {
   type AccountView,
   accountVendorOf,
   accountView,
+  windowName,
 } from "../../auth/accounts/account-view.js";
 import type { AccountDescription, PoolDescription } from "../../auth/accounts/pool.js";
 import type { AccountProvider } from "../../auth/accounts/types.js";
 import { cliAnsi } from "../../theme/ansi.js";
+import { type TableRow, type TableSegment, accountTable } from "./account-table.js";
+
+/** The selection strategy a pool has unless its config names another. */
+const DEFAULT_STRATEGY = "sticky";
 
 /**
  * Every one of these reads `cliAnsi()` per call rather than capturing it.
@@ -58,87 +65,113 @@ function pct(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
 
-/** One account's windows, e.g. `5h 41% ↻14:05  7d 12% ↻Fri 09:00`, coloured once past its threshold. */
-function renderWindows(view: AccountView, unavailable: string | undefined): string {
-  if (view.usage.kind === "unknown") {
-    return unavailable === undefined ? dim(view.usage.text) : warn("usage unavailable");
+/** A table segment in the CLI's colours. */
+function paint(segment: TableSegment): string {
+  switch (segment.style) {
+    case "dim":
+      return dim(segment.text);
+    case "strong":
+      return strong(segment.text);
+    case "warn":
+      return warn(segment.text);
+    default:
+      return segment.text;
   }
-  return view.usage.windows.map((w) => (w.overThreshold ? warn(w.text) : w.text)).join("  ");
 }
 
-export function renderRow(
+/** Table lines in the CLI's colours. */
+export function paintTable(lines: readonly TableSegment[][]): string[] {
+  return lines.map((segments) => segments.map(paint).join(""));
+}
+
+/** Who uses the account now: Claude Code for a Claude account, the selection for Codex. */
+function isActive(row: AccountDescription, view: AccountView): boolean {
+  return row.ref.provider === "native-anthropic" ? row.holder?.kind === "claude-code" : view.active;
+}
+
+/** One account as a table row; `unavailable` set when its usage read just failed. */
+export function tableRowOf(
   row: AccountDescription,
-  pool: PoolDescription,
-  now: number,
-  unavailable?: string
-): string[] {
-  const view = accountView(row, pool, now);
+  view: AccountView,
+  unavailable: string | undefined
+): TableRow {
+  // The email, else a Codex account's ChatGPT id, else the label.
+  const account = view.email ?? row.record.identity.chatgptAccountId ?? view.label;
+  const named = view.label.toLowerCase() !== account.toLowerCase();
+  const status = !view.enabled ? "disabled" : isActive(row, view) ? "active" : undefined;
+  return {
+    account,
+    ...(view.orgName ? { org: view.orgName } : {}),
+    ...(view.plan ? { plan: view.plan } : {}),
+    windows:
+      view.usage.kind === "windows"
+        ? view.usage.windows.map((w) => ({
+            name: w.name,
+            usedPercent: w.usedPercent,
+            ...(w.resetsIn ? { resetsIn: w.resetsIn } : {}),
+            overThreshold: w.overThreshold,
+          }))
+        : [],
+    ...(view.usage.kind === "unknown" && unavailable !== undefined
+      ? { usageNote: "usage not available" }
+      : {}),
+    ...(named ? { name: view.label } : {}),
+    ...(status ? { status } : {}),
+  };
+}
+
+/**
+ * The one thing the user must do about an account, as a command, or undefined
+ * when nothing is needed: log in again, finish a switch, or repair the state file.
+ */
+export function problemOf(view: AccountView): string | undefined {
+  if (view.status === "needs-login") return `Log in again: ${view.loginCommand}`;
+  const command = view.ownership?.command;
+  if (!command) return undefined;
+  if (command.startsWith("claudish switch")) return `Finish the switch: ${command}`;
+  if (command.startsWith("claudish add")) return `Add it from Claude Code: ${command}`;
+  if (command.startsWith("claudish")) return `Log in again: ${command}`;
+  return `Fix the account file: ${command}`;
+}
+
+/** The plain-word details `--verbose` adds under a row. */
+function detailLines(view: AccountView, unavailable: string | undefined): string[] {
   const lines: string[] = [];
-  const marker = view.active ? ok("●") : dim("○");
-  const legacy = view.legacy ? dim(" (legacy file)") : "";
-  const disabled = view.enabled ? "" : dim(" disabled");
-  const flags = (view.active ? dim("  active") : "") + (view.preferred ? dim("  used first") : "");
-  if (row.ref.provider === "native-anthropic" && view.email) {
-    // The selector's order: email, organization, plan, usage, then the label.
-    const org = view.orgName ? `  ${dim(view.orgName)}` : "";
-    const plan = view.plan ? `  ${view.plan}` : "";
-    const label =
-      view.label.toLowerCase() === view.email.toLowerCase() ? "" : `  ${dim(view.label)}`;
-    lines.push(
-      `  ${marker} ${strong(view.email)}${org}${plan}${disabled}  ${renderWindows(view, unavailable)}${label}${flags}`
-    );
-  } else {
-    const plan = view.plan ? dim(` ${view.plan}`) : "";
-    const identity = view.identity ? dim(` ${view.identity}`) : "";
-    lines.push(
-      `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view, unavailable)}${flags}`
-    );
-  }
-  // Each window's used, left and reset, worded as the config TUI's detail panel.
   if (view.usage.kind === "windows") {
-    for (const w of view.usage.windows) lines.push(`      ${dim(w.detail)}`);
+    for (const w of view.usage.windows) lines.push(w.detail);
   } else if (unavailable !== undefined) {
-    lines.push(`      ${dim(`usage read: ${unavailable}`)}`);
+    lines.push(unavailable);
+  } else if (view.usage.text === "refilled since last seen") {
+    lines.push("Its limits have reset since its last use.");
+  } else {
+    lines.push("No usage seen yet.");
   }
-  if (view.ownership) {
-    lines.push(
-      `      ${view.ownership.command ? warn(view.ownership.text) : dim(view.ownership.text)}` +
-        (view.ownership.command ? `: run \`${view.ownership.command}\`` : "")
-    );
-  }
-  if (view.stateUnreadable) {
-    // "Could not read" is not "nothing is there", and the difference decides
-    // whether this account is ranked last or treated as fresh.
-    lines.push(`      ${warn("state unreadable — ranked last, never assumed fresh")}`);
-  }
-  if (view.resetText !== null) lines.push(`      ${warn(view.resetText)}`);
-  if (view.status === "needs-login") {
-    lines.push(`      ${bad("needs login")}: run \`${view.loginCommand}\``);
-    if (view.needsLoginReason) lines.push(`      ${dim(view.needsLoginReason)}`);
-  }
-  lines.push(`      ${dim(view.lastSeen)}`);
+  if (view.resetText !== null) lines.push(`Limit reached; ${view.resetText}.`);
+  if (view.needsLoginReason) lines.push(`Anthropic said: ${view.needsLoginReason}`);
+  if (view.stateUnreadable) lines.push("claudish couldn't read this account's saved usage.");
+  if (view.lastSeen.startsWith("last used")) lines.push(`L${view.lastSeen.slice(1)}.`);
   return lines;
 }
 
-/** Account-list source health. The view must be able to SAY "could not read". */
+/** Account-list source health, in plain words. The view must be able to say "could not read". */
 function renderSources(pool: PoolDescription): string[] {
   const lines: string[] = [];
   for (const [name, status] of Object.entries(pool.sources)) {
     if (status.state !== "failed") continue;
     lines.push(
-      `  ${bad(`could not read the ${name} account list`)}: ${status.error ?? "unknown error"}`
+      bad(`claudish couldn't read the ${name} account list: ${status.error ?? "unknown error"}`)
     );
     lines.push(
-      `      ${dim(
+      dim(
         status.servingLastKnownGood
-          ? "serving the last known-good account list — an unreadable account list is never read as an empty one"
-          : "no last known-good account list in this process; requests will fail rather than sign a metered key"
-      )}`
+          ? "  Using the last list it read."
+          : "  Requests fail until it can be read; no API key is used instead."
+      )
     );
   }
   for (const drop of pool.dropped) {
-    lines.push(`  ${warn(`state not persisted — ${drop.field} for ${drop.account}`)}`);
-    lines.push(`      ${dim(drop.reason)}`);
+    lines.push(warn(`Not saved: ${drop.field} for ${drop.account}.`));
+    lines.push(dim(`  ${drop.reason}`));
   }
   return lines;
 }
@@ -151,43 +184,63 @@ export interface ProviderReport {
 }
 
 /**
- * One provider's block. `onlyId` keeps one account; `detailed` adds the
- * thresholds, the strategy and the account-list source health.
+ * One provider's block: its name, the accounts table, and a dim line under a
+ * row only when the user must act. `verbose` adds each row's details and the
+ * pool's settings. `onlyId` keeps one account.
  */
 export function renderPoolLines(
   report: ProviderReport,
   o: {
-    detailed: boolean;
+    verbose: boolean;
     onlyId?: string;
     now: number;
     /** Rows whose usage read just failed, with the reason. */
     unavailable?: ReadonlyMap<string, string>;
   }
 ): string[] {
-  const lines: string[] = [];
   const name = accountVendorOf(report.provider);
-  if (report.error) return ["", strong(name), `  ${bad(report.error)}`];
+  if (report.error) return ["", strong(name), bad(report.error)];
   const pool = report.pool;
-  if (!pool) return lines;
+  if (!pool) return [];
   const rows = pool.accounts.filter((row) => o.onlyId === undefined || row.ref.id === o.onlyId);
-  if (rows.length === 0 && !o.detailed) return lines;
-  lines.push("", strong(name));
-  if (!pool.poolEnabled)
-    lines.push(`  ${warn("pool disabled in config — no account is selectable")}`);
-  if (rows.length === 0) lines.push(`  ${dim(`No ${name} accounts are configured.`)}`);
-  for (const row of rows) {
-    lines.push(...renderRow(row, pool, o.now, o.unavailable?.get(row.ref.id)));
+  const lines: string[] = ["", strong(name)];
+  if (!pool.poolEnabled) lines.push(warn("Switching between accounts is off in the config."));
+  if (rows.length === 0) {
+    lines.push(dim(`No ${name} accounts yet. Add one: claudish add ${name}`));
+    return lines;
   }
-  if (o.detailed) {
+  const views = rows.map((row) => accountView(row, pool, o.now));
+  const table = paintTable(
+    accountTable(
+      rows.map((row, i) => tableRowOf(row, views[i] as AccountView, o.unavailable?.get(row.ref.id)))
+    )
+  );
+  lines.push(table[0] as string);
+  rows.forEach((row, i) => {
+    const view = views[i] as AccountView;
+    lines.push(table[i + 1] as string);
+    const problem = problemOf(view);
+    if (problem) lines.push(dim(`  ${problem}`));
+    if (o.verbose) {
+      for (const detail of detailLines(view, o.unavailable?.get(row.ref.id))) {
+        lines.push(dim(`  ${detail}`));
+      }
+    }
+  });
+  if (pool.strategy !== DEFAULT_STRATEGY) lines.push(dim(`Strategy: ${pool.strategy}.`));
+  if (o.verbose) {
     const perWindow = Object.entries(pool.switchAtByWindow)
-      .map(([slot, value]) => `${slot} ${pct(value)}`)
+      .map(([slot, value]) => `${windowName(slot)} ${pct(value)}`)
       .join(", ");
     lines.push(
-      `  ${dim(`switch at ${pct(pool.switchAt)}${perWindow ? ` (per window: ${perWindow})` : ""}`)}`
+      dim(
+        `Moves to the next account when one is ${pct(pool.switchAt)} used` +
+          (perWindow ? ` (${perWindow})` : "") +
+          "."
+      )
     );
-    lines.push(`  ${dim(`strategy: ${pool.strategy}`)}`);
-    lines.push(...renderSources(pool));
   }
+  lines.push(...renderSources(pool));
   return lines;
 }
 

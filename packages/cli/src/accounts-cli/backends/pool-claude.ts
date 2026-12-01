@@ -144,7 +144,8 @@ async function suspendOnUnknown(
  */
 async function withFollow(
   output: string[] | object,
-  rows: () => Promise<AccountRow[]>
+  rows: () => Promise<AccountRow[]>,
+  verbose = false
 ): Promise<string[] | object> {
   const { getStateStore } = await import("../../auth/accounts/state-store.js");
   const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
@@ -163,8 +164,17 @@ async function withFollow(
   const { readable: _readable, ...state } = snapshot;
   const context = { setting, accounts: list.length };
   if (!Array.isArray(output)) return { ...output, follow: followJson(state, context) };
-  const labels = new Map(list.map((row) => [row.id, row.label]));
-  return [...output, ...followLines(state, { ...context, labels })];
+  const labels = new Map(list.map((row) => [row.id, row.table.account]));
+  // The limit an account hit, from the windows its row shows at 100%.
+  const limitOf = (id: string) => {
+    const full = list
+      .find((row) => row.id === id)
+      ?.table.windows.filter((w) => w.usedPercent >= 100);
+    if (full?.some((w) => w.name === "week")) return "weekly";
+    if (full?.some((w) => w.name === "session")) return "session";
+    return undefined;
+  };
+  return [...output, ...followLines(state, { ...context, labels, limitOf, verbose })];
 }
 
 /** `switch claude --follow on|off`: the setting only; nothing of Claude Code's is read. */
@@ -179,23 +189,17 @@ async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<
   const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
   getAccountRegistry().invalidate();
   if (value === "off") {
-    return [
-      "Automatic follow of Claude Code's login is off; a follow that has not written Claude " +
-        "Code's login yet stops before it does. `claudish switch claude` still works.",
-    ];
+    return ["Automatic switching is off. claudish switch claude still works."];
   }
   const lines = [
-    "Automatic follow of Claude Code's login is on: when the account Claude Code holds is " +
-      "exhausted, claudish switches it to a Claude account it holds.",
+    "Automatic switching is on: when the active account hits a limit, claudish switches to another.",
   ];
-  if (accounts < 2) lines.push("It starts once two or more Claude accounts are added.");
+  if (accounts < 2) lines.push("It starts once you add a second Claude account.");
   const suspended = (await stateOf(await handoffDeps(deps))).followSnapshot({
     force: true,
   }).followSuspended;
   if (suspended) {
-    lines.push(
-      "It is suspended since a switch's outcome was unknown; run `claudish switch claude --resume`."
-    );
+    lines.push("It waits until the stopped switch is finished: claudish switch claude --resume");
   }
   return lines;
 }
@@ -323,10 +327,10 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         const { clearFollowSuspension } = await import("../../auth/accounts/claude-follow.js");
         try {
           const cleared = await clearFollowSuspension(await stateOf(handoff));
-          return cleared ? [...lines, "Automatic follow is on again."] : lines;
+          return cleared ? [...lines, "Automatic switching is on again."] : lines;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
-          return [...lines, `Automatic follow stays suspended: ${reason}`];
+          return [...lines, `Automatic switching stays off: ${reason}`];
         }
       }),
     usage: async (ref, o) => {
@@ -339,10 +343,10 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         : await readUsages(deps, (row) => (!ref || row.ref.id === ref.id) && stale(row));
       const output = poolUsage("native-anthropic", ref, {
         json: o.json,
-        detailed: !o.overview,
+        verbose: o.verbose === true,
         unavailable: unavailableOf(reads),
       });
-      return withFollow(output, rows);
+      return withFollow(output, rows, o.verbose === true);
     },
     stats: (ref, o) => poolStats("native-anthropic", ref, o),
   };

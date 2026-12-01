@@ -1,6 +1,7 @@
 /**
  * `claudish usage <provider>` for a provider with a quota adapter: the plan's
- * windows as boxes, one per account for a pooled provider.
+ * windows as one table (WINDOW, USED, RESETS IN), one per account for a pooled
+ * provider.
  *
  * All provider knowledge lives in the `auth/quota` registry; this view renders
  * what the adapter returns and never assumes a window's duration: Codex reports
@@ -8,41 +9,28 @@
  * primary slot is the weekly window.
  */
 
+import { formatResetsIn } from "../../auth/accounts/account-view.js";
 import type { AccountQuotaReading, QuotaAdapter } from "../../auth/quota/adapter.js";
 import { resolveQuotaAdapter } from "../../auth/quota/registry.js";
 import type { PlanUsage } from "../../auth/quota/types.js";
 import { cliAnsi } from "../../theme/ansi.js";
 import { AccountCommandError } from "../errors.js";
 
-// Theme-aware ANSI escapes, shared by every render helper below. Refreshed at
-// command entry via refreshAnsi() — NEVER snapshotted at module load, because
-// theme detection runs at CLI startup, after this module is imported.
+// Theme-aware ANSI escapes, refreshed at command entry (`refreshAnsi`): NEVER
+// snapshotted at module load, because theme detection runs at CLI startup,
+// after this module is imported.
 let R = "";
 let B = "";
-let D = "";
-let I = "";
-let RED = "";
-let GRN = "";
 let YEL = "";
-let CYN = "";
-let WHT = "";
 let GRY = "";
 
 function refreshAnsi(): void {
   const a = cliAnsi();
   R = a.RESET;
   B = a.BOLD;
-  D = a.DIM;
-  I = a.ITALIC;
-  RED = a.RED;
-  GRN = a.GREEN;
   YEL = a.YELLOW;
-  CYN = a.CYAN;
-  WHT = a.STRONG;
   GRY = a.GRAY;
 }
-
-const W = 58;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -155,7 +143,8 @@ export async function quotaLines(providerId: string, o: QuotaViewOptions = {}): 
   // One box per account for a provider with an account pool.
   if ("accounts" in read) {
     if (read.accounts.length === 0) {
-      print(`\n  ${D}No ${adapter.label} accounts are configured.${R}\n`);
+      print("");
+      print(`${GRY}No ${adapter.label} accounts yet.${R}`);
       return sink;
     }
     for (const reading of read.accounts) {
@@ -165,20 +154,24 @@ export async function quotaLines(providerId: string, o: QuotaViewOptions = {}): 
           label: `${reading.plan.label} · ${reading.account}`,
         });
       } else {
-        print(
-          `\n  ${WHT}${reading.account}${R} ${D}${reading.error ?? "No usage data returned."}${R}\n`
-        );
+        print("");
+        print(`${B}${reading.account}${R}`);
+        print(`${GRY}usage not available${R}`);
       }
     }
     return sink;
   }
 
   if (!read.readable) {
-    print(`\n  ${WHT}${adapter.label}${R} — no way to read usage.\n`);
+    print("");
+    print(`${B}${adapter.label}${R}`);
+    print(`${GRY}usage not available${R}`);
     return sink;
   }
   if (!read.plan || read.plan.windows.length === 0) {
-    print(`\n  ${D}No usage data returned for ${adapter.label}.${R}\n`);
+    print("");
+    print(`${B}${adapter.label}${R}`);
+    print(`${GRY}usage not available${R}`);
     return sink;
   }
   renderPlan(adapter, read.plan);
@@ -193,111 +186,37 @@ function errorText(err: unknown): string {
 // Rendering
 // ---------------------------------------------------------------------------
 
-function renderPlan(adapter: QuotaAdapter, plan: PlanUsage): void {
+/**
+ * One plan as a table: the plan's name, a dim header, then one row per window.
+ * Window names are sized to their content, never cut: Antigravity reports ids
+ * such as `claude-opus-4-6-thinking` whose suffix is what tells two windows apart.
+ * A window at 80% or more used is shown in the warning colour.
+ */
+function renderPlan(_adapter: QuotaAdapter, plan: PlanUsage): void {
+  const rows = plan.windows.map((w) => ({
+    name: w.id,
+    used: `${w.used_pct}%`,
+    reset: w.resets_at ? formatRelativeReset(w.resets_at) : "-",
+    warn: w.used_pct >= 80,
+  }));
+  const header = { name: "WINDOW", used: "USED", reset: "RESETS IN" };
+  const nameWidth = Math.max(header.name.length, ...rows.map((r) => r.name.length));
+  const usedWidth = Math.max(header.used.length, ...rows.map((r) => r.used.length));
+  const withReset = rows.some((r) => r.reset !== "-");
   print("");
-  boxTop(plan.label);
-  boxRow("Provider", adapter.providerId);
-  boxRow("Windows", String(plan.windows.length));
-  boxBottom();
-
-  // Peak, not average: the window nearest its limit is the one that will stop
-  // the user working, and averaging hides it.
-  const peak = plan.windows.reduce((m, w) => Math.max(m, w.used_pct), 0);
-  const peakColor = colorFor(peak);
-  print("");
+  print(`${B}${plan.label}${R}`);
   print(
-    `  ${peakColor}${B}${peak}%${R} ${D}peak usage across ${plan.windows.length} window${plan.windows.length === 1 ? "" : "s"}${R}`
+    `${GRY}${header.name.padEnd(nameWidth)}  ${withReset ? header.used.padEnd(usedWidth) : header.used}${withReset ? `  ${header.reset}` : ""}${R}`
   );
-  print("");
-
-  // Size the name column to the CONTENT, not a fixed width. The old constant
-  // 14 was chosen when Antigravity reported four short gemini ids; the same
-  // account now reports 24 windows including `claude-opus-4-6-thinking` and
-  // `gemini-3.6-flash-medium`, which a 14-char column truncates to
-  // `claude-opus-4…` / `3.6-flash-med…` — losing exactly the tier suffix that
-  // distinguishes one window from the next.
-  //
-  // Clamped at both ends: 14 keeps providers with only short window names from
-  // collapsing into a ragged narrow column, and 28 keeps the row inside 80 columns
-  // (2 indent + 2 gutter + 28 name + 24 bar + 2 + 4 pct + 2 + reset).
-  //
-  // The +1 is the column SEPARATOR, and it is not cosmetic padding: the bar is
-  // printed immediately after the name with no space of its own, so a name that
-  // exactly fills the column butts straight against it. Antigravity's
-  // `tab_jump_flash_lite_preview` is 27 characters and did precisely that,
-  // rendering `tab_jump_flash_lite_preview░░░░` while every shorter row had a
-  // visible gap.
-  const NAME_MIN = 14;
-  const NAME_MAX = 28;
-  const widest = plan.windows.reduce((m, w) => Math.max(m, w.id.length), 0);
-  const nameWidth = Math.min(NAME_MAX, Math.max(NAME_MIN, widest + 1));
-
-  for (const w of plan.windows) {
-    const color = colorFor(w.used_pct);
-    const bar = buildUsageBar(w.used_pct / 100, color, 24);
-    const reset = w.resets_at ? formatRelativeReset(w.resets_at) : "";
-    const name = w.id.length > nameWidth ? `${w.id.slice(0, nameWidth - 1)}…` : w.id;
-    print(
-      `  ${GRY}│${R} ${WHT}${name.padEnd(nameWidth)}${R}${bar}  ${color}${String(w.used_pct).padStart(3)}%${R}  ${GRY}${I}${reset}${R}`
-    );
+  for (const r of rows) {
+    const used = `${r.warn ? YEL : ""}${withReset ? r.used.padEnd(usedWidth) : r.used}${r.warn ? R : ""}`;
+    print(`${r.name.padEnd(nameWidth)}  ${used}${withReset ? `  ${GRY}${r.reset}${R}` : ""}`);
   }
-
-  print("");
-  print(
-    `  ${GRN}█${R}${GRY} <50%${R}   ${YEL}█${R}${GRY} 50-80%${R}   ${RED}█${R}${GRY} >80%${R}   ${D}░ available${R}`
-  );
-  print("");
 }
 
-// ---------------------------------------------------------------------------
-// Box + bar helpers
-// ---------------------------------------------------------------------------
-
-function boxTop(title: string): void {
-  print(`  ${CYN}╭${"─".repeat(W)}╮${R}`);
-  const t = title.length > W - 2 ? title.slice(0, W - 3) : title;
-  print(`  ${CYN}│${R} ${B}${WHT}${t}${R}${" ".repeat(Math.max(0, W - 1 - t.length))}${CYN}│${R}`);
-  print(`  ${CYN}├${"─".repeat(W)}┤${R}`);
-}
-
-function boxRow(label: string, value: string): void {
-  const paddedLabel = label.padEnd(9);
-  const visLen = paddedLabel.length + value.length;
-  print(
-    `  ${CYN}│${R} ${GRY}${paddedLabel}${R}${WHT}${value}${R}${" ".repeat(Math.max(0, W - 1 - visLen))}${CYN}│${R}`
-  );
-}
-
-function boxBottom(): void {
-  print(`  ${CYN}╰${"─".repeat(W)}╯${R}`);
-}
-
-function colorFor(usedPct: number): string {
-  return usedPct < 50 ? GRN : usedPct < 80 ? YEL : RED;
-}
-
-export function buildUsageBar(usedFraction: number, color: string, width = 24): string {
-  // Exported helper — refresh so a caller outside quotaCommand still gets the
-  // current theme's escapes rather than whatever an earlier entry left behind.
-  refreshAnsi();
-  const clamped = Math.max(0, Math.min(1, usedFraction));
-  const usedCols =
-    clamped >= 1 ? width : Math.max(clamped > 0.005 ? 1 : 0, Math.round(clamped * width));
-  const freeCols = width - usedCols;
-  const usedPart = usedCols > 0 ? `${color}${"█".repeat(usedCols)}${R}` : "";
-  const freePart = freeCols > 0 ? `${D}${"░".repeat(freeCols)}${R}` : "";
-  return usedPart + freePart;
-}
-
-export function formatRelativeReset(resetTime: string): string {
+/** Time left until `resetTime`, in its two largest units (`2h 10m`), or `now`. */
+export function formatRelativeReset(resetTime: string, now: number = Date.now()): string {
   const resetAt = new Date(resetTime).getTime();
-  if (Number.isNaN(resetAt)) return "";
-  const diffMs = resetAt - Date.now();
-  if (diffMs <= 0) return "resets now";
-  const totalMinutes = Math.ceil(diffMs / (1000 * 60));
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0 && minutes > 0) return `resets ${hours}h ${minutes}m`;
-  if (hours > 0) return `resets ${hours}h`;
-  return `resets ${minutes}m`;
+  if (Number.isNaN(resetAt)) return "-";
+  return formatResetsIn(resetAt, now);
 }

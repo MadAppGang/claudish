@@ -112,7 +112,7 @@ test("--resume with nothing open clears the suspension", async () => {
   await s.state.commitFollow(() => ({ followSuspended: { at: Date.now(), reason: "test" } }));
   const resumed = await cli(s, ["switch", "claude", "--resume"]);
   expect(resumed.exitCode).toBe(0);
-  expect(resumed.stdout.join("\n")).toContain("Automatic follow is on again");
+  expect(resumed.stdout.join("\n")).toContain("Automatic switching is on again");
   expect(suspended(s)).toBeUndefined();
 });
 

@@ -48,3 +48,36 @@ describe("usage of a provider that is not logged in", () => {
     expect((err as Error).message).toContain("`claudish login grok`");
   });
 });
+
+describe("usage of a logged-in provider", () => {
+  const resetsSoon = new Date(Date.now() + (2 * 60 + 10) * 60_000 - 1_000).toISOString();
+  const loggedIn: QuotaAdapter = {
+    providerId: "antigravity",
+    label: "Antigravity",
+    capability: () => ({ kind: "endpoint" }),
+    isAvailable: () => true,
+    poll: async () => ({
+      label: "Antigravity Pro",
+      source: "provider",
+      observed_at: new Date().toISOString(),
+      windows: [
+        { id: "claude-opus-4-6-thinking", used_pct: 12, resets_at: resetsSoon },
+        { id: "gemini-3", used_pct: 85 },
+      ],
+    }),
+  };
+
+  test("one plain table: WINDOW, USED, RESETS IN; no boxes, bars or legend", async () => {
+    const lines = await quotaLines("antigravity", {
+      resolve: (id) => (id === "antigravity" ? loggedIn : undefined),
+    });
+    const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+    expect(lines.map((line) => line.replace(sgr, ""))).toEqual([
+      "",
+      "Antigravity Pro",
+      "WINDOW                    USED  RESETS IN",
+      "claude-opus-4-6-thinking  12%   2h 10m",
+      "gemini-3                  85%   -",
+    ]);
+  });
+});

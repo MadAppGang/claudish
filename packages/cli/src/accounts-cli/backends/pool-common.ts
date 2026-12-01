@@ -11,7 +11,13 @@ import { getStateStore } from "../../auth/accounts/state-store.js";
 import { type AccountProvider, isAccountsError } from "../../auth/accounts/types.js";
 import type { AccountRef, AccountRow } from "../backend.js";
 import { AccountCancelled, AccountCommandError } from "../errors.js";
-import { type ProviderReport, poolJson, renderPoolLines } from "../views/usage-view.js";
+import {
+  type ProviderReport,
+  poolJson,
+  problemOf,
+  renderPoolLines,
+  tableRowOf,
+} from "../views/usage-view.js";
 
 /** The pool's description; an unreadable account list is reported, never shown as empty. */
 export function poolReport(provider: AccountProvider): ProviderReport {
@@ -29,7 +35,7 @@ export function poolReport(provider: AccountProvider): ProviderReport {
 /**
  * The pool's rows as the dispatcher and the selector see them. Throws when
  * unreadable. `unavailable` names the rows whose usage read just failed, so a row
- * with no stored reading says "usage unavailable" rather than "usage unknown".
+ * with no stored reading says `usage not available` across its usage columns.
  */
 export function poolRows(
   provider: AccountProvider,
@@ -43,39 +49,20 @@ export function poolRows(
   const pool = report.pool;
   return pool.accounts.map((row) => {
     const view = accountView(row, pool, now);
-    const usage =
-      view.usage.kind === "unknown"
-        ? unavailable.has(row.ref.id)
-          ? "usage unavailable"
-          : view.usage.text
-        : view.usage.windows.map((w) => w.text).join("  ");
-    const holder =
-      row.holder?.kind === "claude-code"
-        ? "held by Claude Code"
-        : row.holder?.kind === "unknown"
-          ? `holder unknown: ${row.holder.reason}`
-          : undefined;
-    const blocker =
-      view.status === "exhausted"
-        ? (view.resetText ?? "exhausted")
-        : view.status === "needs-login"
-          ? "needs login"
-          : view.status === "disabled"
-            ? "disabled"
-            : view.stateUnreadable
-              ? "state unreadable"
-              : undefined;
+    const problem = problemOf(view);
     return {
       id: row.ref.id,
       label: row.record.label,
       ...(view.email ? { email: view.email } : {}),
       ...(view.orgName ? { orgName: view.orgName } : {}),
       ...(view.plan ? { plan: view.plan } : {}),
-      usage,
-      ...(holder ? { holder } : {}),
-      ...(blocker ? { blocker } : {}),
+      table: tableRowOf(row, view, unavailable.get(row.ref.id)),
+      ...(problem ? { problem } : {}),
       ...(provider === "native-anthropic" && row.holder && row.holder.kind !== "claudish"
-        ? { notSwitchable: holder ?? "not held by claudish" }
+        ? {
+            notSwitchable:
+              row.holder.kind === "claude-code" ? "already active" : "can't switch to it now",
+          }
         : {}),
       enabled: row.record.enabled,
     };
@@ -90,20 +77,17 @@ export async function refreshPoolCaches(): Promise<void> {
   state.read(true);
 }
 
-/**
- * The pool's usage block. With no account named and no other provider, the
- * detail lines (thresholds, strategy, source health) are printed too.
- */
+/** The pool's usage block; `verbose` adds each row's details and the pool's settings. */
 export function poolUsage(
   provider: AccountProvider,
   ref: AccountRef | undefined,
-  o: { json: boolean; detailed: boolean; unavailable?: ReadonlyMap<string, string> }
+  o: { json: boolean; verbose: boolean; unavailable?: ReadonlyMap<string, string> }
 ): string[] | object {
   const report = poolReport(provider);
   const unavailable = o.unavailable ?? new Map<string, string>();
   if (o.json) return poolJson(report, ref?.id, unavailable);
   return renderPoolLines(report, {
-    detailed: o.detailed,
+    verbose: o.verbose,
     now: Date.now(),
     unavailable,
     ...(ref ? { onlyId: ref.id } : {}),

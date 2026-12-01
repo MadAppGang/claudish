@@ -126,5 +126,5 @@ test("--follow on with one Claude account says it starts at two", async () => {
   writeFileSync(config, JSON.stringify(doc));
   getAccountRegistry().invalidate();
   const on = await follow("on");
-  expect(on.stdout.join("\n")).toContain("two or more");
+  expect(on.stdout.join("\n")).toContain("a second Claude account");
 });

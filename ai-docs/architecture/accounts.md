@@ -1021,8 +1021,8 @@ organization's uuid is never shown in its place. `identity` is kept whole by `lo
 
 | Verb | What it does |
 |---|---|
-| `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched: Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints the item's `security` line size against the limit |
-| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). A non-zero exit: exit 1 naming the code, H still held. (c) Re-reads the item: no tokens is exit 1 "Claude Code did not save a login". A top-level key present before and gone now is named on stderr (``Claude Code's login dropped: mcpOAuth``), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints ``Added Claude account N (email); Claude Code now holds it; claudish holds H.`` |
+| `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched: Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints one line: ``Added <email> (active).``, or ``<email> is already added (active).`` for a registered account. A displaced account is not mentioned |
+| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). Nothing is printed before Claude Code's own output. A non-zero exit: exit 1, ``Login didn't finish. Nothing changed.``, H still held. (c) Re-reads the item: no tokens is the same exit 1 and line. A dropped `mcpOAuth` is said on stderr as ``Your MCP logins are gone after this login. Log in to them again in Claude Code.`` (any other dropped top-level key by name), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints one line, naming N by its email (its name when it has none): ``Added <email> (active).`` for a new N, ``Logged in again as <email> (active).`` for a registered one; nothing about H, and nothing when H is saved first |
 | `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
 
 ## Switching Claude Code's login, as built
@@ -1481,29 +1481,56 @@ ownership before the store and changes no selection state; a refresh is allowed 
 Code holds, or whose holder is unknown, never touches claudish's store or a refresh: Claude Code's
 item is read once under a read grant, and its access token reads only the row its login is
 (`accountOfItem`, `findClaudeRow`), and only when that row is held in that same item. Every other
-row, a 401, a body with no plan window and a failed token are `usage unavailable` (the text view adds
-`usage read: <reason>`, `--json` a `usageUnavailable` field), with one request and no retry. A
+row, a 401, a body with no plan window and a failed token are unavailable (the table says
+`usage not available` across the row's usage columns; `--verbose` adds the reason in plain words
+from `USAGE_REASON`, `--json` a `usageUnavailable` field), with one request and no retry. A
 reading is recorded through `pool.report` (`kind: "usage"`), so the next `usage claude` and the
 selection policy see the same numbers. The selector's rows are read only once the selector is to
 open (`AccountBackend.selectorRows`), never without a terminal.
 
+**The accounts table** (`accounts-cli/views/account-table.ts`) is what `usage <provider>` prints
+for a pooled provider and what the selector shows: one dim header row, then one row per account,
+columns aligned across rows:
+
+```
+claude
+ACCOUNT              ORGANIZATION  PLAN          SESSION  RESETS IN  WEEK  RESETS IN  NAME    STATUS
+jack@passflow.cloud  Passflow      Claude Max    12%      2h 10m     61%   4d 3h      second
+i@madappgang.com     Jack Rudenko  Claude Ultra  -        -          31%   4d 20h             active
+```
+
+ACCOUNT is the email (a Codex account without one: its ChatGPT id; else the name). Percent is
+used. The window names are Claude Code's own (its `/usage` screen says "Current session" and
+"Current week"): `5h` is `session`, `7d` is `week`; any other window keeps its id. RESETS IN is time
+left in the two largest units (`4d 3h`, `2h 10m`, `25m`, `now`; `formatResetsIn`). `-` means no
+data. A column empty in every row is left out. NAME is the account's name, empty when it is the
+email. STATUS is `active` (for Claude, the account Claude Code uses now: the row held for the item;
+for Codex, the selection) or `disabled`. A row whose usage read failed says `usage not available`
+across its usage columns. A dim line goes under a row only when the user must act: ``Log in again:
+claudish login claude <name>``, ``Finish the switch: claudish switch claude --resume``, ``Add it from
+Claude Code: claudish add claude --from-claude-code`` or ``Fix the account file: <command>``. The
+strategy is printed only when it is not `sticky`.
+
+`--verbose` adds, under each row, the window details with the local reset time (``week 61% used,
+resets in 4d 3h (Fri 09:00)``), the reason a read failed, a reached limit, the reason a login is
+needed and when the account was last used, then ``Moves to the next account when one is 90% used.``
+(with the per-window thresholds the config names). Codex's live quota read runs only under
+`--verbose`. `--json` is unchanged. A single-login provider's `usage` is one plain table per plan
+(`views/quota-view.ts`): `WINDOW`, `USED`, `RESETS IN`.
+
 **The selector** (`picker/AccountPicker.tsx`, booted by `picker/account-picker-run.tsx`) opens
 only through the gate above, reached from `accounts-cli/select.ts` by dynamic import (pinned in
 `picker/import-direction.test.ts`). It follows `picker.md`: inline, one list and one cursor, plain
-aligned columns, stderr quiet while drawn. A row reads `email  organization  plan  usage  label`
-(`pickerRowsFor`): `jack@passflow.cloud  Passflow  Claude Max 20x  5h 23% ↻14:05  7d 61% ↻Fri 09:00
-second`, the organization and the label dim, and the label last (the command line still takes it;
-the selector returns the account id). A row with no email leads with its label. A column empty in
-every row leaves no gap, and a narrow terminal cuts a row from its end, so the email is the last to
-go. Who holds an account is not a column (`usage claude` and its `--json` keep it); a row the verb
-cannot take (for `switch`: one claudish does not hold, or a disabled one) is dimmed with its reason
-and skipped by the cursor. The status reads `1 account`, `2 accounts`. `login` and `add` offer `New
-account…`; a name an existing row carries moves the cursor to that row. `usage claude` prints a
-Claude row with an email in the same order.
+aligned columns, stderr quiet while drawn. It draws the same table (`accountPickerFor`): the header
+once, dim, above the rows, each row pre-aligned (`segments`), so a narrow terminal cuts a row from
+its end and the email is the last to go. A row the verb cannot take (for `switch`: the active one,
+`already active`, one claudish cannot switch to now, or a disabled one) is dimmed with its reason
+and skipped by the cursor; what the user must do about the focused row shows under the list. The
+status reads `1 account`, `2 accounts`. `login` and `add` offer `New account…`; a name an existing
+row carries moves the cursor to that row. Without a terminal the command is refused with ``Name the
+account: claudish <verb> <provider> <account>`` and the account names.
 
-**What a row shows.** A window is `5h 23% ↻14:05`: its use, then its reset in local time
-(`formatResetShort`: the clock today, the weekday and clock within the next 7 days, the day and
-month further on). A Claude plan is named the way Claude Code names it (`claudePlanName`, `claude-plan.ts`; the
+**What a row shows.** A Claude plan is named the way Claude Code names it (`claudePlanName`, `claude-plan.ts`; the
 `plan display name`, `plan display name source`, `plan display name pattern` and `plan display
 names` facts, read from Claude Code 2.1.333's `Mx` and `mti`): the profile's
 `organization.plan_display_name`, kept as `identity.planName` when it matches Claude Code's own
@@ -1517,6 +1544,19 @@ else the item's) and `identity.orgName` are display fields: every profile read o
 and `--from-claude-code` sets them to the read's values (`fillClaudeIdentity`), so a renamed
 organization or a changed plan shows after the next read; the organization's uuid is only ever
 added, never changed.
+
+**The words.** Every message names an account by its email (its name when it has none), and the
+name appears only inside commands. The account Claude Code uses now is `active`. No message uses
+claudish's internal words (holder, owner, item, grant, store, handoff, journal). The fixed lines:
+``Switched to <email> (active).`` then ``Open Claude Code sessions move to it within 30 seconds.``;
+``<email> is already active.``; an automatic switch: ``Switched to <email>. <other> hit its weekly
+limit.`` (or `session`, from the row's window at 100%); ``Removed <email>.``, and for the active
+account ``Removed <email>. Claude Code stays logged in to it.``; an unknown account in Claude Code:
+``Claude Code is logged in to an account claudish doesn't know. Add it first: claudish add claude
+--from-claude-code``; Claude Code's lock busy: ``Claude Code is saving its login right now. Try
+again in a few seconds.``; a switch's exit 3: ``The switch stopped halfway. Finish it: claudish
+switch claude --resume`` (its cause goes to the debug log; `--resume` keeps its own cause, which
+says what to wait for); a cancel: ``Cancelled. Nothing changed.``
 
 **`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
 `state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up

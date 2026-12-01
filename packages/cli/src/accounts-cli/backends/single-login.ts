@@ -110,7 +110,7 @@ export function singleLoginBackend(
   const row = async (): Promise<AccountRow> => ({
     id: "default",
     label: "default",
-    blocker: await login.status(),
+    table: { account: "default", windows: [], status: await login.status() },
   });
   return {
     rows: async () => [await row()],

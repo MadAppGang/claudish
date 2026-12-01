@@ -52,7 +52,7 @@ describe("accountView", () => {
     expect(v.identity).toBe("me@example.com");
     expect(v.plan).toBe("pro");
     expect(v.usage).toEqual({ kind: "unknown", text: "usage unknown" });
-    expect(v.lastSeen).toBe("never contacted · macOS Keychain (claudish-accounts)");
+    expect(v.lastSeen).toBe("not used yet");
     expect(v.loginCommand).toBe("claudish login codex work");
   });
 
@@ -123,11 +123,20 @@ describe("accountView", () => {
       kind: "windows",
       windows: [
         {
-          text: expect.stringMatching(/^5h 95% ↻\d\d:\d\d$/),
+          name: "session",
+          usedPercent: 95,
+          resetsIn: "1m",
+          text: "session 95% used, resets in 1m",
           overThreshold: true,
-          detail: expect.stringMatching(/^5h {2}95% used · 5% left · resets in 1m \(/),
+          detail: expect.stringMatching(/^session 95% used, resets in 1m \(\d\d:\d\d\)$/),
         },
-        { text: "7d 20%", overThreshold: false, detail: "7d  20% used · 80% left" },
+        {
+          name: "week",
+          usedPercent: 20,
+          text: "week 20% used",
+          overThreshold: false,
+          detail: "week 20% used",
+        },
       ],
     });
     const refilled = view({
@@ -149,9 +158,7 @@ describe("accountView", () => {
     expect(v.plan).toBe("pro");
   });
 
-  test("last seen is minutes since the last outcome, with the store", () => {
-    expect(view({ state: { lastSeenAt: NOW - 5 * 60_000 } }).lastSeen).toBe(
-      "last seen 5 min ago · macOS Keychain (claudish-accounts)"
-    );
+  test("last used is minutes since the last outcome; the store is never named", () => {
+    expect(view({ state: { lastSeenAt: NOW - 5 * 60_000 } }).lastSeen).toBe("last used 5 min ago");
   });
 });

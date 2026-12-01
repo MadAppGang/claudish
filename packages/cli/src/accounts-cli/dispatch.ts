@@ -67,11 +67,7 @@ export function findRow(
   return byEmail[0];
 }
 
-const NO_ACCOUNTS = [
-  "No subscription accounts are configured.",
-  "Add one with `claudish add codex`; `claudish add claude` adds the login Claude Code holds.",
-  "A Codex login (`claudish login codex`) is shown as `default (legacy file)` once it exists.",
-];
+const NO_ACCOUNTS = ["No accounts yet.", "Add one: claudish add claude, or claudish add codex"];
 
 function ok(lines: string[]): AccountCommandResult {
   return { stdout: lines, stderr: [], exitCode: 0 };
@@ -130,6 +126,7 @@ async function withoutProvider(
           ? await backend.usage?.(undefined, {
               refresh: command.refresh,
               json: command.json,
+              verbose: command.verbose,
               overview: true,
             })
           : await backend.stats(undefined, {
@@ -316,20 +313,15 @@ export function refusalWithoutAccount(
 ): string {
   const labels = rows.map((row) => row.label);
   const typed = command.provider?.typed ?? entry.key;
-  if (command.verb === "login" || command.verb === "add") {
-    return `claudish ${command.verb} ${typed} needs a name for a new account, or one of: ${labels.join(", ")}.`;
-  }
-  const example = labels[labels.length - 1] ?? "<account>";
-  return (
-    `claudish ${command.verb} ${typed} needs an account: ${labels.join(", ")}. ` +
-    `Example: claudish ${command.verb} ${typed} ${example}.`
-  );
+  const line = `Name the account: claudish ${command.verb} ${typed} <account>`;
+  return labels.length > 0 ? `${line}\nAccounts: ${labels.join(", ")}` : line;
 }
 
 function usageOptions(command: AccountCommand) {
   return {
     refresh: command.refresh,
     json: command.json,
+    verbose: command.verbose,
     ...(command.forecast ? { forecastMs: command.horizonMs ?? 168 * 3_600_000 } : {}),
   };
 }

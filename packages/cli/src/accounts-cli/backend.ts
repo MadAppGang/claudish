@@ -4,6 +4,8 @@
  * `default`, over its existing login.
  */
 
+import type { TableRow } from "./views/account-table.js";
+
 /** One account as the dispatcher and the selector see it. */
 export interface AccountRow {
   id: string;
@@ -11,14 +13,12 @@ export interface AccountRow {
   email?: string;
   /** The organization's name (a Claude account). */
   orgName?: string;
-  /** The plan as shown (`Claude Max 20x`). */
+  /** The plan as shown (`Claude Max`). */
   plan?: string;
-  /** Usage columns, already worded (`5h 41% ↻14:05  7d 12% ↻Fri 09:00`). */
-  usage?: string;
-  /** `held by Claude Code`, `holder unknown: handoff open`. */
-  holder?: string;
-  /** `exhausted until 19:40`, `needs login`, `disabled`, `state unreadable`. */
-  blocker?: string;
+  /** The row as the accounts table draws it (`views/account-table.ts`). */
+  table: TableRow;
+  /** What the user must do about the account, when anything: `Log in again: …`. */
+  problem?: string;
   /** Set when `switch claude` cannot take this row, with the reason. */
   notSwitchable?: string;
   enabled?: boolean;
@@ -63,8 +63,10 @@ export interface AccountBackend {
     o: {
       refresh: boolean;
       json: boolean;
-      /** Every provider at once: local reads only, no vendor call and no detail lines. */
+      /** Every provider at once: local reads only, no vendor call. */
       overview?: boolean;
+      /** Each row's details, the pool's settings, and a live quota read where one exists. */
+      verbose?: boolean;
       forecastMs?: number;
     }
   ): Promise<string[] | object>;

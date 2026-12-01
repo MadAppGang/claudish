@@ -1,6 +1,6 @@
 /**
- * The automatic follow of Claude Code's login, as `usage claude` shows it:
- * the setting, the last follow and a suspension, from `state.json`.
+ * Automatic switching of Claude Code's account, as `usage claude` shows it:
+ * the setting when off, the last switch and a stopped one, from `state.json`.
  */
 
 import { followEnabled } from "../../auth/accounts/claude-follow.js";
@@ -22,27 +22,39 @@ function clock(at: number): string {
 
 export function followLines(
   state: FollowState,
-  o: FollowViewContext & { labels: ReadonlyMap<string, string> }
+  o: FollowViewContext & {
+    /** Each account as messages name it: its email, else its name. */
+    labels: ReadonlyMap<string, string>;
+    /** The limit an account hit (`weekly`, `session`), when its usage says. */
+    limitOf?: (id: string) => string | undefined;
+    /** A follow that did not switch, with its reason. */
+    verbose?: boolean;
+  }
 ): string[] {
   const name = (id: string) => o.labels.get(id) ?? id;
   const lines: string[] = [];
-  if (o.setting === "off")
-    lines.push(`  ${dim("Automatic follow of Claude Code's login is off.")}`);
+  if (o.setting === "off") lines.push(dim("Automatic switching is off."));
   const last = state.lastFollow;
-  if (last) {
-    const move = `${name(last.from)} -> ${name(last.to)} at ${clock(last.at)}`;
+  if (last?.outcome === "switched") {
+    const limit = o.limitOf?.(last.from);
     lines.push(
-      last.outcome === "switched"
-        ? `  ${dim(`Claude Code's login followed ${move} (${name(last.from)} exhausted)`)}`
-        : `  ${dim(`Last automatic follow ${move}: ${last.outcome}${last.reason ? ` (${last.reason})` : ""}`)}`
+      dim(
+        `Switched to ${name(last.to)}. ${name(last.from)} hit its ${limit ? `${limit} ` : ""}limit.` +
+          (o.verbose ? ` (${clock(last.at)})` : "")
+      )
+    );
+  } else if (last && o.verbose) {
+    lines.push(
+      dim(
+        `Automatic switch from ${name(last.from)} to ${name(last.to)} at ${clock(last.at)}: ` +
+          `${last.outcome}${last.reason ? ` (${last.reason})` : ""}.`
+      )
     );
   }
   const suspended = state.followSuspended;
   if (suspended) {
-    lines.push(
-      `  ${warn(`Automatic follow is suspended since ${clock(suspended.at)}: ${suspended.reason}`)}`,
-      `  ${warn(`Run \`${RESUME}\` to settle it.`)}`
-    );
+    lines.push(warn(`The switch stopped halfway. Finish it: ${RESUME}`));
+    if (o.verbose) lines.push(dim(`  ${clock(suspended.at)}: ${suspended.reason}`));
   }
   return o.accounts < 2 && lines.length === 0 ? [] : lines;
 }
