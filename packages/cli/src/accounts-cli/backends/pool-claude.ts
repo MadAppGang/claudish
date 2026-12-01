@@ -11,7 +11,7 @@
 import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
-import type { AccountBackend, AccountRef } from "../backend.js";
+import type { AccountBackend, AccountRef, AccountRow } from "../backend.js";
 import { AccountCommandError } from "../errors.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
@@ -47,6 +47,35 @@ async function suspendOnUnknown(
     }
     throw err;
   }
+}
+
+/**
+ * The usage block with the automatic follow: the setting, the last follow and
+ * a suspension. An unreadable account list or state adds nothing.
+ */
+async function withFollow(
+  output: string[] | object,
+  rows: () => Promise<AccountRow[]>
+): Promise<string[] | object> {
+  const { getStateStore } = await import("../../auth/accounts/state-store.js");
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  const { followJson, followLines } = await import("../views/follow-view.js");
+  const snapshot = getStateStore().followSnapshot({ force: false });
+  let list: AccountRow[];
+  let setting: "on" | "off" | undefined;
+  try {
+    list = await rows();
+    setting =
+      getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"]?.follow;
+  } catch {
+    return output;
+  }
+  if (!snapshot.readable) return output;
+  const { readable: _readable, ...state } = snapshot;
+  const context = { setting, accounts: list.length };
+  if (!Array.isArray(output)) return { ...output, follow: followJson(state, context) };
+  const labels = new Map(list.map((row) => [row.id, row.label]));
+  return [...output, ...followLines(state, { ...context, labels })];
 }
 
 /** `switch claude --follow on|off`: the setting only; nothing of Claude Code's is read. */
@@ -195,7 +224,8 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       }),
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();
-      return poolUsage("native-anthropic", ref, { json: o.json, detailed: !o.overview });
+      const output = poolUsage("native-anthropic", ref, { json: o.json, detailed: !o.overview });
+      return withFollow(output, rows);
     },
     stats: (ref, o) => poolStats("native-anthropic", ref, o),
   };
