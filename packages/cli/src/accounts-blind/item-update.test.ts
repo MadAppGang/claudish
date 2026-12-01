@@ -1,0 +1,199 @@
+import { setKeychainTestDeps } from "../providers/keychain.js";
+setKeychainTestDeps({
+  run() {
+    throw new Error("unexpected keychain run");
+  },
+  runAsync() {
+    throw new Error("unexpected async keychain run");
+  },
+  spawnAsync() {
+    throw new Error("unexpected keychain spawn");
+  },
+});
+const { installScratch } = await import("./scratch.js");
+installScratch();
+const { afterAll, expect, test } = await import("bun:test");
+afterAll(() => setKeychainTestDeps(null));
+const { FakeClaudeCodeItem } = await import("../auth/claude-code-item.test-helper.js");
+const { claudeCodeItemBinding, claudeCodeSecureStorageServices } = await import(
+  "../auth/claude-code-facts.js"
+);
+const {
+  startItemWriter,
+  grantClaudeCodeItemAccess,
+  readClaudeCodeItem,
+  ItemTooLargeError,
+  itemLineBytes,
+  ITEM_LINE_LIMIT,
+  ClaudeCodeItemTargetRefusedError,
+} = await import("../auth/claude-code-credentials.js");
+const { linkSync, symlinkSync, renameSync, mkdirSync, writeFileSync } = await import("node:fs");
+const { join } = await import("node:path");
+const items: InstanceType<typeof FakeClaudeCodeItem>[] = [];
+afterAll(() => {
+  for (const item of items) item.cleanup();
+});
+function isolated(opts: ConstructorParameters<typeof FakeClaudeCodeItem>[0] = {}) {
+  const item = new FakeClaudeCodeItem({
+    backend: "keychain-file",
+    item: { note: "before" },
+    ...opts,
+  });
+  items.push(item);
+  return item;
+}
+test("REQ-26: two plausible spellings do not bind the first service", () => {
+  const f = isolated();
+  const env: NodeJS.ProcessEnv = {
+    ...f.env,
+    CLAUDE_CONFIG_DIR: "./" + f.configDir.split("/").pop(),
+  };
+  delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  const cwd = join(f.configDir, "..");
+  expect(claudeCodeSecureStorageServices("-credentials", env, cwd).length).toBeGreaterThan(1);
+  expect(claudeCodeItemBinding(env, cwd, { platform: "darwin" })).toBeNull();
+});
+test("REQ-31 REQ-32: a replaced keychain file accepts two updates through one grant", async () => {
+  const f = isolated({ replacesFile: true });
+  const g = f.grant("write");
+  for (const note of ["first", "second"]) {
+    const writer = await startItemWriter(g, g.binding, { note });
+    await writer.send();
+    expect(await writer.exited).toBe(0);
+    expect((await readClaudeCodeItem(g, g.binding, 1000))?.item).toEqual({ note });
+  }
+  const writes = f.calls.filter((c) => c.op === "add-generic-password");
+  expect(writes).toHaveLength(2);
+  for (const w of writes)
+    expect(w).toMatchObject({
+      service: g.binding.service,
+      account: g.binding.keychainAccount,
+      update: true,
+    });
+});
+test.each(["symlink", "hard link", "login keychain"])(
+  "REQ-31: an existing grant refuses a later %s without a security read",
+  async (kind) => {
+    const f = isolated();
+    const g = f.grant("write");
+    const file = g.binding.keychainFile!;
+    if (kind === "hard link") linkSync(file, file + ".second");
+    else if (kind === "symlink") {
+      renameSync(file, file + ".original");
+      symlinkSync(file + ".original", file);
+    } else {
+      if (!f.accountHome.startsWith(f.root + "/"))
+        throw new Error("expected an isolated account home");
+      const dir = join(f.accountHome, "Library", "Keychains");
+      mkdirSync(dir, { recursive: true });
+      const login = join(dir, "login.keychain-db");
+      writeFileSync(login, "test", { flag: "wx" });
+      renameSync(file, file + ".original");
+      linkSync(login, file);
+    }
+    const count = f.calls.length;
+    await expect(readClaudeCodeItem(g, g.binding, 1000)).rejects.toBeInstanceOf(
+      ClaudeCodeItemTargetRefusedError
+    );
+    expect(f.calls).toHaveLength(count);
+  }
+);
+test.each(["test marker", "wrong home", "credentials file"])(
+  "REQ-31: login keychain grant rejects %s",
+  (kind) => {
+    const f = isolated({ backend: "login-keychain" });
+    const env: NodeJS.ProcessEnv = { ...f.env, HOME: f.home };
+    const deps = { ...f.deps, realHome: () => f.home };
+    if (kind === "test marker")
+      Object.assign(env, { CLAUDISH_TEST_UPSTREAM: "http://127.0.0.1:1" });
+    if (kind === "wrong home") env.HOME = f.configDir;
+    if (kind === "credentials file") writeFileSync(f.credentialsFile, "{}");
+    expect(() => grantClaudeCodeItemAccess(env, "write", deps)).toThrow(
+      ClaudeCodeItemTargetRefusedError
+    );
+    expect(f.calls).toHaveLength(0);
+  }
+);
+test("REQ-32: oversized update reports the encoded bytes and limit without starting a writer", async () => {
+  const f = isolated();
+  const g = f.grant("write");
+  const before = f.processes.size;
+  const value = { note: "é".repeat(ITEM_LINE_LIMIT) };
+  const bytes = itemLineBytes(g.binding, value);
+  expect(bytes).toBeGreaterThan(ITEM_LINE_LIMIT);
+  const error = await startItemWriter(g, g.binding, value).then(
+    () => null,
+    (e) => e
+  );
+  expect(error).toBeInstanceOf(ItemTooLargeError);
+  expect(error.message).toContain(String(bytes));
+  expect(error.message).toContain(String(ITEM_LINE_LIMIT));
+  expect(f.processes.size).toBe(before);
+  expect(f.item()).toEqual({ note: "before" });
+});
+test("REQ-32: a short pipe write leaves stdin open", async () => {
+  const f = isolated();
+  let closed = false;
+  let input = "";
+  const deps = {
+    ...f.deps,
+    startSecurityWriter(check: () => void) {
+      const p = f.deps.startSecurityWriter(check);
+      return {
+        ...p,
+        async write(bytes: Uint8Array) {
+          input = new TextDecoder().decode(bytes);
+          return bytes.length - 1;
+        },
+        closeStdin() {
+          closed = true;
+          p.closeStdin();
+        },
+      };
+    },
+  };
+  const g = grantClaudeCodeItemAccess(f.env, "write", deps);
+  const w = await startItemWriter(g, g.binding, { note: "partial" });
+  try {
+    await w.send();
+  } catch {
+    /* Either outcome must leave the pipe open. */
+  }
+  expect(input).toContain("add-generic-password");
+  expect(input).toContain("-U");
+  expect(closed).toBe(false);
+  expect(f.item()).toEqual({ note: "before" });
+});
+
+test.each(["empty dir", "missing dir", "storage mismatch", "missing user", "space in user"])(
+  "REQ-26: binding itself is null for %s",
+  (kind) => {
+    const f = isolated();
+    const env = { ...f.env };
+    expect(claudeCodeItemBinding(env, f.root, { platform: "darwin" })).not.toBeNull();
+    if (kind === "empty dir") env.CLAUDE_CONFIG_DIR = "";
+    if (kind === "missing dir") env.CLAUDE_CONFIG_DIR = join(f.root, "not-present");
+    if (kind === "storage mismatch") env.CLAUDE_SECURESTORAGE_CONFIG_DIR = f.home;
+    if (kind === "missing user") delete env.USER;
+    if (kind === "space in user") env.USER = "test user";
+    expect(claudeCodeItemBinding(env, f.root, { platform: "darwin" })).toBeNull();
+  }
+);
+test("REQ-31: a file below Library/Keychains is refused even inside the config directory", () => {
+  const f = isolated();
+  const dir = join(f.home, "Library", "Keychains", "test-config");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "test.keychain-db");
+  writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+  const env = {
+    ...f.env,
+    HOME: f.home,
+    CLAUDE_CONFIG_DIR: dir,
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: dir,
+    CLAUDISH_KEYCHAIN_FILE: file,
+  };
+  expect(() =>
+    grantClaudeCodeItemAccess(env, "write", { ...f.deps, realHome: () => f.home })
+  ).toThrow(ClaudeCodeItemTargetRefusedError);
+  expect(f.calls).toHaveLength(0);
+});
