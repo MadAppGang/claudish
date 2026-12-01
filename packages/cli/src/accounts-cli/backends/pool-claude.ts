@@ -37,6 +37,17 @@ export interface ClaudeBackendDeps {
   check?: Partial<Pick<ClaudeChangeCheckDeps, "settleMs" | "sleep" | "claudeSwapPresent">>;
   /** Replaces the usage read of the rows `pick` keeps; tests hand in a fixed answer. */
   readUsage?: (pick: (row: AccountDescription) => boolean) => Promise<UsageReads>;
+  /** One line on stderr; tests collect them. */
+  warn?: (line: string) => void;
+}
+
+/** The one-line claude-swap notice, when its Keychain item exists. */
+async function warnIfClaudeSwap(deps: ClaudeBackendDeps): Promise<void> {
+  const { CLAUDE_SWAP_SHARED, claudeSwapPresent } = await import(
+    "../../auth/accounts/claude-change-check.js"
+  );
+  if (!(await (deps.check?.claudeSwapPresent ?? claudeSwapPresent)())) return;
+  (deps.warn ?? ((line: string) => process.stderr.write(`${line}\n`)))(CLAUDE_SWAP_SHARED);
 }
 
 type UsageReads = Map<string, ClaudeRowUsage>;
@@ -383,6 +394,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
     },
     signIn: (target, o) =>
       translated(async () => {
+        await warnIfClaudeSwap(deps);
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
         // A named row or a new name alike: Claude Code's own login, then read.
         return harnessLogin(deps, "ref" in target ? undefined : target.newLabel);
@@ -407,6 +419,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
           return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
+        await warnIfClaudeSwap(deps);
         const handoff = await handoffDeps(deps);
         const grant = await grantFor(deps, "write");
         const lines = await suspendOnUnknown(
