@@ -58,7 +58,7 @@ function pct(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
 
-/** One account's windows, e.g. `5h 41% · 7d 12%`, coloured once past its threshold. */
+/** One account's windows, e.g. `5h 41% ↻14:05  7d 12% ↻Fri 09:00`, coloured once past its threshold. */
 function renderWindows(view: AccountView, unavailable: string | undefined): string {
   if (view.usage.kind === "unknown") {
     return unavailable === undefined ? dim(view.usage.text) : warn("usage unavailable");

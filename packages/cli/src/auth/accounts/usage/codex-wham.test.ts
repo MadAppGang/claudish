@@ -378,7 +378,8 @@ describe("the reading after a login", () => {
       kind: "windows",
       windows: [
         {
-          text: "7d 3%",
+          // A reset a week or more away reads as its day and month.
+          text: expect.stringMatching(/^7d 3% ↻\d{1,2} \w{3}$/),
           overThreshold: false,
           // The reading's own reset (2100-01-01), shown in local time.
           detail: expect.stringMatching(
