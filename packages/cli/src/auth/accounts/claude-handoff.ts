@@ -798,7 +798,7 @@ export async function resumeClaudeHandoff(input: {
   deps: ClaudeHandoffDeps;
 }): Promise<string[]> {
   const state = input.deps.state ?? getStateStore();
-  await requireClaudeCodeFacts(["item", "locks"], {
+  await requireClaudeCodeFacts(["item", "locks", "account"], {
     env: input.deps.env ?? process.env,
     ...(input.deps.claudeCodeBinary ? { claudeCodeBinary: input.deps.claudeCodeBinary } : {}),
     ...(input.deps.checkFacts ? { checkFacts: input.deps.checkFacts } : {}),
@@ -1147,7 +1147,7 @@ export class ClaudeHandoff {
         entry.noticeAcceptedAt ??= acceptedAt;
       });
     }
-    await requireClaudeCodeFacts(["item", "locks"], {
+    await requireClaudeCodeFacts(["item", "locks", "account"], {
       env: this.env,
       ...(this.deps.claudeCodeBinary ? { claudeCodeBinary: this.deps.claudeCodeBinary } : {}),
       ...(this.deps.checkFacts ? { checkFacts: this.deps.checkFacts } : {}),

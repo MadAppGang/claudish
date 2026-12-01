@@ -234,3 +234,15 @@ test("a config file naming neither account is replaced, and H's block is not tak
   expect(authStatus(s).email).toBe(T_BLOCK.emailAddress);
   expect(readSavedConfigAccount(s.env, H)).toEqual(H_BLOCK);
 });
+
+test("a Claude Code whose account code differs is refused before any write", async () => {
+  const s = await setup();
+  s.deps.checkFacts = ((text: string) =>
+    text === "" ? [] : [{ group: "account", name: "config lock", expected: "x" }]) as never;
+  s.deps.claudeCodeBinary = async () => "claude code";
+  const item = s.fake.raw();
+  const config = fs.readFileSync(configPath(s), "utf8");
+  await expect(runSwitch(s)).rejects.toThrow("account config lock");
+  expect(s.fake.raw()).toBe(item);
+  expect(fs.readFileSync(configPath(s), "utf8")).toBe(config);
+});

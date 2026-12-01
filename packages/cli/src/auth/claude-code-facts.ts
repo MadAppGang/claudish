@@ -432,3 +432,38 @@ export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
     ".storage-write": 2,
   },
 };
+
+/**
+ * The fields Claude Code's own sign-in writes into `oauthAccount`, in its
+ * order; `displayName`, `fullName` and `profileFetchedAt` follow only when set.
+ * Read from Claude Code 2.1.333 (facts group `account`).
+ */
+export const CLAUDE_CODE_CONFIG_ACCOUNT_FIELDS = [
+  "accountUuid",
+  "emailAddress",
+  "organizationUuid",
+  "hasExtraUsageEnabled",
+  "billingType",
+  "accountCreatedAt",
+  "subscriptionCreatedAt",
+  "ccOnboardingFlags",
+  "claudeCodeTrialEndsAt",
+  "claudeCodeTrialDurationDays",
+  "seatTier",
+  "singleSeatTeam",
+  "planDisplayName",
+] as const;
+
+/**
+ * Claude Code reads the profile again when `oauthAccount.profileFetchedAt` is
+ * older than this, or when one of {@link CLAUDE_CODE_PROFILE_REREAD_FIELDS} is
+ * missing from the block.
+ */
+export const CLAUDE_CODE_PROFILE_MAX_AGE_MS = 86_400_000;
+
+export const CLAUDE_CODE_PROFILE_REREAD_FIELDS = [
+  "billingType",
+  "accountCreatedAt",
+  "subscriptionCreatedAt",
+  "ccOnboardingFlags",
+] as const;

@@ -17,9 +17,12 @@
 import { createHash } from "node:crypto";
 import {
   CLAUDE_ACCOUNT_BOUND_KEYS,
+  CLAUDE_CODE_CONFIG_ACCOUNT_FIELDS,
   CLAUDE_CODE_LOCK_FACTS,
   CLAUDE_CODE_OAUTH_FIELDS,
   CLAUDE_CODE_OAUTH_ITEM_KEY,
+  CLAUDE_CODE_PROFILE_MAX_AGE_MS,
+  CLAUDE_CODE_PROFILE_REREAD_FIELDS,
   CLAUDE_OAUTH_BETA,
   CLAUDE_OAUTH_CLIENT_ID,
   CLAUDE_OAUTH_PROFILE_URL,
@@ -35,7 +38,7 @@ import {
 } from "./claude-code-facts.js";
 
 export interface ClaudeCodeFactMismatch {
-  group: "login" | "item" | "usage" | "locks";
+  group: "login" | "item" | "usage" | "locks" | "account";
   name: string;
   expected: string;
 }
@@ -141,7 +144,7 @@ function countOf(source: string, literal: string): number {
 // Groups `login`, `item` and `usage`: one pattern per fact
 // ---------------------------------------------------------------------------
 
-type TextFactGroup = "login" | "item" | "usage";
+type TextFactGroup = "login" | "item" | "usage" | "account";
 
 interface TextFact {
   group: TextFactGroup;
@@ -152,6 +155,8 @@ interface TextFact {
   near: string;
   /** Omitted: the literal itself is the fact. */
   pattern?: RegExp;
+  /** A further test of the pattern's match against the whole source. */
+  verify?: (match: RegExpExecArray, source: string) => boolean;
 }
 
 /** Characters read before and after a fact's literal. */
@@ -171,9 +176,11 @@ function matchesNear(source: string, fact: TextFact): boolean {
   const { pattern } = fact;
   const offsets = offsetsOf(source, fact.near);
   if (!pattern) return offsets.length > 0;
-  return offsets.some((at) =>
-    pattern.test(source.slice(Math.max(0, at - NEAR_BEFORE), at + fact.near.length + NEAR_AFTER))
-  );
+  return offsets.some((at) => {
+    const window = source.slice(Math.max(0, at - NEAR_BEFORE), at + fact.near.length + NEAR_AFTER);
+    const match = pattern.exec(window);
+    return match !== null && (fact.verify?.(match, source) ?? true);
+  });
 }
 
 function literalFact(group: TextFactGroup, name: string, literal: string): TextFact {
@@ -241,6 +248,104 @@ const STORED_LOGIN = new RegExp(
     `clientId:${ID}\\.clientId,accountUuid:${ID}\\?\\.accountUuid,organizationUuid:${ID}\\?\\.organizationUuid\\}`,
   ].join(",")
 );
+
+/** A shape followed, within `gap` characters, by another. */
+function then(first: RegExp, second: RegExp, gap = 400): RegExp {
+  return new RegExp(`${first.source}.{0,${gap}}?${second.source}`);
+}
+
+/**
+ * Group `account`: what a switch relies on when it writes `oauthAccount` into
+ * Claude Code's config file. Which file Claude Code reads, the lock its config
+ * writer takes (proper-lockfile on `<file>.lock` with the default stale time),
+ * the block's fields, when Claude Code reads the profile again, the guard on
+ * its own profile write, and where `claude auth status` takes the account from.
+ */
+const ACCOUNT_FACTS: readonly TextFact[] = [
+  {
+    group: "account",
+    name: "config file suffix",
+    expected: "-custom-oauth when CLAUDE_CODE_CUSTOM_OAUTH_URL is set, none in production",
+    near: 'if(process.env.CLAUDE_CODE_CUSTOM_OAUTH_URL)return"-custom-oauth";',
+    pattern: shape(
+      'if(process.env.CLAUDE_CODE_CUSTOM_OAUTH_URL)return"-custom-oauth";switch(#()){case"local":return"-local-oauth";case"staging":return"-staging-oauth";case"prod":return""}'
+    ),
+  },
+  {
+    group: "account",
+    name: "config file name",
+    expected: ".claude<suffix>.json in CLAUDE_CONFIG_DIR, else the home directory",
+    near: "=`.claude${",
+    pattern: shape("{let #=`.claude${#()}.json`;return #(process.env.CLAUDE_CONFIG_DIR||#(),#)}"),
+  },
+  {
+    group: "account",
+    name: "legacy config file",
+    expected: "a non-empty .config.json in the config directory is read first",
+    near: '".config.json"),configPath:',
+    pattern: then(
+      shape(
+        '{legacyPath:#(#(),".config.json"),configPath:#(process.env.CLAUDE_CONFIG_DIR||#(),`.claude${#()}.json`)}'
+      ),
+      shape('if(#==="")#=#(#,"utf8")')
+    ),
+  },
+  {
+    group: "account",
+    name: "config lock",
+    expected: "<config file>.lock, with no stale time of its own",
+    near: "`Config lock compromised: ${",
+    pattern: new RegExp(
+      `let (${ID})=\`\\$\\{(${ID})\\}\\.lock\`.{0,200}?=await ${ID}\\(\\2,\\{lockfilePath:\\1,(?:(?!stale:)[^{}]){0,200}?onCompromised:`
+    ),
+  },
+  {
+    group: "account",
+    name: "oauthAccount fields",
+    expected: `${CLAUDE_CODE_CONFIG_ACCOUNT_FIELDS.join(", ")}, then displayName, fullName, profileFetchedAt`,
+    near: "{isSameAccountSignIn:",
+    pattern: shape(
+      `let #={${CLAUDE_CODE_CONFIG_ACCOUNT_FIELDS.map((field) => `${field}:#`).join(",")}??void 0};if(#)#.displayName=#;if(#)#.fullName=#;if(#!==void 0)#.profileFetchedAt=#;`
+    ),
+  },
+  {
+    group: "account",
+    name: "profile re-read",
+    expected: `profileFetchedAt older than ${CLAUDE_CODE_PROFILE_MAX_AGE_MS} ms, or no ${CLAUDE_CODE_PROFILE_REREAD_FIELDS.join(", ")}`,
+    near: ".oauthAccount?.profileFetchedAt,",
+    pattern: then(
+      shape("#=#.oauthAccount?.profileFetchedAt,#=#!==void 0&&Date.now()-#<@,"),
+      shape(
+        `if(#.oauthAccount&&!#&&${CLAUDE_CODE_PROFILE_REREAD_FIELDS.map((field) => `#.oauthAccount.${field}!==void 0`).join("&&")}&&#&&!#`
+      ),
+      600
+    ),
+    verify: (match, source) =>
+      new RegExp(
+        `[\\s,;{]${escapeRegExp(match[1] ?? "")}=${CLAUDE_CODE_PROFILE_MAX_AGE_MS}[,;]`
+      ).test(source),
+  },
+  {
+    group: "account",
+    name: "profile write guard",
+    expected:
+      "Claude Code merges a profile into oauthAccount only when account and organization match",
+    near: '"tengu_oauth_refresh_profile_merge_skipped"',
+    pattern: shape(
+      "let #=#.oauthAccount,#=#&&#&&#&&#.accountUuid===#.uuid&&#.organizationUuid===#.uuid;return #=Boolean(#)&&!#,#?{...#,oauthAccount:{...#,...#}}:#}"
+    ),
+  },
+  {
+    group: "account",
+    name: "auth status account",
+    expected:
+      "email, orgId and orgName from oauthAccount; storedLoginOrganizationUuid from the login item",
+    near: ".storedLoginOrganizationUuid=",
+    pattern: new RegExp(
+      `${ID}\\.email=(${ID})\\?\\.emailAddress\\?\\?null,${ID}\\.orgId=\\1\\?\\.organizationUuid\\?\\?null,${ID}\\.orgName=\\1\\?\\.organizationName\\?\\?null,.{0,200}?(?!\\1\\.)(${ID})\\.organizationUuid!==void 0\\)${ID}\\.storedLoginOrganizationUuid=\\2\\.organizationUuid`
+    ),
+  },
+];
 
 const TEXT_FACTS: readonly TextFact[] = [
   literalFact("login", "client id", `CLIENT_ID:"${CLAUDE_OAUTH_CLIENT_ID}"`),
@@ -388,6 +493,7 @@ const TEXT_FACTS: readonly TextFact[] = [
     ),
   },
   ...USAGE_FACTS,
+  ...ACCOUNT_FACTS,
 ];
 
 // ---------------------------------------------------------------------------
