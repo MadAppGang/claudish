@@ -896,9 +896,11 @@ export function valueArgs(value: string): string[] {
  *
  * The command goes over stdin so the secret never reaches argv; `-w` carries a
  * printable-ASCII value and `-X` hex carries any other; `-U` upserts (without it, a second write to
- * the same account fails with -25299); `-T /usr/bin/security` pins the ACL to
- * the same Apple-signed binary every read uses, which is what keeps subsequent
- * reads dialog-free.
+ * the same account fails with -25299). A NEW item gets `-T /usr/bin/security`,
+ * which pins its ACL to the same Apple-signed binary every read uses and keeps
+ * later reads dialog-free. An EXISTING item is updated without `-T`: on an
+ * existing item `-T` asks macOS to change its access list, which prompts for the
+ * login keychain password (`itemExistsForWrite`).
  *
  * The write is VERIFIED by reading the value back. macOS imposes its own limits
  * on item data, and rather than hard-code a size ceiling this cannot verify,
@@ -927,6 +929,22 @@ export function writeKeychainSecret(envVar: string, value: string): void {
  */
 const KEYCHAIN_ACCOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
 
+/**
+ * Whether the item exists, from its attributes only (`find-generic-password`
+ * with neither `-w` nor `-g`: no item data is read, so no dialog opens). Exit 0
+ * is present, 44 absent; any other exit throws, and nothing is written.
+ */
+function itemExistsForWrite(service: string, account: string): boolean {
+  const res = deps.run(genericPasswordArgs({ service, account }, false));
+  if (res.code === 0) return true;
+  if (res.code === EXIT_ITEM_NOT_FOUND) return false;
+  throw new KeychainError(
+    `Failed to store ${account} in the keychain: could not check whether it is already there: ` +
+      `${securityErrorDetail(res)}. Nothing was written.`,
+    res.code
+  );
+}
+
 /** Store (or replace) a value under an explicit service. See {@link writeKeychainSecret}. */
 export function writeKeychainItem(service: string, account: string, value: string): void {
   const unsupported = keychainUnavailableReason();
@@ -941,35 +959,38 @@ export function writeKeychainItem(service: string, account: string, value: strin
   // dropped rather than serving a value the store may or may not still hold.
   invalidateKeychainCache();
 
-  const cmd = [
-    "add-generic-password",
-    "-s",
-    quoteForStdin(service),
-    "-a",
-    quoteForStdin(account),
-    "-l",
-    quoteForStdin(`${service}: ${account}`),
-    "-D",
-    quoteForStdin("application password"),
-    "-j",
-    quoteForStdin("Stored by claudish"),
-    ...valueArgs(value),
-    "-U",
-    "-T",
-    quoteForStdin(SECURITY_BIN),
-    // Trailing keychain path, when one is targeted. Must come LAST — `security`
-    // treats the final positional argument as the keychain to operate on.
-    ...keychainFileArgs().map(quoteForStdin),
-  ].join(" ");
+  const command = (withAcl: boolean) =>
+    [
+      "add-generic-password",
+      "-s",
+      quoteForStdin(service),
+      "-a",
+      quoteForStdin(account),
+      "-l",
+      quoteForStdin(`${service}: ${account}`),
+      "-D",
+      quoteForStdin("application password"),
+      "-j",
+      quoteForStdin("Stored by claudish"),
+      ...valueArgs(value),
+      "-U",
+      // An existing item keeps its access list: `-T` there is an ACL change,
+      // which macOS answers with a login keychain password prompt.
+      ...(withAcl ? ["-T", quoteForStdin(SECURITY_BIN)] : []),
+      // Trailing keychain path, when one is targeted. Must come LAST — `security`
+      // treats the final positional argument as the keychain to operate on.
+      ...keychainFileArgs().map(quoteForStdin),
+    ].join(" ");
 
-  const line = `${cmd}\n`;
-  const lineBytes = Buffer.byteLength(line, "utf8");
+  // The size is checked on the longer line (a new item's) before `security` runs.
+  const lineBytes = Buffer.byteLength(`${command(true)}\n`, "utf8");
   if (lineBytes > MAX_STDIN_LINE) {
     throw new KeychainError(
       `Cannot store ${account}: value is too large for the keychain write path ` +
         `(${lineBytes} bytes on the command line, limit ${MAX_STDIN_LINE})`
     );
   }
+  const line = `${command(!itemExistsForWrite(service, account))}\n`;
 
   const res = deps.run(["-i"], line);
   if (res.code !== 0) {

@@ -66,6 +66,13 @@ function measuredRunner() {
       }
       return last;
     }
+    if (args[0] === "find-generic-password" && !args.includes("-w")) {
+      const service = args[args.indexOf("-s") + 1];
+      const account = args[args.indexOf("-a") + 1];
+      return items.has(JSON.stringify([service, account]))
+        ? { code: 0, stdout: "", stderr: "" }
+        : { code: 44, stdout: "", stderr: "" };
+    }
     if (args[0] === "find-generic-password" && args.includes("-w")) {
       const service = args[args.indexOf("-s") + 1];
       const account = args[args.indexOf("-a") + 1];
@@ -184,14 +191,16 @@ describe("writeKeychainItem long account records", () => {
     const overhead = Buffer.byteLength(fake.stdinCalls[0] as string, "utf8") - short.length;
     fake.stdinCalls.length = 0;
 
-    const value = printable(4000 - overhead);
-    writeKeychainItem(service, account, value);
+    // A new item's line is the longest (it adds `-T`): the cap is measured on it.
+    const other = `${account}x`;
+    const value = printable(4000 - overhead - 2); // the account is in -a and in -l
+    writeKeychainItem(service, other, value);
     expect(fake.stdinCalls).toHaveLength(1);
     expect(Buffer.byteLength(fake.stdinCalls[0] as string, "utf8")).toBe(4000);
-    expect(readKeychainItem(service, account, { uncached: true })).toBe(value);
+    expect(readKeychainItem(service, other, { uncached: true })).toBe(value);
     fake.stdinCalls.length = 0;
 
-    keychainError(() => writeKeychainItem(service, account, `${value}a`));
+    keychainError(() => writeKeychainItem(service, other, `${value}a`));
     expect(fake.stdinCalls).toHaveLength(0);
   });
 

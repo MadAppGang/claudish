@@ -186,6 +186,20 @@ Reproducing a miss needs no real keychain and no logout: `antigravity-token.ts` 
 so a `PATH` shim that exits 44 intercepts exactly the one call. Measured that way against the real
 `hasSharedAntigravityToken()`: **2 leaked lines before the fix, 0 after.**
 
+### 5. `-T` on an EXISTING item prompts for the login keychain password
+
+`add-generic-password -U -T <app>` on an existing item asks macOS to change its access list and
+prompts for the login keychain password (seen live 2026-12-01; followed by repeated "wants to use
+the login keychain" prompts until reboot). Update without `-T`.
+
+`writeKeychainItem` therefore asks first, from attributes only: `find-generic-password -s <svc>
+-a <acct>` with neither `-w` nor `-g`, so no item data is read and no dialog opens. Exit 0: the item
+exists, and the write is `add-generic-password … -U` without `-T`. Exit 44: it is absent, and the
+write creates it with `-T /usr/bin/security`, as before. Any other exit throws, and nothing is
+written. The stdin size cap is measured on the creation line, the longer of the two, before either
+`security` call. The other `add-generic-password` writers never pass `-T`: the Antigravity token
+(`antigravity-token.ts`) and Claude Code's login item (`claude-code-credentials.ts`).
+
 ### Other measured constants
 
 | Condition | exit |
@@ -204,7 +218,8 @@ is Apple-signed with a stable path, so a value written through it reads back thr
 A native binding inside a `bun`-compiled executable presents a different identity that changes
 with every rebuild and every `bun` upgrade — surfacing as a fresh "claudish wants to access your
 keychain" dialog each time. The subprocess is the less elegant option and the only quiet one.
-Writes pass `-T /usr/bin/security` to pin that ACL explicitly.
+A NEW item is written with `-T /usr/bin/security` to pin that ACL explicitly; an existing item is
+updated without `-T` (trap 5).
 
 ## Secrets never touch argv
 
@@ -263,7 +278,8 @@ The multi-subscription pool keeps one JSON token record per account under servic
 `claudish-accounts`, account `<provider>:<id>` (`KeychainTokenStore`, `auth/accounts/token-store.ts`;
 rationale in [`accounts.md`](./accounts.md)). A separate service means `hydrateKeychainIntoEnv` can
 never copy a refresh token into a child's environment. Writes go through `writeKeychainItem` with
-`-U` (overwrite) and `-T /usr/bin/security` (pin the ACL), and verify themselves by reading back.
+`-U` (overwrite), and `-T /usr/bin/security` (pin the ACL) only when the item is new (trap 5), and
+verify themselves by reading back.
 
 **Since MTL-372 this service also receives the migrated legacy Codex login.** On a Keychain platform
 with the default config, `~/.claudish/codex-oauth.json` is copied into
@@ -643,8 +659,10 @@ file in the test's temp `HOME`), so two child processes that move at once share 
 It accepts exactly three operations and throws on anything else, so a real `security` call cannot
 pass unnoticed:
 
-- `-i` with one `add-generic-password` line: it requires `-U` and `-T /usr/bin/security`, and exactly
-  one of `-w` or `-X`;
+- `-i` with one `add-generic-password` line: it requires `-U`, exactly one of `-w` or `-X`, and
+  `-T /usr/bin/security` on a creation and no `-T` on an update of an existing item;
+- `find-generic-password -s -a` without `-w`: the existence check a write makes first, exit 0 or 44
+  (the `presenceExit` fault fails it);
 - `find-generic-password -s -a -w`: the value plus `\n`, or exit 44;
 - `delete-generic-password`.
 
