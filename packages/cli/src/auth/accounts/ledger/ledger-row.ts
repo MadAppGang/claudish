@@ -145,7 +145,9 @@ const accountIdSchema = z
   .string()
   .refine(
     (id) =>
-      ACCOUNT_ID_PATTERN.test(id) || id === LEGACY_CODEX_ACCOUNT_ID || id === SINGLE_LOGIN_ACCOUNT_ID
+      ACCOUNT_ID_PATTERN.test(id) ||
+      id === LEGACY_CODEX_ACCOUNT_ID ||
+      id === SINGLE_LOGIN_ACCOUNT_ID
   );
 
 export const windowReadingSchema = z.object({

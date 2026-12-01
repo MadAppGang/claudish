@@ -39,6 +39,7 @@ const { SINGLE_LOGIN_LEDGER_PROVIDERS } = await import("../auth/accounts/ledger/
 const { statsOutput } = await import("../accounts-cli/views/stats-view.js");
 type ProviderTransport = import("../providers/transport/types.js").ProviderTransport;
 type Context = import("hono").Context;
+type StatsEvent = import("../stats-otlp.js").StatsEvent;
 
 const realFetch = globalThis.fetch;
 let accountsDir = "";
@@ -150,6 +151,16 @@ describe("single-login providers write usage-ledger rows", () => {
       expect(text).toContain("test-model-1");
     });
   }
+
+  test("StatsEvent has no field for an account, a label or a credential", () => {
+    // A field named after any of them fails to compile here.
+    type Identity = Extract<
+      keyof StatsEvent,
+      `${string}label${string}` | `${string}account${string}` | `${string}credential${string}`
+    >;
+    const noIdentity: [Identity] extends [never] ? true : never = true;
+    expect(noIdentity).toBe(true);
+  });
 
   test("a metered provider writes no row", async () => {
     await serve("gemini");

@@ -5,6 +5,7 @@ import { type FollowTrigger, getFollowTrigger } from "../auth/accounts/claude-fo
 import type { AccountsError } from "../auth/accounts/types.js";
 import { isUnifiedQuotaRejection } from "../auth/accounts/usage/anthropic.js";
 import { credentials } from "../auth/credentials/authority.js";
+import { extractSessionId } from "../hooks/harness.js";
 import { requestHooksOf } from "../hooks/request-stage.js";
 import { log, maskCredential } from "../logger.js";
 import { redactForClient } from "../redact.js";
@@ -42,6 +43,7 @@ import {
   retryNativeAccount,
   selectNativeAccount,
 } from "./shared/native-account-swap.js";
+import { NativeLedger } from "./shared/native-ledger.js";
 import {
   type UpstreamReaderSlot,
   cancelEndsUpstreamWork,
@@ -356,8 +358,10 @@ export class NativeHandler implements ModelHandler {
         ...rest,
       });
     };
+    // The pooled sends' usage-ledger rows; a request the pool does not sign writes none.
+    const ledger = new NativeLedger(extractSessionId(payload) ?? null, target);
     try {
-      const sent = await this.send(c, forward, () =>
+      const sent = await this.send(c, forward, ledger, () =>
         fetch(url, {
           method: "POST",
           headers,
@@ -396,8 +400,10 @@ export class NativeHandler implements ModelHandler {
         // The first error event the stream carried: Anthropic reports an
         // overload or a mid-stream failure inside an HTTP 200 stream.
         let streamErrorType: string | undefined;
+        // The meter and the ledger read the stream's usage; nothing else does.
+        const counted = meter !== undefined || ledger.pooled;
         const noteEvent = (event: readonly string[]) => {
-          if (meter && streamErrorType === undefined) streamErrorType = sseErrorTypeOf(event);
+          if (counted && streamErrorType === undefined) streamErrorType = sseErrorTypeOf(event);
         };
         return c.body(
           new ReadableStream(
@@ -422,7 +428,7 @@ export class NativeHandler implements ModelHandler {
                 const forward = (lines: string[], text: string) => {
                   for (const line of lines) {
                     if (line.trim()) eventLog += `${line}\n`;
-                    if (meter) mergeSseUsage(line, usage);
+                    if (counted) mergeSseUsage(line, usage);
                   }
                   if (cancelled || !text) return;
                   controller.enqueue(encoder.encode(text));
@@ -474,6 +480,14 @@ export class NativeHandler implements ModelHandler {
                     cancelled,
                     ...(streamErrorType !== undefined ? { streamErrorType } : {}),
                   });
+                  ledger.finish(
+                    cancelled
+                      ? "cancelled"
+                      : anthropicResponse.ok && streamErrorType === undefined
+                        ? "ok"
+                        : "error",
+                    usage
+                  );
                   if (!cancelled) controller.close();
                 } catch (e) {
                   // The lines already read are forwarded, as they were before
@@ -493,6 +507,7 @@ export class NativeHandler implements ModelHandler {
                           ...(streamErrorType !== undefined ? { streamErrorType } : {}),
                         }
                   );
+                  ledger.finish(cancelled ? "cancelled" : "error", usage);
                   if (!cancelled) {
                     try {
                       controller.close();
@@ -534,10 +549,15 @@ export class NativeHandler implements ModelHandler {
         // A body that is not JSON (a gateway's HTML 502 page) keeps the status
         // that came with it.
         meterTurn(anthropicResponse.status, { error: parseError });
+        ledger.finish("error");
         // The parser quotes part of the text, which redaction by value cannot match.
         throw pooled ? new Error("Anthropic's response is not JSON") : parseError;
       }
       meterTurn(anthropicResponse.status, anthropicResponse.ok ? { usage: data?.usage } : {});
+      ledger.finish(
+        anthropicResponse.ok ? "ok" : "error",
+        anthropicResponse.ok ? data?.usage : undefined
+      );
       log("\n=== [NATIVE] Response ===");
       log(JSON.stringify(data, null, 2));
 
@@ -560,6 +580,7 @@ export class NativeHandler implements ModelHandler {
       const message = redactForClient(String(error));
       log(`[Native] Fetch Error: ${message}`);
       if (!metered) meterTurn(0, { error });
+      ledger.finish("error");
       return c.json(wrapAnthropicError(500, message), 500);
     }
   }
@@ -573,6 +594,7 @@ export class NativeHandler implements ModelHandler {
   private async send(
     c: Context,
     forward: ForwardRequest,
+    ledger: NativeLedger,
     post: () => Promise<Response>
   ): Promise<{ response: Response; use?: NativeAccountUse } | { answer: Response }> {
     const selected = await selectNativeAccount(c, forward);
@@ -595,8 +617,10 @@ export class NativeHandler implements ModelHandler {
     let { use } = selected;
     log(`[Native] account ${use.lease.account.label} (${use.lease.source})`);
     let response = await post();
+    ledger.observe(use, response);
     if (isUnifiedQuotaRejection(response.status, response.headers)) {
       await report(use, response);
+      ledger.closeOpen("quota");
       const retried = await retryNativeAccount(c, forward, use);
       // No second send: the first rejection, already reported, is the answer.
       if (retried.kind === "none") {
@@ -609,8 +633,10 @@ export class NativeHandler implements ModelHandler {
       use = retried.use;
       log(`[Native] retry on account ${use.lease.account.label} (${use.lease.source})`);
       response = await post();
+      ledger.observe(use, response);
       if (isUnifiedQuotaRejection(response.status, response.headers)) {
         await report(use, response);
+        ledger.closeOpen("quota");
         discard(response);
         const error = nativeCapacityError(use);
         return { answer: error ? this.accountsAnswer(c, error) : this.capacityLeftAnswer(c) };
@@ -618,6 +644,7 @@ export class NativeHandler implements ModelHandler {
     }
     await report(use, response);
     if (response.status === 401 && use.lease.source === "store") {
+      ledger.closeOpen("error");
       discard(response);
       return { answer: this.rejectedLoginAnswer(c, use.lease.account.label) };
     }
