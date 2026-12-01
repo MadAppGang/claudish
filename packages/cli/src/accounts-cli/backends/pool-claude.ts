@@ -17,6 +17,7 @@ import type { AccountDescription } from "../../auth/accounts/pool.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef, AccountRow } from "../backend.js";
 import { AccountCommandError } from "../errors.js";
+import type { ClaudeCodeShown } from "../views/usage-view.js";
 import type { ClaudeRowUsage } from "./claude-usage-read.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
@@ -344,14 +345,41 @@ async function adopt(deps: ClaudeBackendDeps, label: string | undefined) {
   );
 }
 
+/**
+ * The account `oauthAccount` in Claude Code's config file names, read from the
+ * backend's environment (the handoff's, when it has one). Under `bun test`
+ * with neither, it is not read: a test never reads the user's own config file.
+ */
+async function claudeCodeShown(deps: ClaudeBackendDeps): Promise<ClaudeCodeShown> {
+  const env = deps.env ?? deps.handoff?.env;
+  if (!env && process.env.NODE_ENV === "test") return undefined;
+  const { readClaudeCodeConfig, configAccountIds } = await import(
+    "../../auth/claude-code-config-file.js"
+  );
+  const { claudeCodeGlobalConfigPath } = await import("../../auth/claude-code-facts.js");
+  const read = readClaudeCodeConfig(claudeCodeGlobalConfigPath(env ?? process.env));
+  if (read.kind !== "ok" || !read.account) return null;
+  const { accountUuid, organizationUuid } = configAccountIds(read.account);
+  return {
+    ...(accountUuid ? { accountUuid } : {}),
+    ...(organizationUuid ? { organizationUuid } : {}),
+  };
+}
+
 export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
-  const rows = async () => poolRows("native-anthropic");
+  const rows = async () =>
+    poolRows("native-anthropic", Date.now(), new Map(), await claudeCodeShown(deps));
   return {
     rows,
     selectorRows: async () => {
       const now = Date.now();
       const reads = await readUsages(deps, needsUsageRead(now));
-      return poolRows("native-anthropic", Date.now(), unavailableOf(reads));
+      return poolRows(
+        "native-anthropic",
+        Date.now(),
+        unavailableOf(reads),
+        await claudeCodeShown(deps)
+      );
     },
     signIn: (target, o) =>
       translated(async () => {
@@ -428,6 +456,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         json: o.json,
         verbose: o.verbose === true,
         unavailable: unavailableOf(reads),
+        shown: await claudeCodeShown(deps),
       });
       return withFollow(output, rows, o.verbose === true);
     },

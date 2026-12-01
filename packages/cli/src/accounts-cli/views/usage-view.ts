@@ -27,6 +27,7 @@ import {
   accountView,
   windowName,
 } from "../../auth/accounts/account-view.js";
+import type { ConfigAccountIdentity } from "../../auth/accounts/claude-config-account.js";
 import type { AccountDescription, PoolDescription } from "../../auth/accounts/pool.js";
 import type { AccountProvider } from "../../auth/accounts/types.js";
 import { cliAnsi } from "../../theme/ansi.js";
@@ -84,21 +85,51 @@ export function paintTable(lines: readonly TableSegment[][]): string[] {
   return lines.map((segments) => segments.map(paint).join(""));
 }
 
-/** Who uses the account now: Claude Code for a Claude account, the selection for Codex. */
-function isActive(row: AccountDescription, view: AccountView): boolean {
-  return row.ref.provider === "native-anthropic" ? row.holder?.kind === "claude-code" : view.active;
+/**
+ * The account `oauthAccount` in Claude Code's config file names, by its ids;
+ * null when the file names none; undefined when it was not read.
+ */
+export type ClaudeCodeShown = ConfigAccountIdentity | null | undefined;
+
+/** Does Claude Code's config file name this row's account? */
+function shownRow(row: AccountDescription, shown: ConfigAccountIdentity | null): boolean {
+  const { accountUuid, organizationUuid } = row.record.identity;
+  if (!shown?.accountUuid || shown.accountUuid !== accountUuid) return false;
+  return (
+    !shown.organizationUuid || !organizationUuid || shown.organizationUuid === organizationUuid
+  );
+}
+
+/**
+ * Who uses the account now: Claude Code for a Claude account, the selection
+ * for Codex. A Claude account is `active` only when Claude Code's login item
+ * holds it and its config file names it too; when only one of the two names
+ * it, `login mismatch`.
+ */
+function claudeStatus(
+  row: AccountDescription,
+  view: AccountView,
+  shown: ClaudeCodeShown
+): "active" | "login mismatch" | undefined {
+  if (row.ref.provider !== "native-anthropic") return view.active ? "active" : undefined;
+  const held = row.holder?.kind === "claude-code";
+  if (shown === undefined) return held ? "active" : undefined;
+  const named = shownRow(row, shown);
+  if (held && named) return "active";
+  return held || named ? "login mismatch" : undefined;
 }
 
 /** One account as a table row; `unavailable` set when its usage read just failed. */
 export function tableRowOf(
   row: AccountDescription,
   view: AccountView,
-  unavailable: string | undefined
+  unavailable: string | undefined,
+  shown?: ClaudeCodeShown
 ): TableRow {
   // The email, else a Codex account's ChatGPT id, else the label.
   const account = view.email ?? row.record.identity.chatgptAccountId ?? view.label;
   const named = view.label.toLowerCase() !== account.toLowerCase();
-  const status = !view.enabled ? "disabled" : isActive(row, view) ? "active" : undefined;
+  const status = !view.enabled ? "disabled" : claudeStatus(row, view, shown);
   return {
     account,
     ...(view.orgName ? { org: view.orgName } : {}),
@@ -196,6 +227,8 @@ export function renderPoolLines(
     now: number;
     /** Rows whose usage read just failed, with the reason. */
     unavailable?: ReadonlyMap<string, string>;
+    /** The account Claude Code's config file names, when it was read. */
+    shown?: ClaudeCodeShown;
   }
 ): string[] {
   const name = accountVendorOf(report.provider);
@@ -212,7 +245,9 @@ export function renderPoolLines(
   const views = rows.map((row) => accountView(row, pool, o.now));
   const table = paintTable(
     accountTable(
-      rows.map((row, i) => tableRowOf(row, views[i] as AccountView, o.unavailable?.get(row.ref.id)))
+      rows.map((row, i) =>
+        tableRowOf(row, views[i] as AccountView, o.unavailable?.get(row.ref.id), o.shown)
+      )
     )
   );
   lines.push(table[0] as string);

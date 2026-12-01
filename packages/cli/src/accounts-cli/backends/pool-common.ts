@@ -12,6 +12,7 @@ import { type AccountProvider, isAccountsError } from "../../auth/accounts/types
 import type { AccountRef, AccountRow } from "../backend.js";
 import { AccountCancelled, AccountCommandError } from "../errors.js";
 import {
+  type ClaudeCodeShown,
   type ProviderReport,
   poolJson,
   problemOf,
@@ -40,7 +41,8 @@ export function poolReport(provider: AccountProvider): ProviderReport {
 export function poolRows(
   provider: AccountProvider,
   now = Date.now(),
-  unavailable: ReadonlyMap<string, string> = new Map()
+  unavailable: ReadonlyMap<string, string> = new Map(),
+  shown?: ClaudeCodeShown
 ): AccountRow[] {
   const report = poolReport(provider);
   if (report.error !== undefined || !report.pool) {
@@ -50,15 +52,20 @@ export function poolRows(
   return pool.accounts.map((row) => {
     const view = accountView(row, pool, now);
     const problem = problemOf(view);
+    const table = tableRowOf(row, view, unavailable.get(row.ref.id), shown);
     return {
       id: row.ref.id,
       label: row.record.label,
       ...(view.email ? { email: view.email } : {}),
       ...(view.orgName ? { orgName: view.orgName } : {}),
       ...(view.plan ? { plan: view.plan } : {}),
-      table: tableRowOf(row, view, unavailable.get(row.ref.id)),
+      table,
       ...(problem ? { problem } : {}),
-      ...(provider === "native-anthropic" && row.holder && row.holder.kind !== "claudish"
+      // A row Claude Code holds but does not show can be picked: the switch repairs it.
+      ...(provider === "native-anthropic" &&
+      row.holder &&
+      row.holder.kind !== "claudish" &&
+      table.status !== "login mismatch"
         ? {
             notSwitchable:
               row.holder.kind === "claude-code" ? "already active" : "can't switch to it now",
@@ -81,7 +88,12 @@ export async function refreshPoolCaches(): Promise<void> {
 export function poolUsage(
   provider: AccountProvider,
   ref: AccountRef | undefined,
-  o: { json: boolean; verbose: boolean; unavailable?: ReadonlyMap<string, string> }
+  o: {
+    json: boolean;
+    verbose: boolean;
+    unavailable?: ReadonlyMap<string, string>;
+    shown?: ClaudeCodeShown;
+  }
 ): string[] | object {
   const report = poolReport(provider);
   const unavailable = o.unavailable ?? new Map<string, string>();
@@ -91,6 +103,7 @@ export function poolUsage(
     now: Date.now(),
     unavailable,
     ...(ref ? { onlyId: ref.id } : {}),
+    ...(o.shown !== undefined ? { shown: o.shown } : {}),
   });
 }
 
