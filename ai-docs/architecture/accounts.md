@@ -1389,8 +1389,11 @@ does not hold, or a disabled one) is dimmed with its reason and skipped by the c
 `state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up
 into hourly rows counts its requests as `summarized`, since a rollup carries no outcome), tokens,
 models, first and last request and quota rejections, and per provider the no-eligible intervals.
-Labels come from the account list when it reads, else from the rows. A provider whose rows the
-ledger does not carry yet prints ``<provider>: no usage records yet.``
+Labels come from the account list when it reads, else from the rows (only a Codex row carries
+one; a Claude row names the account id alone, and a single login is shown as `default`). Every
+provider of the capability table writes rows: Codex and the single logins from `ComposedHandler`,
+the Claude pool from `NativeHandler` (`NativeLedger`); `allowance.md`, "The usage ledger", has
+the table. A provider with no row in the period prints ``<provider>: no usage records yet.``
 
 **Who makes the item grant.** `accounts-cli/backends/pool-claude.ts` is the only caller of
 `grantClaudeCodeItemAccess`: a read grant for adoption, `add` and `login`, a write grant for

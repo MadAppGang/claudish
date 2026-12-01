@@ -52,6 +52,23 @@ closed sets and pattern-checked identifiers (`ledger-row.ts`): the plan type map
 a model id `^[A-Za-z0-9._:/@-]{1,80}$`, else `"other"`. No body text, no header text, no project.
 That is why the ledger needs no redaction pass (`adapters.md`, sink table).
 
+**Every provider of the account verb table writes rows** (`LEDGER_PROVIDERS`, pinned to
+`accounts-cli/capabilities.ts` by `ledger-providers-contract.test.ts`):
+
+| Provider | Writer | Account id | Label | Windows |
+|---|---|---|---|---|
+| `openai-codex` | `ComposedHandler`, one row per pooled attempt (`AllowanceService.record`) | pooled id or `legacy-codex` | the account's, pattern-checked | Codex headers |
+| `native-anthropic` | `NativeHandler` through `NativeLedger` (`handlers/shared/native-ledger.ts`): a quota rejection or a refused stored login at once, the answer when its body ends | pooled id | none (null) | `anthropic-ratelimit-unified-*` |
+| `antigravity`, `grok-subscription`, `kimi-coding`, `meta-muse-code` | `ComposedHandler`, one row per request it signed, once the request is over | `default` | none (null) | none |
+
+`accountIdFits` refuses a pooled id for a single login and `default` for a pool, when a row is
+built and when it is parsed. The Claude and single-login rows go through
+`AllowanceService.recordHistory`, which never feeds an allowance model: they are history for
+`claudish stats`, nothing plans on them. Kimi Code's `KIMI_CODING_API_KEY` buys the same Coding
+Plan as the device-code login, so a request it signs is counted as the account `default` too. No
+row and no `StatsEvent` field carries a credential; the only label a row may carry is a Codex
+account's.
+
 `parent` (optional, the session pattern) is the Claude Code conversation that delegated the session
 through the MCP server. The server resolves it once per `create_session` / `team` call
 (`parentSessionForCall`) and hands it to each pane child as `CLAUDISH_PARENT_SESSION`, a launch var
