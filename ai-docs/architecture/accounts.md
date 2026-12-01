@@ -1213,8 +1213,16 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 - **A second switching tool undoes claudish's changes.** Another program that rewrites Claude
   Code's login or `oauthAccount` (claude-swap was seen doing it right after a claudish login) puts
   a different account back. claudish detects it once after each change it makes (`login`, `add`,
-  `switch`), and `usage claude` shows `relogin required` while the two disagree. A later change is caught by the next switch's own profile check, which refuses when
-  the account in Claude Code's login is not the one recorded as active.
+  `switch`), and `usage claude` shows `relogin required` while the two disagree. When the other
+  program changed the login item, claudish follows it: `usage claude` (not the overview), the account
+  selector and `switch claude` first compare the item's access-token fingerprint with the held
+  row's `boundAccess`, and only on a difference run the `--from-claude-code` adoption under a read
+  grant (one profile read, bounded by the usage deadline). An account no row is becomes a new row
+  Claude Code holds (`Added <email> from Claude Code.` before the table); a registered one becomes
+  the held row and the row held before becomes `claudish`, with nothing printed. An unreadable
+  state, an open handoff, no Claude rows or a failed read changes nothing. Neither the item nor the
+  config file is written and no token is refreshed. A change to `oauthAccount` alone is still only
+  shown as `relogin required`.
 - **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
   the code of each helper it calls directly, not the helpers those helpers call, and not a name
   shadowed in a nested scope or a `(0,F)()` call. A release that changes lock behaviour only below

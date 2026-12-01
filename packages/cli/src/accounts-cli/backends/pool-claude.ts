@@ -342,6 +342,83 @@ async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) 
   return lines;
 }
 
+/** The adoption's dependencies a switch's carry: tests hand them in through `handoff`. */
+function importDepsOf(handoff: ClaudeHandoffDeps): CheckImportDeps {
+  return {
+    configPath: handoff.configPath,
+    ...(handoff.env ? { env: handoff.env } : {}),
+    ...(handoff.state ? { state: handoff.state } : {}),
+    ...(handoff.store ? { store: handoff.store } : {}),
+    ...(handoff.profile ? { profile: handoff.profile } : {}),
+    ...(handoff.checkFacts ? { checkFacts: handoff.checkFacts } : {}),
+    ...(handoff.claudeCodeBinary ? { claudeCodeBinary: handoff.claudeCodeBinary } : {}),
+    ...(handoff.gateOptions ? { gateOptions: handoff.gateOptions } : {}),
+    ...(handoff.now ? { now: handoff.now } : {}),
+  };
+}
+
+/**
+ * Follows a login another program put into Claude Code's item. The item's
+ * access token is compared with the one the held row was bound with; only when
+ * they differ is the item's login adopted (`ClaudeAccountImport.adopt`, one
+ * profile read): an account no row is becomes a new row Claude Code holds, a
+ * registered one becomes the held row and the row held before becomes
+ * claudish's. An unreadable state, an open switch, no Claude rows or any
+ * failure changes nothing. Returns the line naming a row it added.
+ */
+async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
+  try {
+    const handoff = await handoffDeps(deps);
+    const snapshot = (await stateOf(handoff)).ownershipSnapshot({ force: true });
+    if (!snapshot.readable || snapshot.handoff) return [];
+    const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+    const rows = getAccountRegistry().snapshot("native-anthropic").accounts["native-anthropic"];
+    if (rows.length === 0) return [];
+    const credentials = await import("../../auth/claude-code-credentials.js");
+    const { CLAUDE_USAGE_DEADLINE_MS } = await import("./claude-usage-read.js");
+    const grant = await grantFor(deps, "read");
+    const item = await credentials.readClaudeCodeItem(
+      grant,
+      grant.binding,
+      CLAUDE_USAGE_DEADLINE_MS
+    );
+    const tokens = credentials.itemTokens(item);
+    if (!tokens) return [];
+    const { fingerprintOf } = await import("../../auth/accounts/token-store.js");
+    const { sameItemBinding } = await import("../../auth/accounts/claude-ownership.js");
+    const access = fingerprintOf(tokens.access);
+    const unchanged = Object.values(snapshot.accounts).some(
+      (fields) =>
+        fields.owner === "claude-code" &&
+        fields.heldItem !== undefined &&
+        sameItemBinding(fields.heldItem, grant.binding) &&
+        fields.boundAccess === access
+    );
+    if (unchanged) return [];
+    const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
+    const { fetchClaudeProfile } = await import("../../auth/claude-oauth.js");
+    const result = await new ClaudeAccountImport({
+      ...importDepsOf(handoff),
+      profile:
+        handoff.profile ??
+        ((token) => fetchClaudeProfile(token, { timeoutMs: CLAUDE_USAGE_DEADLINE_MS })),
+      grant,
+      interactive: false,
+      print: () => {},
+    }).adopt({});
+    if (!result.added) return [];
+    const { printable } = await import("../../auth/accounts/types.js");
+    const email = result.row.identity?.email;
+    return [`Added ${email ? printable(email) : result.row.label} from Claude Code.`];
+  } catch (err) {
+    const { log } = await import("../../logger.js");
+    log(
+      `[accounts] following Claude Code's login failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return [];
+  }
+}
+
 /** Adopts the login Claude Code holds as a new account. */
 async function adopt(deps: ClaudeBackendDeps, label: string | undefined) {
   const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
@@ -378,6 +455,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
   return {
     rows,
     selectorRows: async () => {
+      await followItemLogin(deps);
       const now = Date.now();
       const reads = await readUsages(deps, needsUsageRead(now));
       return poolRows(
@@ -413,6 +491,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         if (o.ifExhausted !== undefined) {
           return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
+        const added = await followItemLogin(deps);
         const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
         const handoff = await handoffDeps(deps);
         const grant = await grantFor(deps, "write");
@@ -421,18 +500,8 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
           () => runClaudeHandoff({ to: { id: ref.id, yes: o.yes }, grant, deps: handoff }),
           { plain: true }
         );
-        await confirmAfterChange(deps, grant, {
-          configPath: handoff.configPath,
-          ...(handoff.env ? { env: handoff.env } : {}),
-          ...(handoff.state ? { state: handoff.state } : {}),
-          ...(handoff.store ? { store: handoff.store } : {}),
-          ...(handoff.profile ? { profile: handoff.profile } : {}),
-          ...(handoff.checkFacts ? { checkFacts: handoff.checkFacts } : {}),
-          ...(handoff.claudeCodeBinary ? { claudeCodeBinary: handoff.claudeCodeBinary } : {}),
-          ...(handoff.gateOptions ? { gateOptions: handoff.gateOptions } : {}),
-          ...(handoff.now ? { now: handoff.now } : {}),
-        });
-        return lines;
+        await confirmAfterChange(deps, grant, importDepsOf(handoff));
+        return [...added, ...lines];
       }),
     setFollow: (value) => setFollow(deps, value),
     resume: () =>
@@ -454,6 +523,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();
       // The overview reads only what is stored; a named provider reads its usage.
+      const added = o.overview ? [] : await followItemLogin(deps);
       const now = Date.now();
       const stale = needsUsageRead(now);
       const reads = o.overview
@@ -465,7 +535,8 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         unavailable: unavailableOf(reads),
         shown: await claudeCodeShown(deps),
       });
-      return withFollow(output, rows, o.verbose === true);
+      const shown = await withFollow(output, rows, o.verbose === true);
+      return Array.isArray(shown) ? [...added, ...shown] : shown;
     },
     stats: (ref, o) => poolStats("native-anthropic", ref, o),
   };
