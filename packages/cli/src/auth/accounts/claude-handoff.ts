@@ -1080,7 +1080,9 @@ export class ClaudeHandoff {
     const pair: Pair = { h, t };
     return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
       this.recheck(target, pair);
-      return this.underAccountGates(pair, refreshBefore, rows, holds);
+      return this.underAccountGates(pair, refreshBefore, rows, holds, () =>
+        this.recheck(target, pair)
+      );
     });
   }
 
@@ -1089,12 +1091,13 @@ export class ClaudeHandoff {
     if (reason) throw new ClaudeHandoffSkipped(reason);
   }
 
-  /** Steps 7 and 8, then the locks. */
+  /** Steps 7 and 8, then the locks. `recheck` is asked again after the locked read. */
   private async underAccountGates(
     pair: Pair,
     refreshBefore: string,
     rows: readonly AccountRecord[],
-    holds: () => boolean
+    holds: () => boolean,
+    recheck: () => void
   ): Promise<string[]> {
     const { h, t } = pair;
     // Step 7.
@@ -1149,7 +1152,8 @@ export class ClaudeHandoff {
         this.grant,
         this.binding,
         { firstWaitMs: FIRST_LOCK_WAIT_MS, laterWaitMs: LATER_LOCK_WAIT_MS, ledger },
-        (hold) => this.underLocks(pair, item as ClaudeCodeItem, nextItem, journalBase, holds, hold)
+        (hold) =>
+          this.underLocks(pair, item as ClaudeCodeItem, nextItem, journalBase, holds, hold, recheck)
       );
     } catch (err) {
       if (err instanceof ClaudeCodeLockHeldError || err instanceof ItemTooLargeError) {
@@ -1197,7 +1201,8 @@ export class ClaudeHandoff {
     nextItem: Record<string, unknown>,
     journalBase: Pick<HandoffJournal, "itemBefore" | "toAfter">,
     holds: () => boolean,
-    hold: ClaudeCodeLockHold
+    hold: ClaudeCodeLockHold,
+    recheck: () => void
   ): Promise<string[]> {
     const deadline = (byMs: number) => this.now() - hold.elapsed() + byMs;
     const tooLate = (byMs: number, step: string) => {
@@ -1213,6 +1218,9 @@ export class ClaudeHandoff {
     // Step 10.
     const { read: lockedItem, created: itemCreated } = await this.lockedRead(before, hold);
     this.revalidate(pair);
+    // The last ask before the write: a follow switched off while the locks
+    // were awaited stops here, with Claude Code's login unchanged.
+    recheck();
     if (!holds()) throw new ClaudeHandoffError("An account gate was lost. Nothing was changed.");
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
 

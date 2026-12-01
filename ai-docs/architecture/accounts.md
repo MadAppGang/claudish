@@ -1201,8 +1201,11 @@ attempt by how the child ended:
 (`followDecision`, pure), takes the claim (`follow` in `state.json`, a `commitFollow`
 compare-and-set that refuses a suspension, a follow within 60 s, or another live claim younger
 than 60 s), and runs `ClaudeHandoff` with no confirmation. The handoff calls the follow's recheck
-after choosing H and T, and again under both account gates. So follow switched off, or H no
-longer exhausted, during T's refresh skips the switch. The claim is released and `lastFollow`
+after choosing H and T, again under both account gates, and once more under Claude Code's locks,
+after the locked read and immediately before the writer starts. So follow switched off, or H no
+longer exhausted, during T's refresh or while the switch waits for Claude Code's locks skips the
+switch, with Claude Code's login unchanged; `switch claude --follow off` says so. A follow whose
+writer has started finishes. The claim is released and `lastFollow`
 (with the item key) is written in one compare-and-set. The child prints one JSON line
 `{outcome, from, to, reason?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
 for `unknown`.

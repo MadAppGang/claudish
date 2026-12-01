@@ -38,7 +38,8 @@ switch claude changes the login of every Claude Code using that config directory
   --follow on|off      with two or more Claude accounts, claudish switches Claude Code's login
                        by itself when the account it holds is exhausted (on by default). After
                        a switch whose outcome is unknown (exit 3), it stays suspended until
-                       claudish switch claude --resume
+                       claudish switch claude --resume. off also stops a follow that has not
+                       written Claude Code's login yet
 usage shows what is left now: each account's windows, resets and blockers.
   --refresh            re-read the account list and state past every cache (no vendor call)
   --forecast           codex: the allowance trajectory, alerts and sessions

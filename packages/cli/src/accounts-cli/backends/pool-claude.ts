@@ -91,7 +91,8 @@ async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<
   getAccountRegistry().invalidate();
   if (value === "off") {
     return [
-      "Automatic follow of Claude Code's login is off; `claudish switch claude` still works.",
+      "Automatic follow of Claude Code's login is off; a follow that has not written Claude " +
+        "Code's login yet stops before it does. `claudish switch claude` still works.",
     ];
   }
   const lines = [
