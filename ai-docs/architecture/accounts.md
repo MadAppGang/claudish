@@ -1117,6 +1117,15 @@ A kept journal another process settled meanwhile is refused, never closed again.
 
 ### Known gaps
 
+- **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
+  the code of each helper it calls directly, not the helpers those helpers call, and not a name
+  shadowed in a nested scope or a `(0,F)()` call. A release that changes lock behaviour only below
+  the first level passes the check. Hashing every level (up to 492 helpers, 13 deep on 2.1.332)
+  reaches logging and git helpers that change in nearly every release: 2.1.331 and 2.1.333 then
+  failed although their lock code matches 2.1.332, which turns off `switch claude` and automatic
+  follow on each new release until it is measured. The one-level check passes 2.1.331 to 2.1.333.
+  The cost of a miss is a switch under a changed lock rule: at worst one side's refresh token is
+  revoked, which costs a browser login and a session restart.
 - **A late Keychain write.** A writer that is still running when Claude Code replaces the write
   lock (15 s, measured on 2.1.332) can land after a `/login` made meanwhile, and replace it. Since
   `/login` takes only `.storage-write.lock` (static, 2.1.332), the window opens at 15 s, not 60 s.
@@ -1967,37 +1976,26 @@ one binary, the one `findClaudeBinary` picks (`CLAUDE_PATH`, then `~/.claude/loc
 the common install paths); a Mac with several Claude Code builds may run another one, so the
 refusal names the checked binary's resolved path.
 
-**A window's hash includes the code of every helper it reaches.** Normalization numbers each
-free identifier by first use, so a window that called `foo(a)` and one that called `bar(a)` used
-to read the same text. Now `windowText` finds every free identifier the window calls (`f(`,
-`f?.(`, `new F(`, `(0,f)(`; not a member, not another window's role, not a runtime function such
-as `setTimeout` or a global constructor such as `TypeError`) and appends one line per helper, in
-order of first call: `helper #n: <the helper's own normalized code>`. It then does the same for
-that helper's code, in the helper's own module, so the lines go on as `helper #n/#m: …` to any
-depth up to `MAX_HELPER_DEPTH` (24); a helper reached a second time is written `helper #n: see
-#k`, which ends a cycle. A name is free at a call only when no binding of it in that code has a
-scope around the call (`bindingScopesOf`): a parameter an inner callback binds does not hide a
-call to the helper of that name outside the callback, and a scope is never read wider than the
-real one, so a doubt makes a local look like a helper, never a helper look like a local.
-`HelperResolver` resolves a name in the calling code's module: an `import{…}from"/$bunfs/…"` is
-followed to the chunk, which is the one module that exports every name any module imports from
-that path (chunk paths change with each build, so a path is never part of the text, and a chunk
-path in a string literal reads `"<chunk>"`), and through its `export{local as name}`; an import
-from a runtime module (`path`, `fs/promises`) is written `import <name> from "<module>"`;
-otherwise the one top-level `function`, `class` or declaration of the name is cut, and a `var b;`
-with no initializer, a slot other code assigns at run time, is written as its declaration. A name
-with no definition, or with more than one, at any depth, or a chain deeper than the limit, leaves
-the window uncut (null), which is a `locks` mismatch: a helper the check cannot read is never
-assumed unchanged. The digests in `CLAUDE_CODE_LOCK_FACTS` were derived with
+**A window's hash includes the code of every helper it calls.** Normalization numbers each free
+identifier by first use, so a window that called `foo(a)` and one that called `bar(a)` used to
+read the same text. Now `windowText` finds every free identifier the window calls (`f(`,
+`f?.(`, `new F(`; not a member, not a name the window binds itself, not another window's role,
+not a runtime function such as `setTimeout`) and appends one line per helper, in order of first
+call: `helper #n: <the helper's own normalized code>`. `HelperResolver` resolves a name in the
+window's module: an `import{…}from"/$bunfs/…"` is followed to the chunk, which is the one module
+that exports every name any module imports from that path (chunk paths change with each build,
+so the path is never part of the text), and through its `export{local as name}`; an import from a
+runtime module (`path`, `fs/promises`) is written `import <name> from "<module>"`; otherwise the
+one top-level `function`, `class` or declaration of the name is cut. A name with no definition,
+or with more than one, leaves the window uncut (null), which is a `locks` mismatch: a helper the
+check cannot read is never assumed unchanged. Only one level is followed: a helper's own calls
+are numbered, not resolved. The digests in `CLAUDE_CODE_LOCK_FACTS` were derived with
 `bun scripts/recheck-claude-facts.ts --bin ~/.local/share/claude/versions/2.1.332 --print-locks`
-on 2026-12-01. Old (one level) → new (transitive): refresh lock options `28651da9` → `48a6684a`,
-refresh lock taker `bf3982f3` → `baff3f11`, write lock `2cbebe4a` → `d5e91003`, write lock
-caller `85142557` → `11169ed1`, write lines `d974e8d4` → `f09416a8`. The windows now reach the
-logging and git-exec code they call, so a release that changes only that code changes them:
-2.1.333 mismatches the refresh lock taker and 2.1.331 three windows, and `switch claude` refuses
-there until the version is measured and recorded
-(`ai-docs/reports/claude-code-2.1.332-checks-2026-12-01.md`). Tests:
-`claude-code-facts-check.test.ts`, over synthetic binary text.
+on 2026-12-01 and replace the earlier, helper-blind ones (old → new: refresh lock options
+`80dd7eb9` → `28651da9`, refresh lock taker `6128432d` → `bf3982f3`, write lock `6cbef269` →
+`2cbebe4a`, write lock caller `10f44f19` → `85142557`, write lines `38a94500` → `d974e8d4`).
+2.1.331 and 2.1.333 read the same five digests. Tests: `claude-code-facts-check.test.ts`, over
+synthetic binary text.
 
 Reported by outside sources, unverified here: Anthropic's `GET /api/oauth/usage` needs
 `user:profile` (a setup-token with only `user:inference` gets 403).

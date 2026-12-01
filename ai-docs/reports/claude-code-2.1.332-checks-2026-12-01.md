@@ -47,29 +47,6 @@ were read again from 2.1.332: `28651da9`, `bf3982f3`, `2cbebe4a`, `85142557`, `d
 the order above. 2.1.331 and 2.1.333 read the same five. The hashes below are the earlier,
 helper-blind ones.
 
-Later again the helpers were followed transitively: each helper's own callees are resolved and
-hashed in turn, to any depth up to 24, with a cycle guard (`helper #n/#m: …`, `see #k` for a
-helper already written); a name an inner callback binds no longer hides a call outside it;
-`(0,F)()` is a call; a `var b;` slot assigned at run time is hashed as its declaration; global
-constructors such as `TypeError` are not helpers; and a chunk path in a string reads `"<chunk>"`.
-Any helper left unresolved at any depth leaves its window uncut. Read again from 2.1.332 with
-`bun scripts/recheck-claude-facts.ts --bin ~/.local/share/claude/versions/2.1.332 --print-locks`:
-
-| Window | Before (one level) | Now (transitive) |
-|---|---|---|
-| refresh lock options | `28651da9` | `48a6684a` |
-| refresh lock taker | `bf3982f3` | `baff3f11` |
-| write lock | `2cbebe4a` | `d5e91003` |
-| write lock caller | `85142557` | `11169ed1` |
-| write lines | `d974e8d4` | `f09416a8` |
-
-The windows now reach 82 to 492 helpers and a depth of up to 13 (the refresh lock taker reaches
-the logging and git-exec helpers). So they change with code the lock behaviour does not depend
-on: 2.1.333 mismatches 2.1.332 in the refresh lock taker (a git-exec helper changed), and 2.1.331
-in refresh lock options, refresh lock taker and write lock (a logging class changed). The
-switch therefore refuses on 2.1.331 and 2.1.333 until each is measured and recorded; with the
-one-level hashes all three passed.
-
 Across the seven installed versions, only the write-lines window changes:
 
 | Versions | Write lines hash | `add-generic-password` count |
