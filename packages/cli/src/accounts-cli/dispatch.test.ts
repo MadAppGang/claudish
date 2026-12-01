@@ -246,3 +246,48 @@ describe("exit codes", () => {
     });
   });
 });
+
+describe("an email several accounts share", () => {
+  const PERSONAL: Row = { id: "aaaaaaaaaaaa", label: "personal", email: "p@example.com" };
+  const TEAM: Row = { id: "bbbbbbbbbbbb", label: "team", email: "P@example.com" };
+
+  test("is refused before any action, naming the matching accounts", async () => {
+    for (const argv of [
+      ["remove", "codex", "p@example.com", "--yes"],
+      ["switch", "codex", "p@example.com"],
+      ["login", "codex", "p@example.com"],
+      ["usage", "codex", "p@example.com"],
+    ]) {
+      const { backend, calls } = fakeBackend([PERSONAL, TEAM]);
+      const result = await run(argv, backend);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toHaveLength(1);
+      expect(result.stderr[0]).toContain("more than one codex account has the email p@example.com");
+      expect(result.stderr[0]).toContain("personal (aaaaaaaaaaaa)");
+      expect(result.stderr[0]).toContain("team (bbbbbbbbbbbb)");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("--id picks one of them", async () => {
+    const { backend, calls } = fakeBackend([PERSONAL, TEAM]);
+    const result = await run(
+      ["remove", "codex", "p@example.com", "--id", TEAM.id, "--yes"],
+      backend
+    );
+    expect(result.exitCode).toBe(0);
+    expect(calls).toEqual([
+      {
+        method: "remove",
+        args: [{ id: TEAM.id }, { yes: true, disable: false, deleteFile: false }],
+      },
+    ]);
+  });
+
+  test("a label still names its own account", async () => {
+    const { backend, calls } = fakeBackend([PERSONAL, TEAM]);
+    const result = await run(["switch", "codex", "team"], backend);
+    expect(result.exitCode).toBe(0);
+    expect(calls[0]).toEqual({ method: "switchTo", args: [{ id: TEAM.id }, { yes: false }] });
+  });
+});

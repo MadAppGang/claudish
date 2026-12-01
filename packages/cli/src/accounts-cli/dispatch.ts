@@ -42,13 +42,29 @@ export interface AccountDispatchDeps {
 
 const CANCELLED = "Cancelled; nothing was changed.";
 
-/** The row `name` names: its label or its email, case-insensitively. */
-export function findRow(rows: readonly AccountRow[], name: string): AccountRow | undefined {
+/**
+ * The row `name` names: its label or its email, case-insensitively. A label
+ * wins; an email several rows carry names none of them, and throws a refusal
+ * listing them, because a guess could point `remove` at the wrong account.
+ */
+export function findRow(
+  rows: readonly AccountRow[],
+  name: string,
+  provider: string
+): AccountRow | undefined {
   const lower = name.toLowerCase();
-  return (
-    rows.find((row) => row.label.toLowerCase() === lower) ??
-    rows.find((row) => row.email?.toLowerCase() === lower)
-  );
+  const byLabel = rows.find((row) => row.label.toLowerCase() === lower);
+  if (byLabel) return byLabel;
+  const byEmail = rows.filter((row) => row.email?.toLowerCase() === lower);
+  if (byEmail.length > 1) {
+    const listed = byEmail.map((row) => `${row.label} (${row.id})`).join(", ");
+    throw new AccountCommandError(
+      1,
+      `more than one ${provider} account has the email ${name}: ${listed}. ` +
+        "Name one by label, or add --id <generated-id>."
+    );
+  }
+  return byEmail[0];
 }
 
 const NO_ACCOUNTS = [
@@ -181,7 +197,7 @@ async function withProvider(
   }
 
   const named = command.account !== undefined || command.id !== undefined;
-  const row = named ? lookup(rows, command) : undefined;
+  const row = named ? lookup(rows, command, entry) : undefined;
 
   if (command.verb === "usage" || command.verb === "stats") {
     if (named && !row) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
@@ -257,13 +273,15 @@ async function withProvider(
   );
 }
 
-function lookup(rows: AccountRow[], command: AccountCommand): AccountRow | undefined {
-  const byId = command.id === undefined ? undefined : rows.find((r) => r.id === command.id);
-  if (command.id !== undefined && !byId) return undefined;
-  const byName = command.account === undefined ? undefined : findRow(rows, command.account);
-  if (command.account !== undefined && !byName) return undefined;
-  if (byId && byName && byId.id !== byName.id) return undefined;
-  return byId ?? byName;
+/** `--id` narrows the rows first, so a name is matched only against that row. */
+function lookup(
+  rows: AccountRow[],
+  command: AccountCommand,
+  entry: ProviderAccounts
+): AccountRow | undefined {
+  const candidates = command.id === undefined ? rows : rows.filter((r) => r.id === command.id);
+  if (command.account === undefined) return candidates[0];
+  return findRow(candidates, command.account, entry.key);
 }
 
 function noSuchAccount(entry: ProviderAccounts, command: AccountCommand): string {
