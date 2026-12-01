@@ -1289,6 +1289,13 @@ cancel.
 and `state.json` only: a single-login provider's usage, and Codex's `/wham/usage` read, are vendor
 calls made only when that provider is named. That keeps `--refresh` free of vendor calls.
 
+**The selector** (`picker/AccountPicker.tsx`, booted by `picker/account-picker-run.tsx`) opens
+only through the gate above, reached from `accounts-cli/select.ts` by dynamic import (pinned in
+`picker/import-direction.test.ts`). It follows `picker.md`: inline, one list and one cursor, plain
+aligned columns, stderr quiet while drawn. A row the verb cannot take (for `switch`: one claudish
+does not hold, or a disabled one) is dimmed with its reason and skipped by the cursor. `login` and
+`add` offer `New account…`; a name an existing row carries moves the cursor to that row.
+
 **`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
 `state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up
 into hourly rows counts its requests as `summarized`, since a rollup carries no outcome), tokens,

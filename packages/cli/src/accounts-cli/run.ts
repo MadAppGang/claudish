@@ -29,6 +29,9 @@ export async function accountsCli(
   if (!parsed.ok) return { stdout: [], stderr: [parsed.stderr], exitCode: parsed.exitCode };
   return runAccountCommand(parsed.command, {
     backendFor,
+    selectAccount: async (input) => (await import("./select.js")).selectAccount(input),
+    selectProvider: async (verb, entries) =>
+      (await import("./select.js")).selectProvider(verb, entries),
     terminal: {
       stdinTTY: process.stdin.isTTY === true,
       stdoutTTY: process.stdout.isTTY === true,
