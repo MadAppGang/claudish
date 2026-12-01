@@ -1761,7 +1761,7 @@ function dumpClaudeMode(): void {
       settings = settingsArg;
     }
   }
-  writeFileSync(out, JSON.stringify({ argv, env: { ...env }, cwd, settings }, null, 1));
+  writeFileAtomic(out, JSON.stringify({ argv, env: { ...env }, cwd, settings }, null, 1));
 }
 
 async function boot(): Promise<void> {
