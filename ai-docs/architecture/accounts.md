@@ -607,6 +607,7 @@ taken before the lock, under which one process's usage write erases another's ex
 | `loginAt` | `max(existing, incoming)`, epoch ms, written by a login in ONE write (`recordLogin`) that also clears the exhaustion mark the login saw before the browser opened. A `usage` snapshot, quota observation or exhaustion mark observed or decided at or before it is ignored when it arrives later, and removed when it reached the file first (`exhaustedAt` at or before `loginAt`), so another process's pre-login evidence never survives a login in either order. A mark with no `exhaustedAt` goes only through the clear of the mark the login saw |
 | `needsReauth` | set by the gate holder only; a generation-bounded clear keeps a newer failure; a self-heal clear removes only a mark about the material it saw replaced |
 | `owner`, `handoff` | compare-and-set on the previous value |
+| `follow`, `lastFollow`, `followSuspended` (Claude provider node) | compare-and-set through `commitFollow`, under the same lock and deadline as `commitOwnership`; a change decided on a claim that moved meanwhile throws `FollowConflictError` |
 | `active` | compare-and-set with reload-and-reapply; a reapplied target must still be in the account list, or the current value stands (and is cleared if it too was removed) |
 
 - **The pending overlay (B3).** A mark is recorded in memory, then written, and only a write that
@@ -1131,6 +1132,94 @@ A kept journal another process settled meanwhile is refused, never closed again.
   needs a browser login (`claudish login claude <H>`) although its saved login may still be
   valid. Keeping H `claudish`-owned would need proof that the item no longer holds H's tokens,
   which `other-item-state` does not give.
+- **An item deleted after the locked read (H-E), accepted.** The write is `add-generic-password
+  -U`, which creates the item when it is gone. Detection stays: a creation date that is not the
+  journal's `itemCreated` makes the switch exit 3, and any exit 3 suspends automatic follow (below).
+  Claude Code's `/logout` takes `.storage-write.lock` around its delete (static, 2.1.332:
+  `performLogout` runs `ALt(n)`, and `n` reads the item and then calls `delete`). A `/logout` during
+  a switch therefore waits behind claudish's lock and deletes T's login afterwards. When its 10
+  retries (about 7.5 s) run out, it deletes without the lock (`.catch` → `wzr(n)`). The item can
+  vanish under claudish's read only if claudish holds the lock past 7.5 s, beyond its 7.0 s step
+  caps, or if a program that ignores the lock (Keychain Access, a `security delete-generic-password`)
+  deletes it. The cost is a login the user removed coming back as T's, reported by exit 3.
+
+## Automatic follow of Claude Code's login, as built
+
+When the account Claude Code holds (H) is exhausted and claudish serves Claude Code's requests on
+another Claude account it holds (T), claudish switches Claude Code's login to T, so new sessions
+and `/status` match the account that pays. Follow is **on by default with two or more Claude
+accounts**. `subscriptionAccounts["native-anthropic"].follow` is `"on"` or `"off"`, and
+`claudish switch claude --follow on|off` writes it. The field is accepted only on the Claude
+provider (`config-validation.ts`).
+
+### The trigger (proxy side)
+
+`NativeHandler.send` calls `followClaudeCodeLogin` (`native-account-swap.ts`) after a pooled
+request's final response. `followTriggerDecision` (`claude-follow-trigger.ts`, pure) starts a
+follow only when all of these hold:
+
+- the request was signed with claudish's **stored** token for T;
+- the answer is neither a 429 (unified quota rejection or a per-minute limit) nor a 401;
+- the account held in the request's item is not T, and has `exhaustedUntil` in the future (a
+  threshold switch never follows: exhaustion only);
+- follow is on, the account list has at least two accounts, and there is no `followSuspended`;
+- no claim younger than 60 s exists, and the last follow is older than 60 s.
+
+The child is `claudish switch claude --id <T> --if-exhausted <H> --item <key>`. It is detached and
+unref'd, with stdout and stderr appended to `~/.claudish/logs/follow-<date>.log` (0600), never to
+the terminal Claude Code owns. Nothing waits for it, so the triggering request is answered as it
+would have been without a follow. `FollowTrigger` keeps one child per item, and sets the next
+attempt by how the child ended:
+
+| Child ends | Next attempt in this process |
+|---|---|
+| exit 0 (switched or skipped) | 60 s later |
+| exit 1 (refused) | 10 min, doubling to 2 h |
+| exit 3, any other code, a signal, or no exit within 120 s | never; `followSuspended` is written |
+
+`NativeHandler` takes the trigger as a constructor option, so tests never start a process.
+
+### The follow (child side)
+
+`runClaudeFollow` (`claude-follow.ts`) reads every fact again with forced reads, decides
+(`followDecision`, pure), takes the claim (`follow` in `state.json`, a `commitFollow`
+compare-and-set that refuses a suspension, a follow within 60 s, or another live claim younger
+than 60 s), and runs `ClaudeHandoff` with no confirmation. The handoff calls the follow's recheck
+after choosing H and T, and again under both account gates. So follow switched off, or H no
+longer exhausted, during T's refresh skips the switch. The claim is released and `lastFollow`
+(with the item key) is written in one compare-and-set. The child prints one JSON line
+`{outcome, from, to, reason?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
+for `unknown`.
+
+Any exit 3 of a switch, by hand or automatic, sets `followSuspended`. Automatic follow then stays
+off until `claudish switch claude --resume` settles the switch and clears it. A later successful
+manual switch does not clear it, and nothing starts `--resume` on its own. `usage claude` shows
+the last follow, and a suspension with the `--resume` line; `--json` carries them under `follow`.
+
+### The follow window
+
+After a switch from H to T, running Claude Code sessions keep sending H's bearer until their item
+cache expires (up to 30 s, D5). The window runs from the claim until 60 s after the switch
+committed (`followWindowFrom`, keyed by the item). Inside it, a request whose bearer is bound to H:
+
+- is never re-signed by `selectNativeAccount` or `retryNativeAccount`, so T's stored token, now
+  Claude Code's, is never sent by claudish;
+- on H's unified quota rejection, gets `capacityLeftAnswer`: a 429 with
+  `x-claudish-auth-verdict: transient`, which Claude Code retries on the login it holds by then.
+
+A success, any other error, and any bearer not bound to H go through as they came.
+
+### Gaps
+
+- **N1: the window is time-boxed.** A session idle for more than 60 s after the commit sends
+  H's bearer once more. H is exhausted, so it gets H's own rejection. Its next request reads the
+  item and adopts T.
+- **N2: one process's back-off.** The refusal back-off and the stop after an unknown outcome
+  live in the proxy process; another proxy reads only `followSuspended` and the 60 s spacing.
+- **N3: the child's log is not rotated.** One file per day, appended.
+- **G7: a follow can lose the prompt cache** of every running session, like any switch.
+- **H-E**, above: an item deleted after the locked read. Follow stays suspended after it until
+  `--resume`.
 
 **Contested decision 2.** Round 1 split between "move, never copy" (two refreshers destroy each
 other under rotation) and "move is a CRITICAL defect" (deleting claudish's copy kills a handed-off
