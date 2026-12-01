@@ -274,6 +274,15 @@ const TEXT_FACTS: readonly TextFact[] = [
       "{subscriptionType:#(#?.organization?.organization_type),rateLimitTier:#?.organization?.rate_limit_tier??null"
     ),
   },
+  {
+    group: "login",
+    name: "profile organization name",
+    expected: "organization.name, shown as organizationName",
+    near: "?.organization.name,accountEmail:",
+    pattern: shape(
+      "organizationName:#?.organizationName??#.profile?.organization.name,accountEmail:"
+    ),
+  },
   literalFact(
     "login",
     "plan names",

@@ -25,6 +25,8 @@ export interface ClaudeProfile {
   accountUuid: string;
   /** The organization the token signs for: with the account, which login it is. */
   organizationUuid?: string;
+  /** The organization's name (`organization.name`), as `claude auth status` prints it. */
+  orgName?: string;
   email?: string;
   plan?: string;
 }
@@ -52,6 +54,12 @@ const PROFILE_TIMEOUT_MS = 10_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PLAN = /^[\w .+-]{1,40}$/;
 const MAX_EMAIL_LENGTH = 254;
+const MAX_ORG_NAME_LENGTH = 100;
+
+/** A name that prints as itself: no control characters, not blank, not long. */
+function isOrgName(value: string): boolean {
+  return value.length <= MAX_ORG_NAME_LENGTH && value.trim() !== "" && printable(value) === value;
+}
 
 function isEmail(value: string): boolean {
   return (
@@ -77,9 +85,11 @@ function profileOf(answer: unknown, accessToken: string): ClaudeProfile {
   const email = field(recordOf(account).email, isEmail);
   const plan = field(recordOf(organization).organization_type, (text) => PLAN.test(text));
   const organizationUuid = field(recordOf(organization).uuid, (text) => UUID.test(text));
+  const orgName = field(recordOf(organization).name, isOrgName);
   return {
     accountUuid,
     ...(organizationUuid === undefined ? {} : { organizationUuid }),
+    ...(orgName === undefined ? {} : { orgName }),
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
   };

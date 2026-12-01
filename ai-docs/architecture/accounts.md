@@ -1009,6 +1009,14 @@ organization's stored login. A row registered before rows kept the organization 
 next profile read of `add`, `login` or `--from-claude-code` (`fillClaudeIdentity`), which changes
 nothing it already names.
 
+The organization's name is kept beside it as `identity.orgName`, for display only: the profile's
+`organization.name` (the `profile organization name` fact; Claude Code shows it as
+`organizationName`, `claude auth status` as `orgName`), read only when it prints as itself (no
+control character, not blank, at most 100 characters, not the token). It is set on a new row and
+filled in by the same `fillClaudeIdentity` on a row that lacks it. It never names a login, and the
+organization's uuid is never shown in its place. `identity` is kept whole by `loadConfig`
+(`subscriptionAccounts` as a whole) and by the registry, so the field needs no allowlist entry.
+
 ### The verbs
 
 | Verb | What it does |

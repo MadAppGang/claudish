@@ -234,20 +234,27 @@ export function loginKeyOf(profile: ClaudeProfile, item: ClaudeCodeItem | null):
 
 /**
  * Adds to the row `id` what a profile read said and the row lacks (a row
- * registered before rows kept the organization), only while it is still the
- * same login. Nothing it already names is changed.
+ * registered before rows kept the organization or its name), only while it is
+ * still the same login. Nothing it already names is changed.
  */
 export function fillClaudeIdentity(
   configPath: string,
   id: string,
-  key: ClaudeAccountKey
+  key: ClaudeAccountKey,
+  details: { orgName?: string } = {}
 ): ConfigRow | undefined {
   let filled: ConfigRow | undefined;
   mutateAccountsConfig(configPath, PROVIDER, (entry) => {
     const row = entry.accounts.find((r) => r.id === id);
     if (!row || !sameClaudeAccount(row.identity, key)) return;
-    if (row.identity?.organizationUuid || !key.organizationUuid) return;
-    row.identity = { ...row.identity, organizationUuid: key.organizationUuid };
+    const add = {
+      ...(!row.identity?.organizationUuid && key.organizationUuid
+        ? { organizationUuid: key.organizationUuid }
+        : {}),
+      ...(!row.identity?.orgName && details.orgName ? { orgName: details.orgName } : {}),
+    };
+    if (Object.keys(add).length === 0) return;
+    row.identity = { ...row.identity, ...add };
     filled = row;
   });
   return filled;
@@ -470,7 +477,9 @@ export class ClaudeAccountImport {
     const key = loginKeyOf(profile, login.item);
     const existing = findClaudeRow(this.rows(), key);
     if (existing) {
-      const filled = fillClaudeIdentity(this.deps.configPath(), existing.id, key);
+      const filled = fillClaudeIdentity(this.deps.configPath(), existing.id, key, {
+        ...(profile.orgName ? { orgName: profile.orgName } : {}),
+      });
       return { row: filled ?? existing, added: false };
     }
 
@@ -486,6 +495,7 @@ export class ClaudeAccountImport {
       label: "",
       identity: {
         ...key,
+        ...(profile.orgName ? { orgName: profile.orgName } : {}),
         ...(profile.email ? { email: profile.email } : {}),
         ...(profile.plan ? { plan: profile.plan } : {}),
       },

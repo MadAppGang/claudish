@@ -67,6 +67,8 @@ export interface AccountIdentity {
    * row is (`claude-identity.ts`). Absent on a row registered before rows kept it.
    */
   organizationUuid?: string;
+  /** The organization's name, for display; never its uuid. */
+  orgName?: string;
   /** `chatgpt-account-id`, extracted from the Codex id_token. */
   chatgptAccountId?: string;
   email?: string;
