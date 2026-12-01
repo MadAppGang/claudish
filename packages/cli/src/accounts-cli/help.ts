@@ -34,9 +34,11 @@ switch codex makes claudish try that account first while it has allowance left.
 switch claude changes the login of every Claude Code using that config directory, including
   sessions started outside claudish, to a Claude account claudish holds, and gives claudish the
   one it held.
-  --resume             settle a switch that did not finish
+  --resume             settle a switch that did not finish; turns automatic follow back on
   --follow on|off      with two or more Claude accounts, claudish switches Claude Code's login
-                       by itself when the account it holds is exhausted (on by default)
+                       by itself when the account it holds is exhausted (on by default). After
+                       a switch whose outcome is unknown (exit 3), it stays suspended until
+                       claudish switch claude --resume
 usage shows what is left now: each account's windows, resets and blockers.
   --refresh            re-read the account list and state past every cache (no vendor call)
   --forecast           codex: the allowance trajectory, alerts and sessions
