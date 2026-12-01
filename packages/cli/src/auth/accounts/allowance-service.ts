@@ -102,6 +102,7 @@ import { atomicWriteFileSync } from "./atomic-write.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
+  type LedgerProvider,
   type LedgerRow,
   SESSION_PATTERN,
   buildNoEligibleRow,
@@ -368,6 +369,23 @@ export interface UsageAttemptRecord {
   usage?: UsageSnapshot;
 }
 
+/** One attempt of an account outside the allowance model, by provider and account id only. */
+export interface UsageHistoryRecord {
+  provider: LedgerProvider;
+  accountId: string;
+  requestId: string;
+  attempt: number;
+  at: number;
+  session: string | null | undefined;
+  model: string;
+  reason: SelectReason | undefined;
+  outcome: ResponseOutcome;
+  tokens: TokenCounts | null;
+  finalInput: number | null;
+  /** The provider's window readings, for a pooled provider; ignored for a single login. */
+  usage?: UsageSnapshot;
+}
+
 export class AllowanceService {
   private warned = false;
   private rankWarned = false;
@@ -417,6 +435,40 @@ export class AllowanceService {
       }
       appendUsageRow(row, this.env);
       this.afterResponse(row);
+    } catch {
+      this.warnOnce("a usage row could not be recorded");
+    }
+  }
+
+  /**
+   * Append one attempt's row for an account no allowance model plans: a Claude
+   * account, or a single login's `default`. The row carries no label. History
+   * only, read by `claudish stats`. Synchronous, never throws, never awaits.
+   */
+  recordHistory(attempt: UsageHistoryRecord): void {
+    try {
+      const row = buildResponseRow({
+        provider: attempt.provider,
+        requestId: attempt.requestId,
+        attempt: attempt.attempt,
+        at: attempt.at,
+        accountId: attempt.accountId,
+        label: null,
+        planClass: null,
+        session: attempt.session,
+        model: attempt.model,
+        reason: attempt.reason,
+        outcome: attempt.outcome,
+        tokens: attempt.tokens,
+        finalInput: attempt.finalInput,
+        usage: attempt.usage,
+        parent: this.parentSession,
+      });
+      if (!row) {
+        this.warnOnce("a usage row failed its guards and was not written");
+        return;
+      }
+      appendUsageRow(row, this.env);
     } catch {
       this.warnOnce("a usage row could not be recorded");
     }
