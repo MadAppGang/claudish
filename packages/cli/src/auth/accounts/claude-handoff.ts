@@ -589,15 +589,36 @@ async function itemAgainstJournal(
   return (await sameItemCreated(grant, journal, LOCKED_READ_MS)) ? answer : "other";
 }
 
+/** How often recovery starts over when the journal it read was replaced before its gates. */
+const RECOVERY_ATTEMPTS = 3;
+
 /**
  * Settle an open switch, if there is one: `completed` when the item holds T's
  * login, `cleared` when it holds the login from before. Waits for nothing: a
  * writer that may still run, a lock that is taken, or another item stop it.
+ *
+ * The journal is read again under the gates, and recovery acts only on the one
+ * it read first: a later switch may have replaced it in between, and that
+ * switch's lock directories and writer are not this journal's. A replaced
+ * journal starts recovery over, for the journal open now; one replaced on every
+ * attempt is a switch still running (`writer-running`).
  */
 export async function recoverClaudeHandoff(input: {
   grant: ClaudeCodeItemGrant;
   deps: ClaudeHandoffDeps;
 }): Promise<RecoveryOutcome> {
+  for (let attempt = 0; attempt < RECOVERY_ATTEMPTS; attempt++) {
+    const outcome = await recoverOnce(input);
+    if (outcome !== "journal-replaced") return outcome;
+    log("[handoff] recovery: the open switch was replaced before its gates; reading it again");
+  }
+  return "writer-running";
+}
+
+async function recoverOnce(input: {
+  grant: ClaudeCodeItemGrant;
+  deps: ClaudeHandoffDeps;
+}): Promise<RecoveryOutcome | "journal-replaced"> {
   const { grant, deps } = input;
   const state = deps.state ?? getStateStore();
   const env = deps.env ?? process.env;
@@ -607,6 +628,7 @@ export async function recoverClaudeHandoff(input: {
   if (!sameItemBinding(grant.binding, journal.target)) return "different-item";
   const rows = liveEntry(deps.configPath()).accounts.map(asRecord);
   return underGates([journal.from, journal.to], rows, env, deps.gateOptions, async () => {
+    if (readJournal(state)?.id !== journal.id) return "journal-replaced";
     if (writerRunning(grant, journal.writer)) return "writer-running";
     // No writer can still write, so lock directories a claudish that has ended
     // left behind are removed, by the identity they were made with.

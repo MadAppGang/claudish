@@ -18,7 +18,8 @@ setKeychainTestDeps({
 });
 
 const { afterAll, afterEach, expect, test } = await import("bun:test");
-const { existsSync, mkdirSync, rmdirSync, writeFileSync } = await import("node:fs");
+const { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } = await import("node:fs");
+const { hostname: osHostname } = await import("node:os");
 const { join } = await import("node:path");
 const { withClaudeCodeLocks } = await import("../claude-code-credentials.js");
 const { claudeCodeLockPaths } = await import("../claude-code-facts.js");
@@ -146,6 +147,55 @@ test("a directory Claude Code made at the same path since is never removed", asy
 
   expect(outcome).toBe("locks-held");
   expect(existsSync(refreshLock)).toBe(true);
+});
+
+test("a journal replaced before the gates are taken: the later switch's locks stay", async () => {
+  const { fake, grant, state, env, config } = await setup();
+  const ledger = claudeCodeLockLedger(state);
+  // A later switch, journal-2, left its locks; the claudish that made them has
+  // ended, but journal-2's writer may still write the item.
+  await withClaudeCodeLocks(
+    grant,
+    grant.binding,
+    { firstWaitMs: 0, laterWaitMs: 0, ledger },
+    async (hold) => {
+      hold.leaveLocks();
+    }
+  );
+  fake.reusePid(process.pid);
+  const laterWriter = { pid: 79_998, started: "Wed Dec  3 00:00:00 2026" };
+  fake.processes.set(laterWriter.pid, laterWriter.started);
+  // Recovery has read journal-1 when it asks for the first gate; the later
+  // switch's journal replaces it in that interval.
+  let replaced = false;
+  const replaceJournal = () => {
+    if (replaced) return;
+    replaced = true;
+    const doc = JSON.parse(readFileSync(state.path(), "utf8"));
+    doc.handoff = { ...doc.handoff, id: "journal-2", writer: laterWriter };
+    writeFileSync(state.path(), `${JSON.stringify(doc, null, 2)}\n`);
+  };
+
+  const outcome = await recoverClaudeHandoff({
+    grant,
+    deps: {
+      configPath: () => config,
+      state,
+      env,
+      gateOptions: {
+        deps: {
+          hostname: () => {
+            replaceJournal();
+            return osHostname();
+          },
+        },
+      },
+    },
+  });
+
+  expect(replaced).toBe(true);
+  expect(outcome).toBe("writer-running");
+  expect(claudeCodeLockPaths(grant.binding.configDir).every((path) => existsSync(path))).toBe(true);
 });
 
 test("nothing is removed while the claudish that made the locks still runs", async () => {

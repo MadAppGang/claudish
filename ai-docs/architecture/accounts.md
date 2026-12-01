@@ -1087,8 +1087,12 @@ and by adoption):
 
 1. `readJournal`: unreadable state or a malformed journal is exit 3.
 2. A journal for another item binding is `different-item`.
-3. Under the gates of from and to: a writer still running (`writerRunning`: pid alive and the same
-   `ps lstart`) is `writer-running`.
+3. Under the gates of from and to: the journal is read again, and recovery goes on only when its
+   id is the one read in step 1. A later switch may have replaced the journal before the gates were
+   taken, and its writer and lock directories are not the first journal's, so a replaced journal
+   starts recovery over for the journal open now (at most 3 times; a journal replaced on every
+   attempt is a switch still running, `writer-running`). Then a writer still running
+   (`writerRunning`: pid alive and the same `ps lstart`) is `writer-running`.
 4. Remove the lock directories a claudish that has ended left behind (`removeLeftLockDirs`): every
    hold records, in its own file in `claude-code-locks/` beside `state.json` (named by a hash of
    the config directory, the pid and a hash of the start time), its pid, start time and each
