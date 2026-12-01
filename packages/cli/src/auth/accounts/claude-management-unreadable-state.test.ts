@@ -71,7 +71,6 @@ beforeEach(() => {
     }),
     store: () => store,
     confirm: async () => true,
-    print: () => {},
     invalidate: () => {},
   });
 });

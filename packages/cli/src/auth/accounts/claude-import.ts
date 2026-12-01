@@ -59,11 +59,13 @@ import {
   TokenStoreAmbiguousWriteError,
   defaultAccountStore,
   fingerprintOf,
+  storeFor,
 } from "./token-store.js";
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
   type AccountRecord,
+  type AccountStoreKind,
   type SubscriptionAccountsEntry,
   printable,
 } from "./types.js";
@@ -112,10 +114,35 @@ export interface ClaudeImportDeps {
   checkFacts?: typeof checkClaudeCodeFacts;
   profile?: (accessToken: string) => Promise<ClaudeProfile>;
   newStore?: () => TokenStore;
+  /** The store of a registered row; default the store its kind names. */
+  store?: (kind: AccountStoreKind) => TokenStore;
   gateOptions?: Pick<AcquireGateOptions, "deps">;
   now?: () => number;
   newId?: () => string;
   print?: (line: string) => void;
+}
+
+/** What an adoption may do beyond binding the item's account. */
+export interface AdoptOptions {
+  label?: string;
+  /** Names a new row when no label is given; its answer is checked like a label. */
+  askLabel?: (profile: ClaudeProfile) => Promise<string>;
+  /** A registered row's stored login is replaced by the item's, once the item is bound to it. */
+  saveExisting?: boolean;
+  /**
+   * The row the item held before, whose login claudish already saved: it
+   * becomes claudish's in the same commit, unless it is the adopted row.
+   * `access` is the fingerprint of the access token it was saved with.
+   */
+  release?: { id: string; access: string };
+}
+
+/** The adopted row, whether it was added, and the rows no longer held. */
+export interface AdoptResult {
+  row: ConfigRow;
+  added: boolean;
+  displaced: string[];
+  lines: string[];
 }
 
 /**
@@ -411,7 +438,8 @@ export class ClaudeAccountImport {
    */
   private async register(
     login: Awaited<ReturnType<ClaudeAccountImport["readLogin"]>>,
-    label: string | undefined
+    requested: string | undefined,
+    askLabel?: (profile: ClaudeProfile) => Promise<string>
   ): Promise<{ row: ConfigRow; added: boolean }> {
     const { profile } = login;
     const existing = this.rows().find((row) =>
@@ -419,6 +447,10 @@ export class ClaudeAccountImport {
     );
     if (existing) return { row: existing, added: false };
 
+    const label = requested ?? (askLabel ? await askLabel(profile) : undefined);
+    if (label !== undefined && !ACCOUNT_LABEL_PATTERN.test(label)) {
+      throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
+    }
     const rows = this.rows();
     this.chooseLabel(rows, profile, label);
     const store = this.deps.newStore?.() ?? defaultAccountStore(this.env);
@@ -633,6 +665,11 @@ export class ClaudeAccountImport {
   }
 
   async run(opts: { label?: string } = {}): Promise<string[]> {
+    return (await this.adopt(opts)).lines;
+  }
+
+  /** The import, with the options a login through Claude Code adds. */
+  async adopt(opts: AdoptOptions = {}): Promise<AdoptResult> {
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
     }
@@ -651,7 +688,8 @@ export class ClaudeAccountImport {
     const kept = before.handoff ? await this.recover() : undefined;
 
     const login = await this.readLogin(binding);
-    const { row: r } = await this.register(login, opts.label);
+    const { row: r, added } = await this.register(login, opts.label, opts.askLabel);
+    const release = opts.release && opts.release.id !== r.id ? opts.release : undefined;
     const fingerprints = itemFingerprints(login.item);
     if (!fingerprints) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
 
@@ -670,7 +708,12 @@ export class ClaudeAccountImport {
         ([, f]) => f.owner === "claude-code" && f.heldItem && sameItemBinding(f.heldItem, binding)
       )
       .map(([id]) => id);
-    const gateSet = new Set([r.id, ...heldNow, ...(kept ? [kept.from, kept.to] : [])]);
+    const gateSet = new Set([
+      r.id,
+      ...heldNow,
+      ...(kept ? [kept.from, kept.to] : []),
+      ...(release ? [release.id] : []),
+    ]);
     const displaced: string[] = [];
 
     await this.underGates([...gateSet], rows, async (holds) => {
@@ -699,11 +742,14 @@ export class ClaudeAccountImport {
           try {
             await this.state.commitOwnership(
               (doc) => {
-                displaced.splice(
-                  0,
-                  displaced.length,
-                  ...adoptItem(doc, binding, r.id, gateSet, fingerprints.access, kept)
-                );
+                const gone = adoptItem(doc, binding, r.id, gateSet, fingerprints.access, kept);
+                if (release) {
+                  const node = claudeAccountNode(doc, release.id);
+                  node.owner = "claudish";
+                  delete node.heldItem;
+                  node.boundAccess = release.access;
+                }
+                displaced.splice(0, displaced.length, ...gone.filter((id) => id !== release?.id));
               },
               { deadline }
             );
@@ -712,6 +758,9 @@ export class ClaudeAccountImport {
           }
         }
       );
+      // After the commit: Claude Code holds `r` now, so claudish never
+      // refreshes the login stored here. Still under `r`'s gate.
+      if (opts.saveExisting && !added) await this.saveLogin(r, login, holds);
     });
 
     getAccountRegistry().invalidate();
@@ -729,6 +778,30 @@ export class ClaudeAccountImport {
           `\`claudish login claude ${shellWord(labelOf(id))}\` to use it again.`
       );
     }
-    return lines;
+    return { row: r, added, displaced, lines };
+  }
+
+  /** A registered row's stored login replaced by the item's, at generation + 1, read back. */
+  private async saveLogin(
+    r: ConfigRow,
+    login: Awaited<ReturnType<ClaudeAccountImport["readLogin"]>>,
+    holds: () => boolean
+  ): Promise<void> {
+    const ref = claudeRecord(r);
+    const store = this.deps.store?.(ref.store) ?? storeFor(ref.store, this.env);
+    if (!holds()) throw new ClaudeImportError("An account gate was lost; the login was not saved.");
+    const previous = await store.read(ref, { uncached: true });
+    await this.persist(store, ref, {
+      accessToken: login.tokens.access,
+      refreshToken: login.tokens.refresh,
+      expiresAt: login.oauth.expiresAt as number,
+      accountId: login.profile.accountUuid,
+      harness: harnessOf(login.oauth),
+      generation: (previous?.generation ?? 0) + 1,
+      fingerprint: fingerprintOf(login.tokens.refresh),
+      journal: null,
+      updatedAt: this.now(),
+      writeId: randomBytes(16).toString("hex"),
+    });
   }
 }

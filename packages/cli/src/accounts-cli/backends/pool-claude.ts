@@ -9,6 +9,7 @@
  */
 
 import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
+import type { ClaudeHarnessLoginDeps } from "../../auth/accounts/claude-harness-login.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef, AccountRow } from "../backend.js";
@@ -23,6 +24,10 @@ export interface ClaudeBackendDeps {
   env?: NodeJS.ProcessEnv;
   /** The switch's dependencies; tests hand in a state store, a token store and checked facts. */
   handoff?: Partial<ClaudeHandoffDeps>;
+  /** Both stdin and stdout are a terminal; default: read from the process. */
+  interactive?: boolean;
+  /** The login's dependencies; tests hand in the runner, so Claude Code is never started. */
+  login?: Partial<Omit<ClaudeHarnessLoginDeps, "grant" | "interactive">>;
 }
 
 async function handoffDeps(deps: ClaudeBackendDeps): Promise<ClaudeHandoffDeps> {
@@ -140,16 +145,34 @@ async function configPath(): Promise<() => string> {
   return (await import("../../profile-config.js")).activeConfigFile;
 }
 
-/** Row management; only `add` and `login` read Claude Code's item. */
-async function manage(deps: ClaudeBackendDeps, command: ClaudeManagementCommand) {
+/** Row management; it touches only claudish's own files, never Claude Code's item. */
+async function manage(_deps: ClaudeBackendDeps, command: ClaudeManagementCommand) {
   const { ClaudeAccountManagement } = await import("../../auth/accounts/claude-management.js");
-  const withItem = command.verb === "add" || command.verb === "login";
-  const grant = withItem ? await grantFor(deps, "read") : undefined;
-  const management = new ClaudeAccountManagement({
-    configPath: await configPath(),
-    ...(grant === undefined ? {} : { grant }),
+  return new ClaudeAccountManagement({ configPath: await configPath() }).run(command);
+}
+
+/**
+ * `add|login claude [name]`: Claude Code's own login, run on this terminal;
+ * claudish only reads Claude Code's item. No terminal is a usage error, found
+ * before any grant or read.
+ */
+async function harnessLogin(deps: ClaudeBackendDeps, label: string | undefined) {
+  const interactive =
+    deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+  const { ClaudeHarnessLogin, ClaudeHarnessLoginError, NEEDS_TERMINAL } = await import(
+    "../../auth/accounts/claude-harness-login.js"
+  );
+  if (!interactive) throw new ClaudeHarnessLoginError(NEEDS_TERMINAL, 2);
+  const grant = await grantFor(deps, "read").catch((err: unknown) => {
+    throw new ClaudeHarnessLoginError(err instanceof Error ? err.message : String(err));
   });
-  return management.run(command);
+  return new ClaudeHarnessLogin({
+    grant,
+    configPath: await configPath(),
+    interactive,
+    ...(deps.env ? { env: deps.env } : {}),
+    ...deps.login,
+  }).run(label === undefined ? {} : { label });
 }
 
 /** Adopts the login Claude Code holds as a new account. */
@@ -167,15 +190,9 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
     rows,
     signIn: (target, o) =>
       translated(async () => {
-        if ("ref" in target) return manage(deps, { verb: "login", id: target.ref.id });
-        // With no account Claude Code holds among the rows, a new account is
-        // Claude Code's own login; otherwise it is a fresh login of another.
-        const held = (await rows()).some((row) => row.holder === "held by Claude Code");
-        if (o.fromHarness || !held) return adopt(deps, target.newLabel);
-        return manage(deps, {
-          verb: "add",
-          ...(target.newLabel === undefined ? {} : { label: target.newLabel }),
-        });
+        if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
+        // A named row or a new name alike: Claude Code's own login, then read.
+        return harnessLogin(deps, "ref" in target ? undefined : target.newLabel);
       }),
     edit: (ref, change) =>
       translated(() =>

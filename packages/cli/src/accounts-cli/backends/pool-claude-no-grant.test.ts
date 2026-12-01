@@ -99,3 +99,23 @@ test("remove claude works with no grant to Claude Code's item", async () => {
   await run(["remove", "claude", "work", "--yes"]);
   expect(rows()).toHaveLength(0);
 });
+
+test("add claude with no terminal: exit 2 before any grant, read or login", async () => {
+  const { claudeBackend } = await import("./pool-claude.js");
+  const result = await accountsCli(["add", "claude", "side"], {
+    terminal: { stdinTTY: false, stdoutTTY: false },
+    backendFor: async () =>
+      claudeBackend({
+        interactive: false,
+        grantAccess: () => {
+          throw new Error("unexpected grant");
+        },
+      }),
+  });
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toEqual([
+    "claudish add claude: needs a terminal: it runs Claude Code's browser login " +
+      "(claude auth login --claudeai). Usage: claudish add claude [<account>], in a terminal.",
+  ]);
+  expect(rows()).toHaveLength(1);
+});

@@ -3,10 +3,10 @@
  * refusal or failure, exit 1.
  */
 
-/** Exit 1 (refused, nothing written) or 3 (the outcome is unknown). */
+/** Exit 1 (refused, nothing written), 2 (usage) or 3 (the outcome is unknown). */
 export class AccountCommandError extends Error {
   constructor(
-    readonly exitCode: 1 | 3,
+    readonly exitCode: 1 | 2 | 3,
     message: string,
     /** Lines for stdout beside the refusal, such as a follow's JSON outcome. */
     readonly stdout: readonly string[] = []

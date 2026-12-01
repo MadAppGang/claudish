@@ -103,7 +103,7 @@ D8 gates Phase 2b · D2 measured positive; D1/D3 moot under the switch rule (con
 | **2a** | `CodexPoolHalf`; the three availability projections; routing retention of a failed Codex candidate; HTTP 429/403 quota rotation at the Codex status swap; the capacity-remaining 429; the narrow quota seam in `error-surface.ts`; outcomes and `CLAUDISH_ACCOUNTS_LOG`; false-mode stream marking; the mutating `account … codex` verbs; legacy enrollment and durable suppression; the shared config lock | **Shipped** in v14.5.0, on the request path; loopback-verified by targeted tests and a real two-account run (2026-10-22) |
 | **MTL-372** | The legacy Codex file move into the Keychain (*The legacy file move into the Keychain*): `moveLegacyLogin` and its request-path trigger; `claudish login codex` saves a `keychain` row; the mutating account verbs move first; the two transient branches for readers racing the move; the quota and display readers on the account list | **Built** (commits `a107eea8` … `e78716bb`), not released. `claudish remove codex` is unchanged (the planned one-row removal was dropped) |
 | **2b** | D8 capture; extended stream watch and in-stream rotation; T-C7, T-M3, T-L1 against the capture | Planned; gated on D8 |
-| **3** | `auth/claude-oauth.ts`, PKCE login, the owner rule (`claude-ownership.ts`, `commitOwnership`), the native swap and its one retry (`native-account-swap.ts`), inbound attribution (`bindInboundBearer`), the launch pool scope (`nativePoolScopeFor`), `account import\|add\|login claude` and the row verbs | **Built**, on the request path for a launch that keeps the user's login |
+| **3** | `auth/claude-oauth.ts` (the profile read), `add\|login claude` through Claude Code's own login (`claude-harness-login.ts`; claudish's own PKCE login was removed), the owner rule (`claude-ownership.ts`, `commitOwnership`), the native swap and its one retry (`native-account-swap.ts`), inbound attribution (`bindInboundBearer`), the launch pool scope (`nativePoolScopeFor`), `account import\|add\|login claude` and the row verbs | **Built**, on the request path for a launch that keeps the user's login |
 | **4** | `claude-code-credentials.ts` (the item grant, reads, the writer, Claude Code's locks), the journalled `switch claude` and its recovery (`claude-handoff.ts`), the four handoff faults. The dual-store refresh is not built: under the switch rule claudish never refreshes the account in Claude Code's item | **Built**. D2 re-measured positive on 2.1.332 (2026-12-01) |
 | **5** | Idle polling, statusline labels, the TUI Accounts block, a `docs/` page, the live run | Planned |
 
@@ -995,8 +995,7 @@ absent, otherwise it becomes the minimum of the stored value and the exchange's;
 | Verb | What it does |
 |---|---|
 | `add claude [label] --from-claude-code` | Prints the notice; checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item loses its owner and is named with its `login claude` line. Prints the item's `security` line size against the limit |
-| `account add claude [label]` | Refused until a held row exists (`import` first). Asks the owned-accounts notice once; runs the PKCE login; refuses a duplicate account and the account in Claude Code's item; commits `owner: "claudish"` BEFORE the row is published, so no row exists without an owner |
-| `login claude <label>` | Re-login of an existing row. Refused when the holder is `claude-code` (Claude Code refreshes it) or `handoff-open` (run `switch claude --resume`), and when the login is a different account than the row's |
+| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). A non-zero exit: exit 1 naming the code, H still held. (c) Re-reads the item: no tokens is exit 1 "Claude Code did not save a login". A top-level key present before and gone now is named on stderr (``Claude Code's login dropped: mcpOAuth``), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints ``Added Claude account N (email); Claude Code now holds it; claudish holds H.`` |
 | `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
 
 ## Switching Claude Code's login, as built
@@ -1131,13 +1130,23 @@ A kept journal another process settled meanwhile is refused, never closed again.
   `/login` takes only `.storage-write.lock` (static, 2.1.332), the window opens at 15 s, not 60 s.
   The step caps end at 7.0 s; only a writer stalled past them reaches it. The cost is one more
   browser login.
-- **A Claude Code `/login` to an account claudish owns.** `add claude` and `login claude <label>`
-  check Claude Code's item under the account gate, immediately before the owner is recorded
-  (`add`) or the new login is saved (`login`), so a `/login` to that account that lands during the
-  browser login is refused and nothing is saved. A `/login` after that point is not seen: Claude
-  Code and claudish then hold two logins of one account, and whether one grant's refresh revokes
-  the other's is not known from the code. No lock can cover it, since `/login` can run at any
-  later time.
+- **A Claude Code `/login` to an account claudish owns.** `add claude` and `login claude` record
+  whatever account Claude Code's own login leaves in the item as held by Claude Code, so that
+  path cannot produce two holders. A `/login` made in Claude Code itself is not seen: Claude Code
+  and claudish then hold two logins of one account, and whether one grant's refresh revokes the
+  other's is not known from the code. No lock can cover it, since `/login` can run at any time.
+- **H's saved login during `add claude`, accepted.** H's login is saved before `claude auth
+  login` runs and cannot be saved under Claude Code's locks, since that login takes them itself.
+  A Claude Code session that refreshes H between the save and the login rotates the refresh token
+  claudish saved; H then fails its first refresh with `invalid_grant` (`needsReauth`), and costs
+  one more `login claude H`. Sessions still using H's tokens after the login (about 30 s, the item
+  cache) do the same.
+- **MCP logins share the item.** Claude Code keeps every MCP server's OAuth login (`mcpOAuth`,
+  keyed `<server>|<hash>`, no Claude account id) in the same item as `claudeAiOauth`, so they are
+  shared by every Claude account in that config directory and must stay so: `switch claude`
+  rewrites only `claudeAiOauth` (and drops the account-bound keys), and `add`/`login claude`
+  never write the item. Whether `claude auth login` keeps `mcpOAuth` is not measured; `add`
+  reports a dropped key by name and does not restore it.
 - **One request on T's stored token after a switch to T commits, accepted.** `selectNativeAccount`
   checks the owner (`nativeLeaseHeld`, `native-account-swap.ts`), signs synchronously and sends;
   nothing waits on I/O in between, but another process's switch to T can commit in that interval.
@@ -1979,8 +1988,9 @@ secret was never read. Re-checked statically against 2.1.332, with D2 measured a
 | Account-bound item keys | 11 (static; the list differs between versions), the keys Claude Code removes with `claudeAiOauth`; `switch` leaves them out of the item it writes: `organizationUuid`, `trustedDeviceToken`, `trustedDeviceEnrolledAfterRefusalAtMs`, `enterpriseGateway`, `designOauth`, `chatHistoryOauth`, `cloudSessionsOauth`, `cloudSessionsSignInEnded`, `hybridOauth`, `hybridGatewayAuth`, `hybridGatewayIdp` | `CLAUDE_ACCOUNT_BOUND_KEYS` |
 
 The facts check (`claude-code-facts-check.ts`, `checkClaudeCodeFacts`) hashes windows of the
-installed binary in groups. `login` and `item` cover what `import`, `add` and `login claude` rely
-on; `locks` covers the five lock and write windows in `CLAUDE_CODE_LOCK_FACTS` (hashed and measured
+installed binary in groups. `item` covers what `import`, `add` and `login claude` rely on (claudish
+runs no Claude login of its own: `add`/`login claude` run Claude Code's); `login` covers the
+refresh request and the profile read, and no verb requires it; `locks` covers the five lock and write windows in `CLAUDE_CODE_LOCK_FACTS` (hashed and measured
 on 2.1.332). A mismatch refuses the verb that needs the group, by name; the request path never
 checks facts. `switch claude` needs both `item` and `locks`, so it refuses on any Claude Code
 whose write lines differ from 2.1.332's, which today means 2.1.326 to 2.1.330. The check reads

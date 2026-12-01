@@ -18,15 +18,13 @@ const { H, T, T_TOKENS, switchSetup, runSwitch } = await import(
 );
 const { claudeCodeItemFor } = await import("../auth/claude-code-item.test-helper.js");
 const { ClaudeAccountImport } = await import("../auth/accounts/claude-import.js");
-const { ClaudeAccountManagement, IMPORT_FIRST } = await import(
-  "../auth/accounts/claude-management.js"
-);
+const { ClaudeHarnessLogin } = await import("../auth/accounts/claude-harness-login.js");
 const { readClaudeCodeItem, itemFingerprints, withClaudeCodeLocks } = await import(
   "../auth/claude-code-credentials.js"
 );
 const { claudeCodeLockPaths } = await import("../auth/claude-code-facts.js");
 const { recoverClaudeHandoff } = await import("../auth/accounts/claude-handoff.js");
-const { existsSync, readFileSync, writeFileSync } = await import("node:fs");
+const { existsSync, readFileSync } = await import("node:fs");
 type Setup = Awaited<ReturnType<typeof switchSetup>>;
 const setups: Setup[] = [];
 async function setup(opts: Parameters<typeof switchSetup>[0] = {}) {
@@ -150,26 +148,22 @@ test.each([false, true])(
     expect([...lines, ...output].join("\n")).toContain("login claude " + label);
   }
 );
-test.each(["add before import", "login held", "login in handoff"])(
+test.each(["login in handoff"])(
   "REQ-35: refuses %s without changing the registered accounts",
-  async (kind) => {
+  async () => {
     const s = await setup();
-    if (kind === "add before import") writeFileSync(s.config, "{}");
-    if (kind === "login in handoff") await openJournal(s);
+    await openJournal(s);
     const before = readFileSync(s.config);
-    const manager = new ClaudeAccountManagement({
+    const login = new ClaudeHarnessLogin({
       ...s.deps,
       grant: s.fake.grant("read"),
-      login: async () => {
+      interactive: true,
+      findClaude: async () => "/opt/claude/bin/claude",
+      runLogin: async () => {
         throw new Error("unexpected interactive login");
       },
     });
-    const op =
-      kind === "add before import"
-        ? manager.run({ verb: "add", label: "new" })
-        : manager.run({ verb: "login", id: kind === "login held" ? H : T });
-    if (kind === "add before import") await expect(op).rejects.toThrow(IMPORT_FIRST);
-    else await expect(op).rejects.toThrow(kind === "login held" ? /Claude Code/i : /resume/i);
+    await expect(login.run({})).rejects.toThrow(/resume/i);
     expect(readFileSync(s.config)).toEqual(before);
   }
 );

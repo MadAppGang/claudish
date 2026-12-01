@@ -23,9 +23,13 @@ With no account named, a terminal opens a list to choose from; without a termina
 is refused with the accounts it could take.
 
 login and add are one verb: an account that exists is signed in again, a new name is added.
+  claude: runs Claude Code's own login (claude auth login --claudeai) on this terminal, so it
+  needs one. The account Claude Code held before is saved to claudish first; the one it holds
+  after is recorded as Claude Code's, and the previous one becomes claudish's. With no name,
+  a new account's name is asked, the email offered.
   --enable             enable a disabled account (no browser)
   --rename <new>       rename an account (no browser)
-  --from-claude-code   add the login Claude Code holds (claude; the default with no Claude account yet)
+  --from-claude-code   add the login Claude Code holds now, with no browser (claude)
 remove deletes an account, or a single-login provider's login.
   --disable            keep the account but stop using it
   --delete-file        required to remove the legacy Codex login (default, legacy-codex-file)
