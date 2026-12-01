@@ -284,13 +284,6 @@ const TEXT_FACTS: readonly TextFact[] = [
       "organizationName:#?.organizationName??#.profile?.organization.name,accountEmail:"
     ),
   },
-  // `claudePlanName` copies this table (`CLAUDE_PLAN_DISPLAY_NAMES`), used with no plan display name.
-  literalFact(
-    "login",
-    "plan display names",
-    'case"enterprise":return"Claude Enterprise";case"team":return"Claude Team";' +
-      'case"max":return"Claude Max";case"pro":return"Claude Pro";default:return"Claude API"'
-  ),
   // The server's name wins: `Claude <planDisplayName>` when it passes the pattern below.
   {
     group: "login",

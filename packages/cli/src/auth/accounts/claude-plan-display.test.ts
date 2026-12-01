@@ -96,7 +96,6 @@ test("the facts name Claude Code's plan display name code", () => {
       "plan display name",
       "plan display name source",
       "plan display name pattern",
-      "plan display names",
     ])
   );
 });
@@ -115,7 +114,7 @@ test("an adopted row keeps the organization's name and plan display name", async
   })).run();
   const identity = identityOf(s, "i@example.invalid");
   expect(identity).toMatchObject({ orgName: "Jack Rudenko", planName: "Ultra" });
-  expect(claudePlanName(identity?.plan, identity?.planName)).toBe("Claude Ultra");
+  expect(claudePlanName(identity?.planName)).toBe("Claude Ultra");
 });
 
 test("a profile with no plan: the item's subscriptionType and rateLimitTier stand in", async () => {
@@ -127,7 +126,8 @@ test("a profile with no plan: the item's subscriptionType and rateLimitTier stan
   await importer(s, () => ({ accountUuid: ACCOUNT, email: "i@example.invalid" })).run();
   const identity = identityOf(s, "i@example.invalid");
   expect(identity).toMatchObject({ plan: "max", rateLimitTier: "default_claude_max_20x" });
-  expect(claudePlanName(identity?.plan, identity?.planName)).toBe("Claude Max");
+  // Stored for the record; with no plan name saved, no plan is shown.
+  expect(claudePlanName(identity?.planName)).toBeNull();
 });
 
 test("a later profile read updates the organization's name and plan of a registered row", async () => {

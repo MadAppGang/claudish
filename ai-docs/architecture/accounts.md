@@ -1539,14 +1539,15 @@ status reads `1 account`, `2 accounts`. `login` and `add` offer `New account…`
 row carries moves the cursor to that row. Without a terminal the command is refused with ``Name the
 account: claudish <verb> <provider> <account>`` and the account names.
 
-**What a row shows.** A Claude plan is named the way Claude Code names it (`claudePlanName`, `claude-plan.ts`; the
-`plan display name`, `plan display name source`, `plan display name pattern` and `plan display
-names` facts, read from Claude Code 2.1.333's `Mx` and `mti`): the profile's
+**What a row shows.** A Claude plan is shown only by the plan name saved for the account
+(`claudePlanName`, `claude-plan.ts`; the `plan display name`, `plan display name source` and `plan
+display name pattern` facts, read from Claude Code 2.1.333's `Mx`): the profile's
 `organization.plan_display_name`, kept as `identity.planName` when it matches Claude Code's own
-pattern (`CLAUDE_PLAN_DISPLAY_NAME`), is shown as `Claude <planName>` (`Claude Ultra`); without
-one, the subscription type picks from Claude Code's table (`enterprise`, `team`, `max`, `pro` →
-`Claude Enterprise`, `Claude Team`, `Claude Max`, `Claude Pro`); any other type shows no plan.
-claudish never builds a name: the rate-limit tier (`default_claude_max_20x`) is a code and is
+pattern (`CLAUDE_PLAN_DISPLAY_NAME`), is shown as `Claude <planName>` (`Claude Ultra`). With no
+plan name saved the PLAN cell is empty, and the column is left out when every row's is: Claude
+Code's own fallback table (`mti`: `max` → `Claude Max`, and so on) is not copied, because the
+subscription type of a Claude Ultra account is `max` and the table named it `Claude Max`. The next
+profile read saves the plan name (see the usage read's repair above). claudish never builds a name: the rate-limit tier (`default_claude_max_20x`) is a code and is
 never shown. `identity.plan` (the profile's `organization.organization_type`, else the item's
 `claudeAiOauth.subscriptionType`), `identity.planName`, `identity.rateLimitTier` (the profile's,
 else the item's) and `identity.orgName` are display fields: every profile read of `add`, `login`

@@ -162,3 +162,28 @@ describe("accountView", () => {
     expect(view({ state: { lastSeenAt: NOW - 5 * 60_000 } }).lastSeen).toBe("last used 5 min ago");
   });
 });
+
+describe("accountView of a Claude row", () => {
+  function claudeRow(identity: AccountDescription["record"]["identity"]): AccountDescription {
+    const base = row();
+    return {
+      ...base,
+      ref: { provider: "native-anthropic", id: "acct_1", label: "work" },
+      record: { ...base.record, provider: "native-anthropic", identity },
+    };
+  }
+
+  test("the plan is the saved plan name", () => {
+    const v = accountView(
+      claudeRow({ accountUuid: "u", plan: "claude_max", planName: "Ultra" }),
+      pool,
+      NOW
+    );
+    expect(v.plan).toBe("Claude Ultra");
+  });
+
+  test("with no plan name saved the plan is empty, never the subscription type's name", () => {
+    const v = accountView(claudeRow({ accountUuid: "u", plan: "claude_max" }), pool, NOW);
+    expect(v.plan).toBeNull();
+  });
+});

@@ -252,7 +252,7 @@ function planOf(row: AccountDescription): string | null {
   const { identity } = row.record;
   const plan =
     row.ref.provider === "native-anthropic"
-      ? claudePlanName(identity.plan, identity.planName)
+      ? claudePlanName(identity.planName)
       : (identity.plan ?? null);
   return plan ? printable(plan) : null;
 }
