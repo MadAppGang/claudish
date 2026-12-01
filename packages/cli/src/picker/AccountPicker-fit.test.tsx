@@ -127,7 +127,7 @@ test("narrower still drops ORGANIZATION too, and the status area shows both", as
   expect(frame).not.toContain("ORGANIZATION");
   expect(frame).toContain("▶ i@madappgang.com     31%      4d 20h    active");
   expect(frame).not.toContain("…");
-  expect(frame).toContain("Organization: Jack Rudenko   Plan: Ultra");
+  expect(frame).toMatch(/Organization: Jack Rudenko\s+│ *\n *│ {3}Plan: {9}Ultra/);
 });
 
 test("only when both are gone is a row cut from its end", async () => {

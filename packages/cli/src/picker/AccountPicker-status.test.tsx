@@ -64,11 +64,17 @@ async function render(width: number) {
   }
 }
 
-test("both dropped columns show with their labels: Organization and Plan", async () => {
+test("each dropped column has a line of its own, values aligned after the labels", async () => {
   const { frame } = await render(80);
   expect(frame).not.toContain("ORGANIZATION");
   expect(frame).not.toContain("PLAN");
-  expect(frame).toContain("Organization: jack@passflow.cloud's Organization   Plan: Ultra");
+  const lines = frame.split("\n");
+  const org = lines.findIndex((l) =>
+    l.includes("Organization: jack@passflow.cloud's Organization")
+  );
+  expect(org).toBeGreaterThan(-1);
+  expect(lines[org + 1]).toContain("Plan:         Ultra");
+  expect(lines[org + 2]).toContain("Log in again: claudish login claude a0");
 });
 
 test("the status area is below the rule, above the hints", async () => {

@@ -216,24 +216,24 @@ function cellsOf(line: readonly RowSegment[], columns: readonly string[]): [stri
 const labelOf = (column: string): string =>
   column.charAt(0).toUpperCase() + column.slice(1).toLowerCase();
 
-/** The run between two items of the status area. */
-const STATUS_GAP = "   ";
-
 /**
- * The status area's first line for the focused row: each value in `dropped`
- * after its label (the label subtle, the value plain), then the row's detail.
+ * The status area for the focused row, one line per item: each value in
+ * `dropped` after its label (the label subtle, the value plain), the values
+ * aligned after the longest label; then the row's detail.
  */
-export function statusSegments(
+export function statusLines(
   line: readonly RowSegment[],
   dropped: readonly string[],
   detail: string | undefined
-): RowSegment[] {
-  const items: RowSegment[][] = cellsOf(line, dropped).map(([column, text]) => [
-    { text: `${labelOf(column)}: `, dim: true },
+): RowSegment[][] {
+  const cells = cellsOf(line, dropped);
+  const labelWidth = Math.max(0, ...cells.map(([column]) => labelOf(column).length + 2));
+  const lines: RowSegment[][] = cells.map(([column, text]) => [
+    { text: `${labelOf(column)}: `.padEnd(labelWidth), dim: true },
     { text, dim: false },
   ]);
-  if (detail) items.push([{ text: detail, dim: true }]);
-  return items.flatMap((item, i) => (i === 0 ? item : [{ text: STATUS_GAP, dim: false }, ...item]));
+  if (detail) lines.push([{ text: detail, dim: true }]);
+  return lines;
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
@@ -503,15 +503,23 @@ export function AccountPicker({
   const fittedHeader = fit.header;
   const lines = fit.lines;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
+  // The status area keeps the height of the row with the most lines, so the
+  // dialog does not change size as the cursor moves.
+  const statusRows = Math.max(
+    1,
+    ...rows.map((row, i) => statusLines(tableLines[i] ?? [], fit.dropped, row.detail).length)
+  );
   // Border, then the list view's lines and rule, its status area's two lines and
   // the hints; or the name input's two lines, the rule and the hints.
   const dialogRows =
     view === "new"
       ? 2 + 2 + 2
       : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2 + 1;
-  const logo = logoFor(termWidth, termHeight, dialogRows);
-  const statusLine = focused
-    ? clipSegments(statusSegments(tableLines[cursor] ?? [], fit.dropped, focused.detail), inner - 2)
+  const logo = logoFor(termWidth, termHeight, dialogRows + statusRows - 1);
+  const statusArea = focused
+    ? statusLines(tableLines[cursor] ?? [], fit.dropped, focused.detail).map((l) =>
+        clipSegments(l, inner - 2)
+      )
     : [];
 
   if (view === "new") {
@@ -598,20 +606,23 @@ export function AccountPicker({
           </box>
         ) : null}
         <Rule />
-        <box height={1} flexShrink={0}>
-          <text>
-            <span fg={tokens.subtle}>{"  "}</span>
-            {statusLine.map((s, i) => (
-              <span
-                // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
-                key={i}
-                fg={s.dim ? tokens.subtle : tokens.text}
-              >
-                {s.text}
-              </span>
-            ))}
-          </text>
-        </box>
+        {Array.from({ length: statusRows }, (_, row) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: status lines have no identity beyond their place
+          <box key={row} height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.subtle}>{"  "}</span>
+              {(statusArea[row] ?? []).map((s, k) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
+                  key={k}
+                  fg={s.dim ? tokens.subtle : tokens.text}
+                >
+                  {s.text}
+                </span>
+              ))}
+            </text>
+          </box>
+        ))}
         <box height={1} flexShrink={0}>
           <text>
             <span fg={tokens.subtle}>{notice ? `  ${truncate(notice.text, inner - 2)}` : ""}</span>
