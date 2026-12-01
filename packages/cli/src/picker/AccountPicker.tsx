@@ -114,8 +114,9 @@ const blank = (s: RowSegment) => s.column === undefined && s.text.trim() === "";
 
 /**
  * The lines without the cells of `columns`, each cell taken out with its gap,
- * so the remaining columns stay aligned. A line whose last cell went loses its
- * padding.
+ * so the remaining columns stay aligned. A cell of several runs (`16%`, ` `,
+ * `(4h 34m)`) stays whole: a gap goes only where the column changes. A line
+ * whose last cell went loses its padding.
  */
 export function dropColumns(
   lines: readonly (readonly RowSegment[])[],
@@ -126,7 +127,13 @@ export function dropColumns(
     const kept = line.filter(
       (s) => !blank(s) && !(s.column !== undefined && columns.includes(s.column))
     );
-    const out = kept.flatMap((s, i) => (i === 0 ? [s] : [{ text: CELL_GAP, dim: false }, s]));
+    const out = kept.flatMap((s, i) => {
+      const before = kept[i - 1];
+      const sameCell = before !== undefined && s.column !== undefined && s.column === before.column;
+      return i === 0 || sameCell ? [s] : [{ text: CELL_GAP, dim: false }, s];
+    });
+    while (out.length > 0 && (out[out.length - 1]?.text.trim() ?? "") === "" && out.length > 1)
+      out.pop();
     const last = out[out.length - 1];
     if (last) out[out.length - 1] = { ...last, text: last.text.trimEnd() };
     return out;
@@ -171,10 +178,12 @@ export function fitTable(
 
 /** The line's cells in `columns`, in the line's order, padding trimmed, empty ones left out. */
 function cellsOf(line: readonly RowSegment[], columns: readonly string[]): string[] {
-  return line
-    .filter((s) => s.column !== undefined && columns.includes(s.column))
-    .map((s) => s.text.trim())
-    .filter((text) => text !== "");
+  const cells = new Map<string, string>();
+  for (const s of line) {
+    if (s.column === undefined || !columns.includes(s.column)) continue;
+    cells.set(s.column, (cells.get(s.column) ?? "") + s.text);
+  }
+  return [...cells.values()].map((text) => text.trim()).filter((text) => text !== "");
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);

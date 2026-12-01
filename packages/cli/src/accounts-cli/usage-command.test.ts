@@ -190,8 +190,8 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toMatch(/7D\s+RESET 7D/);
-      expect(output).toMatch(/codex-work\s+14%\s+5d/);
+      expect(output).toMatch(/\s7D\s/);
+      expect(output).toMatch(/codex-work\s+14% \(5d/);
       expect(output).not.toContain("91%");
       expect(output).not.toContain("RESET 5H");
       expect(output).not.toContain("have reset since");
@@ -235,9 +235,9 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      // The week has no reset time, and no row has one: its RESET 7D column is dropped.
-      expect(output).toMatch(/5H\s+RESET 5H\s+7D$/m);
-      expect(output).toMatch(/codex-work\s+41%\s+1h\s+14%$/m);
+      // The week has no reset time: its cell shows only the percent.
+      expect(output).toMatch(/5H\s+7D$/m);
+      expect(output).toMatch(/codex-work\s+41% \(1h\)\s+14%$/m);
       expect(output).not.toContain("have reset since");
       expect(output).not.toContain("No usage seen");
 

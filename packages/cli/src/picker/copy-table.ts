@@ -12,7 +12,8 @@ export interface CopySegment {
 }
 
 /**
- * One line's cells in the header's column order, padding trimmed. A run with
+ * One line's cells in the header's column order, padding trimmed. The runs of
+ * one column join into one cell (`16% (4h 34m)`). A run with
  * no column that is not blank (the usage note spanning the usage columns) goes
  * into the column after the previous cell; a column the line has no run for is
  * an empty cell.
@@ -22,18 +23,17 @@ export function tableCells(header: readonly CopySegment[], line: readonly CopySe
   const cells = columns.map(() => "");
   let next = 0;
   for (const s of line) {
-    const text = s.text.trim();
     if (s.column !== undefined) {
       const at = columns.indexOf(s.column);
       if (at < 0) continue;
-      cells[at] = text;
+      cells[at] = (cells[at] ?? "") + s.text;
       next = at + 1;
-    } else if (text !== "" && next < cells.length) {
-      cells[next] = text;
+    } else if (s.text.trim() !== "" && next < cells.length) {
+      cells[next] = s.text;
       next += 1;
     }
   }
-  return cells;
+  return cells.map((cell) => cell.trim());
 }
 
 const escapeCell = (cell: string): string => cell.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");

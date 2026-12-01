@@ -78,6 +78,28 @@ test("dropColumns removes whole columns and their gaps, every line alike", () =>
   expect(text(both[1])).toBe("i@madappgang.com     31%      4d 20h    active");
 });
 
+test("dropColumns keeps a cell of several runs whole: no gap between its runs", () => {
+  const header: RowSegment[] = [
+    { text: "ACCOUNT  ", dim: true, column: "ACCOUNT" },
+    { text: "  ", dim: false },
+    { text: "PLAN", dim: true, column: "PLAN" },
+    { text: "  ", dim: false },
+    { text: "5H", dim: true, column: "5H" },
+  ];
+  const line: RowSegment[] = [
+    { text: "a@b.c    ", dim: false, column: "ACCOUNT" },
+    { text: "  ", dim: false },
+    { text: "Max ", dim: false, column: "PLAN" },
+    { text: "  ", dim: false },
+    { text: "16%", dim: false, column: "5H" },
+    { text: " ", dim: false, column: "5H" },
+    { text: "(4h 34m)", dim: true, column: "5H" },
+  ];
+  const out = dropColumns([header, line], ["PLAN"]);
+  expect(text(out[0])).toBe("ACCOUNT    5H");
+  expect(text(out[1])).toBe("a@b.c      16% (4h 34m)");
+});
+
 test("dropping the last cell of a line leaves no trailing padding", () => {
   const out = dropColumns([[...(LINES[0] ?? [])]], ["STATUS"]);
   expect(text(out[0])).toBe("i@madappgang.com     Jack Rudenko  Ultra  31%      4d 20h");

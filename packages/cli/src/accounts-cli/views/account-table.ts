@@ -3,12 +3,16 @@
  * header row, then one row per account, columns aligned across rows.
  *
  * ```
- * ACCOUNT              ORGANIZATION  PLAN   5H   RESET 5H  7D   RESET 7D  NAME    STATUS
- * jack@passflow.cloud  Passflow      Max    12%  2h 10m    61%  4d 3h     second
- * i@madappgang.com     Jack Rudenko  Ultra  -    -         31%  4d 20h            active
+ * ACCOUNT              ORGANIZATION  PLAN   5H            7D            NAME    STATUS
+ * jack@passflow.cloud  Passflow      Max    12% (2h 10m)  61% (4d 3h)   second
+ * i@madappgang.com     Jack Rudenko  Ultra  -             31% (4d 20h)          active
  * ```
  *
- * Pure and colour-free: a cell carries a style, and each surface paints it.
+ * A window's cell is its percent used, then the time to its reset in
+ * parentheses, dim; a window with no known reset shows the percent alone.
+ *
+ * Pure and colour-free: a cell is one or more runs, each with a style, and
+ * each surface paints them. Every run of a cell carries the cell's column.
  * A column with nothing in any row (only blanks and `-`) is left out. A row
  * with no usage puts one note (`usage not available`) across the usage columns.
  */
@@ -60,12 +64,20 @@ export interface TableRow {
   status?: string;
 }
 
+/** A run of a cell's text in one style. */
+interface Run {
+  text: string;
+  style: CellStyle;
+}
+
 interface Column {
   header: string;
-  /** True for a window's two columns. */
+  /** True for a window's column. */
   usage: boolean;
-  cell(row: TableRow): { text: string; style: CellStyle };
+  cell(row: TableRow): Run[];
 }
+
+const runsText = (runs: readonly Run[]): string => runs.map((r) => r.text).join("");
 
 const NONE = "-";
 
@@ -89,9 +101,12 @@ function windowHeader(window: string): string {
   return window.toUpperCase();
 }
 
-/** The reset column of a window: `RESET 5H`, `RESET 7D`. */
-function resetHeader(window: string): string {
-  return `RESET ${windowHeader(window)}`;
+/** A window's cell: `16% (4h 34m)`, `16%` with no reset, `-` with no window. */
+function windowCell(w: TableWindow | undefined): Run[] {
+  if (!w) return [{ text: NONE, style: "dim" }];
+  const used: Run = { text: `${w.usedPercent}%`, style: w.overThreshold ? "warn" : "plain" };
+  if (!w.resetsIn) return [used];
+  return [used, { text: " ", style: "plain" }, { text: `(${w.resetsIn})`, style: "dim" }];
 }
 
 function columnsFor(rows: readonly TableRow[]): Column[] {
@@ -102,47 +117,51 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
       // The account takes its status colour, so the active one stands out at a glance.
       cell: (r) => {
         const style = statusStyle(r.status);
-        return { text: r.account, style: style === "plain" ? "strong" : style };
+        return [{ text: r.account, style: style === "plain" ? "strong" : style }];
       },
     },
-    { header: "ORGANIZATION", usage: false, cell: (r) => ({ text: r.org ?? "", style: "dim" }) },
-    { header: "PLAN", usage: false, cell: (r) => ({ text: r.plan ?? "", style: "plain" }) },
+    { header: "ORGANIZATION", usage: false, cell: (r) => [{ text: r.org ?? "", style: "dim" }] },
+    { header: "PLAN", usage: false, cell: (r) => [{ text: r.plan ?? "", style: "plain" }] },
   ];
   for (const name of windowNames(rows)) {
-    columns.push(
-      {
-        header: windowHeader(name),
-        usage: true,
-        cell: (r) => {
-          const w = windowOf(r, name);
-          return w
-            ? { text: `${w.usedPercent}%`, style: w.overThreshold ? "warn" : "plain" }
-            : { text: NONE, style: "dim" };
-        },
-      },
-      {
-        header: resetHeader(name),
-        usage: true,
-        cell: (r) => ({ text: windowOf(r, name)?.resetsIn ?? NONE, style: "dim" }),
-      }
-    );
+    columns.push({
+      header: windowHeader(name),
+      usage: true,
+      cell: (r) => windowCell(windowOf(r, name)),
+    });
   }
   if (columns.every((c) => !c.usage) && rows.some((r) => r.usageNote)) {
     // No row has a window: the notes get a column of their own.
-    columns.push({ header: "USAGE", usage: true, cell: () => ({ text: "", style: "dim" }) });
+    columns.push({ header: "USAGE", usage: true, cell: () => [{ text: "", style: "dim" }] });
   }
   columns.push(
-    { header: "NAME", usage: false, cell: (r) => ({ text: r.name ?? "", style: "dim" }) },
+    { header: "NAME", usage: false, cell: (r) => [{ text: r.name ?? "", style: "dim" }] },
     {
       header: "STATUS",
       usage: false,
-      cell: (r) => ({ text: r.status ?? "", style: statusStyle(r.status) }),
+      cell: (r) => [{ text: r.status ?? "", style: statusStyle(r.status) }],
     }
   );
   return columns;
 }
 
 const GAP = "  ";
+
+/**
+ * A cell's runs as segments, each carrying the cell's column, padded by `pad`
+ * spaces. A cell of several runs pads in a run of its own, so no run's style
+ * reaches into the padding.
+ */
+function cellSegments(runs: readonly Run[], pad: number, column?: string): TableSegment[] {
+  const at = column ? { column } : {};
+  const spaces = " ".repeat(Math.max(0, pad));
+  const [only] = runs;
+  if (runs.length <= 1)
+    return [{ text: (only?.text ?? "") + spaces, style: only?.style ?? "plain", ...at }];
+  const out: TableSegment[] = runs.map((run) => ({ text: run.text, style: run.style, ...at }));
+  if (spaces !== "") out.push({ text: spaces, style: "plain", ...at });
+  return out;
+}
 
 /** The table as segments per line: the header first, then one line per row. */
 export function accountTable(rows: readonly TableRow[]): TableSegment[][] {
@@ -151,12 +170,15 @@ export function accountTable(rows: readonly TableRow[]): TableSegment[][] {
   const filled = (c: Column) =>
     rows.some((r) => {
       if (c.usage && noted(r)) return true;
-      const text = c.cell(r).text;
+      const text = runsText(c.cell(r));
       return text !== "" && text !== NONE;
     });
   const columns = all.filter(filled);
   const widths = columns.map((c) =>
-    Math.max(c.header.length, ...rows.map((r) => (c.usage && noted(r) ? 0 : c.cell(r).text.length)))
+    Math.max(
+      c.header.length,
+      ...rows.map((r) => (c.usage && noted(r) ? 0 : runsText(c.cell(r)).length))
+    )
   );
   // A note spans the usage columns; the last of them widens when it is longer.
   const usageAt = columns.flatMap((c, i) => (c.usage ? [i] : []));
@@ -171,26 +193,22 @@ export function accountTable(rows: readonly TableRow[]): TableSegment[][] {
     usageAt.reduce((n, i) => n + (widths[i] ?? 0), 0) +
     GAP.length * Math.max(0, usageAt.length - 1);
 
-  type Cell = { text: string; style: CellStyle; width: number; column?: string };
+  type Cell = { runs: Run[]; width: number; column?: string };
   const line = (cells: Cell[]): TableSegment[] => {
     let end = cells.length - 1;
-    while (end >= 0 && cells[end]?.text === "") end--;
+    while (end >= 0 && runsText(cells[end]?.runs ?? []) === "") end--;
     const out: TableSegment[] = [];
     cells.slice(0, end + 1).forEach((cell, j) => {
       if (j > 0) out.push({ text: GAP, style: "plain" });
-      out.push({
-        text: j === end ? cell.text : cell.text.padEnd(cell.width),
-        style: cell.style,
-        ...(cell.column ? { column: cell.column } : {}),
-      });
+      const pad = j === end ? 0 : cell.width - runsText(cell.runs).length;
+      out.push(...cellSegments(cell.runs, pad, cell.column));
     });
     return out;
   };
 
   const header = line(
     columns.map((c, i) => ({
-      text: c.header,
-      style: "dim",
+      runs: [{ text: c.header, style: "dim" }],
       width: widths[i] ?? 0,
       column: c.header,
     }))
@@ -200,10 +218,10 @@ export function accountTable(rows: readonly TableRow[]): TableSegment[][] {
     columns.forEach((c, i) => {
       if (c.usage && noted(r)) {
         if (i === usageAt[0])
-          cells.push({ text: r.usageNote ?? "", style: "dim", width: spanWidth });
+          cells.push({ runs: [{ text: r.usageNote ?? "", style: "dim" }], width: spanWidth });
         return;
       }
-      cells.push({ ...c.cell(r), width: widths[i] ?? 0, column: c.header });
+      cells.push({ runs: c.cell(r), width: widths[i] ?? 0, column: c.header });
     });
     return line(cells);
   });
