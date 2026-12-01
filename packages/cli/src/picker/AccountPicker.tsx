@@ -62,6 +62,16 @@ const NEW_ROW = "New account…";
 export interface RowSegment {
   text: string;
   dim: boolean;
+  /** A status the user must act on (`warn`), or the active account (`ok`). */
+  tone?: "warn" | "ok";
+}
+
+/** A run's colour, read at render time; a row the command cannot take is all subtle. */
+export function segmentColor(s: RowSegment, rowDisabled: boolean): string {
+  if (rowDisabled || s.dim) return tokens.subtle;
+  if (s.tone === "warn") return tokens.warn;
+  if (s.tone === "ok") return tokens.success;
+  return tokens.text;
 }
 
 const cellText = (cell: PickerCell): string => (typeof cell === "string" ? cell : cell.text);
@@ -109,10 +119,16 @@ export function clipSegments(segments: readonly RowSegment[], max: number): RowS
   for (const s of segments) {
     if (room <= 0) break;
     const text = s.text.slice(0, room);
-    out.push({ text, dim: s.dim });
+    out.push({ ...s, text });
     room -= text.length;
   }
-  if (max > 0) out.push({ text: "…", dim: out.at(-1)?.dim ?? false });
+  const last = out.at(-1);
+  if (max > 0)
+    out.push({
+      text: "…",
+      dim: last?.dim ?? false,
+      ...(last?.tone ? { tone: last.tone } : {}),
+    });
   return out;
 }
 
@@ -320,7 +336,7 @@ export function AccountPicker({
                   <span
                     // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
                     key={i}
-                    fg={row.disabledReason || s.dim ? tokens.subtle : tokens.text}
+                    fg={segmentColor(s, row.disabledReason !== undefined)}
                   >
                     {s.text}
                   </span>

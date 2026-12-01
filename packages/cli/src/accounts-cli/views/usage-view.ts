@@ -80,6 +80,8 @@ function paint(segment: TableSegment): string {
       return strong(segment.text);
     case "warn":
       return warn(segment.text);
+    case "ok":
+      return ok(segment.text);
     default:
       return segment.text;
   }

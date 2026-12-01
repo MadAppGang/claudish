@@ -50,7 +50,12 @@ test("a row that needs a login says relogin required in the warning style", () =
 test("the account Claude Code holds stays active even when claudish's copy is dead", () => {
   const r = tableRowOf(row("claude-code"), view("needs-login"), undefined);
   expect(r.status).toBe("active");
-  expect(statusCell(r)?.style).toBe("plain");
+  expect(statusCell(r)).toEqual({ text: "active", style: "ok" });
+});
+
+test("login mismatch is painted as a warning", () => {
+  const r = { account: "a@example.com", windows: [], status: "login mismatch" };
+  expect(statusCell(r)).toEqual({ text: "login mismatch", style: "warn" });
 });
 
 test("a disabled row says disabled, not relogin required", () => {

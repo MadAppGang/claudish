@@ -92,3 +92,25 @@ describe("providerRowsFor", () => {
     expect(rows).toEqual([{ id: "claude", label: "claude", columns: ["claude", "Claude"] }]);
   });
 });
+
+test("the selector keeps the STATUS colours: active ok, relogin required warn", () => {
+  const rows: AccountRow[] = [
+    {
+      id: "aaaaaaaaaaaa",
+      label: "work",
+      enabled: true,
+      table: { account: "a@example.com", windows: [], status: "active" },
+    },
+    {
+      id: "bbbbbbbbbbbb",
+      label: "side",
+      enabled: true,
+      table: { account: "b@example.com", windows: [], status: "relogin required" },
+    },
+  ] as AccountRow[];
+  const picker = accountPickerFor("login", rows);
+  const toneOf = (i: number, text: string) =>
+    picker.rows[i]?.segments?.find((s) => s.text.trim() === text)?.tone;
+  expect(toneOf(0, "active")).toBe("ok");
+  expect(toneOf(1, "relogin required")).toBe("warn");
+});

@@ -19,6 +19,8 @@ export type SelectorCell = string | { text: string; dim: true };
 export interface SelectorSegment {
   text: string;
   dim: boolean;
+  /** A status the user must act on (`warn`), or the active account (`ok`). */
+  tone?: "warn" | "ok";
 }
 
 /** One selector row; the same shape `picker/AccountPicker.tsx` renders. */
@@ -41,7 +43,11 @@ function refusalFor(verb: AccountVerb, row: AccountRow): string | undefined {
 }
 
 function selectorSegments(segments: readonly TableSegment[]): SelectorSegment[] {
-  return segments.map((s) => ({ text: s.text, dim: s.style === "dim" }));
+  return segments.map((s) => ({
+    text: s.text,
+    dim: s.style === "dim",
+    ...(s.style === "warn" || s.style === "ok" ? { tone: s.style } : {}),
+  }));
 }
 
 /**

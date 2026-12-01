@@ -7,12 +7,14 @@
 import { expect, test } from "bun:test";
 import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
+import { tokens } from "../tui/viz/tokens.js";
 import {
   AccountPicker,
   type PickerAccountRow,
   accountCount,
   alignCells,
   clipSegments,
+  segmentColor,
 } from "./AccountPicker.js";
 
 const ROW: PickerAccountRow = {
@@ -86,4 +88,19 @@ test("one account in the singular, several in the plural", async () => {
   const text = await frameOf([ROW], 120);
   expect(text).toContain("1 account");
   expect(text).not.toContain("1 accounts");
+});
+
+test("a warn run draws in the warning colour and an ok run in the success colour", () => {
+  expect(segmentColor({ text: "relogin required", dim: false, tone: "warn" }, false)).toBe(
+    tokens.warn
+  );
+  expect(segmentColor({ text: "active", dim: false, tone: "ok" }, false)).toBe(tokens.success);
+  expect(segmentColor({ text: "x", dim: true }, false)).toBe(tokens.subtle);
+  expect(segmentColor({ text: "active", dim: false, tone: "ok" }, true)).toBe(tokens.subtle);
+  expect(segmentColor({ text: "x", dim: false }, false)).toBe(tokens.text);
+});
+
+test("clipping keeps a run's tone", () => {
+  const out = clipSegments([{ text: "relogin required", dim: false, tone: "warn" }], 8);
+  expect(out.every((s) => s.tone === "warn")).toBe(true);
 });

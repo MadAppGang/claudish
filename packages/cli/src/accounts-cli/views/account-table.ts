@@ -13,8 +13,22 @@
  * with no usage puts one note (`usage not available`) across the usage columns.
  */
 
-/** How a cell is painted: the header and secondary text dim, a window at its limit warned. */
-export type CellStyle = "plain" | "dim" | "strong" | "warn";
+/**
+ * How a cell is painted: the header and secondary text dim, a window at its
+ * limit and a status the user must act on warned, the active account ok.
+ */
+export type CellStyle = "plain" | "dim" | "strong" | "warn" | "ok";
+
+/** The status of an account whose stored login the vendor rejected; painted as a warning. */
+export const RELOGIN_REQUIRED = "relogin required";
+
+/** The statuses that ask the user to act. */
+const WARNED_STATUSES = new Set([RELOGIN_REQUIRED, "login mismatch"]);
+
+function statusStyle(status: string | undefined): CellStyle {
+  if (status === "active") return "ok";
+  return status !== undefined && WARNED_STATUSES.has(status) ? "warn" : "plain";
+}
 
 export interface TableSegment {
   text: string;
@@ -52,9 +66,6 @@ interface Column {
 }
 
 const NONE = "-";
-
-/** The status of an account whose stored login the vendor rejected; painted as a warning. */
-export const RELOGIN_REQUIRED = "relogin required";
 
 function windowOf(row: TableRow, name: string): TableWindow | undefined {
   return row.windows.find((w) => w.name === name);
@@ -103,10 +114,7 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
     {
       header: "STATUS",
       usage: false,
-      cell: (r) => ({
-        text: r.status ?? "",
-        style: r.status === RELOGIN_REQUIRED ? "warn" : "plain",
-      }),
+      cell: (r) => ({ text: r.status ?? "", style: statusStyle(r.status) }),
     }
   );
   return columns;
