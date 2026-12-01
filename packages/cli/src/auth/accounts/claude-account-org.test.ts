@@ -23,6 +23,7 @@ const { readFileSync, writeFileSync } = await import("node:fs");
 const { H, H_TOKENS, T, runSwitch, switchSetup } = await import("./claude-handoff.test-helper.js");
 const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
 const { ClaudeAccountImport } = await import("./claude-import.js");
+const { saveConfigAccount } = await import("./claude-config-account.js");
 const { findClaudeRow, sameClaudeAccount } = await import("./claude-identity.js");
 
 type Setup = Awaited<ReturnType<typeof switchSetup>>;
@@ -156,6 +157,7 @@ test("the switch between two organizations of one account goes through", async (
     [H]: { accountUuid: PERSON, organizationUuid: PERSONAL },
     [T]: { accountUuid: PERSON, organizationUuid: TEAM },
   });
+  saveConfigAccount(s.env, T, { accountUuid: PERSON, organizationUuid: TEAM });
 
   await runSwitch(s);
 

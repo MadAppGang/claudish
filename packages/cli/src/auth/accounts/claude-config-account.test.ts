@@ -63,7 +63,7 @@ const H_PROFILE = {
 };
 
 async function setup(config: Record<string, unknown> | null): Promise<Setup> {
-  const s = await switchSetup();
+  const s = await switchSetup({ configShowsHeld: false });
   setups.push(s);
   if (config) writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify(config));
   return s;

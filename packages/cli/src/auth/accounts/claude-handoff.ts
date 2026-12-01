@@ -15,6 +15,12 @@
  * claudish's. Every step there has a cap; the hold ends before the 7.0 s
  * deadline, below the time Claude Code waits on its locks.
  *
+ * The item gives Claude Code its token; the `oauthAccount` block in its config
+ * file gives the account it shows and the organization it sends with
+ * cloud-session requests. Once the item reads back as T's, T's block replaces
+ * H's there, under Claude Code's config lock taken last. The switch succeeds
+ * only when both name T.
+ *
  * While the journal is open both accounts are `unknown` to every reader, so
  * neither is refreshed by anyone. Recovery settles it only from evidence: the
  * writer has stopped, and the item is exactly the login before or the login
@@ -26,6 +32,12 @@ import { dirname, join } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import { log } from "../../logger.js";
 import { type HandoffFault, handoffFaultArmed } from "../../test-upstream.js";
+import {
+  type ConfigAccountBlock,
+  configAccountIds,
+  readClaudeCodeConfig,
+  writeClaudeCodeOauthAccount,
+} from "../claude-code-config-file.js";
 import {
   type ClaudeCodeItem,
   type ClaudeCodeItemGrant,
@@ -52,9 +64,17 @@ import {
   CLAUDE_CODE_OAUTH_FIELDS,
   CLAUDE_CODE_OAUTH_ITEM_KEY,
   type ItemBinding,
+  claudeCodeGlobalConfigPath,
 } from "../claude-code-facts.js";
-import type { ClaudeProfile } from "../claude-oauth.js";
+import { type ClaudeProfile, fetchClaudeProfile } from "../claude-oauth.js";
 import { emailMatches, shellWord } from "./account-label.js";
+import {
+  blockNamesAccount,
+  captureConfigAccount,
+  configAccountFromProfile,
+  readSavedConfigAccount,
+  saveConfigAccount,
+} from "./claude-config-account.js";
 import { findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import { requireClaudeCodeFacts, saveProfileIdentity } from "./claude-import.js";
 import { CLAUDE_NOTICE_DECLINED, CLAUDE_OWNED_ACCOUNTS_NOTICE } from "./claude-management.js";
@@ -110,6 +130,10 @@ const HOLD_DEADLINE_MS = 7_000;
 const ABORT_DEADLINE_MS = 4_000;
 /** One read of the item under the locks. */
 const LOCKED_READ_MS = 1_000;
+/** Claude Code's config lock, taken last, is waited for at most this long. */
+const CONFIG_LOCK_WAIT_MS = 500;
+/** The `oauthAccount` write ends by this time since lock 1, before the owners' commit. */
+const CONFIG_BY_MS = 6_000;
 /** An armed fault exits with this code, as a crash would leave things. */
 const FAULT_EXIT_CODE = 70;
 
@@ -321,7 +345,8 @@ export function parseJournal(raw: unknown): HandoffJournal | null {
     !isRecord(toAfter) ||
     typeof toAfter.refresh !== "string" ||
     typeof toAfter.access !== "string" ||
-    (raw.itemCreated !== undefined && typeof raw.itemCreated !== "string")
+    (raw.itemCreated !== undefined && typeof raw.itemCreated !== "string") ||
+    (raw.configFile !== undefined && typeof raw.configFile !== "string")
   ) {
     return null;
   }
@@ -340,7 +365,53 @@ export function parseJournal(raw: unknown): HandoffJournal | null {
     },
     toAfter: { refresh: toAfter.refresh, access: toAfter.access },
     ...(typeof raw.itemCreated === "string" ? { itemCreated: raw.itemCreated } : {}),
+    ...(typeof raw.configFile === "string" ? { configFile: raw.configFile } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code's config file
+// ---------------------------------------------------------------------------
+
+/** The ids a block is compared on, from a row. */
+function idsOf(row: { identity?: { accountUuid?: string; organizationUuid?: string } }) {
+  return {
+    accountUuid: row.identity?.accountUuid,
+    organizationUuid: row.identity?.organizationUuid,
+  };
+}
+
+/** Does Claude Code's config file show `row`'s account? */
+function configShows(file: string, row: AccountRecord): boolean {
+  const read = readClaudeCodeConfig(file);
+  return read.kind === "ok" && blockNamesAccount(read.account, idsOf(row));
+}
+
+/** The account Claude Code's config file shows, as a message names it. */
+function shownByConfig(file: string): string {
+  const read = readClaudeCodeConfig(file);
+  const email = read.kind === "ok" ? configAccountIds(read.account).emailAddress : undefined;
+  return email ? printable(email) : "another account";
+}
+
+/** Replace `oauthAccount` with `block`; a failure is the reason, never a throw. */
+async function writeConfigAccount(
+  file: string,
+  block: ConfigAccountBlock,
+  waitMs: number
+): Promise<{ ok: true; salvagedTo?: string } | { ok: false; reason: string }> {
+  if (waitMs <= 0) return { ok: false, reason: "no time was left" };
+  try {
+    return { ok: true, ...(await writeClaudeCodeOauthAccount(file, block, waitMs)) };
+  } catch (err) {
+    return { ok: false, reason: errorText(err) };
+  }
+}
+
+function salvageLine(path: string | undefined): string[] {
+  return path
+    ? [`Claude Code's settings file couldn't be read; it was saved as ${printable(path)}.`]
+    : [];
 }
 
 /**
@@ -647,6 +718,7 @@ async function recoverOnce(input: {
               3
             );
           }
+          if (answer === "after") await finishConfig(journal, rows, env, hold.elapsed());
           getAccountRegistry().invalidate();
           return answer === "after" ? "completed" : "cleared";
         }
@@ -659,6 +731,32 @@ async function recoverOnce(input: {
       throw err;
     }
   });
+}
+
+/**
+ * Recovery's half of the config write: the item holds T's login, so T's kept
+ * block goes into the config file when the file does not show T already. A
+ * failure is logged; `switch claude <T>` writes it again.
+ */
+async function finishConfig(
+  journal: HandoffJournal,
+  rows: readonly AccountRecord[],
+  env: NodeJS.ProcessEnv,
+  elapsed: number
+): Promise<void> {
+  const t = rows.find((row) => row.id === journal.to);
+  if (!journal.configFile || !t || configShows(journal.configFile, t)) return;
+  const block = readSavedConfigAccount(env, t.id);
+  if (!block || !blockNamesAccount(block, idsOf(t))) {
+    log("[handoff] recovery: no kept Claude Code account details for the target");
+    return;
+  }
+  const written = await writeConfigAccount(
+    journal.configFile,
+    block,
+    Math.min(CONFIG_LOCK_WAIT_MS, HOLD_DEADLINE_MS - elapsed)
+  );
+  if (!written.ok) log(`[handoff] recovery: the config file was not written: ${written.reason}`);
 }
 
 /** What an unsettled recovery tells the user, for exit 3. */
@@ -733,6 +831,8 @@ export interface HandoffTarget {
 interface Pair {
   h: AccountRecord;
   t: AccountRecord;
+  /** T's `oauthAccount` block, written into Claude Code's config file. */
+  block: ConfigAccountBlock;
 }
 
 function select(rows: readonly AccountRecord[], target: HandoffTarget): AccountRecord {
@@ -875,6 +975,80 @@ export class ClaudeHandoff {
     }
   }
 
+  private configFile(): string {
+    return claudeCodeGlobalConfigPath(this.env);
+  }
+
+  /**
+   * T's `oauthAccount` block: the one kept for it, else one built from a
+   * profile read of `accessToken` (T's own) and kept. No read is made with a
+   * token that has expired: a refresh would rotate T's refresh token.
+   */
+  private async targetBlock(
+    t: AccountRecord,
+    accessToken: string | undefined,
+    expiresAt: number | undefined
+  ): Promise<ConfigAccountBlock> {
+    const saved = readSavedConfigAccount(this.env, t.id);
+    if (saved && blockNamesAccount(saved, idsOf(t))) return saved;
+    if (!accessToken || expiresAt === undefined || expiresAt <= this.now()) {
+      throw new ClaudeHandoffError(
+        `claudish can't switch to ${who(t)} yet. Run: claudish login claude ${shellWord(t.label)}`
+      );
+    }
+    let profile: ClaudeProfile;
+    try {
+      profile = await (this.deps.profile ?? fetchClaudeProfile)(accessToken);
+    } catch (err) {
+      throw new ClaudeHandoffError(
+        `claudish couldn't read ${who(t)}'s account details: ${errorText(err)}. Nothing changed.`
+      );
+    }
+    const block = configAccountFromProfile(profile, this.now());
+    if (!block || !blockNamesAccount(block, idsOf(t))) {
+      throw new ClaudeHandoffError(
+        `${who(t)}'s saved login belongs to another account. Nothing changed.`
+      );
+    }
+    saveConfigAccount(this.env, t.id, block);
+    return block;
+  }
+
+  /**
+   * T is Claude Code's login already. When the config file shows another
+   * account, T's block is written there (the second half of an earlier switch
+   * that could not write it).
+   */
+  private async showActive(t: AccountRecord): Promise<string[]> {
+    const file = this.configFile();
+    if (configShows(file, t)) return [`${who(t)} is already active.`];
+    let item: ClaudeCodeItem | null;
+    try {
+      item = await readClaudeCodeItem(this.grant, this.binding, ITEM_READ_TIMEOUT_MS);
+    } catch (err) {
+      throw new ClaudeHandoffError(`${errorText(err)} Nothing changed.`);
+    }
+    const tokens = itemTokens(item);
+    const expiresAt = item?.oauth?.expiresAt;
+    const block = await this.targetBlock(
+      t,
+      tokens?.access,
+      typeof expiresAt === "number" ? expiresAt : undefined
+    );
+    const written = await writeConfigAccount(file, block, CONFIG_LOCK_WAIT_MS);
+    return this.verified(t, file, written.ok ? written.salvagedTo : undefined);
+  }
+
+  /** The success rule: the config file shows T (the item was read back as T's by the caller). */
+  private verified(t: AccountRecord, file: string, salvagedTo: string | undefined): string[] {
+    if (!configShows(file, t)) {
+      throw new ClaudeHandoffError(
+        `Claude Code still shows ${shownByConfig(file)}. Run this again: claudish switch claude ${shellWord(t.label)}`
+      );
+    }
+    return [`Switched to ${who(t)}.`, ...salvageLine(salvagedTo)];
+  }
+
   /** Steps 7 and 10: both live rows and both owners are still what the switch decided on. */
   private revalidate(pair: Pair): void {
     const rows = this.rows();
@@ -1001,7 +1175,7 @@ export class ClaudeHandoff {
     const h = this.heldRow(rows, snapshot);
     this.recheck(target, { h, t });
     if (h.id === t.id) {
-      return [`${who(t)} is already active.`];
+      return this.showActive(t);
     }
     if (snapshot.handoff) {
       throw new ClaudeHandoffError(STOPPED_HALFWAY);
@@ -1010,6 +1184,8 @@ export class ClaudeHandoff {
 
     // Step 4.
     const refreshBefore = await this.proveHeld(h, rows);
+    const record = await this.store(t.store).read(t, { uncached: true });
+    const block = await this.targetBlock(t, record?.accessToken, record?.expiresAt);
 
     // Step 5.
     if (
@@ -1019,7 +1195,7 @@ export class ClaudeHandoff {
       return [CLAUDE_NOTICE_DECLINED];
     }
 
-    const pair: Pair = { h, t };
+    const pair: Pair = { h, t, block };
     return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
       this.recheck(target, pair);
       return this.underAccountGates(pair, refreshBefore, rows, holds, () =>
@@ -1028,7 +1204,7 @@ export class ClaudeHandoff {
     });
   }
 
-  private recheck(target: HandoffTarget, pair: Pair): void {
+  private recheck(target: HandoffTarget, pair: Pick<Pair, "h" | "t">): void {
     const reason = target.recheck?.({ from: pair.h.id, to: pair.t.id });
     if (reason) throw new ClaudeHandoffSkipped(reason);
   }
@@ -1066,6 +1242,8 @@ export class ClaudeHandoff {
       );
     }
     const nextItem = nextItemOf(item.item, oauthFromRecord(record));
+    // The account Claude Code's config file shows for H, kept for a switch back.
+    captureConfigAccount(this.env, h.id, idsOf(h));
     await this.saveHeld(h, item, holds);
     await this.fault("handoff-exit-after-save");
     const journalBase = {
@@ -1172,6 +1350,7 @@ export class ClaudeHandoff {
       target: { ...this.binding },
       ...journalBase,
       ...(itemCreated === null ? {} : { itemCreated }),
+      configFile: this.configFile(),
     };
     try {
       await this.state.commitOwnership(
@@ -1238,7 +1417,19 @@ export class ClaudeHandoff {
     }
     await this.fault("handoff-exit-before-finish");
 
-    // Step 14.
+    // Step 13a: T's block in Claude Code's config file, its lock taken last.
+    const configFile = this.configFile();
+    const configWritten = await writeConfigAccount(
+      configFile,
+      pair.block,
+      Math.min(CONFIG_LOCK_WAIT_MS, CONFIG_BY_MS - hold.elapsed())
+    );
+    if (!configWritten.ok) {
+      log(`[handoff] the config file was not written: ${configWritten.reason}`);
+    }
+
+    // Step 14: the item holds T's login whatever the config write did, so
+    // Claude Code owns T from here.
     try {
       await finishHandoff(this.state, journal, deadline(HOLD_DEADLINE_MS));
     } catch (err) {
@@ -1250,7 +1441,11 @@ export class ClaudeHandoff {
     }
     getAccountRegistry().invalidate();
     // Step 15: the locks, then the gates, are released by the callers.
-    return [`Switched to ${who(pair.t)}.`];
+    return this.verified(
+      pair.t,
+      configFile,
+      configWritten.ok ? configWritten.salvagedTo : undefined
+    );
   }
 
   /** No journal was recorded: the writer was given nothing. */

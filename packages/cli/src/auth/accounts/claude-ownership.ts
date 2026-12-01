@@ -47,6 +47,12 @@ export interface HandoffJournal {
    * the credentials-file backend.
    */
   itemCreated?: string;
+  /**
+   * Claude Code's config file, whose `oauthAccount` the switch replaces with
+   * T's once the item reads back as T's. Recovery that finds the item holding
+   * T's login writes it there too.
+   */
+  configFile?: string;
 }
 
 export interface OwnershipSnapshot {

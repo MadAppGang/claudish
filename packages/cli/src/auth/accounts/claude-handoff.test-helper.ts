@@ -10,11 +10,13 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { claudeCodeGlobalConfigPath } from "../claude-code-facts.js";
 import {
   FakeClaudeCodeItem,
   type FakeClaudeCodeItemOptions,
   claudeCodeItemFor,
 } from "../claude-code-item.test-helper.js";
+import { saveConfigAccount } from "./claude-config-account.js";
 import { type ClaudeHandoffDeps, runClaudeHandoff } from "./claude-handoff.js";
 import { StateStore, claudeAccountNode } from "./state-store.js";
 import { FileTokenStore, type StoredTokenRecord, fingerprintOf } from "./token-store.js";
@@ -24,6 +26,31 @@ export const T = "bbbbbbbbbbbb";
 
 export const H_TOKENS = { access: "sk-ant-oat-held", refresh: "sk-ant-ort-held" };
 export const T_TOKENS = { access: "sk-ant-oat-target-2", refresh: "sk-ant-ort-target-2" };
+
+/** The account Claude Code's config file shows for H, and the one claudish keeps for T. */
+export const H_BLOCK = {
+  accountUuid: `${H}-uuid`,
+  emailAddress: "held@example.invalid",
+  organizationUuid: "held-org",
+  billingType: "stripe_subscription",
+  profileFetchedAt: 1_700_000_000_000,
+};
+export const T_BLOCK = {
+  accountUuid: `${T}-uuid`,
+  emailAddress: "target@example.invalid",
+  organizationUuid: "target-org",
+  billingType: "stripe_subscription",
+  profileFetchedAt: 1_700_000_000_000,
+};
+
+export interface SwitchSetupOptions extends FakeClaudeCodeItemOptions {
+  /** Keep T_BLOCK as T's block (the default), as an add would have. */
+  savedTargetBlock?: boolean;
+  /** When T's stored access token expires; 8 h from now by default. */
+  targetExpiresAt?: number;
+  /** Write Claude Code's config file showing H (the default), as a login leaves it. */
+  configShowsHeld?: boolean;
+}
 
 /** The harness fields a login writes, as a stored record keeps them. */
 const HARNESS = {
@@ -45,7 +72,8 @@ export interface SwitchSetup {
 }
 
 /** A switch from H to T, ready to run; the item holds H's login. */
-export async function switchSetup(opts: FakeClaudeCodeItemOptions = {}): Promise<SwitchSetup> {
+export async function switchSetup(options: SwitchSetupOptions = {}): Promise<SwitchSetup> {
+  const { savedTargetBlock = true, targetExpiresAt, configShowsHeld = true, ...opts } = options;
   const fake = new FakeClaudeCodeItem({
     backend: "keychain-file",
     item: claudeCodeItemFor(H_TOKENS),
@@ -87,7 +115,7 @@ export async function switchSetup(opts: FakeClaudeCodeItemOptions = {}): Promise
   const tRecord: StoredTokenRecord = {
     accessToken: T_TOKENS.access,
     refreshToken: T_TOKENS.refresh,
-    expiresAt: Date.now() + 8 * 3_600_000,
+    expiresAt: targetExpiresAt ?? Date.now() + 8 * 3_600_000,
     accountId: `${T}-uuid`,
     harness: { ...HARNESS },
     generation: 1,
@@ -97,6 +125,13 @@ export async function switchSetup(opts: FakeClaudeCodeItemOptions = {}): Promise
     writeId: "seed",
   };
   await store.write({ provider: "native-anthropic", id: T, label: "target" }, tRecord);
+  if (savedTargetBlock) saveConfigAccount(env, T, T_BLOCK);
+  if (configShowsHeld) {
+    writeFileSync(
+      claudeCodeGlobalConfigPath(env),
+      `${JSON.stringify({ numStartups: 1, oauthAccount: H_BLOCK }, null, 2)}\n`
+    );
+  }
   const binding = fake.grant("read").binding;
   await state.commitOwnership(
     (doc) => {
