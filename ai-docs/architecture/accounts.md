@@ -1199,9 +1199,9 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 - **Status**: `usage claude` and the selector mark a row `active` only when the item holds it
   and `oauthAccount` names it. When only one does, both rows involved say `login mismatch`, and the
   held row stays pickable, since a switch to it is the repair.
-- **claude-swap**: `switch`, `add` and `login claude` print one line when its Keychain item exists
-  (attributes only): "claude-swap also keeps these logins. When one tool renews a login, the
-  other's saved copy stops working."
+- **claude-swap**: no notice is printed when it is installed. Since the switch no longer
+  refreshes T, claudish does not rotate the refresh tokens claude-swap keeps copies of; only the
+  after-change check names it, when its Keychain item exists.
 
 ### Known gaps
 

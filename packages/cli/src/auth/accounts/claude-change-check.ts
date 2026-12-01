@@ -45,14 +45,6 @@ export const CHANGED_BACK = "Another program changed Claude Code's login back. R
 export const CHANGED_BACK_BY_SWAP =
   "Another program changed Claude Code's login back. Quit it (claude-swap?) and run this again.";
 
-/**
- * Printed by `switch`, `add` and `login claude` when claude-swap's Keychain
- * item exists: both keep copies of the same logins, and renewing a login in
- * one leaves the other's copy with a refresh token that no longer works.
- */
-export const CLAUDE_SWAP_SHARED =
-  "claude-swap also keeps these logins. When one tool renews a login, the other's saved copy stops working.";
-
 /** The Keychain service claude-swap keeps its accounts under. */
 const CLAUDE_SWAP_SERVICE = "claude-swap";
 

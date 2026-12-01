@@ -46,7 +46,7 @@ const { claudeCodeItemFor } = await import("../../auth/claude-code-item.test-hel
 const { claudeBackend } = await import("./pool-claude.js");
 const { claudeCodeGlobalConfigPath } = await import("../../auth/claude-code-facts.js");
 const { claudeOwnership } = await import("../../auth/accounts/claude-ownership.js");
-const { CHANGED_BACK, CHANGED_BACK_BY_SWAP, CLAUDE_SWAP_SHARED, claudeSwapPresent } = await import(
+const { CHANGED_BACK, CHANGED_BACK_BY_SWAP, claudeSwapPresent } = await import(
   "../../auth/accounts/claude-change-check.js"
 );
 const { setConfigFileOverride } = await import("../../config-override.js");
@@ -92,9 +92,8 @@ async function setup(): Promise<Setup> {
 }
 
 /** The backend over the fake item; `settle` runs where the check waits. */
-function backend(s: Setup, settle: () => void, swap = false, warnings: string[] = []) {
+function backend(s: Setup, settle: () => void, swap = false) {
   return claudeBackend({
-    warn: (line) => warnings.push(line),
     grantAccess: (_env, mode) => s.fake.grant(mode),
     env: s.env,
     interactive: true,
@@ -188,34 +187,6 @@ test("a login whose account stays put reports it", async () => {
   const lines = await backend(s, () => {}).signIn({ ref: TARGET }, {} as never);
   expect(lines).toEqual(["Logged in again as target@example.invalid."]);
   expect(holderOf(s, T)).toBe("claude-code");
-});
-
-test("with claude-swap present, a switch warns once that the two share these logins", async () => {
-  const s = await setup();
-  const warnings: string[] = [];
-  const lines = await backend(s, () => {}, true, warnings).switchTo?.(TARGET, { yes: true });
-  expect(lines).toEqual(["Switched to target."]);
-  expect(warnings).toStrictEqual([
-    "claude-swap also keeps these logins. When one tool renews a login, the other's saved copy stops working.",
-  ]);
-  expect(warnings[0]).toBe(CLAUDE_SWAP_SHARED);
-});
-
-test("with claude-swap present, a login warns once", async () => {
-  const s = await setup();
-  const warnings: string[] = [];
-  await backend(s, () => {}, true, warnings).signIn({ ref: TARGET }, {} as never);
-  expect(warnings).toStrictEqual([
-    "claude-swap also keeps these logins. When one tool renews a login, the other's saved copy stops working.",
-  ]);
-  expect(warnings[0]).toBe(CLAUDE_SWAP_SHARED);
-});
-
-test("without claude-swap, no warning", async () => {
-  const s = await setup();
-  const warnings: string[] = [];
-  await backend(s, () => {}, false, warnings).switchTo?.(TARGET, { yes: true });
-  expect(warnings).toEqual([]);
 });
 
 test("the claude-swap lookup reads attributes only, never a value", async () => {
