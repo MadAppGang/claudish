@@ -3,9 +3,9 @@
  * header row, then one row per account, columns aligned across rows.
  *
  * ```
- * ACCOUNT              ORGANIZATION  PLAN          SESSION  RESETS IN  WEEK  RESETS IN  NAME    STATUS
- * jack@passflow.cloud  Passflow      Claude Max    12%      2h 10m     61%   4d 3h      second
- * i@madappgang.com     Jack Rudenko  Claude Ultra  -        -          31%   4d 20h             active
+ * ACCOUNT              ORGANIZATION  PLAN   SESSION  RESET 5H  WEEK  RESET 7D  NAME    STATUS
+ * jack@passflow.cloud  Passflow      Max    12%      2h 10m    61%   4d 3h     second
+ * i@madappgang.com     Jack Rudenko  Ultra  -        -         31%   4d 20h            active
  * ```
  *
  * Pure and colour-free: a cell carries a style, and each surface paints it.
@@ -82,6 +82,13 @@ function windowNames(rows: readonly TableRow[]): string[] {
   return names.sort((a, b) => rank(a) - rank(b));
 }
 
+/** The reset column of a window, named by the window's length: `RESET 5H`, `RESET 7D`. */
+function resetHeader(window: string): string {
+  if (window === "session") return "RESET 5H";
+  if (window === "week") return "RESET 7D";
+  return `RESET ${window.toUpperCase()}`;
+}
+
 function columnsFor(rows: readonly TableRow[]): Column[] {
   const columns: Column[] = [
     { header: "ACCOUNT", usage: false, cell: (r) => ({ text: r.account, style: "strong" }) },
@@ -101,7 +108,7 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
         },
       },
       {
-        header: "RESETS IN",
+        header: resetHeader(name),
         usage: true,
         cell: (r) => ({ text: windowOf(r, name)?.resetsIn ?? NONE, style: "dim" }),
       }
