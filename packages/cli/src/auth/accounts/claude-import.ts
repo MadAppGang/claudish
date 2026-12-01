@@ -2,10 +2,12 @@
  * `claudish add claude --from-claude-code [--label <label>]`: adopt the login in Claude
  * Code's item as a Claude account that Claude Code holds.
  *
- * Import never writes the item, asks nothing, and never makes a row
- * `claudish`: a profile proves whose access token is in the item, not whose
- * refresh token sits beside it, so a row it displaces becomes `owner-absent`
- * and only a fresh login settles it. The ownership change is one commit made
+ * Import never writes the item and asks nothing. A row it displaces, one that
+ * Claude Code held in this item before, becomes `claudish`: the item now holds
+ * another login, so Claude Code no longer refreshes that row's login, and
+ * claudish's stored copy is the only one left. A stored copy Anthropic no
+ * longer accepts is marked for a new login on its first refresh, as any other
+ * row's would be. The ownership change is one commit made
  * under the refresh gates of every row it changes and under Claude Code's own
  * locks, after the item is read again and found unchanged, so neither Claude
  * Code nor a claudish refresh can change what the commit rests on.
@@ -322,7 +324,8 @@ export interface KeptJournal {
 
 /**
  * The import's commit: `rId` held for `binding`, every other row held for it
- * displaced, and so are the rows of the `kept` journal, which is deleted.
+ * displaced to `claudish`, and so are the rows of the `kept` journal, which is
+ * deleted.
  * Compare-and-set: the open journal is `kept` (or none, without one), and every
  * displaced row is in `gateSet`. Returns the displaced ids.
  */
@@ -355,7 +358,7 @@ export function adoptItem(
   }
   for (const id of displaced) {
     const node = claudeAccountNode(doc, id);
-    delete node.owner;
+    node.owner = "claudish";
     delete node.heldItem;
   }
   const node = claudeAccountNode(doc, rId);

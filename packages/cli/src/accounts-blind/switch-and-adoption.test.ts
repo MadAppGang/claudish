@@ -142,7 +142,7 @@ test.each([false, true])(
       heldItem: grant.binding,
       boundAccess: expected.access,
     });
-    expect(snap.accounts[H]?.owner).toBeUndefined();
+    expect(snap.accounts[H]?.owner).toBe("claudish");
     expect(snap.handoff).toBeUndefined();
 
     expect([...lines, ...output].join("\n")).toContain("login claude " + label);
