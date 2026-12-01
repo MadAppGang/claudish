@@ -49,6 +49,38 @@ async function suspendOnUnknown(
   }
 }
 
+/** `switch claude --follow on|off`: the setting only; nothing of Claude Code's is read. */
+async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<string[]> {
+  const { mutateAccountsConfig } = await import("../../auth/accounts/config-lock.js");
+  const path = (await handoffDeps(deps)).configPath();
+  let accounts = 0;
+  mutateAccountsConfig(path, "native-anthropic", (entry) => {
+    entry.follow = value;
+    accounts = entry.accounts.length;
+  });
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  getAccountRegistry().invalidate();
+  if (value === "off") {
+    return [
+      "Automatic follow of Claude Code's login is off; `claudish switch claude` still works.",
+    ];
+  }
+  const lines = [
+    "Automatic follow of Claude Code's login is on: when the account Claude Code holds is " +
+      "exhausted, claudish switches it to a Claude account it holds.",
+  ];
+  if (accounts < 2) lines.push("It starts once two or more Claude accounts are added.");
+  const suspended = (await stateOf(await handoffDeps(deps))).followSnapshot({
+    force: true,
+  }).followSuspended;
+  if (suspended) {
+    lines.push(
+      "It is suspended since a switch's outcome was unknown; run `claudish switch claude --resume`."
+    );
+  }
+  return lines;
+}
+
 /** `switch claude --id <T> --if-exhausted <H> --item <key>`: one JSON line, exit 0, 1 or 3. */
 async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: string) {
   const { runClaudeFollow } = await import("../../auth/accounts/claude-follow.js");
@@ -144,6 +176,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
           })
         );
       }),
+    setFollow: (value) => setFollow(deps, value),
     resume: () =>
       translated(async () => {
         const { resumeClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
