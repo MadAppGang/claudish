@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -26,7 +27,12 @@ import { join } from "node:path";
 
 import * as fs from "node:fs";
 import * as logger from "../logger.js";
-import { ensureWorkDirTrust, takeConfigLock, trustedBy } from "./work-dir-trust.js";
+import {
+  ensurePaneRootTrust,
+  ensureWorkDirTrust,
+  takeConfigLock,
+  trustedBy,
+} from "./work-dir-trust.js";
 
 let root: string;
 let cfg: string;
@@ -433,5 +439,89 @@ describe("what the trust write refuses and how it writes", () => {
     expect(got).toBe("write_failed");
     expect(readFileSync(file, "utf-8")).toBe(before);
     expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+});
+
+describe("ensurePaneRootTrust: the pane root that holds every turn directory", () => {
+  let paneRoot: string;
+  let paneEnv: Record<string, string>;
+
+  beforeEach(() => {
+    // under /tmp, as the default root is: the record must name its real path (/private/tmp on macOS)
+    paneRoot = `/tmp/wdt-pane-${randomBytes(4).toString("hex")}`;
+    paneEnv = { ...env, CLAUDISH_PANE_ROOT: paneRoot };
+  });
+
+  afterEach(() => {
+    rmSync(paneRoot, { recursive: true, force: true });
+  });
+
+  test("writes one record keyed by the root's real path, which then trusts a launch folder under it", async () => {
+    writeConfig({ projects: {} });
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("written");
+    const real = realpathSync(paneRoot);
+    const config = readConfig();
+    expect(Object.keys(config.projects as object)).toEqual([real]);
+    expect(trusted(config, real)).toBe(true);
+    expect(statSync(paneRoot).mode & 0o777).toBe(0o700);
+    const turnDir = join(real, "launch-Ab12Cd");
+    mkdirSync(turnDir);
+    expect(trustedBy(config, turnDir)).toBe(real);
+  });
+
+  test("a second call is already_trusted and the file does not grow", async () => {
+    writeConfig({ projects: {} });
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("written");
+    const once = readFileSync(file, "utf-8");
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("already_trusted");
+    expect(readFileSync(file, "utf-8")).toBe(once);
+    // a turn directory under the trusted root needs no record of its own
+    const turnDir = join(realpathSync(paneRoot), "launch-Zz99Yy");
+    mkdirSync(turnDir);
+    expect(await ensureWorkDirTrust({ workDir: turnDir, env: paneEnv })).toBe("already_trusted");
+    expect(readFileSync(file, "utf-8")).toBe(once);
+  });
+
+  test("writes no record for any folder above the root", async () => {
+    writeConfig({ projects: {} });
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("written");
+    const real = realpathSync(paneRoot);
+    const keys = Object.keys(readConfig().projects as object);
+    for (const key of keys) expect(key === real || !real.startsWith(`${key}/`)).toBe(true);
+    expect(keys).not.toContain("/tmp");
+    expect(keys).not.toContain("/private/tmp");
+  });
+
+  test("a root that is not a private folder of this user gets no record", async () => {
+    writeConfig({ projects: {} });
+    const before = readFileSync(file, "utf-8");
+    mkdirSync(paneRoot, { mode: 0o755 });
+    chmodSync(paneRoot, 0o755);
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("not_a_directory");
+    expect(await ensurePaneRootTrust({ env: { ...env, CLAUDISH_PANE_ROOT: "/tmp" } })).toBe(
+      "not_a_directory"
+    );
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  test("an outcome that is not a trust record is tried again on the next call", async () => {
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("config_missing");
+    writeConfig({ projects: {} });
+    expect(await ensurePaneRootTrust({ env: paneEnv })).toBe("written");
+  });
+
+  test("names the pane root, not a work_dir, in its log line", async () => {
+    writeConfig({ projects: {} });
+    const seen: string[] = [];
+    const spy = spyOn(logger, "log").mockImplementation((line: string) => {
+      seen.push(line);
+    });
+    try {
+      await ensurePaneRootTrust({ env: paneEnv });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen.some((l) => l.startsWith("[mcp-session] pane root trust written:"))).toBe(true);
+    expect(seen.some((l) => l.includes("work_dir trust"))).toBe(false);
   });
 });

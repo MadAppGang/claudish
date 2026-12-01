@@ -33,7 +33,12 @@ import { SessionManager } from "./session-manager.js";
 
 const T_PANE = 30_000;
 
-type ChildProbe = { argv: string[]; env: Record<string, string>; cwd: string };
+type ChildProbe = {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  claudeJson: string | null;
+};
 type InheritedSettings = { enabledPlugins: Record<string, boolean>; model?: string };
 type McpConfigFile = { mcpServers: Record<string, unknown> };
 
@@ -687,6 +692,32 @@ describe.skipIf(!MAGMUX)(
         expect(after.numStartups).toBe(7);
         expect(after.projects["/elsewhere"]).toEqual({ allowedTools: ["Read"] });
         expect(after.projects[realpathSync(work)]?.hasTrustDialogAccepted).toBe(true);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "records folder trust for the pane root before the child starts, keyed by its real path",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const manager = makeManager();
+
+        const { child, sessionDir } = await startChild(manager, { cwd: work, claudishFlags: [] });
+
+        expect(spawnRecord(sessionDir).paneRootTrust).toBe("written");
+        const root = realpathSync(t.sockRoot);
+        const seen = JSON.parse(child.claudeJson ?? "{}") as {
+          projects?: Record<string, { hasTrustDialogAccepted?: boolean }>;
+        };
+        expect(seen.projects?.[root]?.hasTrustDialogAccepted).toBe(true);
+        // the turn directory passed as --add-dir lies under that root and gets no key of its own
+        const addDir = child.argv[child.argv.indexOf("--add-dir") + 1] as string;
+        expect(realpathSync(addDir).startsWith(`${root}/`)).toBe(true);
+        expect(Object.keys(seen.projects ?? {}).sort()).toEqual([root, realpathSync(work)].sort());
         await manager.shutdownAll();
       },
       T_PANE

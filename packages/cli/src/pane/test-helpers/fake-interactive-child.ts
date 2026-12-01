@@ -1768,11 +1768,16 @@ async function boot(): Promise<void> {
   if (asClaude) dumpClaudeMode();
   // `{session}` in the path is replaced by this child's --session-id, so several slots of
   // one run can each leave a probe.
-  if (env.FAKE_PROBE_FILE && scenario === "env_probe")
+  if (env.FAKE_PROBE_FILE && scenario === "env_probe") {
+    // the global config as this child found it at start, to show what was written before it
+    const configFile = env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, ".claude.json") : null;
+    const claudeJson =
+      configFile && existsSync(configFile) ? readFileSync(configFile, "utf-8") : null;
     writeFileSync(
       env.FAKE_PROBE_FILE.replace("{session}", sessionId),
-      JSON.stringify({ env: { ...env }, cwd, argv }, null, 1)
+      JSON.stringify({ env: { ...env }, cwd, argv, claudeJson }, null, 1)
     );
+  }
   if (agent?.startsWith("zzz")) {
     process.stdout.write(
       `--agent '${agent}' not found. Available agents: claude, claude-code-guide, Explore, general-purpose, Plan, statusline-setup\r\n`

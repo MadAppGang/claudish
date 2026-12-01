@@ -579,7 +579,9 @@ export const NEXT_STEP: Record<FailureReason, string> = {
     "interactively in that directory",
   first_run_dialog:
     "run claude (or claudish --model X) once interactively in that directory and answer the " +
-    "dialog named in `what`; claudish never accepts it for you",
+    "dialog named in `what`; claudish never accepts it for you. For an `Adding a new " +
+    "directory` dialog, trust the pane root above its `launch-…` folder " +
+    "(`/tmp/claudish-mux-<uid>` unless CLAUDISH_PANE_ROOT is set), never the launch folder",
   agent_rejected: "fix the agent name; the available agents are listed in `what`",
   prompt_not_accepted: "the REPL never took the prompt — read the evidence screen; retry",
   prompt_not_read:

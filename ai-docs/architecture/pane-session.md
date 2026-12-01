@@ -296,7 +296,18 @@ trust into Claude Code's `.claude.json` (`projects[<real path>].hasTrustDialogAc
 Claude Code's own lock, only when the folder is not trusted yet), so the trust dialog never
 draws. It never presses the dialog: a folder it could not record (an unreadable config, a held
 lock, the home folder) still stops at `dialog:trust` and ends `first_run_dialog`
-(`mcp-sessions.md` § A work_dir child's folder trust). The bypass-permissions dialog is the one that `-y`
+(`mcp-sessions.md` § A work_dir child's folder trust). claudish also records trust for its own
+pane root (`sockRootFor(env)`), once per root per process, before a `team` slot or a
+`create_session` pane starts (`ensurePaneRootTrust`). Every pane passes a fresh, random
+`launch-XXXXXX` folder under that root as `--add-dir`, and Claude Code 2.1.333 asks about an
+untrusted `--add-dir` folder ("Adding a new directory: … Is this a directory you created or one
+you trust?") before the REPL. A record for the root covers every folder below it; a record per
+launch folder would add one key to `.claude.json` for every pane ever started. The root is
+claudish's own: created and checked first (`ensureSockRoot`: a real folder, uid-owned, mode
+0700), so the record never names a shared folder such as `/tmp`, and nothing is written for any
+folder above the root. A user config that trusts `/tmp` or `/private/tmp` already covers the
+root (`already_trusted`), which is why the dialog shows only under a fresh config.
+The bypass-permissions dialog is the one that `-y`
 itself would cause, so it is suppressed instead: a pane child's `--settings` overlay carries
 `skipDangerousModePermissionPrompt: true`, gated on `isPaneChild()` (`CLAUDISH_PANE_CHILD=1` AND
 `CLAUDISH_PANE_CWD`) so no other launch gets it (D5). The same overlay, on the same gate, carries

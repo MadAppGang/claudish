@@ -7,7 +7,9 @@
  * work_dir, so claudish records the trust Claude Code would record when its dialog is accepted:
  * `projects[<work_dir's real path>].hasTrustDialogAccepted = true` in `.claude.json`. The file is
  * shared with every running Claude Code, so the write takes Claude Code's own lock
- * (`<file>.lock`), changes that one key, and replaces the file by an atomic rename.
+ * (`<file>.lock`), changes that one key, and replaces the file by an atomic rename. The same
+ * write records the pane root, which holds every pane child's `--add-dir` turn directory
+ * ({@link ensurePaneRootTrust}).
  *
  * See ai-docs/architecture/mcp-sessions.md § A work_dir child's folder trust.
  */
@@ -19,6 +21,7 @@ import { basename, dirname, join } from "node:path";
 import { claudeCodeConfigDir, claudeCodeGlobalConfigPath } from "../auth/claude-code-facts.js";
 import { mainCheckoutRoot, statPathKind } from "../claude-runner.js";
 import { log } from "../logger.js";
+import { ensureSockRoot, sockRootFor } from "../pane/pane-launch.js";
 import { readBoundedText } from "./bounded-read.js";
 import { realOrResolved } from "./inherited-settings.js";
 import { claudeEnvTrue } from "./plugin-handover.js";
@@ -305,6 +308,8 @@ export interface WorkDirTrustInput {
   maxConfigBytes?: number;
   /** True once the write must not happen (the server is shutting down); asked last before it. */
   shouldStop?: () => boolean;
+  /** What the folder is, for the log line. Default `work_dir`. */
+  label?: string;
 }
 
 /**
@@ -332,7 +337,7 @@ export async function ensureWorkDirTrust(input: WorkDirTrustInput): Promise<Work
   let real = input.workDir;
   const done = (outcome: WorkDirTrustOutcome, detail: string): WorkDirTrustOutcome => {
     try {
-      log(`[mcp-session] work_dir trust ${outcome}: ${real} (${detail})`);
+      log(`[mcp-session] ${input.label ?? "work_dir"} trust ${outcome}: ${real} (${detail})`);
     } catch {
       // the outcome stands without its log line
     }
@@ -425,4 +430,83 @@ async function writeTrust(
   } finally {
     lock.release();
   }
+}
+
+/** What {@link ensurePaneRootTrust} needs. */
+export interface PaneRootTrustInput {
+  /** The environment the child is started with: it names the pane root and the config file. */
+  env: Record<string, string | undefined>;
+  /** The child's flags: `--ignore-persisted-trust` makes a record useless. */
+  childFlags?: readonly string[];
+  /** How long a held lock is waited for. Default {@link LOCK_WAIT_MS}. */
+  lockWaitMs?: number;
+  /** True once the write must not happen (the server is shutting down). */
+  shouldStop?: () => boolean;
+}
+
+/** Outcomes that hold for the life of the process: the pane root is trusted. */
+const PANE_ROOT_SETTLED: ReadonlySet<WorkDirTrustOutcome> = new Set(["written", "already_trusted"]);
+
+/** Per config file, pane root and trust-ignoring flag: the first call's outcome. */
+const paneRootTrust = new Map<string, Promise<WorkDirTrustOutcome>>();
+
+/**
+ * Records Claude Code folder trust for the pane root (`sockRootFor(env)`), once per root per
+ * process. Every pane child gets a fresh `launch-XXXXXX` folder under that root as its
+ * `--add-dir` turn directory, and Claude Code stops at its "Adding a new directory" trust
+ * dialog for a folder it does not trust, which claudish never answers. A record for the root
+ * covers every folder below it, so one key serves every pane; a key per turn directory would
+ * add one to `.claude.json` for every pane ever started. The root is created and checked first
+ * (`ensureSockRoot`: a real folder, owned by this uid, mode 0700), so a record is never written
+ * for a shared folder such as `/tmp`, and never for any folder above the root.
+ *
+ * `written` and `already_trusted` are kept for the process: a later call is `already_trusted`
+ * with no read of the file. Any other outcome is not kept, so the next pane tries again. A
+ * concurrent call shares the one in flight. Never throws.
+ */
+export async function ensurePaneRootTrust(input: PaneRootTrustInput): Promise<WorkDirTrustOutcome> {
+  let root: string;
+  try {
+    root = ensureSockRoot(sockRootFor(input.env));
+  } catch {
+    try {
+      log(
+        `[mcp-session] pane root trust not_a_directory: ${sockRootFor(input.env)} (not a private folder)`
+      );
+    } catch {
+      // the outcome stands without its log line
+    }
+    return "not_a_directory";
+  }
+  const ignores = ignoresPersistedTrust({
+    workDir: root,
+    env: input.env,
+    childFlags: input.childFlags,
+  });
+  let key: string;
+  try {
+    const real = realOrResolved(root).normalize("NFC");
+    key = `${globalConfigFile(input.env, real)}\0${real}\0${ignores ? 1 : 0}`;
+  } catch {
+    key = `\0${root}\0${ignores ? 1 : 0}`;
+  }
+  const held = paneRootTrust.get(key);
+  if (held) {
+    const outcome = await held;
+    if (PANE_ROOT_SETTLED.has(outcome)) return "already_trusted";
+  }
+  const pending = ensureWorkDirTrust({
+    workDir: root,
+    env: input.env,
+    childFlags: input.childFlags,
+    lockWaitMs: input.lockWaitMs,
+    shouldStop: input.shouldStop,
+    label: "pane root",
+  });
+  paneRootTrust.set(key, pending);
+  const outcome = await pending;
+  if (!PANE_ROOT_SETTLED.has(outcome) && paneRootTrust.get(key) === pending) {
+    paneRootTrust.delete(key);
+  }
+  return outcome;
 }
