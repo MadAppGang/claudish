@@ -120,6 +120,7 @@ export async function selectAccount(
     rows: table.rows,
     ...(input.notice === undefined ? {} : { notice: input.notice }),
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
+    ...(input.add ? { add: true } : {}),
     ...(offersNew(input.verb)
       ? {
           newAccount: {
@@ -132,7 +133,7 @@ export async function selectAccount(
       : {}),
   });
   if (choice.kind === "cancel") return choice;
-  if (choice.kind === "new") return choice;
+  if (choice.kind === "new" || choice.kind === "add") return choice;
   const row = input.rows.find((r) => r.id === choice.id);
   return row ? { kind: "row", row } : { kind: "cancel" };
 }

@@ -15,7 +15,7 @@
  *
  * Opened again after an action chosen in it, the selector shows that action's
  * result line where a copy's notice goes, and starts the cursor on the
- * account the action took.
+ * account the action took. `a` (when offered) asks for a new account.
  *
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
@@ -73,6 +73,8 @@ export interface PickerAccountRow {
 export type AccountPickerChoice =
   | { kind: "row"; id: string }
   | { kind: "new"; label: string }
+  /** The `a` key, offered by {@link AccountPickerProps.add}. */
+  | { kind: "add" }
   | { kind: "cancel" };
 
 export interface AccountPickerProps {
@@ -93,7 +95,8 @@ export interface AccountPickerProps {
   notice?: string;
   /** The row the cursor starts on, when the command can take it. */
   focusId?: string;
-
+  /** Offers the `a` key, which returns `{ kind: "add" }`. */
+  add?: boolean;
   onDone: (choice: AccountPickerChoice) => void;
 }
 
@@ -368,6 +371,7 @@ export function AccountPicker({
   noticeMs = NOTICE_MS,
   notice: openingNotice,
   focusId,
+  add,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -483,6 +487,10 @@ export function AccountPicker({
     }
     if (name === "c" && !key.ctrl && !key.meta && !key.shift && header) {
       copyTable();
+      return;
+    }
+    if (name === "a" && !key.ctrl && !key.meta && !key.shift && add) {
+      onDone({ kind: "add" });
       return;
     }
     if (name === "up" || name === "down") {
@@ -651,6 +659,7 @@ export function AccountPicker({
           hints={[
             { key: "↑↓", label: "move" },
             { key: "⏎", label: "choose" },
+            ...(add ? [{ key: "a", label: "add" }] : []),
             ...(header ? [{ key: "c", label: "copy" }] : []),
             { key: "esc", label: "cancel" },
           ]}

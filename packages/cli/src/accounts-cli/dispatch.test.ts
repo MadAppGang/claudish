@@ -340,6 +340,47 @@ describe("an action chosen in the selector returns to the selector", () => {
     expect(opened).toHaveLength(0);
     expect(result).toEqual({ stdout: ["Switched to side."], stderr: [], exitCode: 0 });
   });
+
+  test("switch offers `add` when the browser login decides the account, and runs it", async () => {
+    const THIRD: Row = { id: "cccccccccccc", label: "third", email: "third@example.com" };
+    let reads = 0;
+    const f = fakeBackend([WORK, SIDE], {
+      loginDecidesAccount: true,
+      rows: async () => {
+        reads++;
+        return reads === 1
+          ? [tableOf(WORK), tableOf(SIDE)]
+          : [tableOf(WORK), tableOf(SIDE), tableOf(THIRD)];
+      },
+    });
+    f.backend.signIn = async (...args) => {
+      f.calls.push({ method: "signIn", args });
+      return ["Added third@example.com as third."];
+    };
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "add" },
+    ]);
+    expect(opened[0]?.add).toBe(true);
+    expect(f.calls).toEqual([{ method: "signIn", args: [{}, { fromHarness: false }] }]);
+    expect(opened[1]?.notice).toBe("Added third@example.com as third.");
+    expect(opened[1]?.focusId).toBe(THIRD.id);
+    expect(result.stdout).toEqual(["Added third@example.com as third."]);
+  });
+
+  test("`add` logging in a listed account again puts the cursor on it", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      loginDecidesAccount: true,
+      signIn: async () => ["Logged in again as side@example.com."],
+    });
+    const { opened } = await runSelecting(["switch", "claude"], f.backend, [{ kind: "add" }]);
+    expect(opened[1]?.focusId).toBe(SIDE.id);
+  });
+
+  test("switch offers no `add` when the account needs a name first", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    const { opened } = await runSelecting(["switch", "codex"], f.backend, []);
+    expect(opened[0]?.add).toBeFalsy();
+  });
 });
 
 describe("single-login providers", () => {

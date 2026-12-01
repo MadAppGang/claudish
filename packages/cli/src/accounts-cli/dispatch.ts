@@ -26,6 +26,8 @@ export interface AccountCommandResult {
 export type AccountChoice =
   | { kind: "row"; row: AccountRow }
   | { kind: "new"; label: string }
+  /** The `add` key: a login whose browser sign-in decides the account. */
+  | { kind: "add" }
   | { kind: "cancel" };
 
 /** What the selector shows besides the rows. */
@@ -34,6 +36,8 @@ export interface SelectorExtras {
   notice?: string;
   /** The row the cursor starts on. */
   focusId?: string;
+  /** Offers the `add` key. */
+  add?: boolean;
 }
 
 export interface AccountDispatchDeps {
@@ -249,6 +253,7 @@ async function withProvider(
       if (choice.kind === "new") {
         return backend.signIn({ newLabel: choice.label }, { fromHarness: false });
       }
+      if (choice.kind === "add") return backend.signIn({}, { fromHarness: false });
       return backend.signIn({ ref: { id: choice.row.id } }, { fromHarness: false });
     });
   }
@@ -258,6 +263,7 @@ async function withProvider(
   if (command.verb === "switch") {
     if (row) return ok(await switchOrLogin(command, backend, row));
     return inSelector(command, entry, rows, deps, backend, async (choice) => {
+      if (choice.kind === "add") return backend.signIn({}, { fromHarness: false });
       if (choice.kind !== "row") return [CANCELLED];
       return switchOrLogin(command, backend, choice.row);
     });
@@ -305,15 +311,30 @@ function resultLine(lines: readonly string[]): string | undefined {
 }
 
 /**
- * The account an action took: the chosen row, or the row a new name now names.
+ * The account an action took: the chosen row, the row a new name now names,
+ * or for `add` the row that was not listed before, else the row whose email
+ * or label the result line names.
  */
 function actedOn(
   choice: Exclude<AccountChoice, { kind: "cancel" }>,
-  after: readonly AccountRow[]
+  before: readonly AccountRow[],
+  after: readonly AccountRow[],
+  line: string | undefined
 ): string | undefined {
   if (choice.kind === "row") return choice.row.id;
-  const label = choice.label.toLowerCase();
-  return after.find((r) => r.label.toLowerCase() === label)?.id;
+  if (choice.kind === "new") {
+    const label = choice.label.toLowerCase();
+    return after.find((r) => r.label.toLowerCase() === label)?.id;
+  }
+  const known = new Set(before.map((r) => r.id));
+  const added = after.find((r) => !known.has(r.id));
+  if (added) return added.id;
+  if (line === undefined) return undefined;
+  const lower = line.toLowerCase();
+  return (
+    after.find((r) => r.email !== undefined && lower.includes(r.email.toLowerCase())) ??
+    after.find((r) => lower.includes(r.label.toLowerCase()))
+  )?.id;
 }
 
 /** One chosen action's outcome, and the line the reopened selector shows for it. */
@@ -351,11 +372,12 @@ async function inSelector(
   backend: AccountBackend,
   act: (choice: Exclude<AccountChoice, { kind: "cancel" }>) => Promise<string[]>
 ): Promise<AccountCommandResult> {
+  const add = command.verb === "switch" && backend.loginDecidesAccount === true;
   const stdout: string[] = [];
   const stderr: string[] = [];
   let last: AccountCommandResult | undefined;
   let current = rows;
-  let extras: SelectorExtras = {};
+  let extras: SelectorExtras = add ? { add } : {};
   for (;;) {
     const choice = await choose(command, entry, current, deps, backend, extras);
     if ("result" in choice) {
@@ -368,6 +390,7 @@ async function inSelector(
     const notice = ran.notice;
     stdout.push(...last.stdout);
     stderr.push(...last.stderr);
+    const before = current;
     try {
       current = await backend.rows();
     } catch (err) {
@@ -378,8 +401,9 @@ async function inSelector(
         exitCode: 1,
       };
     }
-    const focusId = actedOn(choice, current);
+    const focusId = actedOn(choice, before, current, notice);
     extras = {
+      ...(add ? { add } : {}),
       ...(notice === undefined ? {} : { notice }),
       ...(focusId === undefined ? {} : { focusId }),
     };

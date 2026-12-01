@@ -36,6 +36,13 @@ Three structural rules follow, and each removes a class of defect:
    cursor on the account the action took. Esc ends it; every action's lines are printed once
    the selector is gone, and the exit code is the last action's. A command that names its
    account opens no selector and stays one-shot. `remove` stays one-shot too.
+
+   `switch` on a provider whose browser login decides the account (`loginDecidesAccount`, the
+   Claude pool) offers `a  add` in the hints: the same `signIn({})` as `claudish add claude`,
+   then back to the selector with the cursor on the row that was not listed before, or on the
+   row the result line names (a login of an account already listed). `a` is a key of the list
+   view only, so it is text in the new-name input. A provider whose new account needs a name
+   first (Codex) offers no `a` in `switch`; its `login`/`add` keep the `New account…` row.
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
