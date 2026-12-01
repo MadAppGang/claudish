@@ -22,13 +22,16 @@ async function usage(name: string, json: boolean) {
   const entry = resolveProvider(name);
   if (!entry) throw new Error(`no provider ${name}`);
   const read: string[] = [];
+  const logins: (string | undefined)[] = [];
   const backend = singleLoginBackend(entry, {
-    quotaLines: async (adapter) => {
+    quotaLines: async (adapter, o) => {
       read.push(`lines:${adapter}`);
+      logins.push(o?.loginName);
       return ["\x1b[1m  box line\x1b[0m"];
     },
-    quotaReading: async (adapter) => {
+    quotaReading: async (adapter, o) => {
       read.push(`reading:${adapter}`);
+      logins.push(o?.loginName);
       return { provider: adapter, plan: { label: "Plan", windows: [] } };
     },
   });
@@ -38,7 +41,7 @@ async function usage(name: string, json: boolean) {
     backendFor: async () => backend,
     terminal,
   });
-  return { result, read };
+  return { result, read, logins };
 }
 
 describe("usage of a single-login provider", () => {
@@ -59,4 +62,11 @@ describe("usage of a single-login provider", () => {
       expect(read[0]).toStartWith("lines:");
     });
   }
+
+  test("the reading is told the provider's login name, for a logged-out answer", async () => {
+    const json = await usage("grok-subscription", true);
+    const lines = await usage("grok", false);
+    expect(json.logins).toEqual(["grok"]);
+    expect(lines.logins).toEqual(["grok"]);
+  });
 });

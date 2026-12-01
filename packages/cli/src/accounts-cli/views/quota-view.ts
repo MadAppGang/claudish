@@ -58,22 +58,34 @@ function print(line: string): void {
 /** What one quota read returned, before rendering. */
 type QuotaRead =
   | { adapter: QuotaAdapter; accounts: AccountQuotaReading[] }
-  | { adapter: QuotaAdapter; plan: PlanUsage | null; readable: boolean };
+  | { adapter: QuotaAdapter; plan: PlanUsage | null; readable: boolean }
+  | { adapter: QuotaAdapter; loggedOut: true };
+
+/** How a usage view names and finds its provider. */
+export interface QuotaViewOptions {
+  /** The provider as `claudish login` takes it (`grok`); names the login command. */
+  loginName?: string;
+  /** The quota adapter lookup; tests pass one. */
+  resolve?: (providerId: string | undefined) => QuotaAdapter | undefined;
+}
+
+/** `claudish login <name>`, or `claudish login` when no name is known. */
+function loginCommand(o: QuotaViewOptions): string {
+  return o.loginName ? `claudish login ${o.loginName}` : "claudish login";
+}
 
 /**
- * The quota adapter's read for `providerId`. A provider that is not logged in,
- * or whose read fails, is a refusal (exit 1).
+ * The quota adapter's read for `providerId`. A provider that is not logged in
+ * comes back as such; a read that fails is a refusal (exit 1).
  */
-async function readQuota(providerId: string): Promise<QuotaRead> {
-  const adapter = resolveQuotaAdapter(providerId);
+async function readQuota(providerId: string, o: QuotaViewOptions): Promise<QuotaRead> {
+  const adapter = (o.resolve ?? resolveQuotaAdapter)(providerId);
   if (!adapter) throw new AccountCommandError(1, `${providerId} has no usage reader.`);
   const capability = adapter.capability();
   if (capability.kind === "none" || capability.kind === "unknown") {
     throw new AccountCommandError(1, `${adapter.label} publishes no usage to read.`);
   }
-  if (!adapter.isAvailable()) {
-    throw new AccountCommandError(1, `not logged in for ${adapter.label}; run \`claudish login\`.`);
-  }
+  if (!adapter.isAvailable()) return { adapter, loggedOut: true };
 
   // A provider with an account pool reads each account.
   if (adapter.fetchAccounts) {
@@ -98,11 +110,13 @@ async function readQuota(providerId: string): Promise<QuotaRead> {
 /**
  * The quota adapter's reading for `providerId` as data, for `--json`:
  * `{provider, plan}` (plan null when nothing was returned), or
- * `{provider, accounts}` for a provider that reads each account.
+ * `{provider, accounts}` for a provider that reads each account. Not logged
+ * in is an answer, not an error: `{provider, loggedIn: false, login}`.
  */
-export async function quotaReading(providerId: string): Promise<object> {
-  const read = await readQuota(providerId);
+export async function quotaReading(providerId: string, o: QuotaViewOptions = {}): Promise<object> {
+  const read = await readQuota(providerId, o);
   const provider = read.adapter.providerId;
+  if ("loggedOut" in read) return { provider, loggedIn: false, login: loginCommand(o) };
   if ("accounts" in read) {
     return {
       provider,
@@ -126,11 +140,17 @@ function planJson(plan: PlanUsage): Omit<PlanUsage, "observed_at"> {
  * The quota adapter's reading for `providerId`, as lines. A provider that is not
  * logged in, or whose read fails, is a refusal (exit 1).
  */
-export async function quotaLines(providerId: string): Promise<string[]> {
+export async function quotaLines(providerId: string, o: QuotaViewOptions = {}): Promise<string[]> {
   refreshAnsi();
   sink = [];
-  const read = await readQuota(providerId);
+  const read = await readQuota(providerId, o);
   const { adapter } = read;
+  if ("loggedOut" in read) {
+    throw new AccountCommandError(
+      1,
+      `not logged in for ${adapter.label}; run \`${loginCommand(o)}\`.`
+    );
+  }
 
   // One box per account for a provider with an account pool.
   if ("accounts" in read) {

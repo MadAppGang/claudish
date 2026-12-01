@@ -1384,6 +1384,12 @@ provider keeps its one login in its own credential file and is shown as one acco
 | `kimi` (`kimi-coding`) | single | login, remove, stats | — | — |
 | `muse` (`meta-muse-code`) | single | login, remove, stats | — | — |
 
+`usage` of a single-login provider that is not logged in is an answer, not an error: under
+`--json` it prints `{"provider":"grok-subscription","loggedIn":false,"login":"claudish login grok"}`
+(the adapter's provider id, as every `usage --json` reading carries it) and exits 0. Without
+`--json` it keeps the refusal line, exit 1, naming the command with the table key: ``not logged in
+for Grok Build; run `claudish login grok`.``
+
 A verb outside a row's set is refused before any read with exactly one line on stderr, exit 2:
 ``claudish <verb> <provider>: not supported``, the verb and the provider as typed, built only by
 `notSupportedLine`. `grammar.test.ts` asserts that line for every excluded pair and every name. A

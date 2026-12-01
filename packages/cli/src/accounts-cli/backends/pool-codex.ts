@@ -35,7 +35,8 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
     });
   const liveUsage =
     deps.liveUsage ??
-    (async () => (await import("../views/quota-view.js")).quotaLines("openai-codex"));
+    (async () =>
+      (await import("../views/quota-view.js")).quotaLines("openai-codex", { loginName: "codex" }));
 
   const firstLogin =
     deps.firstLogin ??

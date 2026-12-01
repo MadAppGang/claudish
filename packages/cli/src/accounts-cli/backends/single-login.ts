@@ -10,6 +10,7 @@
 import type { AccountBackend, AccountRow } from "../backend.js";
 import type { ProviderAccounts } from "../capabilities.js";
 import { AccountCommandError } from "../errors.js";
+import type { QuotaViewOptions } from "../views/quota-view.js";
 import { translated } from "./pool-common.js";
 
 interface OAuthInstance {
@@ -100,8 +101,8 @@ export function singleLoginOf(key: string): SingleLogin | undefined {
 export function singleLoginBackend(
   entry: ProviderAccounts,
   deps: {
-    quotaLines?: (providerId: string) => Promise<string[]>;
-    quotaReading?: (providerId: string) => Promise<object>;
+    quotaLines?: (providerId: string, o?: QuotaViewOptions) => Promise<string[]>;
+    quotaReading?: (providerId: string, o?: QuotaViewOptions) => Promise<object>;
   } = {}
 ): AccountBackend {
   const login = SINGLE_LOGINS[entry.key];
@@ -132,12 +133,13 @@ export function singleLoginBackend(
       const adapter = entry.usage?.quotaAdapter;
       if (!adapter) throw new AccountCommandError(1, "publishes no usage to read.");
       if (o.overview) return [];
+      const view = { loginName: entry.key };
       if (o.json) {
         const read = deps.quotaReading ?? (await import("../views/quota-view.js")).quotaReading;
-        return read(adapter);
+        return read(adapter, view);
       }
       const read = deps.quotaLines ?? (await import("../views/quota-view.js")).quotaLines;
-      return read(adapter);
+      return read(adapter, view);
     },
     stats: async (_ref, o) =>
       (await import("../views/stats-view.js")).statsOutput(entry.provider, undefined, o),
