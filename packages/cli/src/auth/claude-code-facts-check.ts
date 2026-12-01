@@ -20,17 +20,21 @@ import {
   CLAUDE_CODE_LOCK_FACTS,
   CLAUDE_CODE_OAUTH_FIELDS,
   CLAUDE_CODE_OAUTH_ITEM_KEY,
+  CLAUDE_OAUTH_BETA,
   CLAUDE_OAUTH_CLIENT_ID,
   CLAUDE_OAUTH_PROFILE_URL,
   CLAUDE_OAUTH_TOKEN_URL,
+  CLAUDE_OAUTH_USAGE_TIMEOUT_MS,
+  CLAUDE_OAUTH_USAGE_URL,
   CLAUDE_REFRESH_SCOPES,
   CLAUDE_REFRESH_SCOPES_IF_GRANTED,
+  CLAUDE_USAGE_WINDOWS,
   type ClaudeCodeLockFacts,
   type ClaudeCodeLockWindow,
 } from "./claude-code-facts.js";
 
 export interface ClaudeCodeFactMismatch {
-  group: "login" | "item" | "locks";
+  group: "login" | "item" | "usage" | "locks";
   name: string;
   expected: string;
 }
@@ -133,11 +137,13 @@ function countOf(source: string, literal: string): number {
 }
 
 // ---------------------------------------------------------------------------
-// Groups `login` and `item`: one pattern per fact
+// Groups `login`, `item` and `usage`: one pattern per fact
 // ---------------------------------------------------------------------------
 
+type TextFactGroup = "login" | "item" | "usage";
+
 interface TextFact {
-  group: "login" | "item";
+  group: TextFactGroup;
   name: string;
   /** Said to the user, so it names the fact and not the pattern. */
   expected: string;
@@ -169,11 +175,58 @@ function matchesNear(source: string, fact: TextFact): boolean {
   );
 }
 
-function literalFact(group: "login" | "item", name: string, literal: string): TextFact {
+function literalFact(group: TextFactGroup, name: string, literal: string): TextFact {
   return { group, name, expected: literal, near: literal };
 }
 
 const PROFILE_PATH = new URL(CLAUDE_OAUTH_PROFILE_URL).pathname;
+
+const USAGE_URL = new URL(CLAUDE_OAUTH_USAGE_URL);
+const USAGE_PATH = `${USAGE_URL.pathname}${USAGE_URL.search}`;
+
+/**
+ * The usage read: its path, Claude Code's own request (a GET on the first-party
+ * client with its default host, `BASE_API_URL`, and default auth), the headers
+ * that default auth gives a claude.ai login, and the answer's window shape.
+ */
+const USAGE_FACTS: readonly TextFact[] = [
+  literalFact("usage", "usage URL", `return"${USAGE_PATH}"`),
+  {
+    group: "usage",
+    name: "usage request",
+    expected: `GET, Content-Type application/json, ${CLAUDE_OAUTH_USAGE_TIMEOUT_MS} ms`,
+    near: "fetchUtilization: GET ",
+    pattern: shape(
+      `fetchUtilization: GET \${#} (attempt \${#})\`);try{let #=await #.get(#,{timeout:${CLAUDE_OAUTH_USAGE_TIMEOUT_MS},headers:{"Content-Type":"application/json"},refreshOAuth:!0`
+    ),
+  },
+  {
+    group: "usage",
+    name: "usage bearer and beta",
+    expected: "Authorization: Bearer <access token>, anthropic-beta",
+    near: '"no_oauth_token"',
+    pattern: shape(
+      'error:"No OAuth token available",reasonCode:"no_oauth_token"};return{headers:{Authorization:`Bearer ${#.accessToken}`,"anthropic-beta":#}}'
+    ),
+  },
+  literalFact("usage", "OAuth beta", `="${CLAUDE_OAUTH_BETA}"`),
+  {
+    group: "usage",
+    name: "usage window fields",
+    expected: "utilization (percent, 0-100) and resets_at (ISO 8601), both nullable",
+    near: '"Percentage of the window used, 0-100."',
+    pattern: shape(
+      'utilization:#().nullable().describe("Percentage of the window used, 0-100."),resets_at:#().nullable().describe("ISO 8601 timestamp when the window resets.")'
+    ),
+  },
+  literalFact(
+    "usage",
+    "usage window names",
+    `[${Object.keys(CLAUDE_USAGE_WINDOWS)
+      .map((name) => `"${name}"`)
+      .join(",")},"seven_day_oauth_apps","seven_day_opus","seven_day_sonnet"`
+  ),
+];
 
 /**
  * Both shapes of the stored login: `sign_in` and `refresh` write the same object
@@ -304,6 +357,7 @@ const TEXT_FACTS: readonly TextFact[] = [
       '{subscriptionType:#,subscriptionTypeSource:"profile",subscriptionTypeVerifiedAt:#.subscriptionTypeVerifiedAt}:{subscriptionType:#,subscriptionTypeSource:"sign_in"}'
     ),
   },
+  ...USAGE_FACTS,
 ];
 
 // ---------------------------------------------------------------------------

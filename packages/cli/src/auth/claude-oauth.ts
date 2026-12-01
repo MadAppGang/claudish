@@ -1,6 +1,7 @@
 /**
- * Claude's profile endpoint, called with a Claude login's access token. A
- * login itself is Claude Code's own (`claude auth login`); claudish reads it.
+ * Claude's profile and usage endpoints, called with a Claude login's access
+ * token. A login itself is Claude Code's own (`claude auth login`); claudish
+ * reads it.
  *
  * Every call goes to a fixed Anthropic address (`claude-code-facts.ts`; a loopback
  * `CLAUDISH_TEST_UPSTREAM` excepted) and takes no URL. The token is on a signing
@@ -10,8 +11,14 @@
 
 import { acquireSigningLease, containsExactValue } from "../redact.js";
 import { resolveUpstreamUrl } from "../test-upstream.js";
-import { printable } from "./accounts/types.js";
-import { CLAUDE_OAUTH_PROFILE_URL } from "./claude-code-facts.js";
+import { type UsageSnapshot, type UsageWindow, printable } from "./accounts/types.js";
+import {
+  CLAUDE_OAUTH_BETA,
+  CLAUDE_OAUTH_PROFILE_URL,
+  CLAUDE_OAUTH_USAGE_TIMEOUT_MS,
+  CLAUDE_OAUTH_USAGE_URL,
+  CLAUDE_USAGE_WINDOWS,
+} from "./claude-code-facts.js";
 
 /** Whose token it is. */
 export interface ClaudeProfile {
@@ -119,6 +126,112 @@ async function readProfile(accessToken: string, deps: ClaudeProfileDeps): Promis
     throw new ClaudeProfileError("the answer is not JSON", response.status);
   }
   return profileOf(answer, accessToken);
+}
+
+// ---------------------------------------------------------------------------
+// The usage read
+// ---------------------------------------------------------------------------
+
+/** A usage read never throws: windows, or why there are none. Never the answer's text. */
+export type ClaudeUsageRead =
+  | { ok: true; usage: UsageSnapshot }
+  | { ok: false; reason: string; status?: number };
+
+export interface ClaudeUsageDeps {
+  fetch?: (input: string, init: RequestInit) => Promise<Response>;
+  timeoutMs?: number;
+  now?: () => number;
+}
+
+/** One plan window of the answer, or null when it gives no usable reading. */
+function usageWindowOf(
+  value: unknown,
+  window: { slot: string; minutes: number },
+  accessToken: string
+): UsageWindow | null {
+  const { utilization, resets_at: resetsAt } = recordOf(value);
+  if (typeof utilization !== "number" || !Number.isFinite(utilization) || utilization < 0) {
+    return null;
+  }
+  const resetAt =
+    typeof resetsAt === "string" && !containsExactValue(resetsAt, [accessToken])
+      ? Date.parse(resetsAt)
+      : Number.NaN;
+  return {
+    slot: window.slot,
+    displayId: window.slot,
+    lengthMinutes: window.minutes,
+    // The answer gives a percentage; a window reads a fraction.
+    usedFraction: Math.min(1, utilization / 100),
+    ...(Number.isFinite(resetAt) ? { resetAt } : {}),
+  };
+}
+
+async function readUsage(accessToken: string, deps: ClaudeUsageDeps): Promise<ClaudeUsageRead> {
+  const doFetch = deps.fetch ?? ((input, init) => fetch(input, init));
+  const timeoutMs = deps.timeoutMs ?? CLAUDE_OAUTH_USAGE_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await doFetch(resolveUpstreamUrl(CLAUDE_OAUTH_USAGE_URL), {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "anthropic-beta": CLAUDE_OAUTH_BETA,
+        "content-type": "application/json",
+      },
+      // A redirect would carry the token to another address.
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const name = (err as { name?: unknown })?.name;
+    return {
+      ok: false,
+      reason:
+        name === "TimeoutError" || name === "AbortError"
+          ? `no answer within ${timeoutMs} ms`
+          : "the connection failed",
+    };
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    return { ok: false, reason: `HTTP ${response.status}`, status: response.status };
+  }
+  let answer: unknown;
+  try {
+    answer = JSON.parse(await response.text());
+  } catch {
+    return { ok: false, reason: "the answer is not JSON", status: response.status };
+  }
+  const body = recordOf(answer);
+  const windows: UsageWindow[] = [];
+  for (const [name, window] of Object.entries(CLAUDE_USAGE_WINDOWS)) {
+    const read = usageWindowOf(body[name], window, accessToken);
+    if (read) windows.push(read);
+  }
+  if (windows.length === 0) {
+    return { ok: false, reason: "the answer has no plan window", status: response.status };
+  }
+  return { ok: true, usage: { windows, observedAt: (deps.now ?? Date.now)() } };
+}
+
+/**
+ * The plan windows of the login `accessToken` signs for, with no model request
+ * (`CLAUDE_OAUTH_USAGE_URL`, a fixed Anthropic address; a loopback
+ * `CLAUDISH_TEST_UPSTREAM` excepted). One request, no refresh and no retry: a
+ * 401 is reported as such, for the caller to show as unavailable.
+ */
+export async function fetchClaudeUsage(
+  accessToken: string,
+  deps: ClaudeUsageDeps = {}
+): Promise<ClaudeUsageRead> {
+  const lease = acquireSigningLease();
+  lease.add([accessToken]);
+  try {
+    return await readUsage(accessToken, deps);
+  } finally {
+    lease.release();
+  }
 }
 
 /** The account `accessToken` belongs to. */

@@ -132,6 +132,40 @@ export const CLAUDE_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/toke
  */
 export const CLAUDE_OAUTH_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 
+/**
+ * The `anthropic-beta` value Claude Code sends with a claude.ai login's bearer
+ * on its own API reads (the usage read below among them). Static.
+ */
+export const CLAUDE_OAUTH_BETA = "oauth-2025-04-20";
+
+/**
+ * A login's plan windows, read without a model request: `GET` with the bearer
+ * and {@link CLAUDE_OAUTH_BETA}, `Content-Type: application/json`, on Claude
+ * Code's 5 s timeout. The query is Claude Code's `windows` read, which leaves
+ * out its spend fields. Static, 2.1.331 to 2.1.333; no answer was observed.
+ *
+ * The answer is an object keyed by window name ({@link CLAUDE_USAGE_WINDOWS} and
+ * per-model weekly windows); each window is `{utilization, resets_at}`, both
+ * nullable: `utilization` is the percentage used, 0 to 100, and `resets_at` an
+ * ISO 8601 time.
+ */
+export const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?skip_spend=1";
+
+/** How long Claude Code waits for the usage read. Static. */
+export const CLAUDE_OAUTH_USAGE_TIMEOUT_MS = 5000;
+
+/**
+ * The usage answer's plan windows and the window name claudish records each
+ * under, the one the unified rate-limit headers use (`usage/anthropic.ts`). The
+ * per-model weekly windows (`seven_day_opus`, `seven_day_sonnet`,
+ * `seven_day_oauth_apps`) are parts of `seven_day`, not windows of the plan, and
+ * are not read. Static.
+ */
+export const CLAUDE_USAGE_WINDOWS: Readonly<Record<string, { slot: string; minutes: number }>> = {
+  five_hour: { slot: "5h", minutes: 300 },
+  seven_day: { slot: "7d", minutes: 10_080 },
+};
+
 /** The scopes every refresh asks for. Static. */
 export const CLAUDE_REFRESH_SCOPES: readonly string[] = [
   "user:profile",

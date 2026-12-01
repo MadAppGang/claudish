@@ -27,7 +27,7 @@ import {
   withClaudeCodeLocks,
   writerRunning,
 } from "../claude-code-credentials.js";
-import { checkClaudeCodeFacts } from "../claude-code-facts-check.js";
+import { type ClaudeCodeFactMismatch, checkClaudeCodeFacts } from "../claude-code-facts-check.js";
 import {
   CLAUDE_CODE_OAUTH_ITEM_KEY,
   CLAUDE_OAUTH_CLIENT_ID,
@@ -171,7 +171,7 @@ export async function installedClaudeCode(
  * names each one that does not. A Claude Code that cannot be read is refused.
  */
 export async function requireClaudeCodeFacts(
-  groups: readonly ("login" | "item" | "locks")[],
+  groups: readonly ClaudeCodeFactMismatch["group"][],
   deps: {
     env: NodeJS.ProcessEnv;
     claudeCodeBinary?: () => Promise<string | null>;
