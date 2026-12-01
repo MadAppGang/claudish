@@ -410,13 +410,11 @@ export function adoptItem(
 export class ClaudeAccountImport {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
-  private readonly print: (line: string) => void;
   private readonly state: StateStore;
 
   constructor(private readonly deps: ClaudeImportDeps) {
     this.env = deps.env ?? process.env;
     this.now = deps.now ?? Date.now;
-    this.print = deps.print ?? console.log;
     this.state = deps.state ?? getStateStore();
   }
 

@@ -33,7 +33,7 @@ import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
 import { ClaudeAccountImport, type ClaudeImportDeps, fillClaudeIdentity } from "./claude-import.js";
 import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
 import { type AccountOwner, claudeOwnership, sameItemBinding } from "./claude-ownership.js";
-import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { withRawConfigTransaction } from "./config-lock.js";
 import { LoginCancelledError } from "./errors.js";
 import { accountRefreshLockPath } from "./paths.js";
 import { withRefreshGate } from "./refresh-lock.js";
