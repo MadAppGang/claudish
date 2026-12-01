@@ -19,6 +19,7 @@
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
  * | `owner`, `heldItem`, `boundAccess`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
+ * | `follow`, `lastFollow`, `followSuspended` | only {@link StateStore.commitFollow}, never the overlay |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
  *
  * ## The pending overlay: what this process knows that the document does not
@@ -207,6 +208,123 @@ export class OwnershipNotPersistedError extends Error {
 
 /** The file does not say what the change was decided on. */
 export class OwnershipConflictError extends OwnershipNotPersistedError {}
+
+/** The follow fields under `providers["native-anthropic"]`. */
+export type FollowOutcome = "switched" | "skipped" | "refused" | "unknown";
+
+/** The one process switching Claude Code's login to follow an exhausted account. */
+export interface FollowClaim {
+  id: string;
+  from: string;
+  to: string;
+  /** The item binding key the switch writes. */
+  item: string;
+  pid: number;
+  /** The claimant's start time as `ps -o lstart=` prints it; with `pid`, its identity. */
+  lstart: string;
+  startedAt: number;
+}
+
+export interface LastFollow {
+  at: number;
+  from: string;
+  to: string;
+  outcome: FollowOutcome;
+  reason?: string;
+}
+
+/** Set by any switch whose outcome is unknown; automatic follow stays off until `--resume` settles. */
+export interface FollowSuspended {
+  at: number;
+  reason: string;
+}
+
+export interface FollowState {
+  follow?: FollowClaim;
+  lastFollow?: LastFollow;
+  followSuspended?: FollowSuspended;
+}
+
+/** The follow fields as the file has them; `readable` false when it could not be read. */
+export type FollowSnapshot = FollowState & { readable: boolean };
+
+/** A follow change that is not in the file. */
+export class FollowNotPersistedError extends Error {
+  constructor(detail: string, options?: ErrorOptions) {
+    super(`The follow state was not saved: ${detail}`, options);
+    this.name = new.target.name;
+  }
+}
+
+/** The follow fields are not what the change was decided on. */
+export class FollowConflictError extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = "FollowConflictError";
+  }
+}
+
+const FOLLOW_OUTCOMES: readonly string[] = ["switched", "skipped", "refused", "unknown"];
+
+function parseFollowClaim(raw: unknown): FollowClaim | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { id, from, to, item, pid, lstart, startedAt } = raw;
+  return typeof id === "string" &&
+    typeof from === "string" &&
+    typeof to === "string" &&
+    typeof item === "string" &&
+    typeof pid === "number" &&
+    Number.isInteger(pid) &&
+    typeof lstart === "string" &&
+    typeof startedAt === "number" &&
+    Number.isFinite(startedAt)
+    ? { id, from, to, item, pid, lstart, startedAt }
+    : undefined;
+}
+
+function parseLastFollow(raw: unknown): LastFollow | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { at, from, to, outcome, reason } = raw;
+  if (
+    typeof at !== "number" ||
+    !Number.isFinite(at) ||
+    typeof from !== "string" ||
+    typeof to !== "string" ||
+    typeof outcome !== "string" ||
+    !FOLLOW_OUTCOMES.includes(outcome)
+  ) {
+    return undefined;
+  }
+  return {
+    at,
+    from,
+    to,
+    outcome: outcome as FollowOutcome,
+    ...(typeof reason === "string" ? { reason } : {}),
+  };
+}
+
+function parseFollowSuspended(raw: unknown): FollowSuspended | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { at, reason } = raw;
+  return typeof at === "number" && Number.isFinite(at) && typeof reason === "string"
+    ? { at, reason }
+    : undefined;
+}
+
+/** The follow fields of a raw document; a malformed field reads as absent. */
+export function followOfDocument(raw: Record<string, unknown>): FollowState {
+  const providers = isRecord(raw.providers) ? raw.providers : {};
+  const node = isRecord(providers[CLAUDE_PROVIDER]) ? providers[CLAUDE_PROVIDER] : {};
+  const follow = parseFollowClaim(node.follow);
+  const lastFollow = parseLastFollow(node.lastFollow);
+  const followSuspended = parseFollowSuspended(node.followSuspended);
+  return {
+    ...(follow ? { follow } : {}),
+    ...(lastFollow ? { lastFollow } : {}),
+    ...(followSuspended ? { followSuspended } : {}),
+  };
+}
 
 /** One Claude account's entry in `doc`, created when absent. */
 export function claudeAccountNode(
@@ -694,6 +812,22 @@ export class StateStore {
     }
   }
 
+  /**
+   * The follow fields, from the file alone, as {@link ownershipSnapshot} reads
+   * owners. `force` re-reads the file even when its stamp has not moved.
+   */
+  followSnapshot(opts: { force: boolean }): FollowSnapshot {
+    const disk = this.diskState(opts.force);
+    switch (disk.kind) {
+      case "ok":
+        return { readable: true, ...followOfDocument(disk.raw) };
+      case "absent":
+        return { readable: true };
+      default:
+        return { readable: false };
+    }
+  }
+
   /** The file this store reads and writes, for a message that names it. */
   path(): string {
     return this.file;
@@ -919,10 +1053,45 @@ export class StateStore {
         }
       );
     } catch (err) {
-      if (err instanceof OwnershipNotPersistedError) throw err;
+      if (err instanceof OwnershipNotPersistedError || err instanceof FollowConflictError) {
+        throw err;
+      }
       throw new OwnershipNotPersistedError(errorText(err), { cause: err });
     }
     if (done === null) throw new OwnershipNotPersistedError("state.lock could not be acquired");
+  }
+
+  /**
+   * The only way the follow fields change, built like {@link commitOwnership}:
+   * `change` gets the fields as they are on disk, under `state.lock`, and
+   * returns them as they should be; a field it leaves out is removed. It throws
+   * {@link FollowConflictError} when they are not what the change was decided
+   * on, which propagates unchanged. Any other failure throws
+   * {@link FollowNotPersistedError}. Returns what was written.
+   */
+  async commitFollow(
+    change: (current: FollowState) => FollowState,
+    opts: { deadline?: number } = {}
+  ): Promise<FollowState> {
+    let written: FollowState = {};
+    try {
+      await this.commitOwnership((doc) => {
+        written = change(followOfDocument(doc));
+        const node = providerNode(doc, CLAUDE_PROVIDER);
+        for (const key of ["follow", "lastFollow", "followSuspended"] as const) {
+          if (written[key] === undefined) delete node[key];
+          else node[key] = { ...written[key] };
+        }
+      }, opts);
+    } catch (err) {
+      if (err instanceof FollowConflictError) throw err;
+      const detail =
+        err instanceof OwnershipNotPersistedError
+          ? err.message.replace(/^The account ownership change was not saved: /, "")
+          : errorText(err);
+      throw new FollowNotPersistedError(detail, { cause: err });
+    }
+    return written;
   }
 
   /** The ms left until `deadline`; throws when there are none. */
