@@ -9,7 +9,9 @@ import {
   filesInTier,
   forPlatform,
   loadTiers,
+  runPool,
   slowCategoryOf,
+  takeJobs,
   tierOf,
   validateTiers,
 } from "./ci-tests";
@@ -603,4 +605,51 @@ describe.skipIf(process.env[NESTED] === "1")("--local", () => {
     expect(r.code).toBe(0);
     expect(r.text).toContain("[ci-tests] slowest 1 of 1 test files");
   }, 60_000);
+});
+
+describe("--jobs", () => {
+  test("runPool never runs more than jobs tasks at once, starts them in order, keeps results in order", async () => {
+    let running = 0;
+    let peak = 0;
+    const started: number[] = [];
+    const results = await runPool([0, 1, 2, 3, 4, 5, 6], 3, async (n) => {
+      started.push(n);
+      running++;
+      peak = Math.max(peak, running);
+      await Bun.sleep(5 + (n % 3) * 5);
+      running--;
+      return n * 10;
+    });
+    expect(peak).toBe(3);
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(results).toEqual([0, 10, 20, 30, 40, 50, 60]);
+  });
+
+  test("runPool with more jobs than tasks runs every task at once", async () => {
+    let running = 0;
+    let peak = 0;
+    await runPool([1, 2, 3], 8, async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await Bun.sleep(5);
+      running--;
+    });
+    expect(peak).toBe(3);
+  });
+
+  test("takeJobs reads --jobs N out of our own arguments; absent means every run at once", () => {
+    expect(takeJobs(["--run", "pane", "--jobs", "2"])).toEqual({
+      jobs: 2,
+      rest: ["--run", "pane"],
+    });
+    expect(takeJobs(["--run", "pane"])).toEqual({ jobs: undefined, rest: ["--run", "pane"] });
+    for (const bad of [
+      ["--jobs"],
+      ["--jobs", "0"],
+      ["--jobs", "-1"],
+      ["--jobs", "x"],
+      ["--jobs", "1.5"],
+    ])
+      expect(() => takeJobs(bad)).toThrow(/--jobs/);
+  });
 });

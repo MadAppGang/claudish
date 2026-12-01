@@ -26,7 +26,8 @@
  * and prints the slowest files from it, so a slow local run names its slow files.
  *
  * `--run` takes groups (`rest`) and slices (`pane@2/6`: the 2nd of 6 slices of `pane`). Several
- * run as concurrent `bun test` processes, each output line prefixed with its label. `{label}` in
+ * run as concurrent `bun test` processes, each output line prefixed with its label. `--jobs N`
+ * runs at most N of them at once, in the listed order; without it they all start together. `{label}` in
  * a passed-through argument becomes the label (`pane-2of6`), so each process can write its own
  * `--reporter-outfile`. The exit code is non-zero when any process fails.
  *
@@ -558,7 +559,38 @@ async function run(
 }
 
 const USAGE =
-  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [-- <bun test args>]";
+  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [--jobs <n>] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [-- <bun test args>]";
+
+/** `--jobs <n>` taken out of our own arguments; `undefined` (every run at once) when absent. */
+export function takeJobs(own: string[]): { jobs: number | undefined; rest: string[] } {
+  const at = own.indexOf("--jobs");
+  if (at === -1) return { jobs: undefined, rest: own };
+  const value = own[at + 1] ?? "";
+  if (!/^[1-9]\d*$/.test(value))
+    throw new Error(`--jobs needs a whole number of 1 or more, not "${value}"`);
+  return { jobs: Number(value), rest: [...own.slice(0, at), ...own.slice(at + 2)] };
+}
+
+/**
+ * Runs `task` over `items` with at most `jobs` in flight, starting them in order.
+ * The results keep the order of `items`.
+ */
+export async function runPool<T, R>(
+  items: readonly T[],
+  jobs: number,
+  task: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await task(items[i] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, worker));
+  return results;
+}
 
 /** `--tier <name>` taken out of our own arguments; `essential` when absent. */
 function takeTier(own: string[]): { tier: Tier; rest: string[] } {
@@ -575,7 +607,15 @@ function takeTier(own: string[]): { tier: Tier; rest: string[] } {
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const dash = argv.indexOf("--");
-  const { tier, rest: own } = takeTier(dash === -1 ? argv : argv.slice(0, dash));
+  const { tier, rest: afterTier } = takeTier(dash === -1 ? argv : argv.slice(0, dash));
+  let jobs: number | undefined;
+  let own: string[];
+  try {
+    ({ jobs, rest: own } = takeJobs(afterTier));
+  } catch (err) {
+    console.error(`[ci-tests] ${(err as Error).message}`);
+    process.exit(2);
+  }
   const bunArgs = dash === -1 ? [] : argv.slice(dash + 1);
   const all = byGroup(discover());
   const times = readTimes();
@@ -636,13 +676,11 @@ if (import.meta.main) {
     console.log(`[ci-tests] tier ${tier}`);
     // A slice of a group the tier has thinned can be empty; the group's files are all in the
     // other slices, so it has nothing to run and nothing to fail.
-    const codes = await Promise.all(
-      runs.map((r) => {
-        if (r.files.length > 0) return run(r.label, r.files, bunArgs, runs.length > 1);
-        console.log(`[ci-tests] ${r.label}: no files in the ${tier} tier`);
-        return Promise.resolve(0);
-      })
-    );
+    const codes = await runPool(runs, jobs ?? runs.length, (r) => {
+      if (r.files.length > 0) return run(r.label, r.files, bunArgs, runs.length > 1);
+      console.log(`[ci-tests] ${r.label}: no files in the ${tier} tier`);
+      return Promise.resolve(0);
+    });
     process.exit(codes.some((c) => c !== 0) ? 1 : 0);
   } else {
     throw new Error(USAGE);

@@ -30,7 +30,9 @@ import {
   canaryOutputDir,
   compareVersions,
   fetchPinnedBun,
+  gateJobs,
   gateRed,
+  gateTestBudget,
   launchArgv,
   parseClaudeCodePin,
   parseGateArgs,
@@ -98,13 +100,25 @@ describe("tiers", () => {
     }
   });
 
-  test("the gate slices idle in 3, pane in 6 and rest in 8, each slice once", () => {
-    const slicesOf = (group: string, n: number) =>
-      Array.from({ length: n }, (_, i) => `${group}@${i + 1}/${n}`);
+  test("the gate slices idle in 3, pane in 6 and rest in 8, each slice once, the groups interleaved", () => {
     expect(GATE_RUNS.split(",")).toEqual([
-      ...slicesOf("idle", 3),
-      ...slicesOf("pane", 6),
-      ...slicesOf("rest", 8),
+      "idle@1/3",
+      "pane@1/6",
+      "rest@1/8",
+      "idle@2/3",
+      "pane@2/6",
+      "rest@2/8",
+      "idle@3/3",
+      "pane@3/6",
+      "rest@3/8",
+      "pane@4/6",
+      "rest@4/8",
+      "pane@5/6",
+      "rest@5/8",
+      "pane@6/6",
+      "rest@6/8",
+      "rest@7/8",
+      "rest@8/8",
     ]);
     for (const plan of [STEPS, ESSENTIAL.flatMap((g) => g.steps)]) {
       const args = hermeticArgs(plan);
@@ -112,20 +126,38 @@ describe("tiers", () => {
     }
   });
 
-  test("each slice's --max-concurrency keeps the total near twice the core count", () => {
+  test("the hermetic step runs about half the core count of tests at once", () => {
     expect(GATE_SLICE_COUNT).toBe(17);
-    const concurrencyOf = (cores: number, tier: "essential" | "full") => {
-      const plan = planSteps({ ...PLAN_INPUT, tier, cores }).flatMap((g) => g.steps);
-      return hermeticArgs(plan).filter((a) => a.startsWith("--max-concurrency"));
+    const shapeOf = (cores: number, tier: "essential" | "full", jobs?: number) => {
+      const args = hermeticArgs(
+        planSteps({ ...PLAN_INPUT, tier, cores, jobs }).flatMap((g) => g.steps)
+      );
+      return [
+        args[args.indexOf("--jobs") + 1],
+        args.find((a) => a.startsWith("--max-concurrency")),
+      ];
     };
     for (const tier of ["essential", "full"] as const) {
-      expect(concurrencyOf(18, tier)).toEqual(["--max-concurrency=2"]);
-      expect(concurrencyOf(4, tier)).toEqual(["--max-concurrency=1"]);
-      expect(concurrencyOf(64, tier)).toEqual(["--max-concurrency=7"]);
+      expect(shapeOf(10, tier)).toEqual(["2", "--max-concurrency=2"]);
+      expect(shapeOf(18, tier)).toEqual(["4", "--max-concurrency=2"]);
+      expect(shapeOf(4, tier)).toEqual(["1", "--max-concurrency=2"]);
+      expect(shapeOf(64, tier)).toEqual(["16", "--max-concurrency=2"]);
+      expect(shapeOf(18, tier, 1)).toEqual(["1", "--max-concurrency=2"]);
     }
-    expect(sliceConcurrency(1, 17)).toBe(1);
-    expect(sliceConcurrency(18, 17)).toBe(2);
-    expect(sliceConcurrency(64, 17)).toBe(7);
+    for (let cores = 1; cores <= 128; cores++) {
+      const jobs = gateJobs(cores);
+      expect(jobs).toBeGreaterThanOrEqual(1);
+      expect(jobs).toBeLessThanOrEqual(GATE_SLICE_COUNT);
+      expect(jobs * sliceConcurrency(cores, jobs)).toBeLessThanOrEqual(gateTestBudget(cores));
+    }
+    expect(gateTestBudget(1)).toBe(1);
+    expect(sliceConcurrency(1)).toBe(1);
+  });
+
+  test("--jobs is ci-tests.ts's own argument, before the bun test arguments", () => {
+    const args = hermeticArgs(STEPS);
+    expect(args.indexOf("--jobs")).toBeGreaterThan(-1);
+    expect(args.indexOf("--jobs")).toBeLessThan(args.indexOf("--"));
   });
 
   test("the gate's idle slices are test.yml's idle shards", () => {
@@ -196,6 +228,22 @@ describe("tiers", () => {
     }
     expect(() => parseGateArgs(["--part", "1/7", "--full"])).toThrow(/--full/);
   });
+
+  test("parseGateArgs reads --jobs n beside the other flags and refuses a bad n", () => {
+    expect(parseGateArgs(["--full", "--jobs", "1"])).toEqual({
+      dryRun: false,
+      tier: "full",
+      jobs: 1,
+    });
+    expect(parseGateArgs(["--part", "2/7", "--jobs", "2"])).toEqual({
+      dryRun: false,
+      tier: "weekly",
+      part: { k: 2, n: 7 },
+      jobs: 2,
+    });
+    for (const bad of [[], ["0"], ["x"], ["1.5"], ["--full"]])
+      expect(() => parseGateArgs(["--jobs", ...bad])).toThrow(/--jobs/);
+  });
 });
 
 describe("a nightly part", () => {
@@ -210,7 +258,11 @@ describe("a nightly part", () => {
     const args = steps[1]?.args ?? [];
     expect(args[args.indexOf("--run") + 1]).toBe("idle@3/7,pane@3/7,rest@3/7");
     expect(args[args.indexOf("--tier") + 1]).toBe("weekly");
-    expect(args).toContain(`--max-concurrency=${sliceConcurrency(18, 3)}`);
+    expect(args.slice(args.indexOf("--jobs"), args.indexOf("--jobs") + 2)).toEqual(["--jobs", "3"]);
+    expect(args).toContain("--max-concurrency=3");
+    expect(gateJobs(18, 3) * sliceConcurrency(18, gateJobs(18, 3))).toBeLessThanOrEqual(
+      gateTestBudget(18)
+    );
   });
 
   test("exactly one part runs the advisory boot canary on npm's latest Claude Code", () => {
