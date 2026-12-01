@@ -306,6 +306,11 @@ export const SubscriptionAccountsEntrySchema = z.object({
    */
   strategy: z.enum(["sticky", "ebr", "lookahead"]).optional(),
   /**
+   * Claude accounts only: whether claudish switches Claude Code's login by
+   * itself when the account it holds is exhausted. Absent means `on`.
+   */
+  follow: z.enum(["on", "off"]).optional(),
+  /**
    * The generated id of the account selection tries first while it is
    * eligible (`claudish switch`). An id rather than a label, so a rename
    * keeps it; one that names no row matches nothing.

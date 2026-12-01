@@ -214,6 +214,8 @@ export interface SubscriptionAccountsEntry {
   strategy?: StrategyName;
   /** The id of the account selection tries first while it is eligible (`switch`). */
   preferred?: string;
+  /** Claude only: follow Claude Code's login on exhaustion. Absent means `on`. */
+  follow?: "on" | "off";
   /** Bumped by every account-list mutation, so a reader can detect one. */
   generation: number;
   accounts: Array<{

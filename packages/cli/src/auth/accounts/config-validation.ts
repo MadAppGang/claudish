@@ -75,6 +75,11 @@ function checkEntryInvariants(provider: AccountProvider, entry: SubscriptionAcco
     }
   });
   if (provider === "native-anthropic") checkClaudeEntry(entry);
+  if (provider !== "native-anthropic" && entry.follow !== undefined) {
+    throw new Error(
+      `${fieldPath([provider, "follow"])}: only Claude accounts follow Claude Code's login`
+    );
+  }
   if (provider !== "openai-codex" && entry.legacyCodexSuppressed !== undefined) {
     throw new Error(
       `${fieldPath([provider, "legacyCodexSuppressed"])}: only Codex has a legacy credential file`
