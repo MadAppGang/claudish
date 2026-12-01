@@ -25,7 +25,7 @@ export const TAGLINE = "Claude Code. Any Model.";
  * box-drawing glyphs are its drop shadow, and `paint()` tints the two
  * differently so the shadow reads as depth rather than as more letter.
  */
-const WORDMARK: readonly string[] = [
+export const WORDMARK: readonly string[] = [
   " ██████╗██╗      █████╗ ██╗   ██╗██████╗ ██╗███████╗██╗  ██╗",
   "██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██║██╔════╝██║  ██║",
   "██║     ██║     ███████║██║   ██║██║  ██║██║███████╗███████║",

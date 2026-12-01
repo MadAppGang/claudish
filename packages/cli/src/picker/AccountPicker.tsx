@@ -22,6 +22,9 @@
  * show on the line under the list. Only a table still too wide after both is
  * cut from its end.
  *
+ * The claudish wordmark sits above the dialog when the terminal has the rows
+ * for both ({@link logoFor}); the list always wins the rows.
+ *
  * The text is also selectable with the mouse: OpenTUI's renderer (with its
  * default `useMouse`) starts a selection on a left-button press over a text
  * node and emits `selection` on release. The selected text goes to the same
@@ -35,6 +38,7 @@ import { tokens } from "../tui/viz/tokens.js";
 import { Centred, Dialog, Hints, Rule } from "./chrome.js";
 import { writeClipboard } from "./clipboard.js";
 import { markdownTable, tableCells } from "./copy-table.js";
+import { WORDMARK_WIDTH, Wordmark, wordmarkRows } from "./wordmark.js";
 
 /** One cell; a dim cell is drawn in the subtle colour. */
 export type PickerCell = string | { text: string; dim: true };
@@ -270,6 +274,20 @@ export function accountDialogWidth(
   return Math.min(cap, content + FRAME_COLUMNS);
 }
 
+/**
+ * Which wordmark fits above a dialog of `dialogRows` rows: the block letters,
+ * the one-line mark on a terminal narrower than them, or none when the
+ * terminal lacks the rows for the mark and the whole dialog.
+ */
+export function logoFor(
+  termWidth: number,
+  termHeight: number,
+  dialogRows: number
+): "block" | "compact" | null {
+  const kind = termWidth >= WORDMARK_WIDTH + 2 * SIDE_MARGIN ? "block" : "compact";
+  return termHeight >= dialogRows + wordmarkRows(kind === "compact") ? kind : null;
+}
+
 export function AccountPicker({
   title,
   header,
@@ -415,6 +433,10 @@ export function AccountPicker({
   const fittedHeader = fit.header;
   const lines = fit.lines;
   const focused = cursor < rows.length ? rows[cursor] : undefined;
+  // Border, then the list view's lines or the name input's two, then the rule and hints.
+  const dialogRows =
+    view === "new" ? 2 + 2 + 2 : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2;
+  const logo = logoFor(termWidth, termHeight, dialogRows);
   const bottomLine = [
     ...(focused ? cellsOf(tableLines[cursor] ?? [], fit.dropped) : []),
     ...(focused?.detail ? [focused.detail] : []),
@@ -423,6 +445,7 @@ export function AccountPicker({
   if (view === "new") {
     return (
       <Centred width={termWidth} height={termHeight}>
+        {logo ? <Wordmark compact={logo === "compact"} /> : null}
         <Dialog title={title} status={status} width={width} marginLeft={0}>
           <box height={1} flexShrink={0}>
             <text>
@@ -454,6 +477,7 @@ export function AccountPicker({
 
   return (
     <Centred width={termWidth} height={termHeight}>
+      {logo ? <Wordmark compact={logo === "compact"} /> : null}
       <Dialog title={title} status={status} width={width} marginLeft={0}>
         {header ? (
           <box height={1} flexShrink={0}>

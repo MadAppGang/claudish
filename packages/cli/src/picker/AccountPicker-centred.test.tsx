@@ -2,7 +2,8 @@
 /**
  * The account selector is centred in the terminal on both axes, as wide as
  * its rows need and never wider than the terminal less a margin, and centred
- * again after a resize.
+ * again after a resize. The wordmark above it, when drawn, is centred with it
+ * as one group.
  */
 import { expect, test } from "bun:test";
 import { testRender } from "@opentui/react/test-utils";
@@ -30,6 +31,8 @@ interface Box {
   top: number;
   width: number;
   height: number;
+  /** The first drawn row: the wordmark's when it is shown, else the border's. */
+  groupTop: number;
 }
 
 /** The dialog's border box in a captured frame. */
@@ -40,13 +43,14 @@ function boxOf(frame: string): Box {
   const line = lines[top] ?? "";
   const left = [...line].indexOf("╭");
   const right = [...line].indexOf("╮");
-  return { left, top, width: right - left + 1, height: bottom - top + 1 };
+  const groupTop = lines.findIndex((l) => l.trim() !== "");
+  return { left, top, width: right - left + 1, height: bottom - top + 1, groupTop };
 }
 
 function expectCentred(box: Box, width: number, height: number): void {
   const leftGap = box.left;
   const rightGap = width - (box.left + box.width);
-  const topGap = box.top;
+  const topGap = box.groupTop;
   const bottomGap = height - (box.top + box.height);
   expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(1);
   expect(Math.abs(topGap - bottomGap)).toBeLessThanOrEqual(1);
