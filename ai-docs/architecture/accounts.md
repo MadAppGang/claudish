@@ -1122,6 +1122,13 @@ A kept journal another process settled meanwhile is refused, never closed again.
   `/login` takes only `.storage-write.lock` (static, 2.1.332), the window opens at 15 s, not 60 s.
   The step caps end at 7.0 s; only a writer stalled past them reaches it. The cost is one more
   browser login.
+- **A Claude Code `/login` to an account claudish owns.** `add claude` and `login claude <label>`
+  check Claude Code's item under the account gate, immediately before the owner is recorded
+  (`add`) or the new login is saved (`login`), so a `/login` to that account that lands during the
+  browser login is refused and nothing is saved. A `/login` after that point is not seen: Claude
+  Code and claudish then hold two logins of one account, and whether one grant's refresh revokes
+  the other's is not known from the code. No lock can cover it, since `/login` can run at any
+  later time.
 - **A writer killed mid-write.** Another program killing `security` as its line is submitted can
   leave the item in a state recovery reads as `other-item-state`; adoption then takes
   whatever the item holds.

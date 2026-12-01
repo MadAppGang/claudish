@@ -467,10 +467,6 @@ export class ClaudeAccountManagement {
     const login = await (this.deps.login ?? (() => runClaudeLogin()))();
     const identity = this.identityOf(login);
     this.inspect((entry) => this.refuseDuplicate(entry.accounts, login.profile.accountUuid));
-    await this.refuseItemAccount(
-      login.profile.accountUuid,
-      identity.email ?? identity.accountUuid ?? "it"
-    );
     this.print(`Logged in as ${printable(identity.email ?? login.profile.accountUuid)}.`);
 
     const row: ConfigRow = {
@@ -482,17 +478,23 @@ export class ClaudeAccountManagement {
       addedAt: acceptedAt,
     };
     const ref = asRecord(row);
-    // The owner first: a row whose owner is not recorded is never refreshed.
-    await this.state().commitOwnership((doc) => {
-      const node = claudeAccountNode(doc, row.id);
-      if (node.owner !== undefined) {
-        throw new OwnershipConflictError(`account ${row.id} already has an owner`);
-      }
-      node.owner = "claudish";
-    });
 
     let finalLabel = "";
     await this.gate(ref, async (holds) => {
+      // Under the gate, immediately before the owner is recorded: a Claude Code
+      // `/login` to this account that landed since the browser login is seen.
+      await this.refuseItemAccount(
+        login.profile.accountUuid,
+        identity.email ?? identity.accountUuid ?? "it"
+      );
+      // The owner first: a row whose owner is not recorded is never refreshed.
+      await this.state().commitOwnership((doc) => {
+        const node = claudeAccountNode(doc, row.id);
+        if (node.owner !== undefined) {
+          throw new OwnershipConflictError(`account ${row.id} already has an owner`);
+        }
+        node.owner = "claudish";
+      });
       if (await store.read(ref, { uncached: true })) {
         throw new Error("A token item already exists for the generated account id; retry the add.");
       }
@@ -575,7 +577,6 @@ export class ClaudeAccountManagement {
           "use `claudish add claude` for a different account."
       );
     }
-    await this.refuseItemAccount(accountUuid, target.label);
     const identity = this.identityOf(login);
     const ownerAbsent = first.kind === "unknown";
 
@@ -591,6 +592,9 @@ export class ClaudeAccountManagement {
           `Claude account ${target.label}'s holder changed during the login; nothing was saved.`
         );
       }
+      // Immediately before the save: a Claude Code `/login` to this account
+      // that landed since the browser login is seen.
+      await this.refuseItemAccount(accountUuid, target.label);
       const store = this.store(target.store);
       const previous = await store.read(target, { uncached: true });
       this.inspect(validate);
