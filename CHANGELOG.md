@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.30.2] - 2026-12-01
+
+### Bug Fixes
+
+- send the conversation key as the session-id header *(openai-codex)* ([`595e45c`](https://github.com/MadAppGang/claudish/commit/595e45c708b34231021e1d1d0db37c11b5b435d3))
+- run half the core count of hermetic tests in test:macos *(test)* ([`08f3a57`](https://github.com/MadAppGang/claudish/commit/08f3a574e3472058d4c8bbdad17c8bb762df1394))
+- write the fake Claude env dump by rename, not in place *(test)* ([`c782109`](https://github.com/MadAppGang/claudish/commit/c7821097fddb26c17debc23b394c8c7a980ec617))
+
+### Documentation
+
+- read the nightly --check on m1, where the parts run *(workbook)* ([`c7e491d`](https://github.com/MadAppGang/claudish/commit/c7e491dc7fe28e90e5f06a98cbc861272519e596))
+- run the nightly weekly parts on m1, not on the working Mac *(test)* ([`307ce7f`](https://github.com/MadAppGang/claudish/commit/307ce7f251f5c5b93e2d475a8a32f4a22ee2170a))
+- update CHANGELOG.md for v14.30.1([`16aff88`](https://github.com/MadAppGang/claudish/commit/16aff8868e7a87ca6e234f7e5d70b2b6d5174199))
+
 ## [14.30.1] - 2026-11-30
 
 ### Bug Fixes
