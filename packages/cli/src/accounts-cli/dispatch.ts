@@ -236,7 +236,7 @@ async function withProvider(
       const first = command.verb === "login" ? { firstLogin: true } : {};
       return ok(await backend.signIn({}, { fromHarness: false, ...first }));
     }
-    const choice = await choose(command, entry, rows, deps);
+    const choice = await choose(command, entry, rows, deps, backend);
     if ("result" in choice) return choice.result;
     if (choice.kind === "new") {
       return ok(await backend.signIn({ newLabel: choice.label }, { fromHarness: false }));
@@ -249,7 +249,7 @@ async function withProvider(
   let target = row;
   if (named && !target) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
   if (!target) {
-    const choice = await choose(command, entry, rows, deps);
+    const choice = await choose(command, entry, rows, deps, backend);
     if ("result" in choice) return choice.result;
     if (choice.kind !== "row") return ok([CANCELLED]);
     target = choice.row;
@@ -295,12 +295,15 @@ async function choose(
   command: AccountCommand,
   entry: ProviderAccounts,
   rows: AccountRow[],
-  deps: AccountDispatchDeps
+  deps: AccountDispatchDeps,
+  backend: AccountBackend
 ): Promise<AccountChoice | { result: AccountCommandResult }> {
   if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectAccount) {
     return { result: fail(2, refusalWithoutAccount(command, entry, rows)) };
   }
-  const choice = await deps.selectAccount({ verb: command.verb, entry, rows });
+  // The selector's rows may carry a usage read; a failed read shows the plain rows.
+  const shown = backend.selectorRows ? await backend.selectorRows().catch(() => rows) : rows;
+  const choice = await deps.selectAccount({ verb: command.verb, entry, rows: shown });
   if (choice.kind === "cancel") return { result: ok([CANCELLED]) };
   return choice;
 }

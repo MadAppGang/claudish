@@ -560,6 +560,22 @@ export class AccountPool {
     );
   }
 
+  /**
+   * The access token of row `id`, for a read of that account's own usage: its
+   * stored login through its token manager (a refresh included), only while
+   * claudish holds it. Ownership is read before the store, so a row Claude Code
+   * holds, or whose holder is unknown, is answered null with its store untouched.
+   * Changes nothing about selection: no active account, no lease failure.
+   */
+  async ownAccessToken(id: string): Promise<string | null> {
+    const record = this.accounts().find((a) => a.id === id);
+    if (!record) return null;
+    const ref = this.refOf(record);
+    if (!this.ownedByClaudish(ref, true)) return null;
+    const token = await this.managerFor(record).getAccessToken(ref);
+    return this.ownedByClaudish(ref, true) ? token.accessToken : null;
+  }
+
   /** The one row Claude Code holds in `item`; none when several say so. */
   private heldRow(
     records: AccountRecord[],

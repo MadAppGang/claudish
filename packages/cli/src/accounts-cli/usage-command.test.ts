@@ -101,7 +101,9 @@ async function capture(args: string[]): Promise<string> {
   for (const argv of runs) {
     const result = await accountsCli(argv, {
       backendFor: async (entry) =>
-        entry.key === "codex" ? codexBackend({ liveUsage: async () => [] }) : claudeBackend(),
+        entry.key === "codex"
+          ? codexBackend({ liveUsage: async () => [] })
+          : claudeBackend({ readUsage: async () => new Map() }),
       terminal: { stdinTTY: false, stdoutTTY: false },
     });
     lines.push(...result.stdout, ...result.stderr);

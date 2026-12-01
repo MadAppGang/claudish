@@ -4,11 +4,13 @@
  *
  * ## `--refresh` does not spend quota
  *
- * claudish never issues inference traffic to measure quota: the only free
- * reading is the one stamped on a real response's headers, so an idle
- * account's usage is genuinely `unknown`, and `unknown` counts as ELIGIBLE.
- * `--refresh` re-reads the account list and `state.json` past every cache and
- * flushes coalesced writes; it does not contact a vendor.
+ * claudish never issues inference traffic to measure quota. A reading comes
+ * from a real response's headers, or, for a Claude account, from the plan
+ * usage read `usage claude` makes for rows with no fresh reading
+ * (`claude-usage-read.ts`; not a model request). A row still without one is
+ * `unknown`, or `unavailable` when its read failed, and `unknown` counts as
+ * ELIGIBLE. `--refresh` re-reads the account list and `state.json` past every
+ * cache and flushes coalesced writes.
  *
  * ## A user with only the legacy file sees `codex default (legacy file)`
  *
@@ -57,12 +59,19 @@ function pct(fraction: number): string {
 }
 
 /** One account's windows, e.g. `5h 41% · 7d 12%`, coloured once past its threshold. */
-function renderWindows(view: AccountView): string {
-  if (view.usage.kind === "unknown") return dim(view.usage.text);
+function renderWindows(view: AccountView, unavailable: string | undefined): string {
+  if (view.usage.kind === "unknown") {
+    return unavailable === undefined ? dim(view.usage.text) : warn("usage unavailable");
+  }
   return view.usage.windows.map((w) => (w.overThreshold ? warn(w.text) : w.text)).join(" · ");
 }
 
-export function renderRow(row: AccountDescription, pool: PoolDescription, now: number): string[] {
+export function renderRow(
+  row: AccountDescription,
+  pool: PoolDescription,
+  now: number,
+  unavailable?: string
+): string[] {
   const view = accountView(row, pool, now);
   const lines: string[] = [];
   const marker = view.active ? ok("●") : dim("○");
@@ -71,13 +80,15 @@ export function renderRow(row: AccountDescription, pool: PoolDescription, now: n
   const plan = view.plan ? dim(` ${view.plan}`) : "";
   const identity = view.identity ? dim(` ${view.identity}`) : "";
   lines.push(
-    `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view)}` +
+    `  ${marker} ${strong(view.label)}${legacy}${identity}${plan}${disabled}  ${renderWindows(view, unavailable)}` +
       (view.active ? dim("  active") : "") +
       (view.preferred ? dim("  used first") : "")
   );
   // Each window's used, left and reset, worded as the config TUI's detail panel.
   if (view.usage.kind === "windows") {
     for (const w of view.usage.windows) lines.push(`      ${dim(w.detail)}`);
+  } else if (unavailable !== undefined) {
+    lines.push(`      ${dim(`usage read: ${unavailable}`)}`);
   }
   if (view.ownership) {
     lines.push(
@@ -135,7 +146,13 @@ export interface ProviderReport {
  */
 export function renderPoolLines(
   report: ProviderReport,
-  o: { detailed: boolean; onlyId?: string; now: number }
+  o: {
+    detailed: boolean;
+    onlyId?: string;
+    now: number;
+    /** Rows whose usage read just failed, with the reason. */
+    unavailable?: ReadonlyMap<string, string>;
+  }
 ): string[] {
   const lines: string[] = [];
   const name = accountVendorOf(report.provider);
@@ -148,7 +165,9 @@ export function renderPoolLines(
   if (!pool.poolEnabled)
     lines.push(`  ${warn("pool disabled in config — no account is selectable")}`);
   if (rows.length === 0) lines.push(`  ${dim(`No ${name} accounts are configured.`)}`);
-  for (const row of rows) lines.push(...renderRow(row, pool, o.now));
+  for (const row of rows) {
+    lines.push(...renderRow(row, pool, o.now, o.unavailable?.get(row.ref.id)));
+  }
   if (o.detailed) {
     const perWindow = Object.entries(pool.switchAtByWindow)
       .map(([slot, value]) => `${slot} ${pct(value)}`)
@@ -163,7 +182,11 @@ export function renderPoolLines(
 }
 
 /** The machine-readable block: identity only, never token material or key tails. */
-export function poolJson(report: ProviderReport, onlyId?: string): object {
+export function poolJson(
+  report: ProviderReport,
+  onlyId?: string,
+  unavailable: ReadonlyMap<string, string> = new Map()
+): object {
   return {
     provider: report.provider,
     ...(report.error ? { error: report.error } : {}),
@@ -188,6 +211,9 @@ export function poolJson(report: ProviderReport, onlyId?: string): object {
               pressure: row.pressure,
               windows: row.state.usage?.windows ?? [],
               observedAt: row.state.usage?.observedAt ?? null,
+              ...(unavailable.has(row.ref.id)
+                ? { usageUnavailable: unavailable.get(row.ref.id) }
+                : {}),
               exhaustedUntil: row.state.exhaustedUntil ?? null,
               needsReauth: row.state.needsReauth ?? null,
               blocker: row.blocker?.kind ?? null,

@@ -11,9 +11,11 @@
 import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
 import type { ClaudeHarnessLoginDeps } from "../../auth/accounts/claude-harness-login.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
+import type { AccountDescription } from "../../auth/accounts/pool.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef, AccountRow } from "../backend.js";
 import { AccountCommandError } from "../errors.js";
+import type { ClaudeRowUsage } from "./claude-usage-read.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
 type GrantAccess = (env: NodeJS.ProcessEnv, mode: "read" | "write") => ClaudeCodeItemGrant;
@@ -28,6 +30,88 @@ export interface ClaudeBackendDeps {
   interactive?: boolean;
   /** The login's dependencies; tests hand in the runner, so Claude Code is never started. */
   login?: Partial<Omit<ClaudeHarnessLoginDeps, "grant" | "interactive">>;
+  /** Replaces the usage read of the rows `pick` keeps; tests hand in a fixed answer. */
+  readUsage?: (pick: (row: AccountDescription) => boolean) => Promise<UsageReads>;
+}
+
+type UsageReads = Map<string, ClaudeRowUsage>;
+
+/** A reading this recent is shown as it is; an older one, or none, is read again. */
+const FRESH_USAGE_MS = 5 * 60_000;
+
+/** The rows whose stored reading is missing, older than {@link FRESH_USAGE_MS} or past a reset. */
+function needsUsageRead(now: number): (row: AccountDescription) => boolean {
+  return (row) => {
+    const usage = row.state.usage;
+    if (!usage || now - usage.observedAt > FRESH_USAGE_MS) return true;
+    return usage.windows.some((w) => w.resetAt !== undefined && w.resetAt <= now);
+  };
+}
+
+/**
+ * Claude Code's item under a read grant: the login it holds (account and
+ * organization, `accountOfItem`) and its access token, which reads only that
+ * row's usage.
+ */
+async function itemLogin(deps: ClaudeBackendDeps) {
+  const credentials = await import("../../auth/claude-code-credentials.js");
+  const { getStateStore } = await import("../../auth/accounts/state-store.js");
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  const { CLAUDE_USAGE_DEADLINE_MS } = await import("./claude-usage-read.js");
+  const grant = await grantFor(deps, "read");
+  const item = await credentials.readClaudeCodeItem(grant, grant.binding, CLAUDE_USAGE_DEADLINE_MS);
+  const tokens = credentials.itemTokens(item);
+  if (!tokens) return null;
+  const rows = getAccountRegistry().snapshot("native-anthropic").accounts["native-anthropic"];
+  const key = await credentials.accountOfItem(
+    item,
+    getStateStore().ownershipSnapshot({ force: true }),
+    { rows }
+  );
+  return { key, accessToken: tokens.access, binding: grant.binding };
+}
+
+/**
+ * Reads the plan windows of the rows `pick` keeps (`readClaudeUsages`) and
+ * records each reading in the state. An unreadable account list reads nothing.
+ */
+async function readUsages(
+  deps: ClaudeBackendDeps,
+  pick: (row: AccountDescription) => boolean
+): Promise<UsageReads> {
+  if (deps.readUsage) return deps.readUsage(pick);
+  const { getAccountPool } = await import("../../auth/accounts/pool.js");
+  const { getStateStore } = await import("../../auth/accounts/state-store.js");
+  const pool = getAccountPool("native-anthropic");
+  let accounts: AccountDescription[];
+  try {
+    accounts = pool.describe().accounts;
+  } catch {
+    return new Map();
+  }
+  const rows = accounts.filter(pick);
+  if (rows.length === 0) return new Map();
+  const { readClaudeUsages } = await import("./claude-usage-read.js");
+  const { fetchClaudeUsage } = await import("../../auth/claude-oauth.js");
+  const reads = await readClaudeUsages({
+    rows,
+    identities: accounts.map((row) => row.record),
+    ownToken: (ref) => pool.ownAccessToken(ref.id),
+    itemLogin: () => itemLogin(deps),
+    fetchUsage: (token) => fetchClaudeUsage(token),
+    record: (ref, usage) => pool.report(ref, { kind: "usage", usage }),
+  });
+  await getStateStore()
+    .flush()
+    .catch(() => {});
+  return reads;
+}
+
+/** Why each read row has no reading, by id. */
+function unavailableOf(reads: UsageReads): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [id, read] of reads) if (read.kind === "unavailable") out.set(id, read.reason);
+  return out;
 }
 
 async function handoffDeps(deps: ClaudeBackendDeps): Promise<ClaudeHandoffDeps> {
@@ -188,6 +272,11 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
   const rows = async () => poolRows("native-anthropic");
   return {
     rows,
+    selectorRows: async () => {
+      const now = Date.now();
+      const reads = await readUsages(deps, needsUsageRead(now));
+      return poolRows("native-anthropic", Date.now(), unavailableOf(reads));
+    },
     signIn: (target, o) =>
       translated(async () => {
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
@@ -242,7 +331,17 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       }),
     usage: async (ref, o) => {
       if (o.refresh) await refreshPoolCaches();
-      const output = poolUsage("native-anthropic", ref, { json: o.json, detailed: !o.overview });
+      // The overview reads only what is stored; a named provider reads its usage.
+      const now = Date.now();
+      const stale = needsUsageRead(now);
+      const reads = o.overview
+        ? new Map()
+        : await readUsages(deps, (row) => (!ref || row.ref.id === ref.id) && stale(row));
+      const output = poolUsage("native-anthropic", ref, {
+        json: o.json,
+        detailed: !o.overview,
+        unavailable: unavailableOf(reads),
+      });
       return withFollow(output, rows);
     },
     stats: (ref, o) => poolStats("native-anthropic", ref, o),

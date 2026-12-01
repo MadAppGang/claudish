@@ -144,7 +144,7 @@ test("usage claude prints the last follow and the suspension", async () => {
   resetAccountPoolsForTests();
   const cli = (argv: string[]) =>
     accountsCli(argv, {
-      backendFor: async () => claudeBackend(),
+      backendFor: async () => claudeBackend({ readUsage: async () => new Map() }),
       terminal: { stdinTTY: false, stdoutTTY: false },
     });
   const text = (await cli(["usage", "claude"])).stdout.join("\n");

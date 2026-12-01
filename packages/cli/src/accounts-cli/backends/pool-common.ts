@@ -26,8 +26,16 @@ export function poolReport(provider: AccountProvider): ProviderReport {
   }
 }
 
-/** The pool's rows as the dispatcher and the selector see them. Throws when unreadable. */
-export function poolRows(provider: AccountProvider, now = Date.now()): AccountRow[] {
+/**
+ * The pool's rows as the dispatcher and the selector see them. Throws when
+ * unreadable. `unavailable` names the rows whose usage read just failed, so a row
+ * with no stored reading says "usage unavailable" rather than "usage unknown".
+ */
+export function poolRows(
+  provider: AccountProvider,
+  now = Date.now(),
+  unavailable: ReadonlyMap<string, string> = new Map()
+): AccountRow[] {
   const report = poolReport(provider);
   if (report.error !== undefined || !report.pool) {
     throw new Error(report.error ?? "the account list could not be read");
@@ -37,7 +45,9 @@ export function poolRows(provider: AccountProvider, now = Date.now()): AccountRo
     const view = accountView(row, pool, now);
     const usage =
       view.usage.kind === "unknown"
-        ? view.usage.text
+        ? unavailable.has(row.ref.id)
+          ? "usage unavailable"
+          : view.usage.text
         : view.usage.windows.map((w) => w.text).join(" · ");
     const holder =
       row.holder?.kind === "claude-code"
@@ -86,13 +96,15 @@ export async function refreshPoolCaches(): Promise<void> {
 export function poolUsage(
   provider: AccountProvider,
   ref: AccountRef | undefined,
-  o: { json: boolean; detailed: boolean }
+  o: { json: boolean; detailed: boolean; unavailable?: ReadonlyMap<string, string> }
 ): string[] | object {
   const report = poolReport(provider);
-  if (o.json) return poolJson(report, ref?.id);
+  const unavailable = o.unavailable ?? new Map<string, string>();
+  if (o.json) return poolJson(report, ref?.id, unavailable);
   return renderPoolLines(report, {
     detailed: o.detailed,
     now: Date.now(),
+    unavailable,
     ...(ref ? { onlyId: ref.id } : {}),
   });
 }

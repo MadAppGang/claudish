@@ -1,0 +1,142 @@
+/**
+ * Every Claude account's plan windows, read without a model request
+ * (`fetchClaudeUsage`), for the selector and `claudish usage claude`.
+ *
+ * Which token reads a row follows the owner rule:
+ *
+ * - a row claudish holds: its own stored login, through the pool's token
+ *   manager (`ownToken`), which may refresh it, since claudish holds it;
+ * - a row Claude Code holds, or whose holder is unknown: never claudish's store
+ *   and never a refresh. Claude Code's item is read once, under a read grant
+ *   (`itemLogin`), and its access token reads only the row that item's login is
+ *   (account and organization, `findClaudeRow`); a row Claude Code holds in
+ *   another item is not read. Any other row's usage is unavailable.
+ *
+ * One request per row, no retry: a 401 is "unavailable". All rows are read at
+ * once under one deadline; a row still unanswered then is unavailable, and the
+ * read does not wait for it. A reading is recorded (`record`) so `claudish usage
+ * claude` shows the same numbers. No token is ever part of what this returns.
+ */
+
+import { type ClaudeAccountKey, findClaudeRow } from "../../auth/accounts/claude-identity.js";
+import { type Holder, sameItemBinding } from "../../auth/accounts/claude-ownership.js";
+import type { AccountRef, UsageSnapshot } from "../../auth/accounts/types.js";
+import type { ItemBinding } from "../../auth/claude-code-facts.js";
+import type { ClaudeUsageRead } from "../../auth/claude-oauth.js";
+
+/** The whole read waits at most this long. */
+export const CLAUDE_USAGE_DEADLINE_MS = 3_000;
+
+export type ClaudeRowUsage =
+  | { kind: "read"; usage: UsageSnapshot }
+  | { kind: "unavailable"; reason: string };
+
+export interface ClaudeUsageRow {
+  ref: AccountRef;
+  record: { id: string; identity: ClaudeAccountKey };
+  holder?: Holder;
+}
+
+export interface ClaudeUsageSources {
+  /** The rows to read. */
+  rows: readonly ClaudeUsageRow[];
+  /** Every configured row, to tell which one the item's login is; default `rows`. */
+  identities?: readonly { id: string; identity: ClaudeAccountKey }[];
+  /** A row claudish holds: its access token, or null when claudish no longer holds it. */
+  ownToken(ref: AccountRef): Promise<string | null>;
+  /** Claude Code's item, read under a read grant: its login and access token, or null. */
+  itemLogin(): Promise<{
+    key: ClaudeAccountKey | null;
+    accessToken: string;
+    binding: ItemBinding;
+  } | null>;
+  fetchUsage(accessToken: string): Promise<ClaudeUsageRead>;
+  record(ref: AccountRef, usage: UsageSnapshot): Promise<void>;
+  deadlineMs?: number;
+}
+
+const NOT_HELD = "not held by claudish, and not the login in Claude Code's item";
+
+function errorName(err: unknown): string {
+  // A message can quote a token; the error's class name cannot.
+  return err instanceof Error ? err.name : "error";
+}
+
+async function tokenFor(
+  row: ClaudeUsageRow,
+  src: ClaudeUsageSources,
+  item: () => ReturnType<ClaudeUsageSources["itemLogin"]>
+): Promise<{ token: string } | { unavailable: string }> {
+  const holder = row.holder ?? { kind: "unknown", reason: "owner-absent" };
+  if (holder.kind === "claudish") {
+    try {
+      const token = await src.ownToken(row.ref);
+      return token ? { token } : { unavailable: "no longer held by claudish" };
+    } catch (err) {
+      return { unavailable: `its login could not be used (${errorName(err)})` };
+    }
+  }
+  let login: Awaited<ReturnType<ClaudeUsageSources["itemLogin"]>>;
+  try {
+    login = await item();
+  } catch (err) {
+    return { unavailable: `Claude Code's login could not be read (${errorName(err)})` };
+  }
+  if (!login) return { unavailable: NOT_HELD };
+  if (holder.kind === "claude-code" && !sameItemBinding(holder.item, login.binding)) {
+    return { unavailable: "held by Claude Code in another configuration directory" };
+  }
+  const identities = src.identities ?? src.rows.map((r) => r.record);
+  if (findClaudeRow(identities, login.key)?.id !== row.record.id) return { unavailable: NOT_HELD };
+  return { token: login.accessToken };
+}
+
+async function readRow(
+  row: ClaudeUsageRow,
+  src: ClaudeUsageSources,
+  item: () => ReturnType<ClaudeUsageSources["itemLogin"]>
+): Promise<ClaudeRowUsage> {
+  const got = await tokenFor(row, src, item);
+  if ("unavailable" in got) return { kind: "unavailable", reason: got.unavailable };
+  const read = await src.fetchUsage(got.token);
+  if (!read.ok) return { kind: "unavailable", reason: read.reason };
+  try {
+    await src.record(row.ref, read.usage);
+  } catch {
+    // Not recorded: the reading is still shown.
+  }
+  return { kind: "read", usage: read.usage };
+}
+
+export async function readClaudeUsages(
+  src: ClaudeUsageSources
+): Promise<Map<string, ClaudeRowUsage>> {
+  const deadlineMs = src.deadlineMs ?? CLAUDE_USAGE_DEADLINE_MS;
+  let itemRead: ReturnType<ClaudeUsageSources["itemLogin"]> | undefined;
+  const item = () => {
+    itemRead ??= src.itemLogin();
+    return itemRead;
+  };
+  const results = new Map<string, ClaudeRowUsage>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, deadlineMs);
+  });
+  const reads = src.rows.map(async (row) => {
+    const usage = await readRow(row, src, item).catch(
+      (err): ClaudeRowUsage => ({ kind: "unavailable", reason: errorName(err) })
+    );
+    results.set(row.ref.id, usage);
+  });
+  await Promise.race([Promise.all(reads), deadline]);
+  if (timer) clearTimeout(timer);
+  for (const row of src.rows) {
+    if (!results.has(row.ref.id)) {
+      results.set(row.ref.id, {
+        kind: "unavailable",
+        reason: `no answer within ${Math.round(deadlineMs / 100) / 10} s`,
+      });
+    }
+  }
+  return new Map(results);
+}

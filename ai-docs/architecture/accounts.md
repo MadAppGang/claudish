@@ -1412,7 +1412,7 @@ provider keeps its one login in its own credential file and is shown as one acco
 
 | Key (names) | Accounts | Verbs | `switch` changes | `usage` reads |
 |---|---|---|---|---|
-| `claude` (`native-anthropic`) | pool | all six | Claude Code's login (the switch below) | `state.json` |
+| `claude` (`native-anthropic`) | pool | all six | Claude Code's login (the switch below) | `state.json`, then the `/api/oauth/usage` read for rows with no fresh reading |
 | `codex` (`openai-codex`) | pool | all six | `preferred` | `state.json`, then the `/wham/usage` adapter |
 | `antigravity` | single | login, remove, usage, stats | — | its quota adapter |
 | `grok` (`grok-subscription`) | single | login, remove, usage, stats | — | its quota adapter |
@@ -1458,8 +1458,26 @@ exit 3 (`translated` in `backends/pool-common.ts`); a `LoginCancelledError` or a
 cancel.
 
 **`usage` with no provider is local.** It reads the pooled providers' rows from the account list
-and `state.json` only: a single-login provider's usage, and Codex's `/wham/usage` read, are vendor
-calls made only when that provider is named. That keeps `--refresh` free of vendor calls.
+and `state.json` only: a single-login provider's usage, Codex's `/wham/usage` read and Claude's
+`/api/oauth/usage` read are vendor calls made only when that provider is named. That keeps
+`--refresh` free of vendor calls.
+
+**Claude usage without a model request** (`accounts-cli/backends/claude-usage-read.ts`). The
+unified rate-limit headers report a window only on a request claudish forwarded, so an idle
+account showed `usage unknown`. `usage claude` and the selector read the plan windows of every row
+whose stored reading is missing, older than 5 minutes or past a reset (`needsUsageRead`), with
+`fetchClaudeUsage` (the `Usage read` fact below), all rows at once under a 3 s deadline; a row
+unanswered by then is unavailable and the command does not wait for it. The token follows the owner
+rule: a row claudish holds reads with its own stored login (`pool.ownAccessToken`, which reads
+ownership before the store and changes no selection state; a refresh is allowed there); a row Claude
+Code holds, or whose holder is unknown, never touches claudish's store or a refresh: Claude Code's
+item is read once under a read grant, and its access token reads only the row its login is
+(`accountOfItem`, `findClaudeRow`), and only when that row is held in that same item. Every other
+row, a 401, a body with no plan window and a failed token are `usage unavailable` (the text view adds
+`usage read: <reason>`, `--json` a `usageUnavailable` field), with one request and no retry. A
+reading is recorded through `pool.report` (`kind: "usage"`), so the next `usage claude` and the
+selection policy see the same numbers. The selector's rows are read only once the selector is to
+open (`AccountBackend.selectorRows`), never without a terminal.
 
 **The selector** (`picker/AccountPicker.tsx`, booted by `picker/account-picker-run.tsx`) opens
 only through the gate above, reached from `accounts-cli/select.ts` by dynamic import (pinned in

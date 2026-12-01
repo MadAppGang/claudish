@@ -32,6 +32,11 @@ export interface AccountBackend {
   /** Throws when the account list cannot be read; an empty list is never a failed read. */
   rows(): Promise<AccountRow[]>;
   /**
+   * The rows the selector shows, when they need more than {@link rows} (a
+   * usage read). Reached only once the selector is to open.
+   */
+  selectorRows?(): Promise<AccountRow[]>;
+  /**
    * `firstLogin`: `login <provider>` naming no account, with no account
    * configured; a provider with a login of its own for that case runs it.
    */

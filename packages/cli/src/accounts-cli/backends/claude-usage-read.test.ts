@@ -1,0 +1,192 @@
+/**
+ * Which token reads a Claude account's usage, by who holds it: claudish's own
+ * login for a row claudish holds; Claude Code's item, under a read grant, only
+ * for the row that item's login is; otherwise none, and the row's usage is
+ * unavailable. No refresh and no retry on a 401.
+ */
+
+import { setKeychainTestDeps } from "../../providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({
+  platform: () => "darwin",
+  run: noSecurity,
+  runAsync: noSecurity,
+  spawnAsync: noSecurity,
+});
+
+const { afterAll, expect, test } = await import("bun:test");
+const { readClaudeUsages } = await import("./claude-usage-read.js");
+type Sources = Parameters<typeof readClaudeUsages>[0];
+type ClaudeUsageRead = import("../../auth/claude-oauth.js").ClaudeUsageRead;
+
+afterAll(() => setKeychainTestDeps(null));
+
+const BINDING = {
+  backend: "keychain-file" as const,
+  service: "Claude Code-credentials",
+  keychainAccount: "tester",
+  configDir: "/cfg",
+  keychainFile: "/cfg/k",
+};
+const ORG = "aaaaaaaa-0000-4000-8000-000000000001";
+const OWN = "sk-ant-oat-own-secret";
+const ITEM = "sk-ant-oat-item-secret";
+const USAGE = {
+  windows: [{ slot: "5h", displayId: "5h", lengthMinutes: 300, usedFraction: 0.23 }],
+  observedAt: 1,
+};
+
+function row(id: string, holder: Sources["rows"][number]["holder"]) {
+  return {
+    ref: { provider: "native-anthropic" as const, id, label: id },
+    record: { id, identity: { accountUuid: `${id}-uuid`, organizationUuid: ORG } },
+    holder,
+  };
+}
+
+function sources(over: Partial<Sources> & Pick<Sources, "rows">): {
+  src: Sources;
+  fetched: string[];
+  recorded: string[];
+  ownAsked: string[];
+  itemReads: () => number;
+} {
+  const fetched: string[] = [];
+  const recorded: string[] = [];
+  const ownAsked: string[] = [];
+  let itemReads = 0;
+  const src: Sources = {
+    ownToken: async (ref) => {
+      ownAsked.push(ref.id);
+      return OWN;
+    },
+    itemLogin: async () => {
+      itemReads++;
+      return {
+        key: { accountUuid: "held-uuid", organizationUuid: ORG },
+        accessToken: ITEM,
+        binding: BINDING,
+      };
+    },
+    fetchUsage: async (token): Promise<ClaudeUsageRead> => {
+      fetched.push(token);
+      return { ok: true, usage: USAGE };
+    },
+    record: async (ref) => {
+      recorded.push(ref.id);
+    },
+    ...over,
+  };
+  return { src, fetched, recorded, ownAsked, itemReads: () => itemReads };
+}
+
+test("a row claudish holds reads with its own login and is recorded", async () => {
+  const s = sources({ rows: [row("mine", { kind: "claudish" })] });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")).toEqual({ kind: "read", usage: USAGE });
+  expect(s.fetched).toEqual([OWN]);
+  expect(s.recorded).toEqual(["mine"]);
+  expect(s.itemReads()).toBe(0);
+});
+
+test("a row Claude Code holds reads with the item's token, never claudish's login", async () => {
+  const s = sources({
+    rows: [row("held", { kind: "claude-code", item: BINDING })],
+    ownToken: async () => {
+      throw new Error("claudish's store was read for a row Claude Code holds");
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("held")).toEqual({ kind: "read", usage: USAGE });
+  expect(s.fetched).toEqual([ITEM]);
+});
+
+test("a row whose holder is unknown reads only through the item, never claudish's login", async () => {
+  const s = sources({
+    rows: [row("held", { kind: "unknown", reason: "owner-absent" })],
+    ownToken: async () => {
+      throw new Error("claudish's store was read for a row of unknown holder");
+    },
+  });
+  expect((await readClaudeUsages(s.src)).get("held")?.kind).toBe("read");
+});
+
+test("the item holding another account leaves the row unavailable and sends nothing", async () => {
+  const s = sources({ rows: [row("other", { kind: "claude-code", item: BINDING })] });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("other")?.kind).toBe("unavailable");
+  expect(s.fetched).toEqual([]);
+});
+
+test("the item of another configuration directory is not read for a row held there", async () => {
+  const s = sources({
+    rows: [row("held", { kind: "claude-code", item: { ...BINDING, configDir: "/elsewhere" } })],
+  });
+  expect((await readClaudeUsages(s.src)).get("held")?.kind).toBe("unavailable");
+  expect(s.fetched).toEqual([]);
+});
+
+test("the item is read once for several rows", async () => {
+  const s = sources({
+    rows: [
+      row("held", { kind: "claude-code", item: BINDING }),
+      row("other", { kind: "unknown", reason: "owner-absent" }),
+    ],
+  });
+  await readClaudeUsages(s.src);
+  expect(s.itemReads()).toBe(1);
+});
+
+test("401 leaves the row unavailable, with one request and nothing recorded", async () => {
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    fetchUsage: async (token) => {
+      s.fetched.push(token);
+      return { ok: false, status: 401, reason: "HTTP 401" };
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")).toEqual({ kind: "unavailable", reason: "HTTP 401" });
+  expect(s.fetched).toHaveLength(1);
+  expect(s.recorded).toEqual([]);
+});
+
+test("a token that cannot be had (a failed refresh) leaves the row unavailable", async () => {
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    ownToken: async () => {
+      throw new Error(`refresh refused for ${OWN}`);
+    },
+  });
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")?.kind).toBe("unavailable");
+  expect(JSON.stringify([...read])).not.toContain(OWN);
+});
+
+test("a read past the deadline leaves the row unavailable without waiting for it", async () => {
+  const s = sources({
+    rows: [row("mine", { kind: "claudish" })],
+    fetchUsage: () => new Promise(() => {}),
+    deadlineMs: 30,
+  });
+  const started = Date.now();
+  const read = await readClaudeUsages(s.src);
+  expect(read.get("mine")?.kind).toBe("unavailable");
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test("no output carries a token", async () => {
+  const s = sources({
+    rows: [
+      row("mine", { kind: "claudish" }),
+      row("held", { kind: "claude-code", item: BINDING }),
+      row("other", { kind: "claude-code", item: BINDING }),
+    ],
+  });
+  const text = JSON.stringify([...(await readClaudeUsages(s.src))]);
+  expect(text).not.toContain(OWN);
+  expect(text).not.toContain(ITEM);
+});
