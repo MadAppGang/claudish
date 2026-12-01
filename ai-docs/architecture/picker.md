@@ -28,6 +28,14 @@ Three structural rules follow, and each removes a class of defect:
    returns runs a command on the same terminal at once (Claude Code's login prints its browser
    URL and code prompt), and over a kept frame those lines were written into the dialog's
    leftovers.
+
+   A switch or login chosen in the account selector returns to it (`inSelector`,
+   `accounts-cli/dispatch.ts`): the selector closes, the action runs on the clean terminal, then
+   the selector opens again on a fresh read of the account list, with the action's result line
+   (or its error) dim under the rule, hidden after `NOTICE_MS` like a copy's notice, and the
+   cursor on the account the action took. Esc ends it; every action's lines are printed once
+   the selector is gone, and the exit code is the last action's. A command that names its
+   account opens no selector and stays one-shot. `remove` stays one-shot too.
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter

@@ -9,7 +9,7 @@
 
 import type { AccountRow } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
-import type { AccountChoice } from "./dispatch.js";
+import type { AccountChoice, SelectorExtras } from "./dispatch.js";
 import { type TableSegment, accountTable } from "./views/account-table.js";
 
 /** One cell of a row; a dim cell is shown in the subtle colour. */
@@ -104,11 +104,13 @@ function offersNew(verb: AccountVerb): boolean {
   return verb === "login" || verb === "add";
 }
 
-export async function selectAccount(input: {
-  verb: AccountVerb;
-  entry: ProviderAccounts;
-  rows: AccountRow[];
-}): Promise<AccountChoice> {
+export async function selectAccount(
+  input: {
+    verb: AccountVerb;
+    entry: ProviderAccounts;
+    rows: AccountRow[];
+  } & SelectorExtras
+): Promise<AccountChoice> {
   const { runAccountPicker } = await import("../picker/account-picker-run.js");
   const { ACCOUNT_LABEL_PATTERN } = await import("../auth/accounts/account-label.js");
   const table = accountPickerFor(input.verb, input.rows);
@@ -116,6 +118,8 @@ export async function selectAccount(input: {
     title: `${input.verb} ${input.entry.key}`,
     header: table.header,
     rows: table.rows,
+    ...(input.notice === undefined ? {} : { notice: input.notice }),
+    ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(offersNew(input.verb)
       ? {
           newAccount: {

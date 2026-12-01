@@ -13,6 +13,10 @@
  * already carries moves the cursor to that row instead, since signing that
  * account in again is what the name asks for.
  *
+ * Opened again after an action chosen in it, the selector shows that action's
+ * result line where a copy's notice goes, and starts the cursor on the
+ * account the action took.
+ *
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
  * header, since the header names the table's columns. What a copy did shows
@@ -80,8 +84,16 @@ export interface AccountPickerProps {
   newAccount?: { validate: (label: string) => string | null };
   /** Puts text on the clipboard; false when the terminal did not take it. */
   copy?: (text: string) => boolean;
-  /** How long a copy's notice stays, in milliseconds; {@link NOTICE_MS} by default. */
+  /** How long a notice stays, in milliseconds; {@link NOTICE_MS} by default. */
   noticeMs?: number;
+  /**
+   * A line shown under the list when the selector opens, the way a copy's
+   * notice is: the result of the action last chosen in it.
+   */
+  notice?: string;
+  /** The row the cursor starts on, when the command can take it. */
+  focusId?: string;
+
   onDone: (choice: AccountPickerChoice) => void;
 }
 
@@ -354,6 +366,8 @@ export function AccountPicker({
   newAccount,
   copy,
   noticeMs = NOTICE_MS,
+  notice: openingNotice,
+  focusId,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -366,11 +380,16 @@ export function AccountPicker({
   const choosable = (index: number) => index >= rows.length || !rows[index]?.disabledReason;
   const firstChoosable = Array.from({ length: count }, (_, i) => i).find(choosable) ?? 0;
 
-  const [cursor, setCursor] = useState(firstChoosable);
+  const focused0 = rows.findIndex((row) => row.id === focusId);
+  const [cursor, setCursor] = useState(
+    focused0 >= 0 && choosable(focused0) ? focused0 : firstChoosable
+  );
   const [view, setView] = useState<"list" | "new">("list");
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; seq: number } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; seq: number } | null>(
+    openingNotice ? { text: openingNotice, seq: 0 } : null
+  );
   // Each copy restarts the notice's timer, even when its text repeats.
   const showNotice = (text: string) => setNotice((n) => ({ text, seq: (n?.seq ?? 0) + 1 }));
 

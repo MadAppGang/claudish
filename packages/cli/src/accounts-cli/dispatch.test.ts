@@ -210,6 +210,138 @@ describe("pooled providers", () => {
   });
 });
 
+describe("an action chosen in the selector returns to the selector", () => {
+  type SelectInput = Parameters<
+    NonNullable<import("./dispatch.js").AccountDispatchDeps["selectAccount"]>
+  >[0];
+  type Choice = import("./dispatch.js").AccountChoice;
+  const TTY = { stdinTTY: true, stdoutTTY: true };
+  const tableOf = (row: Row, status?: string) => ({
+    ...row,
+    table: { account: row.email ?? row.label, windows: [], ...(status ? { status } : {}) },
+  });
+
+  /** Runs `argv` with a selector that answers `choices` in turn and records what it was shown. */
+  async function runSelecting(argv: string[], backend: Backend, choices: Choice[]) {
+    const opened: SelectInput[] = [];
+    const parsed = parseAccountArgv(argv);
+    if (!parsed.ok) throw new Error(parsed.stderr);
+    const result = await runAccountCommand(parsed.command, {
+      backendFor: async () => backend,
+      terminal: TTY,
+      selectAccount: async (input) => {
+        opened.push(input);
+        return choices[opened.length - 1] ?? { kind: "cancel" };
+      },
+    });
+    return { result, opened };
+  }
+
+  test("a switch opens the selector again with its result and the cursor on that account", async () => {
+    const f = fakeBackend([WORK, SIDE], { switchTo: async () => ["Switched to side."] });
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE) },
+    ]);
+    expect(opened).toHaveLength(2);
+    expect(opened[0]?.notice).toBeUndefined();
+    expect(opened[1]?.notice).toBe("Switched to side.");
+    expect(opened[1]?.focusId).toBe(SIDE.id);
+    expect(result).toEqual({ stdout: ["Switched to side."], stderr: [], exitCode: 0 });
+  });
+
+  test("the selector reopens on a fresh read of the account list", async () => {
+    let reads = 0;
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => {
+        reads++;
+        return reads === 1
+          ? [tableOf(WORK), tableOf(SIDE, "relogin required")]
+          : [tableOf(WORK), tableOf(SIDE, "active")];
+      },
+      signIn: async () => ["Logged in again as side@example.com."],
+    });
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE, "relogin required") },
+    ]);
+    expect(opened[1]?.rows.find((r) => r.id === SIDE.id)?.table.status).toBe("active");
+    expect(opened[1]?.notice).toBe("Logged in again as side@example.com.");
+    expect(opened[1]?.focusId).toBe(SIDE.id);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toEqual(["Logged in again as side@example.com."]);
+  });
+
+  test("a relogin required row runs the login, then the selector again", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => [tableOf(WORK), tableOf(SIDE, "relogin required")],
+    });
+    const { opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE, "relogin required") },
+    ]);
+    expect(f.calls).toEqual([
+      { method: "signIn", args: [{ ref: { id: SIDE.id } }, { fromHarness: false }] },
+    ]);
+    expect(opened).toHaveLength(2);
+  });
+
+  test("a failed action shows its error in the selector; esc then exits with its code", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      switchTo: async () => Promise.reject(new Error("locks held")),
+    });
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE) },
+    ]);
+    expect(opened[1]?.notice).toBe("locks held");
+    expect(opened[1]?.focusId).toBe(SIDE.id);
+    expect(result).toEqual({
+      stdout: [],
+      stderr: ["claudish switch claude: locks held"],
+      exitCode: 1,
+    });
+  });
+
+  test("an action cancelled inside it keeps the selector open, exit 0", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      switchTo: async () => Promise.reject(new AccountCancelled()),
+    });
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE) },
+    ]);
+    expect(opened[1]?.notice).toBe("Cancelled; nothing was changed.");
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("two actions in one selector print both results once it closes", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      switchTo: async (ref) => [`Switched to ${ref.id === WORK.id ? "work" : "side"}.`],
+    });
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE) },
+      { kind: "row", row: tableOf(WORK) },
+    ]);
+    expect(opened).toHaveLength(3);
+    expect(opened[2]?.focusId).toBe(WORK.id);
+    expect(result.stdout).toEqual(["Switched to side.", "Switched to work."]);
+  });
+
+  test("a login chosen in the selector returns to it too", async () => {
+    const f = fakeBackend([WORK, SIDE], { signIn: async () => ["Logged in again as work."] });
+    const { result, opened } = await runSelecting(["login", "codex"], f.backend, [
+      { kind: "row", row: tableOf(WORK) },
+    ]);
+    expect(opened).toHaveLength(2);
+    expect(opened[1]?.notice).toBe("Logged in again as work.");
+    expect(opened[1]?.focusId).toBe(WORK.id);
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("a command naming the account opens no selector, before or after", async () => {
+    const f = fakeBackend([WORK, SIDE], { switchTo: async () => ["Switched to side."] });
+    const { result, opened } = await runSelecting(["switch", "claude", "side"], f.backend, []);
+    expect(opened).toHaveLength(0);
+    expect(result).toEqual({ stdout: ["Switched to side."], stderr: [], exitCode: 0 });
+  });
+});
+
 describe("single-login providers", () => {
   test("login, remove, usage and stats take the one login", async () => {
     const f = fakeBackend([{ id: "default", label: "default" }]);

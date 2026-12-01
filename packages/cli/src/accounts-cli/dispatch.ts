@@ -28,17 +28,27 @@ export type AccountChoice =
   | { kind: "new"; label: string }
   | { kind: "cancel" };
 
+/** What the selector shows besides the rows. */
+export interface SelectorExtras {
+  /** The last action's result line, shown under the list. */
+  notice?: string;
+  /** The row the cursor starts on. */
+  focusId?: string;
+}
+
 export interface AccountDispatchDeps {
   backendFor(entry: ProviderAccounts): Promise<AccountBackend>;
   terminal: { stdinTTY: boolean; stdoutTTY: boolean };
   /** Opens the provider list; reached only with a terminal on both sides. */
   selectProvider?(verb: AccountVerb, entries: ProviderAccounts[]): Promise<ProviderAccounts | null>;
   /** Opens the account list; reached only with a terminal on both sides. */
-  selectAccount?(input: {
-    verb: AccountVerb;
-    entry: ProviderAccounts;
-    rows: AccountRow[];
-  }): Promise<AccountChoice>;
+  selectAccount?(
+    input: {
+      verb: AccountVerb;
+      entry: ProviderAccounts;
+      rows: AccountRow[];
+    } & SelectorExtras
+  ): Promise<AccountChoice>;
 }
 
 const CANCELLED = "Cancelled; nothing was changed.";
@@ -235,46 +245,145 @@ async function withProvider(
       const first = command.verb === "login" ? { firstLogin: true } : {};
       return ok(await backend.signIn({}, { fromHarness: false, ...first }));
     }
-    const choice = await choose(command, entry, rows, deps, backend);
-    if ("result" in choice) return choice.result;
-    if (choice.kind === "new") {
-      return ok(await backend.signIn({ newLabel: choice.label }, { fromHarness: false }));
-    }
-    if (choice.kind !== "row") return ok([CANCELLED]);
-    return ok(await backend.signIn({ ref: { id: choice.row.id } }, { fromHarness: false }));
+    return inSelector(command, entry, rows, deps, backend, async (choice) => {
+      if (choice.kind === "new") {
+        return backend.signIn({ newLabel: choice.label }, { fromHarness: false });
+      }
+      return backend.signIn({ ref: { id: choice.row.id } }, { fromHarness: false });
+    });
   }
 
   // remove, switch: an existing account, named or chosen.
+  if (named && !row) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+  if (command.verb === "switch") {
+    if (row) return ok(await switchOrLogin(command, backend, row));
+    return inSelector(command, entry, rows, deps, backend, async (choice) => {
+      if (choice.kind !== "row") return [CANCELLED];
+      return switchOrLogin(command, backend, choice.row);
+    });
+  }
   let target = row;
-  if (named && !target) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
   if (!target) {
     const choice = await choose(command, entry, rows, deps, backend);
     if ("result" in choice) return choice.result;
     if (choice.kind !== "row") return ok([CANCELLED]);
     target = choice.row;
   }
-  const ref = { id: target.id };
-  if (command.verb === "remove") {
-    return ok(
-      await backend.remove(ref, {
+  return ok(
+    await backend.remove(
+      { id: target.id },
+      {
         yes: command.yes,
         disable: command.disable,
         deleteFile: command.deleteFile,
-      })
-    );
-  }
+      }
+    )
+  );
+}
+
+async function switchOrLogin(
+  command: AccountCommand,
+  backend: AccountBackend,
+  target: AccountRow
+): Promise<string[]> {
+  const ref = { id: target.id };
   // An account whose login was rejected cannot be switched to: log it in,
   // and the login makes it the active one.
   if (target.table.status === RELOGIN_REQUIRED) {
-    return ok(await backend.signIn({ ref }, { fromHarness: false }));
+    return backend.signIn({ ref }, { fromHarness: false });
   }
-  return ok(
-    await need(backend.switchTo).call(backend, ref, {
-      yes: command.yes,
-      ...(command.ifExhausted === undefined ? {} : { ifExhausted: command.ifExhausted }),
-      ...(command.item === undefined ? {} : { item: command.item }),
-    })
-  );
+  return need(backend.switchTo).call(backend, ref, {
+    yes: command.yes,
+    ...(command.ifExhausted === undefined ? {} : { ifExhausted: command.ifExhausted }),
+    ...(command.item === undefined ? {} : { item: command.item }),
+  });
+}
+
+/** The last line an action printed that says something. */
+function resultLine(lines: readonly string[]): string | undefined {
+  return [...lines].reverse().find((line) => line.trim() !== "");
+}
+
+/**
+ * The account an action took: the chosen row, or the row a new name now names.
+ */
+function actedOn(
+  choice: Exclude<AccountChoice, { kind: "cancel" }>,
+  after: readonly AccountRow[]
+): string | undefined {
+  if (choice.kind === "row") return choice.row.id;
+  const label = choice.label.toLowerCase();
+  return after.find((r) => r.label.toLowerCase() === label)?.id;
+}
+
+/** One chosen action's outcome, and the line the reopened selector shows for it. */
+async function runChosen(
+  command: AccountCommand,
+  choice: Exclude<AccountChoice, { kind: "cancel" }>,
+  act: (choice: Exclude<AccountChoice, { kind: "cancel" }>) => Promise<string[]>
+): Promise<{ result: AccountCommandResult; notice: string | undefined }> {
+  try {
+    const lines = await act(choice);
+    return { result: ok(lines), notice: resultLine(lines) };
+  } catch (err) {
+    const notice =
+      err instanceof AccountCancelled
+        ? CANCELLED
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return { result: failure(command, err), notice };
+  }
+}
+
+/**
+ * The selector, kept open across the actions chosen in it: each action runs
+ * with the selector closed, then the selector opens again on a fresh read of
+ * the account list, with the action's result line under it and the cursor on
+ * the account it took. Esc ends it; the result is every action's lines, and
+ * the exit code of the last one.
+ */
+async function inSelector(
+  command: AccountCommand,
+  entry: ProviderAccounts,
+  rows: AccountRow[],
+  deps: AccountDispatchDeps,
+  backend: AccountBackend,
+  act: (choice: Exclude<AccountChoice, { kind: "cancel" }>) => Promise<string[]>
+): Promise<AccountCommandResult> {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  let last: AccountCommandResult | undefined;
+  let current = rows;
+  let extras: SelectorExtras = {};
+  for (;;) {
+    const choice = await choose(command, entry, current, deps, backend, extras);
+    if ("result" in choice) {
+      if (!last) return choice.result;
+      return { stdout, stderr, exitCode: last.exitCode };
+    }
+    if (choice.kind === "cancel") return ok([CANCELLED]);
+    const ran = await runChosen(command, choice, act);
+    last = ran.result;
+    const notice = ran.notice;
+    stdout.push(...last.stdout);
+    stderr.push(...last.stderr);
+    try {
+      current = await backend.rows();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return {
+        stdout,
+        stderr: [...stderr, `the ${entry.key} account list could not be read: ${reason}`],
+        exitCode: 1,
+      };
+    }
+    const focusId = actedOn(choice, current);
+    extras = {
+      ...(notice === undefined ? {} : { notice }),
+      ...(focusId === undefined ? {} : { focusId }),
+    };
+  }
 }
 
 /** `--id` narrows the rows first, so a name is matched only against that row. */
@@ -300,14 +409,15 @@ async function choose(
   entry: ProviderAccounts,
   rows: AccountRow[],
   deps: AccountDispatchDeps,
-  backend: AccountBackend
+  backend: AccountBackend,
+  extras: SelectorExtras = {}
 ): Promise<AccountChoice | { result: AccountCommandResult }> {
   if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectAccount) {
     return { result: fail(2, refusalWithoutAccount(command, entry, rows)) };
   }
   // The selector's rows may carry a usage read; a failed read shows the plain rows.
   const shown = backend.selectorRows ? await backend.selectorRows().catch(() => rows) : rows;
-  const choice = await deps.selectAccount({ verb: command.verb, entry, rows: shown });
+  const choice = await deps.selectAccount({ verb: command.verb, entry, rows: shown, ...extras });
   if (choice.kind === "cancel") return { result: ok([CANCELLED]) };
   return choice;
 }
