@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PaneSessionImpl, type PaneSessionOptions } from "./pane-session.js";
 import { emptyScreen } from "./screen-model.js";
+import { loadScreen } from "./test-helpers/fixtures.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -93,5 +94,25 @@ describe("boot_timeout detail", () => {
     expect(snap.detail).toBe(
       "Claude Code v2.1.290\n  Connecting to MCP servers…\ngate: starting (no input box yet)"
     );
+  });
+});
+
+describe("a static boot dialog before the deadline", () => {
+  test("the --add-dir trust dialog under gate dialog:select fails first_run_dialog", async () => {
+    const s = session();
+    (s as any).startedAtMs = Date.now();
+    (s as any).gate = {
+      ready: false,
+      reason: "dialog:select",
+      dialog: "select",
+      detail: "a select dialog is showing",
+      receivedAt: Date.now(),
+    };
+    (s as any).screen = { ...loadScreen("dialog-trust-add-dir"), seq: 3, changedAt: 0 };
+    (s as any).evalBoot();
+    const snap = await s.terminal;
+    expect(snap.state).toBe("FAILED");
+    expect(snap.reason).toBe("first_run_dialog");
+    expect(snap.detail).toContain("Is this a directory you created or one you trust");
   });
 });

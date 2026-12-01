@@ -76,9 +76,10 @@ describe("readBoot", () => {
   for (const [screen, name, marker] of [
     ["dialog-onboarding", "onboarding", "Choose the text style"],
     ["dialog-trust", "trust", "Is this a project you created or one you trust"],
+    ["dialog-trust-add-dir", "trust", "Is this a directory you created or one you trust"],
     ["dialog-bypass", "bypass", "running in Bypass Permissions mode"],
   ] as const) {
-    test(`names the ${name} dialog from its verbatim capture`, () => {
+    test(`names the ${name} dialog from its verbatim capture ${screen}`, () => {
       const s = loadScreen(screen);
       expect(s.alt).toBe(false); // 2.1.290 draws boot dialogs on the primary screen
       const r = readBoot(s);

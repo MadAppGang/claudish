@@ -277,7 +277,7 @@ What blocks boot is decided by **the gate not being ready on a screen static for
 | gate (static 5 s, not ready) | outcome |
 |---|---|
 | `dialog:trust`, `dialog:bypass`, `dialog:api_key`, `dialog:onboarding` | FAILED `first_run_dialog`, the dialog's words from the screen (`dialogText`) in `detail` |
-| any reason, with a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`) | FAILED `first_run_dialog`; magmux files a reworded boot dialog under `select` |
+| any reason, with a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `Is this a directory you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`) | FAILED `first_run_dialog`; magmux files a reworded boot dialog under `select`. The `--add-dir` trust dialog ("Adding a new directory:", 2.1.333) arrives as `dialog:select` (fixture `dialog-trust-add-dir`, measured live) and was `boot_blocked` until its marker was listed |
 | `vim_mode` | FAILED `boot_blocked`, `vim editing mode is on (-- INSERT -- under the box)` |
 | `dialog:select` or another `dialog:*` | FAILED `boot_blocked`, screen text in `detail` |
 | `starting`, `terminal_not_ready`, `no_input_box` with choice markers on screen (`Press Enter to continue`, numbered Yes/No rows, a selection footer — e.g. `New MCP server found in this project`, which magmux has no kind for) | FAILED `boot_blocked`, screen text in `detail` |
