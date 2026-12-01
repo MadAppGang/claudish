@@ -1,0 +1,308 @@
+/**
+ * Runs one parsed account command against its provider's backend and returns
+ * what to print and the exit code. It writes nothing itself, so every outcome
+ * is testable without a terminal.
+ *
+ * Exit codes: 0 done or cancelled; 1 refused or failed, nothing written; 2 a
+ * usage error or a missing account with no terminal to ask on; 3 the outcome
+ * is unknown.
+ */
+
+import type { AccountBackend, AccountRef, AccountRow } from "./backend.js";
+import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./capabilities.js";
+import { AccountCancelled, AccountCommandError } from "./errors.js";
+import type { AccountCommand } from "./grammar.js";
+import { accountHelp } from "./help.js";
+import { openAccountSelector } from "./selector-gate.js";
+
+export interface AccountCommandResult {
+  stdout: string[];
+  stderr: string[];
+  exitCode: 0 | 1 | 2 | 3;
+}
+
+/** What the selector returns for one provider's rows. */
+export type AccountChoice =
+  | { kind: "row"; row: AccountRow }
+  | { kind: "new"; label: string }
+  | { kind: "cancel" };
+
+export interface AccountDispatchDeps {
+  backendFor(entry: ProviderAccounts): Promise<AccountBackend>;
+  terminal: { stdinTTY: boolean; stdoutTTY: boolean };
+  /** Opens the provider list; reached only with a terminal on both sides. */
+  selectProvider?(verb: AccountVerb, entries: ProviderAccounts[]): Promise<ProviderAccounts | null>;
+  /** Opens the account list; reached only with a terminal on both sides. */
+  selectAccount?(input: {
+    verb: AccountVerb;
+    entry: ProviderAccounts;
+    rows: AccountRow[];
+  }): Promise<AccountChoice>;
+}
+
+const CANCELLED = "Cancelled; nothing was changed.";
+
+/** The row `name` names: its label or its email, case-insensitively. */
+export function findRow(rows: readonly AccountRow[], name: string): AccountRow | undefined {
+  const lower = name.toLowerCase();
+  return (
+    rows.find((row) => row.label.toLowerCase() === lower) ??
+    rows.find((row) => row.email?.toLowerCase() === lower)
+  );
+}
+
+function ok(lines: string[]): AccountCommandResult {
+  return { stdout: lines, stderr: [], exitCode: 0 };
+}
+
+function fail(exitCode: 1 | 2 | 3, line: string): AccountCommandResult {
+  return { stdout: [], stderr: [line], exitCode };
+}
+
+function rendered(output: string[] | object): string[] {
+  return Array.isArray(output) ? output : [JSON.stringify(output, null, 2)];
+}
+
+/** `claudish <verb> <provider>`, the prefix of every line this command prints on stderr. */
+function head(command: AccountCommand): string {
+  return `claudish ${command.verb}${command.provider ? ` ${command.provider.typed}` : ""}`;
+}
+
+function failure(command: AccountCommand, err: unknown): AccountCommandResult {
+  if (err instanceof AccountCancelled) return ok([CANCELLED]);
+  const message = err instanceof Error ? err.message : String(err);
+  const exitCode = err instanceof AccountCommandError ? err.exitCode : 1;
+  return fail(exitCode, `${head(command)}: ${message}`);
+}
+
+export async function runAccountCommand(
+  command: AccountCommand,
+  deps: AccountDispatchDeps
+): Promise<AccountCommandResult> {
+  if (command.help) return ok([accountHelp(command.verb)]);
+  try {
+    if (!command.provider) return await withoutProvider(command, deps);
+    return await withProvider(command, command.provider.entry, deps);
+  } catch (err) {
+    return failure(command, err);
+  }
+}
+
+async function withoutProvider(
+  command: AccountCommand,
+  deps: AccountDispatchDeps
+): Promise<AccountCommandResult> {
+  const entries = providersSupporting(command.verb);
+  if (command.verb === "usage" || command.verb === "stats") {
+    const stdout: string[] = [];
+    const json: object[] = [];
+    for (const entry of entries) {
+      const backend = await deps.backendFor(entry);
+      const output =
+        command.verb === "usage"
+          ? await backend.usage?.(undefined, { refresh: command.refresh, json: command.json })
+          : await backend.stats(undefined, {
+              json: command.json,
+              ...(command.sinceMs === undefined ? {} : { sinceMs: command.sinceMs }),
+            });
+      if (output === undefined) continue;
+      if (Array.isArray(output)) stdout.push(...output);
+      else json.push({ provider: entry.provider, ...output });
+    }
+    return ok(command.json ? [JSON.stringify({ providers: json }, null, 2)] : stdout);
+  }
+  if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectProvider) {
+    const keys = entries.map((entry) => entry.key);
+    return fail(
+      2,
+      `claudish ${command.verb} needs a provider: ${keys.join(", ")}. ` +
+        `Example: claudish ${command.verb} ${keys[0]}.`
+    );
+  }
+  const entry = await deps.selectProvider(command.verb, entries);
+  if (!entry) return ok([CANCELLED]);
+  return withProvider({ ...command, provider: { typed: entry.key, entry } }, entry, deps);
+}
+
+async function withProvider(
+  command: AccountCommand,
+  entry: ProviderAccounts,
+  deps: AccountDispatchDeps
+): Promise<AccountCommandResult> {
+  const backend = await deps.backendFor(entry);
+
+  if (entry.accounts === "single") {
+    switch (command.verb) {
+      case "login":
+      case "add":
+        return ok(await backend.signIn({}, { fromHarness: false }));
+      case "remove":
+        return ok(
+          await backend.remove(undefined, { yes: command.yes, disable: false, deleteFile: false })
+        );
+      case "usage":
+        return ok(rendered((await backend.usage?.(undefined, usageOptions(command))) ?? []));
+      case "stats":
+        return ok(rendered(await backend.stats(undefined, statsOptions(command))));
+      case "switch":
+        return fail(2, `${head(command)}: not supported`);
+    }
+  }
+
+  if (command.verb === "switch" && command.resume)
+    return ok(await need(backend.resume).call(backend));
+  if (command.verb === "switch" && command.follow) {
+    return ok(await need(backend.setFollow).call(backend, command.follow));
+  }
+
+  let rows: AccountRow[];
+  try {
+    rows = await backend.rows();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return fail(1, `the ${entry.key} account list could not be read: ${reason}`);
+  }
+
+  const named = command.account !== undefined || command.id !== undefined;
+  const row = named ? lookup(rows, command) : undefined;
+
+  if (command.verb === "usage" || command.verb === "stats") {
+    if (named && !row) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+    const ref = row ? { id: row.id } : undefined;
+    return ok(
+      rendered(
+        command.verb === "usage"
+          ? ((await backend.usage?.(ref, usageOptions(command))) ?? [])
+          : await backend.stats(ref, statsOptions(command))
+      )
+    );
+  }
+
+  if (command.verb === "login" || command.verb === "add") {
+    if (command.fromClaudeCode) {
+      return ok(
+        await backend.signIn(command.account === undefined ? {} : { newLabel: command.account }, {
+          fromHarness: true,
+        })
+      );
+    }
+    if (command.enable || command.rename !== undefined) {
+      if (!row) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+      const change = command.enable
+        ? ({ enable: true } as const)
+        : { rename: command.rename as string };
+      return ok(await need(backend.edit).call(backend, { id: row.id }, change));
+    }
+    if (row) return ok(await backend.signIn({ ref: { id: row.id } }, { fromHarness: false }));
+    if (command.id !== undefined)
+      return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+    if (command.account !== undefined) {
+      return ok(await backend.signIn({ newLabel: command.account }, { fromHarness: false }));
+    }
+    if (rows.length === 0) return ok(await backend.signIn({}, { fromHarness: false }));
+    const choice = await choose(command, entry, rows, deps);
+    if ("result" in choice) return choice.result;
+    if (choice.kind === "new") {
+      return ok(await backend.signIn({ newLabel: choice.label }, { fromHarness: false }));
+    }
+    if (choice.kind !== "row") return ok([CANCELLED]);
+    return ok(await backend.signIn({ ref: { id: choice.row.id } }, { fromHarness: false }));
+  }
+
+  // remove, switch: an existing account, named or chosen.
+  let target = row;
+  if (named && !target) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+  if (!target) {
+    const choice = await choose(command, entry, rows, deps);
+    if ("result" in choice) return choice.result;
+    if (choice.kind !== "row") return ok([CANCELLED]);
+    target = choice.row;
+  }
+  const ref = { id: target.id };
+  if (command.verb === "remove") {
+    return ok(
+      await backend.remove(ref, {
+        yes: command.yes,
+        disable: command.disable,
+        deleteFile: command.deleteFile,
+      })
+    );
+  }
+  return ok(
+    await need(backend.switchTo).call(backend, ref, {
+      yes: command.yes,
+      ...(command.ifExhausted === undefined ? {} : { ifExhausted: command.ifExhausted }),
+      ...(command.item === undefined ? {} : { item: command.item }),
+    })
+  );
+}
+
+function lookup(rows: AccountRow[], command: AccountCommand): AccountRow | undefined {
+  const byId = command.id === undefined ? undefined : rows.find((r) => r.id === command.id);
+  if (command.id !== undefined && !byId) return undefined;
+  const byName = command.account === undefined ? undefined : findRow(rows, command.account);
+  if (command.account !== undefined && !byName) return undefined;
+  if (byId && byName && byId.id !== byName.id) return undefined;
+  return byId ?? byName;
+}
+
+function noSuchAccount(entry: ProviderAccounts, command: AccountCommand): string {
+  const name = command.account ?? command.id;
+  return `no ${entry.key} account is named ${name}${
+    command.account !== undefined && command.id !== undefined ? ` with id ${command.id}` : ""
+  }.`;
+}
+
+async function choose(
+  command: AccountCommand,
+  entry: ProviderAccounts,
+  rows: AccountRow[],
+  deps: AccountDispatchDeps
+): Promise<AccountChoice | { result: AccountCommandResult }> {
+  if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectAccount) {
+    return { result: fail(2, refusalWithoutAccount(command, entry, rows)) };
+  }
+  const choice = await deps.selectAccount({ verb: command.verb, entry, rows });
+  if (choice.kind === "cancel") return { result: ok([CANCELLED]) };
+  return choice;
+}
+
+/** The line printed when no account is named and there is no terminal to ask on. */
+export function refusalWithoutAccount(
+  command: AccountCommand,
+  entry: ProviderAccounts,
+  rows: AccountRow[]
+): string {
+  const labels = rows.map((row) => row.label);
+  const typed = command.provider?.typed ?? entry.key;
+  if (command.verb === "login" || command.verb === "add") {
+    return `claudish ${command.verb} ${typed} needs a name for a new account, or one of: ${labels.join(", ")}.`;
+  }
+  const example = labels[labels.length - 1] ?? "<account>";
+  return (
+    `claudish ${command.verb} ${typed} needs an account: ${labels.join(", ")}. ` +
+    `Example: claudish ${command.verb} ${typed} ${example}.`
+  );
+}
+
+function usageOptions(command: AccountCommand) {
+  return {
+    refresh: command.refresh,
+    json: command.json,
+    ...(command.forecast ? { forecastMs: command.horizonMs ?? 168 * 3_600_000 } : {}),
+  };
+}
+
+function statsOptions(command: AccountCommand) {
+  return {
+    json: command.json,
+    ...(command.sinceMs === undefined ? {} : { sinceMs: command.sinceMs }),
+  };
+}
+
+function need<T>(method: T | undefined): T {
+  if (method === undefined) throw new AccountCommandError(1, "not available for this provider.");
+  return method;
+}
+
+export type { AccountRef };

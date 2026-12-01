@@ -1,0 +1,248 @@
+/**
+ * runAccountCommand over fake backends: which backend call each command makes,
+ * the refusals printed without a terminal, and the exit code of every outcome.
+ */
+
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { describe, expect, test } = await import("bun:test");
+const { parseAccountArgv } = await import("./grammar.js");
+const { runAccountCommand } = await import("./dispatch.js");
+const { AccountCommandError, AccountCancelled } = await import("./errors.js");
+type Backend = import("./backend.js").AccountBackend;
+type Row = import("./backend.js").AccountRow;
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+function fakeBackend(rows: Row[] | Error, overrides: Partial<Backend> = {}) {
+  const calls: Call[] = [];
+  const record =
+    (method: string) =>
+    async (...args: unknown[]) => {
+      calls.push({ method, args });
+      return [`${method} done`];
+    };
+  const backend: Backend = {
+    rows: async () => {
+      if (rows instanceof Error) throw rows;
+      return rows;
+    },
+    signIn: record("signIn"),
+    edit: record("edit"),
+    remove: record("remove"),
+    switchTo: record("switchTo"),
+    resume: record("resume"),
+    setFollow: record("setFollow"),
+    usage: record("usage"),
+    stats: record("stats"),
+    ...overrides,
+  };
+  return { backend, calls };
+}
+
+const WORK: Row = { id: "aaaaaaaaaaaa", label: "work", email: "jack@example.com" };
+const SIDE: Row = { id: "bbbbbbbbbbbb", label: "side", email: "side@example.com" };
+
+async function run(
+  argv: string[],
+  backend: Backend,
+  terminal = { stdinTTY: false, stdoutTTY: false }
+) {
+  const parsed = parseAccountArgv(argv);
+  if (!parsed.ok) throw new Error(parsed.stderr);
+  return runAccountCommand(parsed.command, { backendFor: async () => backend, terminal });
+}
+
+describe("pooled providers", () => {
+  test("login of an existing row signs it in again, by label or email", async () => {
+    for (const name of ["work", "WORK", "jack@example.com"]) {
+      const { backend, calls } = fakeBackend([WORK, SIDE]);
+      const result = await run(["login", "codex", name], backend);
+      expect(result).toEqual({ stdout: ["signIn done"], stderr: [], exitCode: 0 });
+      expect(calls).toEqual([
+        { method: "signIn", args: [{ ref: { id: WORK.id } }, { fromHarness: false }] },
+      ]);
+    }
+  });
+
+  test("add of a new name adds it; add with no rows adds the default", async () => {
+    const one = fakeBackend([WORK]);
+    await run(["add", "codex", "home"], one.backend);
+    expect(one.calls[0]).toEqual({
+      method: "signIn",
+      args: [{ newLabel: "home" }, { fromHarness: false }],
+    });
+    const none = fakeBackend([]);
+    await run(["add", "claude"], none.backend);
+    expect(none.calls[0]).toEqual({ method: "signIn", args: [{}, { fromHarness: false }] });
+    const adopt = fakeBackend([WORK]);
+    await run(["add", "claude", "--from-claude-code"], adopt.backend);
+    expect(adopt.calls[0]).toEqual({ method: "signIn", args: [{}, { fromHarness: true }] });
+  });
+
+  test("--enable and --rename edit without a browser", async () => {
+    const f = fakeBackend([WORK]);
+    await run(["login", "codex", "work", "--enable"], f.backend);
+    await run(["login", "codex", "work", "--rename", "home"], f.backend);
+    expect(f.calls).toEqual([
+      { method: "edit", args: [{ id: WORK.id }, { enable: true }] },
+      { method: "edit", args: [{ id: WORK.id }, { rename: "home" }] },
+    ]);
+  });
+
+  test("an edit of a name no row carries is refused, exit 1", async () => {
+    const f = fakeBackend([WORK]);
+    const result = await run(["login", "codex", "nope", "--enable"], f.backend);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toEqual(["claudish login codex: no codex account is named nope."]);
+    expect(f.calls).toEqual([]);
+  });
+
+  test("remove, --disable and switch reach the backend with the row", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    await run(["remove", "codex", "side", "--yes"], f.backend);
+    await run(["remove", "claude", "side", "--disable"], f.backend);
+    await run(["switch", "claude", "side"], f.backend);
+    await run(["switch", "claude", "--resume"], f.backend);
+    await run(["switch", "claude", "--follow", "off"], f.backend);
+    expect(f.calls.map((c) => [c.method, ...c.args])).toEqual([
+      ["remove", { id: SIDE.id }, { yes: true, disable: false, deleteFile: false }],
+      ["remove", { id: SIDE.id }, { yes: false, disable: true, deleteFile: false }],
+      ["switchTo", { id: SIDE.id }, { yes: false }],
+      ["resume"],
+      ["setFollow", "off"],
+    ]);
+  });
+
+  test("--id names the row without a label", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    await run(
+      ["switch", "claude", "--id", SIDE.id, "--yes", "--if-exhausted", WORK.id, "--item", "k"],
+      f.backend
+    );
+    expect(f.calls[0]).toEqual({
+      method: "switchTo",
+      args: [{ id: SIDE.id }, { yes: true, ifExhausted: WORK.id, item: "k" }],
+    });
+  });
+
+  test("no account and no terminal: the refusal names the accounts, exit 2", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    expect(await run(["switch", "claude"], f.backend)).toEqual({
+      stdout: [],
+      stderr: [
+        "claudish switch claude needs an account: work, side. Example: claudish switch claude side.",
+      ],
+      exitCode: 2,
+    });
+    expect((await run(["add", "codex"], f.backend)).stderr).toEqual([
+      "claudish add codex needs a name for a new account, or one of: work, side.",
+    ]);
+    expect((await run(["remove", "codex"], f.backend)).exitCode).toBe(2);
+    expect(f.calls).toEqual([]);
+  });
+
+  test("a terminal on one side only is still no terminal", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    const result = await run(["switch", "claude"], f.backend, { stdinTTY: true, stdoutTTY: false });
+    expect(result.exitCode).toBe(2);
+  });
+
+  test("an unreadable account list says so, exit 1", async () => {
+    const f = fakeBackend(new Error("config.json: unexpected token"));
+    expect(await run(["switch", "claude", "side"], f.backend)).toEqual({
+      stdout: [],
+      stderr: ["the claude account list could not be read: config.json: unexpected token"],
+      exitCode: 1,
+    });
+  });
+});
+
+describe("single-login providers", () => {
+  test("login, remove, usage and stats take the one login", async () => {
+    const f = fakeBackend([{ id: "default", label: "default" }]);
+    await run(["login", "kimi"], f.backend);
+    await run(["remove", "kimi"], f.backend);
+    await run(["usage", "grok"], f.backend);
+    await run(["stats", "muse", "--since", "1d"], f.backend);
+    expect(f.calls.map((c) => c.method)).toEqual(["signIn", "remove", "usage", "stats"]);
+    expect(f.calls[0]?.args).toEqual([{}, { fromHarness: false }]);
+  });
+});
+
+describe("exit codes", () => {
+  test("0 done, 0 cancelled, 1 refused, 3 unknown", async () => {
+    const thrower = (err: Error) =>
+      fakeBackend([WORK, SIDE], { switchTo: async () => Promise.reject(err) });
+    const cancelled = await run(
+      ["switch", "claude", "side"],
+      thrower(new AccountCancelled()).backend
+    );
+    expect(cancelled).toEqual({
+      stdout: ["Cancelled; nothing was changed."],
+      stderr: [],
+      exitCode: 0,
+    });
+    const refused = await run(
+      ["switch", "claude", "side"],
+      thrower(new Error("locks held")).backend
+    );
+    expect(refused).toEqual({
+      stdout: [],
+      stderr: ["claudish switch claude: locks held"],
+      exitCode: 1,
+    });
+    const unknown = await run(
+      ["switch", "claude", "side"],
+      thrower(new AccountCommandError(3, "outcome unknown; run claudish switch claude --resume"))
+        .backend
+    );
+    expect(unknown.exitCode).toBe(3);
+    expect(unknown.stderr).toEqual([
+      "claudish switch claude: outcome unknown; run claudish switch claude --resume",
+    ]);
+  });
+
+  test("--json prints the backend's object as JSON", async () => {
+    const f = fakeBackend([WORK], { usage: async () => ({ providers: [] }) });
+    const result = await run(["usage", "codex", "--json"], f.backend);
+    expect(result.stdout).toEqual([JSON.stringify({ providers: [] }, null, 2)]);
+  });
+
+  test("usage and stats with no provider read every provider that supports them", async () => {
+    const seen: string[] = [];
+    const parsed = parseAccountArgv(["usage"]);
+    if (!parsed.ok) throw new Error(parsed.stderr);
+    const result = await runAccountCommand(parsed.command, {
+      backendFor: async (entry) => {
+        seen.push(entry.key);
+        return fakeBackend([]).backend;
+      },
+      terminal: { stdinTTY: false, stdoutTTY: false },
+    });
+    expect(seen).toEqual(["claude", "codex", "antigravity", "grok"]);
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("a mutation with no provider and no terminal names the providers, exit 2", async () => {
+    const parsed = parseAccountArgv(["switch"]);
+    if (!parsed.ok) throw new Error(parsed.stderr);
+    const result = await runAccountCommand(parsed.command, {
+      backendFor: async () => fakeBackend([]).backend,
+      terminal: { stdinTTY: false, stdoutTTY: false },
+    });
+    expect(result).toEqual({
+      stdout: [],
+      stderr: ["claudish switch needs a provider: claude, codex. Example: claudish switch claude."],
+      exitCode: 2,
+    });
+  });
+});

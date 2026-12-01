@@ -1,0 +1,54 @@
+/**
+ * What one provider's account management offers the dispatcher. A pooled
+ * provider wraps its account management; a single-login provider is one row,
+ * `default`, over its existing login.
+ */
+
+/** One account as the dispatcher and the selector see it. */
+export interface AccountRow {
+  id: string;
+  label: string;
+  email?: string;
+  plan?: string;
+  /** Usage columns, already worded (`5h 41% ↺3h12m · 7d 12% ↺6d15h`). */
+  usage?: string;
+  /** `held by Claude Code`, `holder unknown: handoff open`. */
+  holder?: string;
+  /** `exhausted until 19:40`, `needs login`, `disabled`, `state unreadable`. */
+  blocker?: string;
+  /** Set when `switch claude` cannot take this row, with the reason. */
+  notSwitchable?: string;
+  enabled?: boolean;
+}
+
+/** An account named by generated id. */
+export interface AccountRef {
+  id: string;
+}
+
+export type SignInTarget = { ref: AccountRef } | { newLabel?: string };
+
+export interface AccountBackend {
+  /** Throws when the account list cannot be read; an empty list is never a failed read. */
+  rows(): Promise<AccountRow[]>;
+  signIn(target: SignInTarget, o: { fromHarness: boolean }): Promise<string[]>;
+  edit?(ref: AccountRef, change: { enable: true } | { rename: string }): Promise<string[]>;
+  remove(
+    ref: AccountRef | undefined,
+    o: { yes: boolean; disable: boolean; deleteFile: boolean }
+  ): Promise<string[]>;
+  switchTo?(
+    ref: AccountRef,
+    o: { yes: boolean; ifExhausted?: string; item?: string }
+  ): Promise<string[]>;
+  resume?(): Promise<string[]>;
+  setFollow?(value: "on" | "off"): Promise<string[]>;
+  usage?(
+    ref: AccountRef | undefined,
+    o: { refresh: boolean; json: boolean; forecastMs?: number }
+  ): Promise<string[] | object>;
+  stats(
+    ref: AccountRef | undefined,
+    o: { json: boolean; sinceMs?: number }
+  ): Promise<string[] | object>;
+}
