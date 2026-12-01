@@ -6,7 +6,7 @@
  *   bun scripts/ci-tests.ts --plan pane@6 [--tier essential|weekly|full|github]
  *   bun scripts/ci-tests.ts --run pane@1/6,pane@2/6,rest [--tier essential|weekly|full|github] [-- <bun test args>]
  *   bun scripts/ci-tests.ts --update-times <junit.xml>…
- *   bun scripts/ci-tests.ts --local <junit.xml> [-- <bun test args>]
+ *   bun scripts/ci-tests.ts --local <junit.xml> [--tier essential|weekly|full|github] [<file>…] [-- <bun test args>]
  *
  * Four tiers. `full` is every file. `essential` (the default of `--plan` and `--run`) is what a
  * pull request and `bun run test:macos` run: test-tiers.json names at most three files for each
@@ -22,8 +22,10 @@
  * a file twice, more than three files for one category, a category twice, or a prefix twice or
  * sharing files with another, stops `--plan` and `--run`.
  *
- * `--local` is the package's `test` script: a plain `bun test` that also writes a junit report
- * and prints the slowest files from it, so a slow local run names its slow files.
+ * `--local` is the package's `test` script: a `bun test` that also writes a junit report and
+ * prints the slowest files from it, so a slow local run names its slow files. With no file
+ * arguments it runs the essential tier (`--tier` picks another), every group, for this platform;
+ * with file arguments (`bun run test src/x.test.ts`) it runs exactly those.
  *
  * `--local` and `--run` first take a machine-wide test slot (test-slots.ts): at most
  * `CLAUDISH_TEST_SLOTS` (default 2) runs at once across every worktree, and a run that finds
@@ -494,10 +496,60 @@ export function slowestReport(times: Record<string, number>, n: number): string[
   ];
 }
 
+/** `bun test` options that take the next argument as their value (`-t name`, `--timeout 9000`). */
+const VALUE_OPTIONS = new Set([
+  "-t",
+  "--test-name-pattern",
+  "--timeout",
+  "--rerun-each",
+  "--retry",
+  "--seed",
+  "--coverage-reporter",
+  "--coverage-dir",
+  "--reporter",
+  "--reporter-outfile",
+  "--max-concurrency",
+  "--path-ignore-patterns",
+  "--parallel-delay",
+  "--shard",
+  "--timings",
+  "--preload",
+  "-r",
+]);
+
+/** True when `args` name test files or path filters, not only options. */
+function hasFileArguments(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (VALUE_OPTIONS.has(a)) i++;
+    else if (!a.startsWith("-")) return true;
+  }
+  return false;
+}
+
 /**
- * A plain `bun test` in this package (Bun's own discovery and file order, every file), with a
- * junit report written to `outfile` and the slowest files printed after it. The exit code is
- * `bun test`'s, report or not.
+ * What `--local` passes to `bun test` after its reporter options: `args` alone when they name
+ * files (`bun run test src/x.test.ts`), else `args` and the files of `tier` (`essential` when
+ * absent), every group, for `platform`.
+ */
+export function localBunArgs(
+  args: string[],
+  tier: Tier | undefined,
+  files: string[],
+  data: TierData,
+  times: Record<string, number>,
+  platform: string
+): string[] {
+  if (hasFileArguments(args)) return args;
+  return [
+    ...args,
+    ...forPlatform(filesInTier(files, tier ?? "essential", data, times), data, platform),
+  ];
+}
+
+/**
+ * A `bun test` in this package with a junit report written to `outfile` and the slowest files
+ * printed after it. The exit code is `bun test`'s, report or not.
  */
 async function local(outfile: string, bunArgs: string[]): Promise<number> {
   const out = resolvePath(process.cwd(), outfile);
@@ -567,7 +619,7 @@ async function run(
 }
 
 const USAGE =
-  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [--jobs <n>] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [-- <bun test args>]";
+  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [--jobs <n>] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [--tier essential|weekly|full|github] [<file>…] [-- <bun test args>]";
 
 /** `--jobs <n>` taken out of our own arguments; `undefined` (every run at once) when absent. */
 export function takeJobs(own: string[]): { jobs: number | undefined; rest: string[] } {
@@ -684,8 +736,14 @@ if (import.meta.main) {
     console.log(`[ci-tests] ${Object.keys(sorted).length} files timed in ${TIMES}`);
   } else if (command === "--local" && value) {
     // `bun run test <file>` appends the file with no `--`, so it arrives as our own argument.
+    const args = [...own.slice(2), ...bunArgs];
+    let selected = args;
+    if (!hasFileArguments(args)) {
+      selected = localBunArgs(args, tier, discover(), checkedTiers(), times, process.platform);
+      console.log(`[ci-tests] tier ${tier}: ${selected.length - args.length} files`);
+    }
     await takeSlotOrExit();
-    process.exit(await local(value, [...own.slice(2), ...bunArgs]));
+    process.exit(await local(value, selected));
   } else if (command === "--run" && value) {
     const wanted = value.split(",").filter(Boolean);
     const groups = tiered();

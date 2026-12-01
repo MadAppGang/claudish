@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_ESSENTIAL_PER_CATEGORY,
+  type Tier,
   type TierData,
   discover,
   filesInTier,
   forPlatform,
   loadTiers,
+  localBunArgs,
   runPool,
   slowCategoryOf,
   takeJobs,
@@ -669,6 +671,63 @@ describe.skipIf(process.env[NESTED] === "1")("--local", () => {
     expect(code).toBe(2);
     expect(stderr).toContain(`${TEST_SLOTS_ENV} must be a whole number of 1 or more, not "0"`);
   }, 60_000);
+});
+
+describe("--local file selection", () => {
+  const files = [
+    "src/a.test.ts",
+    "src/heavy.test.ts",
+    "src/mac.test.ts",
+    "src/pane/a.test.ts",
+    "src/pane/b.test.ts",
+  ];
+  const data: TierData = {
+    ...DATA,
+    macOnly: [{ file: "src/mac.test.ts", guards: "the Keychain" }],
+  };
+  const times = { "src/heavy.test.ts": 9 };
+  const select = (args: string[], tier?: Tier, platform = "darwin") =>
+    localBunArgs(args, tier, files, data, times, platform);
+
+  test("with no files it runs the essential tier, every group, after the flags", () => {
+    expect(select([])).toEqual(["src/a.test.ts", "src/mac.test.ts", "src/pane/a.test.ts"]);
+    expect(select(["--timeout", "9000", "--bail"])).toEqual([
+      "--timeout",
+      "9000",
+      "--bail",
+      "src/a.test.ts",
+      "src/mac.test.ts",
+      "src/pane/a.test.ts",
+    ]);
+  });
+
+  test("the essential tier drops the macOnly files off macOS", () => {
+    expect(select([], undefined, "linux")).toEqual(["src/a.test.ts", "src/pane/a.test.ts"]);
+  });
+
+  test("--tier picks the tier: full is every file", () => {
+    expect(select([], "full")).toEqual(files);
+    expect(select([], "weekly")).toEqual(["src/heavy.test.ts", "src/pane/b.test.ts"]);
+  });
+
+  test("with file arguments it runs exactly those, whatever the tier", () => {
+    expect(select(["src/pane/b.test.ts"])).toEqual(["src/pane/b.test.ts"]);
+    expect(select(["-t", "name", "src/heavy.test.ts"], "full")).toEqual([
+      "-t",
+      "name",
+      "src/heavy.test.ts",
+    ]);
+  });
+
+  test("a flag's value is not taken for a file argument", () => {
+    expect(select(["-t", "only this"])).toEqual([
+      "-t",
+      "only this",
+      "src/a.test.ts",
+      "src/mac.test.ts",
+      "src/pane/a.test.ts",
+    ]);
+  });
 });
 
 describe("--jobs", () => {
