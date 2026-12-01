@@ -6,7 +6,7 @@
 
 import type { CodexManagementCommand } from "../../auth/accounts/management.js";
 import type { AccountBackend } from "../backend.js";
-import { poolRows, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
+import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
 export interface CodexBackendDeps {
   /** The management's `run`; tests hand in a fake. */
@@ -59,7 +59,7 @@ export function codexBackend(deps: CodexBackendDeps = {}): AccountBackend {
       if (o.overview || o.json || ref) return local;
       return [...(local as string[]), ...(await liveUsage())];
     },
-    stats: async () => ["No usage records yet."],
+    stats: (ref, o) => poolStats("openai-codex", ref, o),
   };
 }
 

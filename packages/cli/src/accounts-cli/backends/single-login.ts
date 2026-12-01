@@ -132,6 +132,7 @@ export function singleLoginBackend(
       const read = deps.quotaLines ?? (await import("../views/quota-view.js")).quotaLines;
       return read(adapter);
     },
-    stats: async () => ["No usage records yet."],
+    stats: async (_ref, o) =>
+      (await import("../views/stats-view.js")).statsOutput(entry.provider, undefined, o),
   };
 }

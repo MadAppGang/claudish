@@ -1289,6 +1289,13 @@ cancel.
 and `state.json` only: a single-login provider's usage, and Codex's `/wham/usage` read, are vendor
 calls made only when that provider is named. That keeps `--refresh` free of vendor calls.
 
+**`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
+`state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up
+into hourly rows counts its requests as `summarized`, since a rollup carries no outcome), tokens,
+models, first and last request and quota rejections, and per provider the no-eligible intervals.
+Labels come from the account list when it reads, else from the rows. A provider whose rows the
+ledger does not carry yet prints ``<provider>: no usage records yet.``
+
 **Who makes the item grant.** `accounts-cli/backends/pool-claude.ts` is the only caller of
 `grantClaudeCodeItemAccess`: a read grant for adoption, `add` and `login`, a write grant for
 `switch` and `--resume`, and none for the row verbs, so a refused grant never blocks

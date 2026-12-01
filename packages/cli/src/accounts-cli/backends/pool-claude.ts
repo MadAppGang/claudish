@@ -11,7 +11,7 @@
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef } from "../backend.js";
-import { poolRows, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
+import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
 
 type GrantAccess = (env: NodeJS.ProcessEnv, mode: "read" | "write") => ClaudeCodeItemGrant;
 
@@ -107,6 +107,6 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       if (o.refresh) await refreshPoolCaches();
       return poolUsage("native-anthropic", ref, { json: o.json, detailed: !o.overview });
     },
-    stats: async () => ["No usage records yet."],
+    stats: (ref, o) => poolStats("native-anthropic", ref, o),
   };
 }

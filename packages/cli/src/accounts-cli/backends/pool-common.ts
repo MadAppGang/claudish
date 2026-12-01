@@ -97,6 +97,25 @@ export function poolUsage(
   });
 }
 
+/**
+ * The pool's spending from the usage ledger, labelled from the account list
+ * when it reads; an unreadable list falls back to the labels the rows carry.
+ */
+export async function poolStats(
+  provider: AccountProvider,
+  ref: AccountRef | undefined,
+  o: { json: boolean; sinceMs?: number }
+): Promise<string[] | object> {
+  let labels = new Map<string, string>();
+  try {
+    labels = new Map(poolRows(provider).map((row) => [row.id, row.label]));
+  } catch {
+    // The ledger rows carry their own labels.
+  }
+  const { statsOutput } = await import("../views/stats-view.js");
+  return statsOutput(provider, ref?.id, { ...o, labels });
+}
+
 /** Runs a management call, translating its cancellation and exit-code errors. */
 export async function translated<T>(work: () => Promise<T>): Promise<T> {
   try {
