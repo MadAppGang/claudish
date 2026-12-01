@@ -31,6 +31,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type ArgvWriterProcess,
   type ClaudeCodeItemDeps,
   type ClaudeCodeItemGrant,
   type SecurityRun,
@@ -97,6 +98,8 @@ export interface FakeItemCall {
   attributes?: boolean;
   /** The bytes of the `-i` line, newline included. */
   lineBytes?: number;
+  /** The value went in argv, not on stdin. */
+  argv?: boolean;
   outcome: "exited" | "waiting" | "hang";
   code?: number;
 }
@@ -278,6 +281,7 @@ export class FakeClaudeCodeItem {
     },
     runSecurity: (args, timeoutMs, recheck) => this.run(args, timeoutMs, recheck),
     startSecurityWriter: (recheck) => this.startWriter(recheck),
+    startArgvWriter: (args, recheck) => this.startArgvWriter(args, recheck),
     processAlive: (pid) => this.processes.has(pid),
     processStart: (pid) => (this.psFails ? null : (this.processes.get(pid) ?? null)),
   };
@@ -447,6 +451,56 @@ export class FakeClaudeCodeItem {
     assert.equal(more.length, 0);
     assert.equal(account, this.env.USER);
     this.expectService(service, keychainFile);
+    return this.store(
+      { service, account, keychainFile, valueFlag, value },
+      { lineBytes: Buffer.byteLength(line, "utf8") }
+    );
+  }
+
+  /** Every argv write, as `security` was given it. */
+  readonly argvWrites: string[][] = [];
+
+  /**
+   * `security add-generic-password -U -a <account> -s <service> -X <hex>
+   * [keychain file]` in argv: Claude Code's write above the stdin limit, and
+   * nothing else.
+   */
+  private startArgvWriter(args: readonly string[], recheck: () => void): ArgvWriterProcess {
+    assert.notEqual(this.backend, "credentials-file", "no security writer on the file backend");
+    const [op, update, a, account, s, service, x, hex, keychainFile, ...more] = args;
+    assert.equal(op, "add-generic-password");
+    assert.deepEqual([update, a, s, x], ["-U", "-a", "-s", "-X"]);
+    assert.match(hex ?? "", /^(?:[0-9a-f]{2})+$/, "the value is hex");
+    assert.equal(more.length, 0);
+    assert.equal(account, this.env.USER);
+    this.expectService(service, keychainFile);
+    recheck();
+    this.argvWrites.push([...args]);
+    const pid = this.nextPid++;
+    this.processes.set(pid, `Mon Dec  1 00:00:${String(pid % 60).padStart(2, "0")} 2026`);
+    const exited = this.store(
+      { service, account, keychainFile, valueFlag: "-X", value: hex },
+      { argv: true }
+    ).then((result) => {
+      if (result === "hang") return new Promise<number>(() => {});
+      this.processes.delete(pid);
+      return result.code;
+    });
+    return { pid, exited, detach: () => {} };
+  }
+
+  /** One write that runs, by either route: the stored value and its exit. */
+  private async store(
+    w: {
+      service: string;
+      account: string;
+      keychainFile: string | undefined;
+      valueFlag: string;
+      value: string;
+    },
+    how: { lineBytes?: number; argv?: boolean }
+  ): Promise<{ code: number } | "hang"> {
+    const { service, account, keychainFile, valueFlag, value } = w;
     this.knobs.beforeWrite?.(this);
     const call: FakeItemCall = {
       op: "add-generic-password",
@@ -454,7 +508,8 @@ export class FakeClaudeCodeItem {
       account,
       ...(keychainFile === undefined ? {} : { keychainFile }),
       update: true,
-      lineBytes: Buffer.byteLength(line, "utf8"),
+      ...(how.lineBytes === undefined ? {} : { lineBytes: how.lineBytes }),
+      ...(how.argv ? { argv: true } : {}),
       outcome: "exited",
     };
     this.calls.push(call);

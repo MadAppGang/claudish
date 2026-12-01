@@ -88,6 +88,13 @@ export interface ClaudeCodeItemDeps {
    * target is no longer allowed; it runs right before the spawn.
    */
   startSecurityWriter: (recheck: () => void) => SecurityWriterProcess;
+  /**
+   * Start `/usr/bin/security <args>` with the item's value in `args`, as
+   * Claude Code does above the `security -i` line limit: detached, stdin,
+   * stdout and stderr ignored, never killed, `args` never logged. `recheck`
+   * throws when the target is no longer allowed; it runs right before the spawn.
+   */
+  startArgvWriter: (args: readonly string[], recheck: () => void) => ArgvWriterProcess;
   /** `kill(pid, 0)`: false only when no such process exists (ESRCH). */
   processAlive: (pid: number) => boolean;
   /** `/bin/ps -p <pid> -o lstart=` under `{ LC_ALL: "C", TZ: "UTC" }`; null when it fails. */
@@ -107,7 +114,36 @@ export interface SecurityWriterProcess {
   detach(): void;
 }
 
+/** A started `security` that was given the item in its argv. */
+export interface ArgvWriterProcess {
+  pid: number;
+  /** The exit code; -1 for a signal or a spawn error. */
+  exited: Promise<number>;
+  /** Let this process end while the writer still runs. */
+  detach(): void;
+}
+
 const SECURITY_BIN = "/usr/bin/security";
+
+/** The real argv writer: `detached`, so no terminal signal reaches it; nothing of it is read. */
+function spawnArgvWriter(
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  recheck: () => void
+): ArgvWriterProcess {
+  recheck();
+  const child = spawn(SECURITY_BIN, [...args], { env, detached: true, stdio: "ignore" });
+  if (child.pid === undefined) {
+    throw new ClaudeCodeItemReadError(
+      "security could not be started to write Claude Code's login."
+    );
+  }
+  const exited = new Promise<number>((resolve) => {
+    child.once("exit", (code) => resolve(code ?? -1));
+    child.once("error", () => resolve(-1));
+  });
+  return { pid: child.pid, exited, detach: () => child.unref() };
+}
 
 /** The real `security -i` writer: `detached`, so no terminal signal reaches it. */
 function spawnSecurityWriter(env: NodeJS.ProcessEnv, recheck: () => void): SecurityWriterProcess {
@@ -225,6 +261,7 @@ function realClaudeCodeItemDeps(env: NodeJS.ProcessEnv): ClaudeCodeItemDeps {
     now: Date.now,
     sleep: (ms) => Bun.sleep(ms),
     startSecurityWriter: (recheck) => spawnSecurityWriter(env, recheck),
+    startArgvWriter: (args, recheck) => spawnArgvWriter(env, args, recheck),
     processAlive: processAliveReal,
     processStart: processStartReal,
     runSecurity: async (args, timeoutMs, recheck) => {
@@ -794,20 +831,10 @@ export function itemLineBytes(binding: ItemBinding, item: Record<string, unknown
   return Buffer.byteLength(writeLine(binding, item), "utf8");
 }
 
-/** The item would not fit one `security -i` line. Nothing was started. */
-export class ItemTooLargeError extends Error {
-  readonly bytes: number;
-  readonly limit: number;
-  constructor(bytes: number, limit: number) {
-    super(
-      `Claude Code's login would take a ${bytes}-byte security line, over the ${limit}-byte limit; ` +
-        "claudish does not change a login that large."
-    );
-    this.name = "ItemTooLargeError";
-    this.bytes = bytes;
-    this.limit = limit;
-  }
-}
+/** Said once, on stderr, before an item is written as an argument. Names no value. */
+export const ARGV_WRITE_WARNING =
+  "Claude Code's login item exceeds the security -i line limit; writing it as an argument, " +
+  "as Claude Code does";
 
 // ---------------------------------------------------------------------------
 // Writing the item
@@ -894,30 +921,53 @@ function writeLine(binding: ItemBinding, item: Record<string, unknown>): string 
 }
 
 /**
+ * The same `add-generic-password -U` as argv, the value hex-encoded with `-X`:
+ * the command Claude Code runs when its line would exceed the stdin limit.
+ */
+function writeArgv(binding: ItemBinding, item: Record<string, unknown>): string[] {
+  return [
+    "add-generic-password",
+    "-U",
+    "-a",
+    binding.keychainAccount,
+    "-s",
+    binding.service,
+    "-X",
+    Buffer.from(JSON.stringify(item), "utf8").toString("hex"),
+    ...(binding.keychainFile ? [binding.keychainFile] : []),
+  ];
+}
+
+/**
  * Start the process that will write `nextItem` into the binding's item, and
  * give it nothing yet. The caller records {@link ItemWriter.writer} before it
  * calls `send()`, so recovery can always tell whether a write may still land.
  *
- * Keychain backends: `security -i`, the line on stdin and never in argv, `-U`
- * over the item that exists. A line over {@link ITEM_LINE_LIMIT} is refused
- * before anything starts. The credentials-file backend's writer is this
- * process: `send()` writes a temporary file and renames it over the login file
- * that `read`, the locked read, reached, and refuses when another file or
- * directory is at its path now.
+ * Keychain backends: `security -i`, the line on stdin, `-U` over the item that
+ * exists. A line over {@link ITEM_LINE_LIMIT} is the same `add-generic-password
+ * -U` in argv, as Claude Code writes it then: its writer is named as this
+ * process, which starts `security` only in `send()`, so the value is in a
+ * process table only while `security` runs. The credentials-file backend's
+ * writer is this process too: `send()` writes a temporary file and renames it
+ * over the login file that `read`, the locked read, reached, and refuses when
+ * another file or directory is at its path now.
  */
 export async function startItemWriter(
   grant: ClaudeCodeItemGrant,
   binding: ItemBinding,
   nextItem: Record<string, unknown>,
-  read?: ClaudeCodeItem
+  read?: ClaudeCodeItem,
+  opts: { warn?: (line: string) => void } = {}
 ): Promise<ItemWriter> {
   const state = checked(grant, binding);
   // The one line the writer is given, measured as it will be sent.
   const line = Buffer.from(writeLine(binding, nextItem), "utf8");
-  if (line.byteLength > ITEM_LINE_LIMIT)
-    throw new ItemTooLargeError(line.byteLength, ITEM_LINE_LIMIT);
   recheckWriteTarget(grant, state);
   const { deps } = grant;
+
+  if (binding.backend !== "credentials-file" && line.byteLength > ITEM_LINE_LIMIT) {
+    return argvItemWriter(grant, state, binding, nextItem, opts.warn ?? console.error);
+  }
 
   if (binding.backend === "credentials-file") {
     const started = deps.processStart(process.pid);
@@ -985,6 +1035,48 @@ export async function startItemWriter(
     abandon: async () => child.closeStdin(),
     exited: child.exited,
     detach: () => child.detach(),
+  };
+}
+
+/** {@link startItemWriter} above the line limit: `security` with the item in argv, started by `send()`. */
+async function argvItemWriter(
+  grant: ClaudeCodeItemGrant,
+  state: GrantState,
+  binding: ItemBinding,
+  nextItem: Record<string, unknown>,
+  warn: (line: string) => void
+): Promise<ItemWriter> {
+  const { deps } = grant;
+  await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
+  const started = deps.processStart(process.pid);
+  if (started === null) {
+    throw new ClaudeCodeItemReadError(
+      "This process's start time could not be read; nothing was written."
+    );
+  }
+  let finish: (code: number) => void = () => {};
+  const exited = new Promise<number>((resolve) => {
+    finish = resolve;
+  });
+  let child: ArgvWriterProcess | undefined;
+  return {
+    writer: { pid: process.pid, started },
+    send: async () => {
+      try {
+        await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
+        warn(ARGV_WRITE_WARNING);
+        child = deps.startArgvWriter(writeArgv(binding, nextItem), () =>
+          recheckWriteTarget(grant, state)
+        );
+      } catch (err) {
+        finish(1);
+        throw err;
+      }
+      void child.exited.then(finish);
+    },
+    abandon: async () => finish(1),
+    exited,
+    detach: () => child?.detach(),
   };
 }
 

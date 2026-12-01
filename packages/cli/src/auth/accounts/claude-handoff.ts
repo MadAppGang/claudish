@@ -31,14 +31,11 @@ import {
   ClaudeCodeLockHeldError,
   type ClaudeCodeLockHold,
   type ClaudeCodeLockLedger,
-  ITEM_LINE_LIMIT,
   ITEM_READ_TIMEOUT_MS,
-  ItemTooLargeError,
   type ItemWriter,
   accountOfItem,
   fileLockLedger,
   itemHasCreationDate,
-  itemLineBytes,
   itemTokens,
   readClaudeCodeItem,
   readClaudeCodeItemCreated,
@@ -170,6 +167,8 @@ export interface ClaudeHandoffDeps {
   checkFacts?: typeof checkClaudeCodeFacts;
   /** An armed fault ends the process here. Default: `process.exit`, no cleanup. */
   crash?: (code: number) => Promise<never>;
+  /** One line on stderr: the argv write's notice. Default `console.error`. */
+  warn?: (line: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,12 +1123,6 @@ export class ClaudeHandoff {
       );
     }
     const nextItem = nextItemOf(item.item, oauthFromRecord(record));
-    const bytes = itemLineBytes(this.binding, nextItem);
-    if (bytes > ITEM_LINE_LIMIT) {
-      throw new ClaudeHandoffError(
-        `${new ItemTooLargeError(bytes, ITEM_LINE_LIMIT).message} Nothing was changed.`
-      );
-    }
     await this.saveHeld(h, item, holds);
     await this.fault("handoff-exit-after-save");
     const journalBase = {
@@ -1156,7 +1149,7 @@ export class ClaudeHandoff {
           this.underLocks(pair, item as ClaudeCodeItem, nextItem, journalBase, holds, hold, recheck)
       );
     } catch (err) {
-      if (err instanceof ClaudeCodeLockHeldError || err instanceof ItemTooLargeError) {
+      if (err instanceof ClaudeCodeLockHeldError) {
         throw new ClaudeHandoffError(`${err.message} Nothing was changed.`);
       }
       throw err;
@@ -1225,7 +1218,13 @@ export class ClaudeHandoff {
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
 
     // Step 11.
-    const writer = await startItemWriter(this.grant, this.binding, nextItem, lockedItem);
+    const writer = await startItemWriter(
+      this.grant,
+      this.binding,
+      nextItem,
+      lockedItem,
+      this.deps.warn ? { warn: this.deps.warn } : {}
+    );
     const journal: HandoffJournal = {
       version: 1,
       id: randomBytes(8).toString("hex"),

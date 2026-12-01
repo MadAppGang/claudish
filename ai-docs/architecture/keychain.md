@@ -330,7 +330,7 @@ hex is decoded as strict UTF-8 (a decoding error refuses). A read is never kille
 **The write: one line, `-U` on an existing item only.** `startItemWriter` starts `security -i` and
 gives it nothing until the caller has recorded the writer's pid and start time in the journal. The
 line is `add-generic-password -U -a <acct> -s <svc> -w|-X <json> [<file>]`, every argument quoted
-for `security -i`, on stdin, never in argv. It carries no `-T`, `-l`, `-D` or `-j`: `-U` over the
+for `security -i`, on stdin up to the line limit (below). It carries no `-T`, `-l`, `-D` or `-j`: `-U` over the
 item that exists keeps Claude Code's ACL and attributes (D4: the ACL is byte-identical after `-U`).
 `-U` updates the item it finds and creates one when it finds none (Apple's `keychain_add.c` tries
 the update, then the create), so a write cannot by itself refuse a missing item. The item's
@@ -342,9 +342,20 @@ it again. An update keeps it (D4: the `dump-keychain` attribute dump was byte-id
 date, or none, is exit 3 with no owner commit, and recovery answers `other-item-state`, which
 `import` settles. `recheckTarget` allows exactly these two reads. On the credentials-file backend
 `send()` refuses when the file is gone.
-A line longer than `ITEM_LINE_LIMIT` (`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte
-chunk) throws `ItemTooLargeError`, which names both numbers, before anything starts; there is no
-argv fallback, which would put the tokens in `ps`. A write that took fewer bytes than the line leaves
+**Above the line limit: argv, as Claude Code does.** A line longer than `ITEM_LINE_LIMIT`
+(`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte chunk) is written as
+`/usr/bin/security add-generic-password -U -a <acct> -s <svc> -X <hex> [<file>]` in argv, the
+command Claude Code 2.1.333 runs above its own 4032-byte stdin limit (static: it logs "the
+credentials exceed the security -i stdin limit; using argv"). Claude Code's item carries every MCP
+server's OAuth login (`mcpOAuth`), so a real item is far over the limit (55,908 bytes as a line,
+measured on the owner's Mac), and a stdin-only switch refused every time. One line goes to stderr
+first, naming no value: "Claude Code's login item exceeds the security -i line limit; writing it as
+an argument, as Claude Code does". The same grant checks apply (target, service, keychain-file
+argument, the empty search list, `recheckWriteTarget` right before the spawn). The journal's writer
+is this process, named before anything is started; `security` is started only by `send()`,
+detached, with its streams ignored, and never killed, so the value is in the process table only
+while `security` runs. The fake (`FakeClaudeCodeItem.startArgvWriter`) accepts exactly that argv
+and refuses any other. A write that took fewer bytes than the line leaves
 stdin open, because a partial line followed by end of input may still run. The writer is never
 killed: `writerRunning` asks whether a journal's writer may still write (pid alive and `ps -o
 lstart=` under `LC_ALL=C`, `TZ=UTC` equal to the recorded start; a failing `ps` while the pid

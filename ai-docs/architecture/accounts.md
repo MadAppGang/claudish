@@ -1042,7 +1042,8 @@ The steps:
 6. `refreshTarget`: T's token valid past the margin.
 7. Under the account gates of H and T: revalidate; read T's record uncached.
 8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
-   `refuseOtherAccount`; a Keychain overflow refuses; build the next item and check the line limit;
+   `refuseOtherAccount`; a Keychain overflow refuses; build the next item (written through argv above the line limit,
+   as Claude Code does; `keychain.md`);
    `saveHeld` stores H's current material in H's store at generation + 1 and reads it back. H
    stays `owner: "claude-code"` until step 14: Claude Code still holds that login and is its only
    refresher until the item holds T's. Fault point
@@ -1147,6 +1148,12 @@ A kept journal another process settled meanwhile is refused, never closed again.
   rewrites only `claudeAiOauth` (and drops the account-bound keys), and `add`/`login claude`
   never write the item. Whether `claude auth login` keeps `mcpOAuth` is not measured; `add`
   reports a dropped key by name and does not restore it.
+- **The argv write's value in `ps`, accepted.** An item over the `security -i` line limit (every
+  item with MCP logins) is written with its value, hex, in `security`'s argv, as Claude Code
+  writes it. For the few milliseconds `security` runs, the item's tokens are visible to the
+  user's own processes through `ps`: the same exposure Claude Code creates at each of its own
+  writes. The journal names this claudish process as the writer, so a claudish that dies in
+  those milliseconds leaves a `security` recovery does not wait for.
 - **One request on T's stored token after a switch to T commits, accepted.** `selectNativeAccount`
   checks the owner (`nativeLeaseHeld`, `native-account-swap.ts`), signs synchronously and sends;
   nothing waits on I/O in between, but another process's switch to T can commit in that interval.

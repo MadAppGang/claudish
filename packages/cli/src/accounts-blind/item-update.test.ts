@@ -22,7 +22,6 @@ const {
   startItemWriter,
   grantClaudeCodeItemAccess,
   readClaudeCodeItem,
-  ItemTooLargeError,
   itemLineBytes,
   ITEM_LINE_LIMIT,
   ClaudeCodeItemTargetRefusedError,
@@ -114,22 +113,98 @@ test.each(["test marker", "wrong home", "credentials file"])(
     expect(f.calls).toHaveLength(0);
   }
 );
-test("REQ-32: oversized update reports the encoded bytes and limit without starting a writer", async () => {
+test("REQ-32: an update over the line limit is written as an argument, as Claude Code does", async () => {
   const f = isolated();
   const g = f.grant("write");
-  const before = f.processes.size;
   const value = { note: "é".repeat(ITEM_LINE_LIMIT) };
   const bytes = itemLineBytes(g.binding, value);
   expect(bytes).toBeGreaterThan(ITEM_LINE_LIMIT);
-  const error = await startItemWriter(g, g.binding, value).then(
-    () => null,
-    (e) => e
-  );
-  expect(error).toBeInstanceOf(ItemTooLargeError);
-  expect(error.message).toContain(String(bytes));
-  expect(error.message).toContain(String(ITEM_LINE_LIMIT));
-  expect(f.processes.size).toBe(before);
-  expect(f.item()).toEqual({ note: "before" });
+  const warnings: string[] = [];
+  const writer = await startItemWriter(g, g.binding, value, undefined, {
+    warn: (line) => warnings.push(line),
+  });
+  // Named before it is given anything: this process, which starts `security`.
+  expect(writer.writer.pid).toBe(process.pid);
+  expect(f.argvWrites).toHaveLength(0);
+  await writer.send();
+  expect(await writer.exited).toBe(0);
+  expect(f.item()).toEqual(value);
+  const hex = Buffer.from(JSON.stringify(value), "utf8").toString("hex");
+  expect(f.argvWrites).toEqual([
+    [
+      "add-generic-password",
+      "-U",
+      "-a",
+      g.binding.keychainAccount,
+      "-s",
+      g.binding.service,
+      "-X",
+      hex,
+      ...(g.binding.keychainFile ? [g.binding.keychainFile] : []),
+    ],
+  ]);
+  expect(warnings).toEqual([
+    "Claude Code's login item exceeds the security -i line limit; writing it as an argument, as Claude Code does",
+  ]);
+});
+test("REQ-32: an update up to the line limit still goes on stdin", async () => {
+  const f = isolated();
+  const g = f.grant("write");
+  const writer = await startItemWriter(g, g.binding, { note: "small" }, undefined, {
+    warn: () => {
+      throw new Error("no warning for a line that fits");
+    },
+  });
+  await writer.send();
+  expect(f.argvWrites).toHaveLength(0);
+  expect(f.calls.filter((c) => c.op === "add-generic-password")).toHaveLength(1);
+});
+test("REQ-32: the argv write's value is never logged", async () => {
+  const f = isolated();
+  const g = f.grant("write");
+  const value = { note: "secret-".repeat(ITEM_LINE_LIMIT) };
+  const hex = Buffer.from(JSON.stringify(value), "utf8").toString("hex");
+  const seen: string[] = [];
+  const saved = { error: console.error, log: console.log, write: process.stderr.write };
+  console.error = (...args: unknown[]) => void seen.push(args.join(" "));
+  console.log = (...args: unknown[]) => void seen.push(args.join(" "));
+  process.stderr.write = ((chunk: unknown) => {
+    seen.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const writer = await startItemWriter(g, g.binding, value);
+    await writer.send();
+    expect(await writer.exited).toBe(0);
+  } finally {
+    Object.assign(console, { error: saved.error, log: saved.log });
+    process.stderr.write = saved.write;
+  }
+  expect(seen.join("\n")).toContain("writing it as an argument");
+  expect(seen.join("\n")).not.toContain(hex.slice(0, 64));
+  expect(seen.join("\n")).not.toContain("secret-");
+});
+test("REQ-32: the fake refuses any other argv than Claude Code's write", () => {
+  const f = isolated();
+  const g = f.grant("write");
+  const bad = [
+    [
+      "add-generic-password",
+      "-U",
+      "-a",
+      g.binding.keychainAccount,
+      "-s",
+      g.binding.service,
+      "-w",
+      "x",
+    ],
+    ["delete-generic-password", "-a", g.binding.keychainAccount, "-s", g.binding.service],
+    ["add-generic-password", "-a", g.binding.keychainAccount, "-s", g.binding.service, "-X", "00"],
+  ];
+  for (const args of bad) {
+    expect(() => f.deps.startArgvWriter(args, () => {})).toThrow();
+  }
+  expect(f.argvWrites).toHaveLength(0);
 });
 test("REQ-32: a short pipe write leaves stdin open", async () => {
   const f = isolated();
