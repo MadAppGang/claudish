@@ -33,9 +33,6 @@ function buildOAuthHeaders(token: string, accountId?: string): Record<string, st
   };
   if (accountId) {
     headers["chatgpt-account-id"] = accountId;
-    // Add conversation/session headers for stateless operation
-    headers["x-conversation-id"] = "claudish-session";
-    headers["x-session-id"] = "claudish-session";
   }
   return headers;
 }

@@ -154,9 +154,13 @@ describe("OpenAICodexTransport request auth", () => {
     );
     expect(await transport.getHeaders(undefined, { auth: first })).toEqual({
       Authorization: "Bearer account-A",
+      "session-id": expect.stringMatching(/^claudish_/),
+      "thread-id": expect.stringMatching(/^claudish_/),
     });
     expect(await transport.getHeaders(undefined, { auth: second })).toEqual({
       Authorization: "Bearer account-B",
+      "session-id": expect.stringMatching(/^claudish_/),
+      "thread-id": expect.stringMatching(/^claudish_/),
     });
     expect(
       transport.transformPayload({ model: "gpt-5.1-codex" }, undefined, { auth: first }).account
