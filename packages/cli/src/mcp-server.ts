@@ -679,6 +679,22 @@ export const TEAM_TASK_TYPE_CHECKOUT_NOTE =
   "It is a label only and changes nothing about where a slot runs: an 'implement' or " +
   "'test' run still puts every slot in your own checkout (see the tool description).";
 
+/**
+ * A `require_pattern` that accepts `**Verdict**:` and `**Verdict:**`, with or without
+ * emphasis around the verdict word. Group 1 is the verdict; `\b` refuses `FAILURE`.
+ */
+export const REQUIRE_PATTERN_EMPHASIS_EXAMPLE =
+  "\\*\\*Verdict(?:\\*\\*:|:\\*\\*)\\s*\\*{0,2}(PASS|CONDITIONAL|FAIL)\\b";
+
+/** Appended to the `require_pattern` description. */
+export const REQUIRE_PATTERN_EMPHASIS_NOTE =
+  "Models often put Markdown emphasis around a mandated word: " +
+  "`\\*\\*Verdict\\*\\*: (PASS|CONDITIONAL|FAIL)` does NOT match the answer " +
+  "`**Verdict**: **FAIL**`, and a valid answer ends SHAPE_MISMATCH. Some models also " +
+  "put the colon inside the bold: `**Verdict:** FAIL`. Allow both forms, and end the " +
+  "word with \\b so FAILURE does not match: " +
+  `\`${REQUIRE_PATTERN_EMPHASIS_EXAMPLE}\`.`;
+
 /** The `effort` value that keeps Claude Code's own level, answering the clarification. */
 export const KEEP_EFFORT = "default";
 
@@ -2458,7 +2474,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "assistant text, read from the transcript; for a prompt delivered as a file it " +
             "starts after the child read that file, so `^` anchors to the answer's start. " +
             "Strongly recommended whenever your prompt mandates an output shape — e.g. " +
-            "'```vote' for a voting panel.",
+            "'```vote' for a voting panel. " +
+            REQUIRE_PATTERN_EMPHASIS_NOTE,
         },
         min_output_bytes: {
           type: "number",

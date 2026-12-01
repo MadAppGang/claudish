@@ -200,7 +200,7 @@ as `work_dir`. `create_session` is in the session tool group, which the default
 - `judges` - Model IDs to use as judges (default: same as runners)
 - `input_file` - Path to a file holding the task prompt (preferred for anything longer than a sentence)
 - `input` - Task prompt as inline text. If neither is given, an `input.md` already in the session directory is used
-- `require_pattern` - Regex (no flags) each slot's answer must match, or the slot ends `SHAPE_MISMATCH` (reason `shape_mismatch`); its answer stays in `response-<slot>.md`. A slot with no answer at all is `EMPTY`. Recommended whenever your prompt mandates an output shape, e.g. ```` ```vote ````
+- `require_pattern` - Regex (no flags) each slot's answer must match, or the slot ends `SHAPE_MISMATCH` (reason `shape_mismatch`); its answer stays in `response-<slot>.md`. A slot with no answer at all is `EMPTY`. Recommended whenever your prompt mandates an output shape, e.g. ```` ```vote ````. Models often bold a mandated word: `\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)` does not match `**Verdict**: **FAIL**`. Some also put the colon inside the bold: `**Verdict:** FAIL`. Allow both forms, and end the word with `\b` so `FAILURE` does not match: `\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b`.
 - `min_output_bytes` - Report a slot EMPTY when its answer is shorter than this (default 0 = off)
 - `agent` - Claude Code subagent every slot runs as (e.g. `dev:reviewer`); an unknown agent fails the slot `agent_rejected`
 - `task_type` - A short label shown beside each slot, e.g. `research`, `review`, `implement`. It is a label only: it changes nothing about where a slot runs, so an `implement` or `test` run still puts every slot in your own checkout
