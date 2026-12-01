@@ -3,7 +3,10 @@
  * that has to tell an upstream "these requests belong together".
  *
  * Two consumers, one derivation, so they can never diverge:
- *   - OpenAICodexTransport sends it as the Responses API `prompt_cache_key`.
+ *   - OpenAICodexTransport sends it as the Responses API `prompt_cache_key`
+ *     and, on the ChatGPT Codex (OAuth) backend, as the `session-id` and
+ *     `thread-id` headers: that backend takes cache affinity from `session-id`,
+ *     not from the body field.
  *   - OpenCodeZenTransport sends it as the `x-opencode-session` header.
  */
 
