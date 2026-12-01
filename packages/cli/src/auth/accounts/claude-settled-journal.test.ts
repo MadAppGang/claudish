@@ -143,5 +143,5 @@ test("account use goes on when the open switch was settled before its recovery r
   });
   s.deps.state = state;
   const lines = await runSwitch(s);
-  expect(lines[0]).toContain("Switched to target (active).");
+  expect(lines[0]).toContain("Switched to target.");
 });

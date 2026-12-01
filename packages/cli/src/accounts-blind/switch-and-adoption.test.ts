@@ -148,7 +148,7 @@ test.each([false, true])(
     // The displaced account is not named: claudish keeps its login, and the
     // one line says which account is active now.
     expect(output).toHaveLength(1);
-    expect(output[0]).toEndWith(" is already added (active).");
+    expect(output[0]).toEndWith(" is already added.");
     expect([...lines, ...output].join("\n")).not.toContain(`claude ${label}`);
   }
 );

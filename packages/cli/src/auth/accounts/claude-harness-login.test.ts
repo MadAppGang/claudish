@@ -153,7 +153,7 @@ test("a new account is added held by Claude Code; H is saved and becomes claudis
   );
   expect(s.fake.calls.some((call) => call.op === "add-generic-password")).toBe(false);
   // One line, naming the account by its email; nothing about the previous account.
-  expect(lines).toEqual(["Added new@example.invalid (active)."]);
+  expect(lines).toEqual(["Added new@example.invalid."]);
 });
 
 test("no name: asks for one with the profile's email as the default", async () => {

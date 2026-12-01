@@ -179,8 +179,6 @@ export interface ClaudeHandoffDeps {
   checkFacts?: typeof checkClaudeCodeFacts;
   /** An armed fault ends the process here. Default: `process.exit`, no cleanup. */
   crash?: (code: number) => Promise<never>;
-  /** One line on stderr: the argv write's notice. Default `console.error`. */
-  warn?: (line: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,13 +1219,7 @@ export class ClaudeHandoff {
     tooLate(VERIFIED_BY_MS, "checking Claude Code's login");
 
     // Step 11.
-    const writer = await startItemWriter(
-      this.grant,
-      this.binding,
-      nextItem,
-      lockedItem,
-      this.deps.warn ? { warn: this.deps.warn } : {}
-    );
+    const writer = await startItemWriter(this.grant, this.binding, nextItem, lockedItem);
     const journal: HandoffJournal = {
       version: 1,
       id: randomBytes(8).toString("hex"),
@@ -1316,10 +1308,7 @@ export class ClaudeHandoff {
     }
     getAccountRegistry().invalidate();
     // Step 15: the locks, then the gates, are released by the callers.
-    return [
-      `Switched to ${who(pair.t)} (active).`,
-      "Open Claude Code sessions move to it within 30 seconds.",
-    ];
+    return [`Switched to ${who(pair.t)}.`];
   }
 
   /** No journal was recorded: the writer was given nothing. */

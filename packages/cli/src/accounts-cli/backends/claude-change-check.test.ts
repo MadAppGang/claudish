@@ -128,7 +128,7 @@ function holderOf(s: Setup, id: string) {
 test("a switch whose login stays put reports the switch", async () => {
   const s = await setup();
   const lines = await backend(s, () => {}).switchTo?.(TARGET, { yes: true });
-  expect(lines?.[0]).toContain("(active).");
+  expect(lines).toEqual(["Switched to target."]);
   expect(holderOf(s, T)).toBe("claude-code");
 });
 
@@ -165,7 +165,7 @@ test("a login changed back right after fails and records the login Claude Code h
 test("a login whose account stays put reports it", async () => {
   const s = await setup();
   const lines = await backend(s, () => {}).signIn({ ref: TARGET }, {} as never);
-  expect(lines?.at(-1)).toContain("(active).");
+  expect(lines).toEqual(["Logged in again as target@example.invalid."]);
   expect(holderOf(s, T)).toBe("claude-code");
 });
 

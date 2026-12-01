@@ -121,7 +121,7 @@ test("REQ-32: an update over the line limit is written as an argument, as Claude
   expect(bytes).toBeGreaterThan(ITEM_LINE_LIMIT);
   const warnings: string[] = [];
   const writer = await startItemWriter(g, g.binding, value, undefined, {
-    warn: (line) => warnings.push(line),
+    note: (line) => warnings.push(line),
   });
   // Named before it is given anything: this process, which starts `security`.
   expect(writer.writer.pid).toBe(process.pid);
@@ -151,8 +151,8 @@ test("REQ-32: an update up to the line limit still goes on stdin", async () => {
   const f = isolated();
   const g = f.grant("write");
   const writer = await startItemWriter(g, g.binding, { note: "small" }, undefined, {
-    warn: () => {
-      throw new Error("no warning for a line that fits");
+    note: () => {
+      throw new Error("no note for a line that fits");
     },
   });
   await writer.send();
@@ -180,7 +180,8 @@ test("REQ-32: the argv write's value is never logged", async () => {
     Object.assign(console, { error: saved.error, log: saved.log });
     process.stderr.write = saved.write;
   }
-  expect(seen.join("\n")).toContain("writing it as an argument");
+  // Nothing on the terminal: how the item is written goes to the debug log only.
+  expect(seen.join("\n")).not.toContain("writing it as an argument");
   expect(seen.join("\n")).not.toContain(hex.slice(0, 64));
   expect(seen.join("\n")).not.toContain("secret-");
 });

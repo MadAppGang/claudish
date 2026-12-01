@@ -43,8 +43,6 @@ test("a switch over the line limit writes through argv and keeps the MCP logins"
   setups.push(s);
   const binding = s.fake.grant("read").binding;
   expect(itemLineBytes(binding, s.fake.item() ?? {})).toBeGreaterThan(ITEM_LINE_LIMIT);
-  const warnings: string[] = [];
-  s.deps.warn = (line) => warnings.push(line);
 
   await runSwitch(s);
 
@@ -52,9 +50,6 @@ test("a switch over the line limit writes through argv and keeps the MCP logins"
   expect(item.claudeAiOauth?.accessToken).toBe(T_TOKENS.access);
   expect(item.mcpOAuth).toEqual(MCP);
   expect(s.fake.argvWrites).toHaveLength(1);
-  expect(warnings).toEqual([
-    "Claude Code's login item exceeds the security -i line limit; writing it as an argument, as Claude Code does",
-  ]);
   const snapshot = s.state.ownershipSnapshot({ force: true });
   expect(snapshot.handoff).toBeUndefined();
   expect(snapshot.accounts[T]?.owner).toBe("claude-code");

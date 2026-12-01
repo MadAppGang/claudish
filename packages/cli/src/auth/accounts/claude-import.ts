@@ -886,7 +886,7 @@ export class ClaudeAccountImport {
     const shown = r.identity?.email ? printable(r.identity.email) : r.label;
     // One line: the account Claude Code uses now. A displaced account is not
     // mentioned: claudish keeps its login and can switch to it.
-    const lines = [added ? `Added ${shown} (active).` : `${shown} is already added (active).`];
+    const lines = [added ? `Added ${shown}.` : `${shown} is already added.`];
     return { row: r, added, displaced, lines };
   }
 

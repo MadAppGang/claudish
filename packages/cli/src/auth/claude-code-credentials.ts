@@ -43,6 +43,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
+import { log } from "../logger.js";
 import { MAX_STDIN_LINE, quoteForStdin, valueArgs } from "../providers/keychain.js";
 import { atomicWriteFileSync } from "./accounts/atomic-write.js";
 import { type ClaudeAccountKey, claudeKeyOf } from "./accounts/claude-identity.js";
@@ -829,8 +830,8 @@ export function itemLineBytes(binding: ItemBinding, item: Record<string, unknown
   return Buffer.byteLength(writeLine(binding, item), "utf8");
 }
 
-/** Said once, on stderr, before an item is written as an argument. Names no value. */
-export const ARGV_WRITE_WARNING =
+/** Written to the debug log before an item is written as an argument. Names no value. */
+export const ARGV_WRITE_NOTE =
   "Claude Code's login item exceeds the security -i line limit; writing it as an argument, " +
   "as Claude Code does";
 
@@ -955,7 +956,7 @@ export async function startItemWriter(
   binding: ItemBinding,
   nextItem: Record<string, unknown>,
   read?: ClaudeCodeItem,
-  opts: { warn?: (line: string) => void } = {}
+  opts: { note?: (line: string) => void } = {}
 ): Promise<ItemWriter> {
   const state = checked(grant, binding);
   // The one line the writer is given, measured as it will be sent.
@@ -964,7 +965,7 @@ export async function startItemWriter(
   const { deps } = grant;
 
   if (binding.backend !== "credentials-file" && line.byteLength > ITEM_LINE_LIMIT) {
-    return argvItemWriter(grant, state, binding, nextItem, opts.warn ?? console.error);
+    return argvItemWriter(grant, state, binding, nextItem, opts.note ?? log);
   }
 
   if (binding.backend === "credentials-file") {
@@ -1042,7 +1043,7 @@ async function argvItemWriter(
   state: GrantState,
   binding: ItemBinding,
   nextItem: Record<string, unknown>,
-  warn: (line: string) => void
+  note: (line: string) => void
 ): Promise<ItemWriter> {
   const { deps } = grant;
   await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
@@ -1062,7 +1063,7 @@ async function argvItemWriter(
     send: async () => {
       try {
         await requireEmptySearchList(grant, state, SEARCH_LIST_TIMEOUT_MS);
-        warn(ARGV_WRITE_WARNING);
+        note(ARGV_WRITE_NOTE);
         child = deps.startArgvWriter(writeArgv(binding, nextItem), () =>
           recheckWriteTarget(grant, state)
         );

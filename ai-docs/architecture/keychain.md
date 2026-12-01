@@ -364,9 +364,9 @@ date, or none, is exit 3 with no owner commit, and recovery answers `other-item-
 command Claude Code 2.1.333 runs above its own 4032-byte stdin limit (static: it logs "the
 credentials exceed the security -i stdin limit; using argv"). Claude Code's item carries every MCP
 server's OAuth login (`mcpOAuth`), so a real item is far over the limit (55,908 bytes as a line,
-measured on the owner's Mac), and a stdin-only switch refused every time. One line goes to stderr
-first, naming no value: "Claude Code's login item exceeds the security -i line limit; writing it as
-an argument, as Claude Code does". The same grant checks apply (target, service, keychain-file
+measured on the owner's Mac), and a stdin-only switch refused every time. One line goes to the
+debug log first (never the terminal), naming no value: "Claude Code's login item exceeds the
+security -i line limit; writing it as an argument, as Claude Code does". The same grant checks apply (target, service, keychain-file
 argument, the empty search list, `recheckWriteTarget` right before the spawn). The journal's writer
 is this process, named before anything is started; `security` is started only by `send()`,
 detached, with its streams ignored, and never killed, so the value is in the process table only

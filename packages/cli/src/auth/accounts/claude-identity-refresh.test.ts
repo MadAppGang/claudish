@@ -72,7 +72,7 @@ test("add --from-claude-code on an added row repairs its email, organization and
     print: () => {},
     interactive: false,
   }).run();
-  expect(lines).toEqual(["held@example.invalid is already added (active)."]);
+  expect(lines).toEqual(["held@example.invalid is already added."]);
   expect(identityOf(s, H)).toMatchObject({
     accountUuid: `${H}-uuid`,
     email: "held@example.invalid",

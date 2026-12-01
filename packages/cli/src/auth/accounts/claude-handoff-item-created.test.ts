@@ -56,7 +56,7 @@ async function setup(opts: Parameters<typeof switchSetup>[0] = {}) {
 test("a switch whose write updates the item commits both owners", async () => {
   const s = await setup();
   const lines = await runSwitch(s);
-  expect(lines[0]).toContain("Switched to target (active).");
+  expect(lines[0]).toContain("Switched to target.");
   const snapshot = s.state.ownershipSnapshot({ force: true });
   expect(snapshot.handoff).toBeUndefined();
   expect(

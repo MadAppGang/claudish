@@ -411,8 +411,6 @@ export class ClaudeHarnessLogin {
 
   /** The login's one line: the account it made active, and nothing about the previous one. */
   private summary(n: ConfigRow, added: boolean): string {
-    return added
-      ? `Added ${shownName(n)} (active).`
-      : `Logged in again as ${shownName(n)} (active).`;
+    return added ? `Added ${shownName(n)}.` : `Logged in again as ${shownName(n)}.`;
   }
 }
