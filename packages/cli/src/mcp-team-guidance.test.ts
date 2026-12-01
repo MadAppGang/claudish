@@ -110,6 +110,18 @@ describe("rendered tool descriptions", () => {
     expect(description.length).toBeGreaterThan(0);
     expect(description).not.toContain(TEAM_TASK_TYPE_CHECKOUT_NOTE);
   });
+
+  test("docs/usage/mcp-server.md lists every team mode the tool accepts", () => {
+    const modes = (tool("team").inputSchema.properties?.mode as { enum?: string[] } | undefined)
+      ?.enum;
+    expect(modes?.length ?? 0).toBeGreaterThan(0);
+    const line =
+      readFileSync(MCP_SERVER_DOC, "utf8")
+        .split("\n")
+        .find((l) => l.startsWith("- `mode` (required)")) ?? "";
+    expect(line.length, "the team mode line is missing").toBeGreaterThan(0);
+    for (const mode of modes ?? []) expect(line, mode).toContain(`\`${mode}\``);
+  });
 });
 
 describe("team docs", () => {
