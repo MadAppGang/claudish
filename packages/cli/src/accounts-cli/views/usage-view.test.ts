@@ -10,7 +10,7 @@ const refuse = () => {
 setKeychainTestDeps({ run: refuse, runAsync: refuse, spawnAsync: refuse });
 
 const { expect, test } = await import("bun:test");
-const { tableRowOf } = await import("./usage-view.js");
+const { rowProblem, tableRowOf } = await import("./usage-view.js");
 const { accountTable } = await import("./account-table.js");
 
 type Row = Parameters<typeof tableRowOf>[0];
@@ -38,7 +38,8 @@ function view(status: string, enabled = true): View {
 function statusCell(r: ReturnType<typeof tableRowOf>) {
   const lines = accountTable([r]);
   const body = lines[1] ?? [];
-  return body[body.length - 1];
+  const cell = body[body.length - 1];
+  return cell ? { text: cell.text, style: cell.style } : undefined;
 }
 
 test("a row that needs a login says relogin required in the warning style", () => {
@@ -57,6 +58,11 @@ test("Claude Code naming another account than its login holds says relogin requi
   const shown = { accountUuid: "u-2", organizationUuid: "o-2" };
   const r = tableRowOf(row("claude-code"), view("ok"), undefined, shown as never);
   expect(statusCell(r)).toEqual({ text: "relogin required", style: "warn" });
+});
+
+test("no line under a relogin required row repeats the status", () => {
+  const v = { ...view("needs-login"), loginCommand: "claudish login claude second" } as View;
+  expect(rowProblem(v, tableRowOf(row("claudish"), v, undefined))).toBeUndefined();
 });
 
 test("a disabled row says disabled, not relogin required", () => {

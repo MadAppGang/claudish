@@ -11,7 +11,6 @@ import { getStateStore } from "../../auth/accounts/state-store.js";
 import { type AccountProvider, isAccountsError } from "../../auth/accounts/types.js";
 import type { AccountRef, AccountRow } from "../backend.js";
 import { AccountCancelled, AccountCommandError } from "../errors.js";
-import { RELOGIN_REQUIRED } from "../views/account-table.js";
 import {
   type ClaudeCodeShown,
   type ProviderReport,
@@ -62,15 +61,13 @@ export function poolRows(
       ...(view.plan ? { plan: view.plan } : {}),
       table,
       ...(problem ? { problem } : {}),
-      // A row Claude Code holds but does not show can be picked: the switch repairs it.
+      // The active row can be picked: a switch to it changes nothing, or repairs
+      // a Claude Code that shows another account. Only an unsettled owner refuses.
       ...(provider === "native-anthropic" &&
       row.holder &&
       row.holder.kind !== "claudish" &&
-      table.status !== RELOGIN_REQUIRED
-        ? {
-            notSwitchable:
-              row.holder.kind === "claude-code" ? "already active" : "can't switch to it now",
-          }
+      row.holder.kind !== "claude-code"
+        ? { notSwitchable: "can't switch to it now" }
         : {}),
       enabled: row.record.enabled,
     };

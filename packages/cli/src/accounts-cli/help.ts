@@ -21,7 +21,7 @@ export const ACCOUNTS_HELP_BODY = `Providers: claude, codex (several accounts ea
 <account> is an account's name or its email; --id <generated-id> may replace or confirm it.
 With no account named, a terminal opens a list to choose from. Without a terminal, name it.
 active = the account Claude Code uses now.
-relogin required = log in to the account again; the line under it gives the command.
+relogin required = log in to the account again: claudish login claude.
 
 login and add are one verb: an account that exists is logged in again, a new name is added.
   claude: runs Claude Code's own login (claude auth login --claudeai) in this terminal, and the

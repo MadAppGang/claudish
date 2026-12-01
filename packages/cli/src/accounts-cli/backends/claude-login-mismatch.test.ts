@@ -83,16 +83,19 @@ test("the item and the config file both name H: H is active", async () => {
   expect(await statuses(s)).toEqual({ [H]: "active", [T]: undefined });
 });
 
+test("the active row can be picked: a switch to it changes nothing", async () => {
+  const s = await setup();
+  const rows = await claudeBackend({ env: s.env, handoff: s.deps }).rows();
+  expect(rows.find((row) => row.id === H)?.notSwitchable).toBeUndefined();
+});
+
 test("the config file names T while the item holds H: both rows say relogin required", async () => {
   const s = await setup();
   writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify({ oauthAccount: T_BLOCK }));
   expect(await statuses(s)).toEqual({ [H]: "relogin required", [T]: "relogin required" });
   const rows = await claudeBackend({ env: s.env, handoff: s.deps }).rows();
-  for (const id of [H, T]) {
-    expect(rows.find((row) => row.id === id)?.problem).toBe(
-      "Log in again: claudish login claude"
-    );
-  }
+  // The status is the action; no line under the row repeats it.
+  for (const id of [H, T]) expect(rows.find((row) => row.id === id)?.problem).toBeUndefined();
 });
 
 test("a mismatched active row can still be picked, so a switch to it can repair it", async () => {

@@ -126,17 +126,12 @@ function claudeStatus(
   return held || named ? RELOGIN_REQUIRED : undefined;
 }
 
-/** The login that writes both of Claude Code's records again; the browser decides the account. */
-const CLAUDE_CODE_RELOGIN = "Log in again: claudish login claude";
-
 /**
- * What the user must do about a row: {@link problemOf}, or, for a Claude row
- * whose status asks for a login although claudish's own copy works, the login.
+ * What the user must do about a row, as a line under it: {@link problemOf},
+ * unless the row's status already names the action.
  */
 export function rowProblem(view: AccountView, row: TableRow): string | undefined {
-  const problem = problemOf(view);
-  if (problem) return problem;
-  return row.status === RELOGIN_REQUIRED ? CLAUDE_CODE_RELOGIN : undefined;
+  return row.status === RELOGIN_REQUIRED ? undefined : problemOf(view);
 }
 
 /** One account as a table row; `unavailable` set when its usage read just failed. */
