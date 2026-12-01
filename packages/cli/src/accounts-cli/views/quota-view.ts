@@ -55,13 +55,16 @@ function print(line: string): void {
   sink.push(line);
 }
 
+/** What one quota read returned, before rendering. */
+type QuotaRead =
+  | { adapter: QuotaAdapter; accounts: AccountQuotaReading[] }
+  | { adapter: QuotaAdapter; plan: PlanUsage | null; readable: boolean };
+
 /**
- * The quota adapter's reading for `providerId`, as lines. A provider that is not
- * logged in, or whose read fails, is a refusal (exit 1).
+ * The quota adapter's read for `providerId`. A provider that is not logged in,
+ * or whose read fails, is a refusal (exit 1).
  */
-export async function quotaLines(providerId: string): Promise<string[]> {
-  refreshAnsi();
-  sink = [];
+async function readQuota(providerId: string): Promise<QuotaRead> {
   const adapter = resolveQuotaAdapter(providerId);
   if (!adapter) throw new AccountCommandError(1, `${providerId} has no usage reader.`);
   const capability = adapter.capability();
@@ -72,19 +75,70 @@ export async function quotaLines(providerId: string): Promise<string[]> {
     throw new AccountCommandError(1, `not logged in for ${adapter.label}; run \`claudish login\`.`);
   }
 
-  // A provider with an account pool reads each account: one box per account.
+  // A provider with an account pool reads each account.
   if (adapter.fetchAccounts) {
-    let readings: AccountQuotaReading[];
     try {
-      readings = await adapter.fetchAccounts();
+      return { adapter, accounts: await adapter.fetchAccounts() };
     } catch (err) {
       throw new AccountCommandError(1, `could not read usage: ${errorText(err)}`);
     }
-    if (readings.length === 0) {
+  }
+
+  // The explicit path may spend quota where a provider has no cheaper reading;
+  // `poll` is the free one. Prefer whichever the adapter offers.
+  const fetch = adapter.fetchExplicit ?? adapter.poll;
+  if (!fetch) return { adapter, plan: null, readable: false };
+  try {
+    return { adapter, plan: (await fetch.call(adapter)) ?? null, readable: true };
+  } catch (err) {
+    throw new AccountCommandError(1, `could not read usage: ${errorText(err)}`);
+  }
+}
+
+/**
+ * The quota adapter's reading for `providerId` as data, for `--json`:
+ * `{provider, plan}` (plan null when nothing was returned), or
+ * `{provider, accounts}` for a provider that reads each account.
+ */
+export async function quotaReading(providerId: string): Promise<object> {
+  const read = await readQuota(providerId);
+  const provider = read.adapter.providerId;
+  if ("accounts" in read) {
+    return {
+      provider,
+      accounts: read.accounts.map((reading) => ({
+        account: reading.account,
+        plan: reading.plan ? planJson(reading.plan) : null,
+        ...(reading.error === undefined ? {} : { error: reading.error }),
+      })),
+    };
+  }
+  return { provider, plan: read.plan ? planJson(read.plan) : null };
+}
+
+/** A plan without `observed_at`, which is never serialized (see `PlanUsage`). */
+function planJson(plan: PlanUsage): Omit<PlanUsage, "observed_at"> {
+  const { observed_at: _observed, ...rest } = plan;
+  return rest;
+}
+
+/**
+ * The quota adapter's reading for `providerId`, as lines. A provider that is not
+ * logged in, or whose read fails, is a refusal (exit 1).
+ */
+export async function quotaLines(providerId: string): Promise<string[]> {
+  refreshAnsi();
+  sink = [];
+  const read = await readQuota(providerId);
+  const { adapter } = read;
+
+  // One box per account for a provider with an account pool.
+  if ("accounts" in read) {
+    if (read.accounts.length === 0) {
       print(`\n  ${D}No ${adapter.label} accounts are configured.${R}\n`);
       return sink;
     }
-    for (const reading of readings) {
+    for (const reading of read.accounts) {
       if (reading.plan && reading.plan.windows.length > 0) {
         renderPlan(adapter, {
           ...reading.plan,
@@ -99,24 +153,15 @@ export async function quotaLines(providerId: string): Promise<string[]> {
     return sink;
   }
 
-  // The explicit path may spend quota where a provider has no cheaper reading;
-  // \`poll\` is the free one. Prefer whichever the adapter offers.
-  const fetch = adapter.fetchExplicit ?? adapter.poll;
-  if (!fetch) {
+  if (!read.readable) {
     print(`\n  ${WHT}${adapter.label}${R} — no way to read usage.\n`);
     return sink;
   }
-  let plan: PlanUsage | undefined;
-  try {
-    plan = await fetch.call(adapter);
-  } catch (err) {
-    throw new AccountCommandError(1, `could not read usage: ${errorText(err)}`);
-  }
-  if (!plan || plan.windows.length === 0) {
+  if (!read.plan || read.plan.windows.length === 0) {
     print(`\n  ${D}No usage data returned for ${adapter.label}.${R}\n`);
     return sink;
   }
-  renderPlan(adapter, plan);
+  renderPlan(adapter, read.plan);
   return sink;
 }
 

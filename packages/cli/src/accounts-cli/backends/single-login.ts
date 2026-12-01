@@ -99,7 +99,10 @@ export function singleLoginOf(key: string): SingleLogin | undefined {
 
 export function singleLoginBackend(
   entry: ProviderAccounts,
-  deps: { quotaLines?: (providerId: string) => Promise<string[]> } = {}
+  deps: {
+    quotaLines?: (providerId: string) => Promise<string[]>;
+    quotaReading?: (providerId: string) => Promise<object>;
+  } = {}
 ): AccountBackend {
   const login = SINGLE_LOGINS[entry.key];
   if (!login) throw new Error(`${entry.key} keeps several accounts, not one login.`);
@@ -129,6 +132,10 @@ export function singleLoginBackend(
       const adapter = entry.usage?.quotaAdapter;
       if (!adapter) throw new AccountCommandError(1, "publishes no usage to read.");
       if (o.overview) return [];
+      if (o.json) {
+        const read = deps.quotaReading ?? (await import("../views/quota-view.js")).quotaReading;
+        return read(adapter);
+      }
       const read = deps.quotaLines ?? (await import("../views/quota-view.js")).quotaLines;
       return read(adapter);
     },
