@@ -1066,7 +1066,10 @@ The steps:
    step 10 then proves unchanged and step 8 saves as H's login.
 5. Confirm: "This changes the login of every Claude Code on this Mac that uses <configDir>: H -> T.
    Continue?"
-6. `refreshTarget`: T's token valid past the margin.
+6. T's stored login is used as it is: no refresh, whatever its expiry. A refresh rotates T's
+   refresh token, and every other saved copy of that login (another account switcher's, such as
+   claude-swap's) stops working. Claude Code refreshes it once the item holds it. A T marked as
+   needing a login is refused at step 3.
 7. Under the account gates of H and T: revalidate; read T's record uncached.
 8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
    `refuseOtherAccount`; a Keychain overflow refuses; build the next item (written through argv above the line limit,

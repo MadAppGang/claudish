@@ -262,14 +262,6 @@ test("no Claude Code binary: refused before anything is saved", async () => {
 
 test("claudish never refreshes either account during the login", async () => {
   const { s, login } = await harness({ logsIn: T_LOGIN });
-  let exchanges = 0;
-  s.deps.exchange = {
-    refresh: async () => {
-      exchanges++;
-      throw new Error("refresh");
-    },
-  };
   await login.run({});
-  expect(exchanges).toBe(0);
   expect(s.state.ownershipSnapshot({ force: true }).accounts[T]?.owner).toBe("claude-code");
 });

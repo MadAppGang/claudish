@@ -423,17 +423,19 @@ describe("switch claude --if-exhausted", () => {
     expect(s.state.followSnapshot({ force: true }).follow?.id).toBe("racer");
   });
 
-  test("a condition lost while T is refreshed stops the switch under the gates", async () => {
+  test("a condition lost while T's record is read under the gates stops the switch", async () => {
     const s = await setup();
     await exhaust(s);
-    const refresh = s.deps.exchange?.refresh.bind(s.deps.exchange);
-    s.deps.exchange = {
-      refresh: async (...args: Parameters<NonNullable<typeof refresh>>) => {
+    const read = s.store.read.bind(s.store);
+    let reads = 0;
+    s.store.read = async (...args: Parameters<typeof read>) => {
+      // The first read of T's record is step 3's, the second is under the gates.
+      if (args[0].id === T && ++reads === 2) {
         const doc = JSON.parse(readFileSync(s.config, "utf8"));
         doc.subscriptionAccounts["native-anthropic"].follow = "off";
         writeFileSync(s.config, JSON.stringify(doc));
-        return (refresh as NonNullable<typeof refresh>)(...args);
-      },
+      }
+      return read(...args);
     };
     const before = s.fake.raw();
     const result = await follow(s);

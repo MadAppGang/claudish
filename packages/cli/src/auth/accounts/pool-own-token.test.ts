@@ -20,7 +20,7 @@ process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 
 const { afterAll, afterEach, expect, test } = await import("bun:test");
-const { H, T, switchSetup } = await import("./claude-handoff.test-helper.js");
+const { H, T, T_TOKENS, switchSetup } = await import("./claude-handoff.test-helper.js");
 const { AccountRegistry } = await import("./registry.js");
 const { AccountPool } = await import("./pool.js");
 
@@ -69,7 +69,7 @@ test("a row Claude Code holds gets no token and its store is never used", async 
 test("a row claudish holds gets its stored token, and the active account is unchanged", async () => {
   const { s, pool } = await poolOver([]);
   const before = s.state.activeId("native-anthropic");
-  expect(await pool.ownAccessToken(T)).toBe("sk-ant-oat-target-1");
+  expect(await pool.ownAccessToken(T)).toBe(T_TOKENS.access);
   expect(s.state.activeId("native-anthropic")).toBe(before);
 });
 

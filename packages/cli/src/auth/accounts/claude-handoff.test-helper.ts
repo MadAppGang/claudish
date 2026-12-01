@@ -17,7 +17,6 @@ import {
 } from "../claude-code-item.test-helper.js";
 import { type ClaudeHandoffDeps, runClaudeHandoff } from "./claude-handoff.js";
 import { StateStore, claudeAccountNode } from "./state-store.js";
-import type { TokenExchange } from "./token-manager.js";
 import { FileTokenStore, type StoredTokenRecord, fingerprintOf } from "./token-store.js";
 
 export const H = "aaaaaaaaaaaa";
@@ -86,13 +85,13 @@ export async function switchSetup(opts: FakeClaudeCodeItemOptions = {}): Promise
   });
   const store = new FileTokenStore({ env });
   const tRecord: StoredTokenRecord = {
-    accessToken: "sk-ant-oat-target-1",
-    refreshToken: "sk-ant-ort-target-1",
+    accessToken: T_TOKENS.access,
+    refreshToken: T_TOKENS.refresh,
     expiresAt: Date.now() + 8 * 3_600_000,
     accountId: `${T}-uuid`,
     harness: { ...HARNESS },
     generation: 1,
-    fingerprint: fingerprintOf("sk-ant-ort-target-1"),
+    fingerprint: fingerprintOf(T_TOKENS.refresh),
     journal: null,
     updatedAt: Date.now(),
     writeId: "seed",
@@ -109,20 +108,12 @@ export async function switchSetup(opts: FakeClaudeCodeItemOptions = {}): Promise
     },
     { deadline: Date.now() + 5_000 }
   );
-  const exchange: TokenExchange = {
-    refresh: async () => ({
-      accessToken: T_TOKENS.access,
-      refreshToken: T_TOKENS.refresh,
-      expiresAt: Date.now() + 8 * 3_600_000,
-    }),
-  };
   const crashes: number[] = [];
   const deps: ClaudeHandoffDeps = {
     configPath: () => config,
     env,
     state,
     store: () => store,
-    exchange,
     profile: async () => {
       throw new Error("the test reached the profile read");
     },

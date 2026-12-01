@@ -6,8 +6,10 @@
  * Two programs must never refresh one login: the vendor rotates the refresh
  * token, and the second to present it loses the login. So the switch moves
  * ownership with the item. Before Claude Code's locks, the account Claude Code
- * holds now (H) is saved to claudish's store from the item, and the target (T)
- * is refreshed. Under Claude Code's locks, the item is proven unchanged, a
+ * holds now (H) is saved to claudish's store from the item. T's stored login
+ * is written as it is, never refreshed: a refresh rotates its refresh token
+ * and every other saved copy of that login stops working; Claude Code
+ * refreshes it once it holds it. Under Claude Code's locks, the item is proven unchanged, a
  * journal names the one process that can write it, that process writes T's
  * login, the item is read back, and one commit makes T Claude Code's and H
  * claudish's. Every step there has a cap; the hold ends before the 7.0 s
@@ -64,7 +66,6 @@ import {
   sameItemBinding,
 } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
-import { exchangeFor } from "./exchange.js";
 import { accountRefreshLockPath } from "./paths.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { getAccountRegistry } from "./registry.js";
@@ -75,12 +76,6 @@ import {
   claudeAccountNode,
   getStateStore,
 } from "./state-store.js";
-import {
-  InvalidGrantError,
-  RefreshTokenRejectedError,
-  type TokenExchange,
-  TokenManager,
-} from "./token-manager.js";
 import {
   type StoredTokenRecord,
   type TokenStore,
@@ -115,8 +110,6 @@ const HOLD_DEADLINE_MS = 7_000;
 const ABORT_DEADLINE_MS = 4_000;
 /** One read of the item under the locks. */
 const LOCKED_READ_MS = 1_000;
-/** T's access token must outlive the switch by at least this. */
-const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 /** An armed fault exits with this code, as a crash would leave things. */
 const FAULT_EXIT_CODE = 70;
 
@@ -168,7 +161,6 @@ export interface ClaudeHandoffDeps {
   state?: StateStore;
   /** The token store of one kind; the account's own by default. */
   store?: (kind: AccountStoreKind) => TokenStore;
-  exchange?: TokenExchange;
   /** The profile read that names the account in the item. */
   profile?: (accessToken: string) => Promise<ClaudeProfile>;
   confirm?: (message: string) => Promise<boolean>;
@@ -883,51 +875,6 @@ export class ClaudeHandoff {
     }
   }
 
-  /** Step 6: T refreshed through its own gate, refused before any exchange unless claudish holds it. */
-  private async refreshTarget(t: AccountRecord): Promise<void> {
-    const manager = new TokenManager({
-      store: this.store(t.store),
-      exchange: this.deps.exchange ?? exchangeFor(PROVIDER),
-      lockPathFor: () => accountRefreshLockPath(t, this.env),
-      validateAccount: (_ref, phase) => {
-        if (phase !== "before-persist") this.beforeExchange(t);
-      },
-      state: this.state,
-      env: this.env,
-    });
-    try {
-      await manager.getAccessToken(
-        { provider: PROVIDER, id: t.id, label: t.label },
-        { forceRefresh: true }
-      );
-    } catch (err) {
-      if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {
-        throw new ClaudeHandoffError(
-          `Anthropic refused ${who(t)}'s login. Log in again: claudish login claude ${shellWord(t.label)}`
-        );
-      }
-      throw new ClaudeHandoffError(
-        `claudish couldn't renew ${who(t)}'s login: ${errorText(err)}. Nothing changed.`
-      );
-    }
-  }
-
-  /** §4.3's `before-exchange` for T: claudish holds it, no journal names it, the row is unchanged. */
-  private beforeExchange(t: AccountRecord): void {
-    const snapshot = this.state.ownershipSnapshot({ force: true });
-    if (claudeOwnership(snapshot, t).kind !== "claudish") {
-      throw new ClaudeHandoffError(
-        `Another switch changed ${who(t)}. Nothing changed. Run this again.`
-      );
-    }
-    const current = this.rows().find((row) => row.id === t.id);
-    if (!sameRow(current, t) || !current?.enabled) {
-      throw new ClaudeHandoffError(
-        `${who(t)} was changed, turned off or removed. Nothing changed.`
-      );
-    }
-  }
-
   /** Steps 7 and 10: both live rows and both owners are still what the switch decided on. */
   private revalidate(pair: Pair): void {
     const rows = this.rows();
@@ -957,10 +904,8 @@ export class ClaudeHandoff {
     if (!record || record.journal || this.needsReauth(t.id)) {
       throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
     }
-    if (record.expiresAt - this.now() < EXPIRY_MARGIN_MS || !completeHarness(record.harness)) {
-      throw new ClaudeHandoffError(
-        `${who(t)}'s login is about to expire. Nothing changed. Run this again.`
-      );
+    if (!completeHarness(record.harness)) {
+      throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
     }
     return record;
   }
@@ -1073,9 +1018,6 @@ export class ClaudeHandoff {
     ) {
       return [CLAUDE_NOTICE_DECLINED];
     }
-
-    // Step 6.
-    await this.refreshTarget(t);
 
     const pair: Pair = { h, t };
     return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
