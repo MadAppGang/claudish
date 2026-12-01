@@ -663,6 +663,22 @@ const TASK_TYPE_DESCRIPTION =
   "live and from the records, so a person can tell runs apart. Omit it when there is none; " +
   "anything else is refused as invalid_args before anything starts.";
 
+/** Appended to the `team` tool description: where every slot runs. */
+export const TEAM_CHECKOUT_NOTE =
+  "EVERY SLOT RUNS IN YOUR OWN CHECKOUT: the directory this server was started in, one " +
+  "working tree and one git branch shared by all slots and by you. team never creates a " +
+  "git worktree. Slots that edit files or commit (an 'implement' or 'test' run) write " +
+  "over each other and over your uncommitted work, and a slot can report another slot's " +
+  "commit as its own. For separate checkouts, make them yourself: one " +
+  "`git worktree add --detach <dir>` per model, then one create_session per model with " +
+  "that directory as work_dir. create_session is in the session tool group, which the " +
+  "default (CLAUDISH_MCP_TOOLS unset or `all`) includes.";
+
+/** Appended to `task_type` on `team` only: `create_session` has no slots. */
+export const TEAM_TASK_TYPE_CHECKOUT_NOTE =
+  "It is a label only and changes nothing about where a slot runs: an 'implement' or " +
+  "'test' run still puts every slot in your own checkout (see the tool description).";
+
 /** The `effort` value that keeps Claude Code's own level, answering the clarification. */
 export const KEEP_EFFORT = "default";
 
@@ -2262,7 +2278,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "idle_seconds_by_slot and activity_by_slot (or each row's idle_seconds and " +
       "activity). Do NOT use 'outputSize' — it is the size of the final answer, written " +
       "only when a slot finishes, so it is 0 for every working slot no matter how much " +
-      "that slot has produced.",
+      "that slot has produced. " +
+      TEAM_CHECKOUT_NOTE,
     inputSchema: {
       type: "object",
       properties: {
@@ -2463,7 +2480,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         task_type: {
           type: "string",
           pattern: TASK_TYPE_PATTERN.source,
-          description: `For 'run', 'judge' and 'run-and-judge': ${TASK_TYPE_DESCRIPTION} Every slot of the run carries it as \`task_type\`, the judge slots too.`,
+          description: `For 'run', 'judge' and 'run-and-judge': ${TASK_TYPE_DESCRIPTION} Every slot of the run carries it as \`task_type\`, the judge slots too. ${TEAM_TASK_TYPE_CHECKOUT_NOTE}`,
         },
         claude_flags: {
           type: "string",
