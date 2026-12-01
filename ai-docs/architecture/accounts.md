@@ -1200,8 +1200,14 @@ follow only when all of these hold:
 
 The child is `claudish switch claude --id <T> --if-exhausted <H> --item <key>`. It is detached and
 unref'd, with stdout and stderr appended to `~/.claudish/logs/follow-<date>.log` (0600), never to
-the terminal Claude Code owns. Nothing waits for it, so the triggering request is answered as it
-would have been without a follow. `FollowTrigger` keeps one child per item, and sets the next
+the terminal Claude Code owns. The child is the same build as the proxy (`resolveSelfSpawn`,
+`spawn-claudish.ts`): the current runtime (`process.execPath`) with the current entry script
+(`process.argv[1]`, run with `--no-env-file`), or the executable alone for a compiled binary
+(no entry, the entry is the executable, or it lies in Bun's `/$bunfs/`). `CLAUDISH_BIN`, when
+set, still wins. It is never the `claudish` first on PATH: measured, that was an installed
+14.30.0 with no `switch`, and no follow happened. A child that cannot start counts as refused
+and appends one line naming the command and the error to the follow log. Nothing waits for it,
+so the triggering request is answered as it would have been without a follow. `FollowTrigger` keeps one child per item, and sets the next
 attempt by how the child ended:
 
 | Child ends | Next attempt in this process |

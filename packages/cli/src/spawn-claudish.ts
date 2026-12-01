@@ -26,7 +26,7 @@
  * exactly `spawn("claudish", args)`.
  */
 
-import { NO_ENV_FILE_FLAG } from "./launch-env.js";
+import { NO_ENV_FILE_FLAG, isCompiledEntry } from "./launch-env.js";
 
 /** How to spawn claudish: an executable plus any arguments that must precede argv. */
 export interface ClaudishSpawnTarget {
@@ -58,4 +58,33 @@ export function resolveClaudishSpawn(env: NodeJS.ProcessEnv = process.env): Clau
     return { command: process.execPath, prefixArgs: [NO_ENV_FILE_FLAG, "run", bin] };
   }
   return { command: bin, prefixArgs: [] };
+}
+
+/** The running process's runtime and entry script (`process.execPath`, `process.argv[1]`). */
+export interface SelfRuntime {
+  execPath: string;
+  entry: string | undefined;
+}
+
+/**
+ * Resolve the command that starts the SAME build as the running process: the
+ * current runtime with the current entry script. A child that must understand
+ * the verbs of this build (a follow child runs `switch claude`) uses this, not
+ * `resolveClaudishSpawn`, which reaches whichever `claudish` is first on PATH.
+ *
+ * `CLAUDISH_BIN` still wins. A compiled single-file binary has no separate
+ * entry: `argv[1]` is absent, is the executable itself, or lies in Bun's
+ * embedded file system, and the executable is spawned alone. Otherwise the
+ * entry runs with `--no-env-file`, as the npm launcher does (launch-env.ts).
+ */
+export function resolveSelfSpawn(
+  env: NodeJS.ProcessEnv = process.env,
+  runtime: SelfRuntime = { execPath: process.execPath, entry: process.argv[1] }
+): ClaudishSpawnTarget {
+  const { execPath, entry } = runtime;
+  if (env[CLAUDISH_BIN_ENV]?.trim()) return resolveClaudishSpawn(env);
+  if (!entry || entry === execPath || isCompiledEntry(entry)) {
+    return { command: execPath, prefixArgs: [] };
+  }
+  return { command: execPath, prefixArgs: [NO_ENV_FILE_FLAG, entry] };
 }

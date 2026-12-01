@@ -14,12 +14,12 @@
  * 429, which Claude Code retries.
  */
 
-import { spawn } from "node:child_process";
+import { type SpawnOptions, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../../logger.js";
-import { resolveClaudishSpawn } from "../../spawn-claudish.js";
+import { resolveSelfSpawn } from "../../spawn-claudish.js";
 import type { ItemBinding } from "../claude-code-facts.js";
 import { claudishHome } from "./paths.js";
 import type { FollowState } from "./state-store.js";
@@ -215,23 +215,58 @@ function errorText(err: unknown): string {
 // The real child
 // ---------------------------------------------------------------------------
 
+/** What `spawnFollowChild` uses of a started child. */
+export interface FollowChildProcess {
+  once(event: "error", listener: (err: unknown) => void): unknown;
+  once(event: "exit", listener: (code: number | null, signal: string | null) => void): unknown;
+  unref(): void;
+}
+
+/** The process-starting seam of `spawnFollowChild`; tests inject it. */
+export interface FollowChildDeps {
+  spawn: (command: string, args: readonly string[], options: SpawnOptions) => FollowChildProcess;
+  execPath: string;
+  entry: string | undefined;
+}
+
+const realChildDeps = (): FollowChildDeps => ({
+  spawn: (command, args, options) => spawn(command, [...args], options),
+  execPath: process.execPath,
+  entry: process.argv[1],
+});
+
 /**
  * `claudish switch claude --id <T> --if-exhausted <H> --item <key>`, detached
  * and unref'd, with stdout and stderr appended to a 0600
  * `~/.claudish/logs/follow-<date>.log`: never the terminal, which Claude Code
- * owns. A child that cannot start counts as refused.
+ * owns. The child is the same build as this process (`resolveSelfSpawn`): a
+ * `claudish` first on PATH may be an older release with no `switch`. A child
+ * that cannot start counts as refused, and the reason goes to the same log.
  */
 export function spawnFollowChild(
   args: FollowArgs,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  deps: FollowChildDeps = realChildDeps()
 ): Promise<number | null> {
   const dir = join(claudishHome(env), "logs");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const day = new Date().toISOString().slice(0, 10);
-  const fd = openSync(join(dir, `follow-${day}.log`), "a", 0o600);
+  const logPath = join(dir, `follow-${day}.log`);
+  const target = resolveSelfSpawn(env, { execPath: deps.execPath, entry: deps.entry });
+  const noteFailure = (err: unknown): void => {
+    const line =
+      `${new Date().toISOString()} follow ${args.from} -> ${args.to}: ` +
+      `the child could not be started (${target.command}): ${errorText(err)}`;
+    try {
+      appendFileSync(logPath, `${line}\n`, { mode: 0o600 });
+    } catch {
+      // The proxy log below still records it.
+    }
+    log(`[accounts] native-anthropic: ${line}`);
+  };
+  const fd = openSync(logPath, "a", 0o600);
   try {
-    const target = resolveClaudishSpawn(env);
-    const child = spawn(
+    const child = deps.spawn(
       target.command,
       [
         ...target.prefixArgs,
@@ -248,9 +283,17 @@ export function spawnFollowChild(
     );
     child.unref();
     return new Promise((resolve) => {
-      child.once("error", () => resolve(1));
-      child.once("exit", (code, signal) => resolve(signal ? null : code));
+      child.once("error", (err: unknown) => {
+        noteFailure(err);
+        resolve(1);
+      });
+      child.once("exit", (code: number | null, signal: string | null) =>
+        resolve(signal ? null : code)
+      );
     });
+  } catch (err) {
+    noteFailure(err);
+    return Promise.resolve(1);
   } finally {
     closeSync(fd);
   }
