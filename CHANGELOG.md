@@ -2,6 +2,27 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.31.0] - 2026-12-01
+
+### Bug Fixes
+
+- run only the essential tier in a plain bun run test *(test)* ([`2f3248c`](https://github.com/MadAppGang/claudish/commit/2f3248cdcbd1caa3ff309689f196907eb022fb34))
+- document the require_pattern miss on a bold verdict word *(mcp)* ([`ca12b5a`](https://github.com/MadAppGang/claudish/commit/ca12b5a0f7b850858e00f52a4ed3f39ef315ae4f))
+- state in the team tool text that slots share your checkout *(mcp)* ([`c32af0d`](https://github.com/MadAppGang/claudish/commit/c32af0d3df113f70275a4a0a985e6c563e528a47))
+
+### Documentation
+
+- update CHANGELOG.md for v14.30.2([`07dedc2`](https://github.com/MadAppGang/claudish/commit/07dedc28f41e8f733f23732e34eaab9d9aa466cd))
+- list the scroll, transcript and replay team modes *(mcp)* ([`99b3ba8`](https://github.com/MadAppGang/claudish/commit/99b3ba8200844c794444384f4c970e5555badc0c))
+
+### New Features
+
+- limit test runs to two at once per machine with flock slots *(test)* ([`6c991d6`](https://github.com/MadAppGang/claudish/commit/6c991d6292e5466290262151d6ce2053ad53be5e))
+
+### Refactoring
+
+- build tools/list entries in enabledToolDefinitions *(mcp)* ([`e2cbeb7`](https://github.com/MadAppGang/claudish/commit/e2cbeb70ace11d6b64ce69dc6f141a95c70aa97a))
+
 ## [14.30.2] - 2026-12-01
 
 ### Bug Fixes
