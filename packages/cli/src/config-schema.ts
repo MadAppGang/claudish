@@ -271,11 +271,20 @@ export type CustomEndpointWire = z.infer<typeof CustomEndpointWireSchema>;
  * (`locks/<provider>/<id>.lock`, `tokens/<provider>/<id>.json`); the pattern is
  * what keeps an account-list edit from becoming a path traversal.
  */
+/**
+ * Every field of `AccountIdentity` (`auth/accounts/types.ts`): `z.object` drops
+ * a key it does not list, so a field missing here is saved to the file and then
+ * gone from every row read back (`identity-schema.test.ts` pins the set).
+ */
 export const AccountIdentitySchema = z.object({
   accountUuid: z.string().optional(),
+  organizationUuid: z.string().optional(),
+  orgName: z.string().optional(),
   chatgptAccountId: z.string().optional(),
   email: z.string().optional(),
   plan: z.string().optional(),
+  rateLimitTier: z.string().optional(),
+  planName: z.string().optional(),
 });
 
 export const AccountStoreKindSchema = z.enum(["keychain", "file", "legacy-codex-file"]);
