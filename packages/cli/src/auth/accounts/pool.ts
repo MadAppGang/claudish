@@ -63,6 +63,7 @@ import {
   isReauthRetryDue,
   pressure,
   selectAccount,
+  thresholdFor,
 } from "./policy.js";
 import { withRefreshGate } from "./refresh-lock.js";
 import { type AccountRegistry, codexSourceFailed, getAccountRegistry } from "./registry.js";
@@ -656,6 +657,10 @@ export class AccountPool {
     setting: "on" | "off" | undefined;
     accounts: number;
     heldExhaustedUntil: number | undefined;
+    /** H's latest usage reading: its own maximum and a 100% window are read on it. */
+    heldUsage: UsageSnapshot | null;
+    /** H's own maximum per window slot, when it has one. */
+    heldMaxUsageByWindow: Record<string, number> | undefined;
     state: FollowState;
   } | null {
     const native = this.nativePool(false);
@@ -667,10 +672,14 @@ export class AccountPool {
     } catch {
       return null;
     }
+    const heldState = this.state.stateFor(held).state;
     return {
       setting,
       accounts: native.records.length,
-      heldExhaustedUntil: this.state.stateFor(held).state.exhaustedUntil,
+      heldExhaustedUntil: heldState.exhaustedUntil,
+      heldUsage: heldState.usage ?? null,
+      heldMaxUsageByWindow: native.records.find((record) => record.id === held.id)
+        ?.maxUsageByWindow,
       state,
     };
   }
@@ -813,6 +822,7 @@ export class AccountPool {
           ...(holder?.kind === "claude-code" ? { heldByClaudeCode: true } : {}),
           ...(holder?.kind === "unknown" ? { ownershipUnknown: holder.reason } : {}),
           ...(servable?.id === record.id ? { servableByInbound: true } : {}),
+          ...(record.maxUsageByWindow ? { maxUsageByWindow: record.maxUsageByWindow } : {}),
         } satisfies AccountCandidate;
       });
       const options: SelectOptions = {
@@ -1456,7 +1466,7 @@ export class AccountPool {
               this.state.noteSuccessfulUsage(ref, outcome.usage.observedAt);
             let selectionRelevant = true;
             try {
-              selectionRelevant = this.crossesThreshold(outcome.usage);
+              selectionRelevant = this.crossesThreshold(outcome.usage, ref);
             } catch {
               // Configuration failure must not discard a response observation.
             }
@@ -1511,12 +1521,14 @@ export class AccountPool {
     }
   }
 
-  /** Does this reading put any window at or past its threshold? */
-  private crossesThreshold(usage: UsageSnapshot): boolean {
+  /**
+   * Does this reading put any window at or past its threshold? The account's
+   * own maximum for a window, when it has one, is that window's threshold.
+   */
+  private crossesThreshold(usage: UsageSnapshot, ref: AccountRef): boolean {
     const settings = this.settings();
-    return usage.windows.some(
-      (w) => w.usedFraction >= (settings.switchAtByWindow[w.slot] ?? settings.switchAt)
-    );
+    const own = this.accounts().find((record) => record.id === ref.id)?.maxUsageByWindow;
+    return usage.windows.some((w) => w.usedFraction >= thresholdFor(w.slot, settings, own));
   }
 
   /** Everything `usage` renders. Read-only. */

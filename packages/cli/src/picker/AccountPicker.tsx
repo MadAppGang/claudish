@@ -21,6 +21,12 @@
  * under the cursor. Only `y` reports the removal; any other key ends the
  * question and returns to the list with nothing chosen.
  *
+ * `m` (when offered) opens a form in place of the list for the focused
+ * account's own maximum, one line per window (session, week), prefilled with
+ * its current value. Digits and Backspace edit the focused window, `↑`/`↓`
+ * move between them, `⏎` checks each value (empty, or 1 to 100) and returns
+ * the change, and `esc` returns to the list with nothing chosen.
+ *
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
  * header, since the header names the table's columns. What a copy did shows
@@ -46,6 +52,7 @@
 
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { AccountMaximum, AccountMaximumChange } from "../auth/accounts/types.js";
 import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
 import { Centred, Dialog, Hints, Rule } from "./chrome.js";
@@ -74,6 +81,8 @@ export interface PickerAccountRow {
   detail?: string;
   /** How the removal question names the account; the label when absent. */
   name?: string;
+  /** The account's own maximum, percent per window; the `maximum` form starts from it. */
+  maximum?: AccountMaximum;
 }
 
 export type AccountPickerChoice =
@@ -83,6 +92,8 @@ export type AccountPickerChoice =
   | { kind: "add" }
   /** The `d` key confirmed with `y`, offered by {@link AccountPickerProps.remove}. */
   | { kind: "remove"; id: string }
+  /** The `m` form saved, offered by {@link AccountPickerProps.maximum}. */
+  | { kind: "maximum"; id: string; maximum: AccountMaximumChange }
   | { kind: "cancel" };
 
 export interface AccountPickerProps {
@@ -107,7 +118,52 @@ export interface AccountPickerProps {
   add?: boolean;
   /** Offers the `d` key, which asks first and then returns `{ kind: "remove" }`. */
   remove?: boolean;
+  /** Offers the `m` key: the focused account's own maximum, per window. */
+  maximum?: boolean;
   onDone: (choice: AccountPickerChoice) => void;
+}
+
+/** The windows the `maximum` form edits, in Claude Code's words, in order. */
+export const MAXIMUM_WINDOWS = [
+  { slot: "5h", name: "session" },
+  { slot: "7d", name: "week" },
+] as const;
+
+/** The `maximum` form's text per window slot. */
+export type MaximumDrafts = Record<(typeof MAXIMUM_WINDOWS)[number]["slot"], string>;
+
+/** The hint under the `maximum` form. */
+export const MAXIMUM_HINT = "1-100, empty for none";
+
+/** The form's starting text: each window's current value, empty when it has none. */
+export function maximumDrafts(current: AccountMaximum | undefined): MaximumDrafts {
+  const text = (value: number | undefined) => (value === undefined ? "" : String(value));
+  return { "5h": text(current?.["5h"]), "7d": text(current?.["7d"]) };
+}
+
+/**
+ * The change the form says, or the refusal for its first bad value. A window
+ * left empty is cleared (`null`) when the row had a value for it, and left
+ * out when it had none.
+ */
+export function maximumChange(
+  current: AccountMaximum | undefined,
+  drafts: MaximumDrafts
+): { change: AccountMaximumChange } | { refusal: string } {
+  const change: AccountMaximumChange = {};
+  for (const { slot, name } of MAXIMUM_WINDOWS) {
+    const text = drafts[slot].trim();
+    if (text === "") {
+      if (current?.[slot] !== undefined) change[slot] = null;
+      continue;
+    }
+    const value = /^\d{1,3}$/.test(text) ? Number(text) : Number.NaN;
+    if (!(value >= 1 && value <= 100)) {
+      return { refusal: `${name}: ${MAXIMUM_HINT}` };
+    }
+    change[slot] = value;
+  }
+  return { change };
 }
 
 const NEW_ROW = "New account…";
@@ -392,6 +448,7 @@ export function AccountPicker({
   focusId,
   add,
   remove,
+  maximum,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -408,8 +465,12 @@ export function AccountPicker({
   const [cursor, setCursor] = useState(
     focused0 >= 0 && choosable(focused0) ? focused0 : firstChoosable
   );
-  const [view, setView] = useState<"list" | "new">("list");
+  const [view, setView] = useState<"list" | "new" | "maximum">("list");
   const [draft, setDraft] = useState("");
+  // The row the `maximum` form edits, its text per window, and the focused window.
+  const [maxRow, setMaxRow] = useState<PickerAccountRow | null>(null);
+  const [maxDrafts, setMaxDrafts] = useState<MaximumDrafts>(maximumDrafts(undefined));
+  const [maxFocus, setMaxFocus] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   // The row the removal question is about, while it is asked.
   const [confirming, setConfirming] = useState<PickerAccountRow | null>(null);
@@ -501,6 +562,41 @@ export function AccountPicker({
       }
       return;
     }
+    if (view === "maximum") {
+      const slot = MAXIMUM_WINDOWS[maxFocus]?.slot ?? "5h";
+      if (name === "escape") {
+        setView("list");
+        setProblem(null);
+        return;
+      }
+      if (name === "return" || name === "enter") {
+        if (!maxRow) return;
+        const decided = maximumChange(maxRow.maximum, maxDrafts);
+        if ("refusal" in decided) {
+          setProblem(decided.refusal);
+          return;
+        }
+        onDone({ kind: "maximum", id: maxRow.id, maximum: decided.change });
+        return;
+      }
+      if (name === "up" || name === "down") {
+        setMaxFocus((f) =>
+          Math.min(MAXIMUM_WINDOWS.length - 1, Math.max(0, f + (name === "up" ? -1 : 1)))
+        );
+        return;
+      }
+      if (name === "backspace") {
+        setMaxDrafts((d) => ({ ...d, [slot]: d[slot].slice(0, -1) }));
+        setProblem(null);
+        return;
+      }
+      const raw = key.raw;
+      if (raw !== undefined && /^[0-9]$/.test(raw)) {
+        setMaxDrafts((d) => (d[slot].length >= 3 ? d : { ...d, [slot]: d[slot] + raw }));
+        setProblem(null);
+      }
+      return;
+    }
     setNotice(null);
     if (renderer.hasSelection) renderer.clearSelection();
     if (confirming) {
@@ -527,6 +623,16 @@ export function AccountPicker({
       if (row && choosable(cursor)) setConfirming(row);
       return;
     }
+    if (name === "m" && !key.ctrl && !key.meta && !key.shift && maximum) {
+      const row = rows[cursor];
+      if (!row || !choosable(cursor)) return;
+      setMaxRow(row);
+      setMaxDrafts(maximumDrafts(row.maximum));
+      setMaxFocus(0);
+      setProblem(null);
+      setView("maximum");
+      return;
+    }
     if (name === "up" || name === "down") {
       setCursor((c) => step(c, name === "up" ? -1 : 1));
       return;
@@ -545,7 +651,8 @@ export function AccountPicker({
 
   const aligned = alignCells(rows.map((row) => row.columns));
   const tableLines = rows.map((row, i) => row.segments ?? aligned[i] ?? []);
-  const status = view === "new" ? "new account" : accountCount(rows.length);
+  const status =
+    view === "new" ? "new account" : view === "maximum" ? "maximum" : accountCount(rows.length);
   const segmentsWidth = (segments: readonly RowSegment[]) =>
     segments.reduce((n, s) => n + s.text.length, 0);
   const reasonOf = (row: PickerAccountRow) => (row.disabledReason ? `  ${row.disabledReason}` : "");
@@ -575,7 +682,9 @@ export function AccountPicker({
   const dialogRows =
     view === "new"
       ? 2 + 2 + 2
-      : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2 + 1;
+      : view === "maximum"
+        ? 2 + 1 + MAXIMUM_WINDOWS.length + 1 + 1 + 1
+        : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2 + 1;
   const logo = logoFor(termWidth, termHeight, dialogRows + statusRows - 1);
   const statusArea = focused
     ? statusLines(tableLines[cursor] ?? [], fit.dropped, focused.detail).map((l) =>
@@ -608,6 +717,52 @@ export function AccountPicker({
           <Hints
             hints={[
               { key: "⏎", label: "add" },
+              { key: "esc", label: "back" },
+            ]}
+          />
+        </Dialog>
+      </Centred>
+    );
+  }
+
+  if (view === "maximum" && maxRow) {
+    return (
+      <Centred width={termWidth} height={termHeight}>
+        {logo ? <Wordmark compact={logo === "compact"} /> : null}
+        <Dialog title={title} status={status} width={width} marginLeft={0}>
+          <box height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.subtle}>{"Maximum for "}</span>
+              <span fg={tokens.text}>
+                {truncate(maxRow.name ?? maxRow.label, Math.max(1, inner - 12))}
+              </span>
+            </text>
+          </box>
+          {MAXIMUM_WINDOWS.map(({ slot, name }, i) => (
+            <box key={slot} height={1} flexShrink={0}>
+              <text>
+                <span fg={tokens.accent}>{i === maxFocus ? "▶ " : "  "}</span>
+                <span fg={tokens.subtle}>{name.padEnd(9)}</span>
+                <span fg={tokens.text}>{maxDrafts[slot].padStart(3)}</span>
+                <span fg={tokens.subtle}>{" %"}</span>
+                {i === maxFocus ? <span fg={tokens.accent}>▍</span> : null}
+              </text>
+            </box>
+          ))}
+          <Rule />
+          <box height={1} flexShrink={0}>
+            <text>
+              {problem ? (
+                <span fg={tokens.warn}>{truncate(problem, inner)}</span>
+              ) : (
+                <span fg={tokens.subtle}>{MAXIMUM_HINT}</span>
+              )}
+            </text>
+          </box>
+          <Hints
+            hints={[
+              { key: "↑↓", label: "window" },
+              { key: "⏎", label: "save" },
               { key: "esc", label: "back" },
             ]}
           />
@@ -718,6 +873,7 @@ export function AccountPicker({
                   { key: "⏎", label: "choose" },
                   ...(add ? [{ key: "a", label: "add" }] : []),
                   ...(remove && rows.length > 0 ? [{ key: "d", label: "remove" }] : []),
+                  ...(maximum && rows.length > 0 ? [{ key: "m", label: "maximum" }] : []),
                   ...(header ? [{ key: "c", label: "copy table" }] : []),
                   { key: "esc", label: "cancel" },
                 ]

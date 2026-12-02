@@ -522,6 +522,7 @@ export class AccountRegistry {
           enabled: entry.enabled !== false && a.enabled !== false,
           addedAt: a.addedAt,
           legacy: false,
+          ...(a.maxUsageByWindow ? { maxUsageByWindow: { ...a.maxUsageByWindow } } : {}),
         });
       }
     }

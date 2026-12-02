@@ -8,6 +8,7 @@
  * is unknown.
  */
 
+import type { AccountMaximumChange } from "../auth/accounts/types.js";
 import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "./backend.js";
 import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./capabilities.js";
 import { AccountCancelled, AccountCommandError } from "./errors.js";
@@ -30,6 +31,8 @@ export type AccountChoice =
   | { kind: "add" }
   /** The `remove` key, confirmed in the selector. */
   | { kind: "remove"; row: AccountRow }
+  /** The `maximum` key: the account's own maximum, set or cleared per window. */
+  | { kind: "maximum"; row: AccountRow; maximum: AccountMaximumChange }
   | { kind: "cancel" };
 
 /** What the selector shows besides the rows. */
@@ -42,6 +45,8 @@ export interface SelectorExtras {
   add?: boolean;
   /** Offers the `remove` key. */
   remove?: boolean;
+  /** Offers the `maximum` key: an account's own maximum per window. */
+  maximum?: boolean;
 }
 
 export interface AccountDispatchDeps {
@@ -391,8 +396,11 @@ function neighbourOf(
   return (next ?? previous ?? after[0])?.id;
 }
 
-/** A chosen action other than a removal, which the selector runs itself. */
-type SelectorAction = Exclude<AccountChoice, { kind: "cancel" } | { kind: "remove" }>;
+/** A chosen action other than a removal or a maximum, which the selector runs itself. */
+type SelectorAction = Exclude<
+  AccountChoice,
+  { kind: "cancel" } | { kind: "remove" } | { kind: "maximum" }
+>;
 
 /** One chosen action's outcome, and the line the reopened selector shows for it. */
 async function runChosen(
@@ -437,9 +445,11 @@ async function inSelector(
 ): Promise<AccountCommandResult> {
   const add = command.verb === "switch" && backend.loginDecidesAccount === true;
   const remove = command.verb === "switch";
+  const maximum = command.verb === "switch" && backend.setMaximum !== undefined;
   const offered: SelectorExtras = {
     ...(add ? { add } : {}),
     ...(remove ? { remove } : {}),
+    ...(maximum ? { maximum } : {}),
   };
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -456,7 +466,9 @@ async function inSelector(
     const ran = await runChosen(command, () =>
       choice.kind === "remove"
         ? backend.remove({ id: choice.row.id }, { yes: true, disable: false, deleteFile: false })
-        : act(choice)
+        : choice.kind === "maximum"
+          ? need(backend.setMaximum).call(backend, { id: choice.row.id }, choice.maximum)
+          : act(choice)
     );
     last = ran.result;
     const notice = ran.notice;
@@ -477,7 +489,9 @@ async function inSelector(
     const focusId =
       choice.kind === "remove"
         ? neighbourOf(choice.row, before, current)
-        : actedOn(choice, before, current, notice);
+        : choice.kind === "maximum"
+          ? choice.row.id
+          : actedOn(choice, before, current, notice);
     extras = {
       ...offered,
       ...(notice === undefined ? {} : { notice }),

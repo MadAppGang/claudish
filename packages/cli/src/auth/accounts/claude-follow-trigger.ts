@@ -22,7 +22,9 @@ import { log } from "../../logger.js";
 import { resolveSelfSpawn } from "../../spawn-claudish.js";
 import type { ItemBinding } from "../claude-code-facts.js";
 import { claudishHome } from "./paths.js";
+import { liveWindows } from "./policy.js";
 import type { FollowState } from "./state-store.js";
+import type { UsageSnapshot } from "./types.js";
 
 /** A claim this old may be replaced, whoever made it; the window ends with it. */
 export const FOLLOW_CLAIM_MS = 60_000;
@@ -61,6 +63,54 @@ export function followEnabled(follow: "on" | "off" | undefined, accounts: number
 // When to start a child: pure
 // ---------------------------------------------------------------------------
 
+/** What says whether H, the account Claude Code holds, is spent. */
+export interface SpentFacts {
+  exhaustedUntil?: number;
+  usage?: UsageSnapshot | null;
+  /** H's own maximum per window slot, a fraction in (0, 1]. */
+  maxUsageByWindow?: Record<string, number>;
+}
+
+/** Why H is spent, and the window that says so when one does. */
+export interface SpentCause {
+  why: "limit" | "maximum";
+  window?: "session" | "week";
+}
+
+function spentWindowName(slot: string): SpentCause["window"] {
+  if (slot === "5h") return "session";
+  if (slot === "7d") return "week";
+  return undefined;
+}
+
+/**
+ * {@link heldSpent} with the window: exhausted (`exhaustedUntil` ahead) is a
+ * limit with no window; then a live window at 100% with no maximum of its own
+ * is a limit; then a live window at or past its own maximum is a maximum. The
+ * shared `switchAt` never makes H spent.
+ */
+export function heldSpentCause(h: SpentFacts, now: number): SpentCause | null {
+  if (h.exhaustedUntil !== undefined && h.exhaustedUntil > now) return { why: "limit" };
+  const windows = liveWindows(h.usage ?? null, now);
+  const own = h.maxUsageByWindow ?? {};
+  const cause = (why: SpentCause["why"], slot: string): SpentCause => {
+    const window = spentWindowName(slot);
+    return window ? { why, window } : { why };
+  };
+  const full = windows.find((w) => own[w.slot] === undefined && w.usedFraction >= 1);
+  if (full) return cause("limit", full.slot);
+  const atMaximum = windows.find((w) => {
+    const maximum = own[w.slot];
+    return maximum !== undefined && w.usedFraction >= maximum;
+  });
+  return atMaximum ? cause("maximum", atMaximum.slot) : null;
+}
+
+/** H is spent: exhausted, or a live window at or past its own maximum (100% when it has none). */
+export function heldSpent(h: SpentFacts, now: number): "limit" | "maximum" | null {
+  return heldSpentCause(h, now)?.why ?? null;
+}
+
 export interface FollowTriggerFacts {
   now: number;
   /** The response was a 429 (a unified quota rejection or a per-minute limit) or a 401. */
@@ -68,17 +118,17 @@ export interface FollowTriggerFacts {
   /** The request was signed with claudish's stored token of `to`. */
   storeLease: boolean;
   /** The account Claude Code holds in the request's item, H. */
-  held: { id: string; exhaustedUntil?: number } | null;
+  held: ({ id: string } & SpentFacts) | null;
   to: string;
   setting: "on" | "off" | undefined;
   accounts: number;
   state: FollowState;
 }
 
-/** Start a follow child? Only on a served request of T while H is exhausted. */
+/** Start a follow child? Only on a served request of T while H is spent ({@link heldSpent}). */
 export function followTriggerDecision(f: FollowTriggerFacts): boolean {
   if (f.rejected || !f.storeLease || !f.held || f.held.id === f.to) return false;
-  if (f.held.exhaustedUntil === undefined || f.held.exhaustedUntil <= f.now) return false;
+  if (heldSpent(f.held, f.now) === null) return false;
   if (!followEnabled(f.setting, f.accounts) || f.state.followSuspended) return false;
   if (f.state.follow && f.now - f.state.follow.startedAt < FOLLOW_CLAIM_MS) return false;
   if (f.state.lastFollow && f.now - f.state.lastFollow.at < FOLLOW_SPACING_MS) return false;

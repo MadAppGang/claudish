@@ -106,7 +106,27 @@ export interface AccountRecord {
    * `remove` refuses it without `--delete-file`.
    */
   legacy: boolean;
+  /**
+   * Claude accounts only: this account's own maximum, per window slot (`5h`,
+   * `7d`), a fraction in (0, 1]. Absent: the pool's shared threshold applies.
+   */
+  maxUsageByWindow?: Record<string, number>;
 }
+
+/** A Claude account's own maximum, percent used per window; absent = none. */
+export interface AccountMaximum {
+  "5h"?: number;
+  "7d"?: number;
+}
+
+/** A change: a number (integer 1..100) sets the window, null clears it, absent leaves it. */
+export interface AccountMaximumChange {
+  "5h"?: number | null;
+  "7d"?: number | null;
+}
+
+/** The window slots an account maximum may name, in display order. */
+export const ACCOUNT_MAXIMUM_SLOTS = ["5h", "7d"] as const;
 
 /** The identity a request carries so its outcome lands on the right account. */
 export interface AccountRef {
@@ -239,6 +259,8 @@ export interface SubscriptionAccountsEntry {
     store: AccountStoreKind;
     enabled?: boolean;
     addedAt: string;
+    /** Claude only: this account's own maximum per window slot, a fraction in (0, 1]. */
+    maxUsageByWindow?: Record<string, number>;
   }>;
 }
 

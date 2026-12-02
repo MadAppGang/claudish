@@ -109,6 +109,31 @@ describe("followDecision", () => {
     expect(followDecision(facts({ follow: "on" }))).toEqual({ kind: "follow" });
   });
 
+  test("REQ-9: follow at either held window's maximum, but not below it or without it", () => {
+    for (const slot of ["5h", "7d"] as const) {
+      const maximum = slot === "5h" ? 0.75 : 0.6;
+      const heldAt = (usedFraction: number) => ({
+        id: H,
+        usage: {
+          observedAt: NOW,
+          windows: [{ slot, displayId: slot, usedFraction, resetAt: NOW + 60_000 }],
+        },
+      });
+      const maxUsageByWindow = { [slot]: maximum };
+      const atMaximum = { ...heldAt(maximum), maxUsageByWindow };
+      const belowMaximum = { ...heldAt(maximum - 0.01), maxUsageByWindow };
+
+      expect(followDecision(facts({ held: atMaximum }))).toEqual({ kind: "follow" });
+      for (const held of [belowMaximum, heldAt(maximum)]) {
+        const decision = followDecision(facts({ held }));
+        expect(decision.kind).toBe("skip");
+        if (decision.kind === "skip") {
+          expect(decision.reason).toContain("is neither exhausted nor at its maximum");
+        }
+      }
+    }
+  });
+
   const skips: [string, Partial<FollowFacts>, RegExp][] = [
     ["follow off", { follow: "off" }, /off/],
     ["one account", { accounts: 1 }, /two/],
@@ -129,8 +154,12 @@ describe("followDecision", () => {
     ["a switch open", { state: { readable: true, handoffOpen: true } }, /open/],
     ["no held row", { held: null }, /holds/],
     ["H is not the held row", { held: { id: T, exhaustedUntil: NOW + 1 } }, /holds/],
-    ["H not exhausted", { held: { id: H } }, /not exhausted/],
-    ["H's reset passed", { held: { id: H, exhaustedUntil: NOW } }, /not exhausted/],
+    ["H not exhausted", { held: { id: H } }, /is neither exhausted nor at its maximum$/],
+    [
+      "H's reset passed",
+      { held: { id: H, exhaustedUntil: NOW } },
+      /is neither exhausted nor at its maximum$/,
+    ],
     ["no such T", { target: null }, /no Claude account/],
     ["T held by Claude Code", { target: target({ holder: "claude-code" }) }, /claudish holds/],
     ["T holder unknown", { target: target({ holder: "unknown" }) }, /claudish holds/],
@@ -279,7 +308,7 @@ describe("switch claude --if-exhausted", () => {
     const result = await follow(s);
     expect(result.exitCode).toBe(0);
     expect(result.json).toMatchObject({ outcome: "skipped" });
-    expect(result.json.reason).toMatch(/not exhausted/);
+    expect(result.json.reason).toMatch(/is neither exhausted nor at its maximum$/);
     expect(s.fake.raw()).toBe(before);
     expect(holder(s)).toBe("claudish");
     expect(s.fake.calls.some((call) => call.op === "add-generic-password")).toBe(false);

@@ -1,4 +1,5 @@
 import { CodexWindowSlotSchema, SubscriptionAccountsSchema } from "../../config-schema.js";
+import { CLAUDE_USAGE_WINDOWS } from "../claude-code-facts.js";
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
@@ -21,6 +22,11 @@ function fieldPath(segments: readonly PropertyKey[]): string {
 }
 
 const ANTHROPIC_WINDOW_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
+
+/** The window slots a Claude account's own maximum may name: the plan's windows. */
+const CLAUDE_MAXIMUM_SLOTS: readonly string[] = Object.values(CLAUDE_USAGE_WINDOWS).map(
+  (w) => w.slot
+);
 
 /**
  * Claude accounts follow the one Claude Code holds: no account is used first
@@ -59,6 +65,20 @@ function checkEntryInvariants(provider: AccountProvider, entry: SubscriptionAcco
       const first = seen.get(value);
       if (first !== undefined) throw new Error(`${at(field)}: duplicates accounts[${first}]`);
       seen.set(value, i);
+    }
+    if (account.maxUsageByWindow !== undefined) {
+      if (provider !== "native-anthropic") {
+        throw new Error(`${at("maxUsageByWindow")}: only Claude accounts have a maximum`);
+      }
+      for (const [slot, value] of Object.entries(account.maxUsageByWindow)) {
+        const path = fieldPath([provider, "accounts", i, "maxUsageByWindow", slot]);
+        if (!CLAUDE_MAXIMUM_SLOTS.includes(slot)) {
+          throw new Error(`${path}: not a usage window (${CLAUDE_MAXIMUM_SLOTS.join(", ")})`);
+        }
+        if (!(value > 0 && value <= 1)) {
+          throw new Error(`${path}: a maximum is a fraction above 0 and at most 1`);
+        }
+      }
     }
     if (account.store === "legacy-codex-file") {
       if (provider !== "openai-codex") {

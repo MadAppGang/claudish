@@ -7,6 +7,7 @@
  * every path that does not open the selector.
  */
 
+import type { AccountMaximum } from "../auth/accounts/types.js";
 import type { AccountRow, LoginRunner } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
@@ -39,6 +40,8 @@ export interface SelectorRow {
   detail?: string;
   /** How the removal question names the account; the label when absent. */
   name?: string;
+  /** The account's own maximum, percent per window; what the `maximum` form starts from. */
+  maximum?: AccountMaximum;
 }
 
 /** Why `verb` cannot take `row`, or undefined when it can. */
@@ -84,6 +87,7 @@ export function accountPickerFor(
         ...(reason === undefined ? {} : { disabledReason: reason }),
         ...(row.problem ? { detail: row.problem } : {}),
         ...(row.email ? { name: row.email } : {}),
+        ...(row.maximum ? { maximum: row.maximum } : {}),
       };
     }),
   };
@@ -125,6 +129,7 @@ export async function selectAccount(
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.add ? { add: true } : {}),
     ...(input.remove ? { remove: true } : {}),
+    ...(input.maximum ? { maximum: true } : {}),
     ...(offersNew(input.verb)
       ? {
           newAccount: {
@@ -140,6 +145,7 @@ export async function selectAccount(
   if (choice.kind === "new" || choice.kind === "add") return choice;
   const row = input.rows.find((r) => r.id === choice.id);
   if (!row) return { kind: "cancel" };
+  if (choice.kind === "maximum") return { kind: "maximum", row, maximum: choice.maximum };
   return choice.kind === "remove" ? { kind: "remove", row } : { kind: "row", row };
 }
 

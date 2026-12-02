@@ -655,6 +655,30 @@ blocker per account.
   after it is eligible. It is stored as the generated id, so a rename keeps it; `remove` clears it;
   an id naming no row matches nothing. No preference: the order is unchanged. The ledger records
   the choice with reason `preferred`.
+- **A Claude account's own maximum replaces the shared threshold for its windows.** A row in the
+  Claude account list may carry `maxUsageByWindow` (`{ "7d": 0.6, "5h": 0.8 }`): keyed on the window
+  slot (`5h`, `7d`, the slots of `CLAUDE_USAGE_WINDOWS`), each a fraction in (0, 1], percent at
+  every user surface. `thresholdFor(slot, opts, own)` (`policy.ts`) is `own[slot] ??
+  switchAtByWindow[slot] ?? switchAt ?? 0.9`, in either direction: 0.6 switches that account off
+  earlier than a 0.9 `switchAt`, and 1.0 lets it drain to its limit while the others keep 0.9. A
+  window with no own key uses the shared value exactly as before. The pool fills
+  `AccountCandidate.maxUsageByWindow` from the record, `crossesThreshold` (what makes a reading
+  selection-relevant) and `account-view.ts`'s `overThreshold` read the same value, so `usage
+  claude` warns on the window selection acts on. It is soft, a per-account switch threshold and
+  never a stop: with every account past its own maximum, step 4 (least full) still serves, as
+  claude-swap's own thresholds do ("switch-away lines, not hard caps"); a hard stop would move a
+  bare chain onto a metered hop.
+- **Where the maximum is stored, and what keeps it.** On the account ROW, beside `label` and
+  `enabled`, never on `identity` (a profile read rewrites the identity's fields) and never as an
+  entry-level map (a removed row would leave orphan keys). `SubscriptionAccountSchema` lists it,
+  since `z.object` drops an unlisted key on the first write; the registry copies it into
+  `AccountRecord`; `config-validation.ts` refuses it on a Codex row and refuses any key other than
+  `5h`/`7d` and any value outside (0, 1], each with its path. `loadConfig` keeps
+  `subscriptionAccounts` whole, so a global save keeps it too. It is written only by
+  `setClaudeAccountMaximum` (`claude-management.ts`): one `mutateAccountsConfig` transaction, no
+  refresh gate and no ownership read (the field touches no token, no store and nothing Claude Code
+  reads, so an open switch does not refuse it); each value an integer 1..100 or `null` to clear,
+  clearing the last window removes the field, and the generation moves only on a change.
 
 `AccountPool.acquire()` adds lease failover (B8). When the chosen account's token cannot be had, the
 account is excluded, deprioritised for 60 s, and the next one tried, in one bounded pass. A
@@ -1485,7 +1509,7 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 
 ## Automatic follow of Claude Code's login, as built
 
-When the account Claude Code holds (H) is exhausted and claudish serves Claude Code's requests on
+When the account Claude Code holds (H) is spent and claudish serves Claude Code's requests on
 another Claude account it holds (T), claudish switches Claude Code's login to T, so new sessions
 and `/status` match the account that pays. Follow is **on by default with two or more Claude
 accounts**. `subscriptionAccounts["native-anthropic"].follow` is `"on"` or `"off"`, and
@@ -1505,10 +1529,29 @@ follow only when all of these hold:
   before anything else, and a retry keeps the first send's permission;
 - the request was signed with claudish's **stored** token for T;
 - the answer is neither a 429 (unified quota rejection or a per-minute limit) nor a 401;
-- the account held in the request's item is not T, and has `exhaustedUntil` in the future (a
-  threshold switch never follows: exhaustion only);
+- the account held in the request's item is not T, and is **spent** (`heldSpent`, below);
 - follow is on, the account list has at least two accounts, and there is no `followSuspended`;
 - no claim younger than 60 s exists, and the last follow is older than 60 s.
+
+**When H is spent.** `heldSpent(h, now)` (`claude-follow-trigger.ts`, pure, re-exported by
+`claude-follow.ts`; the proxy trigger, the child's decision and the reason a switch is recorded
+with all use it) answers `"limit"`, `"maximum"` or null:
+
+- `exhaustedUntil` in the future: `limit`;
+- a live window (`liveWindows`: one past its reset says nothing) at 100% with no own maximum for
+  that slot: `limit`. A 100% reading is exhaustion evidence without waiting for a 429; on the proxy
+  path it changes nothing in practice, since past the shared threshold the pool already serves T;
+- a live window at or past the account's **own maximum** for that slot (`maxUsageByWindow`):
+  `maximum`.
+
+The shared `switchAt` never makes H spent: an account with no maximum of its own still follows
+on exhaustion only, and a threshold switch by the shared value never follows. The proxy passes
+H's reading and own maximum from `pool.nativeFollowFacts(held)` (`heldUsage`,
+`heldMaxUsageByWindow`). The child's flag keeps its name, `--if-exhausted <H>` (proxy and child
+are one build); it now means "if H is spent". The 60 s spacing and claim pace a maximum-driven
+follow too: after H to T, T reaching its own maximum moves on no sooner than 60 s later, and never
+back to H, which is over its own maximum and so fails `targetReason` as "over its switch
+threshold". With every account past its maximum there is no target and nothing follows.
 
 The child is `claudish switch claude --id <T> --if-exhausted <H> --item <key>`. It is detached and
 unref'd, with stdout and stderr appended to `~/.claudish/logs/follow-<date>.log` (0600), never to
@@ -1537,12 +1580,17 @@ attempt by how the child ended:
 compare-and-set that refuses a suspension, a follow within 60 s, or another live claim younger
 than 60 s), and runs `ClaudeHandoff` with no confirmation. The handoff calls the follow's recheck
 after choosing H and T, again under both account gates, and once more under Claude Code's locks,
-after the locked read and immediately before the writer starts. So follow switched off, or H no
-longer exhausted, during T's refresh or while the switch waits for Claude Code's locks skips the
+after the locked read and immediately before the writer starts. T must pass `targetReason`
+(claudish holds it, enabled, no login needed, not exhausted, not over its threshold, its own
+maximum included); H that is neither exhausted nor at its maximum is skipped with that reason. So
+follow switched off, or H no longer spent, during T's refresh or while the switch waits for Claude Code's locks skips the
 switch, with Claude Code's login unchanged; `switch claude --follow off` says so. A follow whose
 writer has started finishes. The claim is released and `lastFollow`
-(with the item key) is written in one compare-and-set. The child prints one JSON line
-`{outcome, from, to, reason?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
+(with the item key, and `why` and `window`: why H was spent when the follow was decided, from
+`heldSpentCause`) is written in one compare-and-set. `usage claude` words a switch by it:
+`Switched to <T>. <H> reached its 60% week maximum.` for `why: "maximum"` (the percent from H's
+row), else `… hit its weekly limit.` The child prints one JSON line
+`{outcome, from, to, reason?, why?, window?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
 for `unknown`.
 
 **Refused switches.** A refused automatic switch is recorded in `state.json` as
@@ -1847,6 +1895,20 @@ status reads `1 account`, `2 accounts`. `login` and `add` offer `New account…`
 row carries moves the cursor to that row. Without a terminal the command is refused with ``Name the
 account: claudish <verb> <provider> <account>`` and the account names.
 
+**The maximum key.** In `switch claude` (the `switch` verb on a backend with `setMaximum`, the
+Claude backend only: `SelectorExtras.maximum`), `m` on a choosable row opens a form in place of the
+list, status `maximum`: `Maximum for <email>`, one line per window (`session`, `week`) prefilled
+with the row's own value in percent, the hint `1-100, empty for none`. Digits and Backspace edit
+the focused window (three digits at most), `↑`/`↓` move between windows, `⏎` checks each value (a
+bad one shows its refusal in the hint line and stays) and returns `{kind: "maximum", id, maximum}`
+(a number per window set, `null` for a window emptied that had a value, absent for one left empty),
+and `esc` returns to the list. The choice goes through the selector's action loop like a removal:
+the selector closes, the dispatcher calls `backend.setMaximum` (`setClaudeAccountMaximum`, then the
+registry is invalidated), and the selector reopens on a fresh read with the result line as its
+notice and the cursor on that row: ``<email> is used up to 80% of its session and 60% of its
+week.`` (only the windows set) or ``<email> has no maximum of its own.``. No command-line form is
+built. Keys in use in the list: `↑` `↓`, `⏎`, `esc`, Ctrl+C, `a`, `d`, `m`, `c`.
+
 **What a row shows.** A Claude plan is shown only by the plan name saved for the account
 (`claudePlanName`, `claude-plan.ts`; the `plan display name`, `plan display name source` and `plan
 display name pattern` facts, read from Claude Code 2.1.333's `Mx`): the profile's
@@ -1874,7 +1936,9 @@ claudish's internal words (holder, owner, item, grant, store, handoff, journal).
 was written goes to the debug log only); ``Added <email>.``, ``Logged in again as <email>.``,
 ``<email> is already added.``;
 ``<email> is already active.``; an automatic switch: ``Switched to <email>. <other> hit its weekly
-limit.`` (or `session`, from the row's window at 100%); ``Removed <email>.``, and for the active
+limit.`` (or `session`, from the recorded window, else the row's window at 100%), or ``Switched to
+<email>. <other> reached its 60% week maximum.`` when the switch was for its own maximum;
+``Removed <email>.``, and for the active
 account ``Removed <email>. Claude Code stays logged in to it.``; an unknown account in Claude Code:
 ``Claude Code is logged in to an account claudish doesn't know. Add it first: claudish add claude
 --from-claude-code``; Claude Code's lock busy: ``Claude Code is saving its login right now. Try

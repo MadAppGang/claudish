@@ -241,6 +241,10 @@ export interface LastFollow {
   to: string;
   outcome: FollowOutcome;
   reason?: string;
+  /** Why the held account was spent: its limit, or its own maximum. */
+  why?: "limit" | "maximum";
+  /** The window that said so, when one did. */
+  window?: "session" | "week";
   /** The item binding key the follow was for. */
   item?: string;
 }
@@ -330,7 +334,7 @@ function parseFollowClaim(raw: unknown): FollowClaim | undefined {
 
 function parseLastFollow(raw: unknown): LastFollow | undefined {
   if (!isRecord(raw)) return undefined;
-  const { at, from, to, outcome, reason, item } = raw;
+  const { at, from, to, outcome, reason, why, window, item } = raw;
   if (
     typeof at !== "number" ||
     !Number.isFinite(at) ||
@@ -347,6 +351,8 @@ function parseLastFollow(raw: unknown): LastFollow | undefined {
     to,
     outcome: outcome as FollowOutcome,
     ...(typeof reason === "string" ? { reason } : {}),
+    ...(why === "limit" || why === "maximum" ? { why } : {}),
+    ...(window === "session" || window === "week" ? { window } : {}),
     ...(typeof item === "string" ? { item } : {}),
   };
 }

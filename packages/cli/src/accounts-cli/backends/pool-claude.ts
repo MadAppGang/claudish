@@ -14,6 +14,7 @@ import type { ClaudeHarnessLoginDeps } from "../../auth/accounts/claude-harness-
 import type { ClaudeImportDeps } from "../../auth/accounts/claude-import.js";
 import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
+import type { AccountMaximumChange } from "../../auth/accounts/types.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "../backend.js";
 import { AccountCommandError } from "../errors.js";
@@ -209,7 +210,9 @@ async function withFollow(
     if (full?.some((w) => w.name === "session")) return "session";
     return undefined;
   };
-  return [...output, ...followLines(state, { ...context, labels, limitOf, verbose })];
+  const maximumOf = (id: string, window: "session" | "week") =>
+    list.find((row) => row.id === id)?.maximum?.[window === "session" ? "5h" : "7d"];
+  return [...output, ...followLines(state, { ...context, labels, limitOf, maximumOf, verbose })];
 }
 
 /** `switch claude --follow on|off`: the setting only; nothing of Claude Code's is read. */
@@ -235,6 +238,25 @@ async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<
   }).followSuspended;
   if (suspended) {
     lines.push("It waits until the stopped switch is finished: claudish switch claude --resume");
+  }
+  return lines;
+}
+
+/** One account's own maximum: the setting only; nothing of Claude Code's is read. */
+async function setMaximum(
+  deps: ClaudeBackendDeps,
+  ref: AccountRef,
+  change: AccountMaximumChange
+): Promise<string[]> {
+  const { setClaudeAccountMaximum } = await import("../../auth/accounts/claude-management.js");
+  const { changed, lines } = setClaudeAccountMaximum(
+    (await handoffDeps(deps)).configPath,
+    ref.id,
+    change
+  );
+  if (changed) {
+    const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+    getAccountRegistry().invalidate();
   }
   return lines;
 }
@@ -710,6 +732,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         });
       }),
     setFollow: (value) => setFollow(deps, value),
+    setMaximum: (ref, change) => translated(() => setMaximum(deps, ref, change)),
     resume: () =>
       translated(async () => {
         const { resumeClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");

@@ -4,6 +4,7 @@
  * `default`, over its existing login.
  */
 
+import type { AccountMaximum, AccountMaximumChange } from "../auth/accounts/types.js";
 import type { TableRow } from "./views/account-table.js";
 
 /** One account as the dispatcher and the selector see it. */
@@ -22,6 +23,8 @@ export interface AccountRow {
   /** Set when `switch claude` cannot take this row, with the reason. */
   notSwitchable?: string;
   enabled?: boolean;
+  /** The account's own maximum, percent per window (a Claude account). */
+  maximum?: AccountMaximum;
 }
 
 /** An account named by generated id. */
@@ -74,6 +77,8 @@ export interface AccountBackend {
   ): Promise<string[]>;
   resume?(): Promise<string[]>;
   setFollow?(value: "on" | "off"): Promise<string[]>;
+  /** Set or clear one account's own maximum per window; the lines say what it is now. */
+  setMaximum?(ref: AccountRef, change: AccountMaximumChange): Promise<string[]>;
   usage?(
     ref: AccountRef | undefined,
     o: {

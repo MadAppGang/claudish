@@ -21,6 +21,28 @@ function clock(at: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/**
+ * What the held account reached: `reached its 60% week maximum` when the
+ * switch was for its own maximum, else `hit its weekly limit`.
+ */
+function spentText(
+  last: NonNullable<FollowState["lastFollow"]>,
+  o: {
+    limitOf?: (id: string) => string | undefined;
+    maximumOf?: (id: string, window: "session" | "week") => number | undefined;
+  }
+): string {
+  if (last.why === "maximum") {
+    const percent = last.window ? o.maximumOf?.(last.from, last.window) : undefined;
+    const parts = [percent !== undefined ? `${percent}%` : "", last.window ?? ""].filter(Boolean);
+    return `reached its ${parts.length > 0 ? `${parts.join(" ")} ` : ""}maximum`;
+  }
+  const recorded =
+    last.window === "week" ? "weekly" : last.window === "session" ? "session" : undefined;
+  const limit = recorded ?? o.limitOf?.(last.from);
+  return `hit its ${limit ? `${limit} ` : ""}limit`;
+}
+
 export function followLines(
   state: FollowState,
   o: FollowViewContext & {
@@ -28,6 +50,8 @@ export function followLines(
     labels: ReadonlyMap<string, string>;
     /** The limit an account hit (`weekly`, `session`), when its usage says. */
     limitOf?: (id: string) => string | undefined;
+    /** An account's own maximum for a window, in percent, when it has one. */
+    maximumOf?: (id: string, window: "session" | "week") => number | undefined;
     /** A follow that did not switch, with its reason. */
     verbose?: boolean;
   }
@@ -37,10 +61,9 @@ export function followLines(
   if (o.setting === "off") lines.push(dim("Automatic switching is off."));
   const last = state.lastFollow;
   if (last?.outcome === "switched") {
-    const limit = o.limitOf?.(last.from);
     lines.push(
       dim(
-        `Switched to ${name(last.to)}. ${name(last.from)} hit its ${limit ? `${limit} ` : ""}limit.` +
+        `Switched to ${name(last.to)}. ${name(last.from)} ${spentText(last, o)}.` +
           (o.verbose ? ` (${clock(last.at)})` : "")
       )
     );

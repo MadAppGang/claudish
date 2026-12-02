@@ -23,6 +23,8 @@ import { type TokenStore, storeFor } from "./token-store.js";
 import {
   ACCOUNT_ID_PATTERN,
   ACCOUNT_LABEL_PATTERN,
+  ACCOUNT_MAXIMUM_SLOTS,
+  type AccountMaximumChange,
   type AccountRecord,
   type AccountStoreKind,
   type SubscriptionAccountsEntry,
@@ -148,6 +150,62 @@ function validSelector(selector: string): void {
       "An account selector is a label or an email: 1 to 254 characters, no control characters."
     );
   }
+}
+
+/** A window as Claude Code names it on its usage screen. */
+const MAXIMUM_WINDOW_NAME: Readonly<Record<string, string>> = { "5h": "session", "7d": "week" };
+
+/** The line that says an account's own maximum as it now is. */
+function maximumLine(name: string, fractions: Record<string, number> | undefined): string {
+  const parts = ACCOUNT_MAXIMUM_SLOTS.flatMap((slot) => {
+    const value = fractions?.[slot];
+    return value === undefined
+      ? []
+      : [`${Math.round(value * 100)}% of its ${MAXIMUM_WINDOW_NAME[slot]}`];
+  });
+  return parts.length === 0
+    ? `${name} has no maximum of its own.`
+    : `${name} is used up to ${parts.join(" and ")}.`;
+}
+
+/**
+ * Set or clear one Claude account's own maximum, per window. A number (an
+ * integer 1..100, percent) sets the window, `null` clears it, an absent key
+ * leaves it; clearing the last window removes the field. One config
+ * transaction: the generation moves only on a change. It touches no token,
+ * no store and nothing Claude Code reads, so no refresh gate is taken and an
+ * open switch does not refuse it. The caller invalidates the registry.
+ */
+export function setClaudeAccountMaximum(
+  configPath: () => string,
+  id: string,
+  change: AccountMaximumChange
+): { changed: boolean; lines: string[] } {
+  if (!ACCOUNT_ID_PATTERN.test(id)) {
+    throw new Error("Not a generated account id, as `claudish usage --json` shows.");
+  }
+  for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
+    const value = change[slot];
+    if (value === undefined || value === null) continue;
+    if (!Number.isInteger(value) || value < 1 || value > 100) {
+      throw new Error("A maximum is a whole percent from 1 to 100, or empty for none.");
+    }
+  }
+  let line = "";
+  const changed = mutateAccountsConfig(configPath(), PROVIDER, (entry) => {
+    const row = entry.accounts.find((a) => a.id === id);
+    if (!row) throw new Error("No such Claude account. See them: claudish usage claude");
+    const next: Record<string, number> = { ...(row.maxUsageByWindow ?? {}) };
+    for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
+      const value = change[slot];
+      if (value === null) delete next[slot];
+      else if (value !== undefined) next[slot] = value / 100;
+    }
+    if (Object.keys(next).length === 0) delete row.maxUsageByWindow;
+    else row.maxUsageByWindow = next;
+    line = maximumLine(named(asRecord(row)), row.maxUsageByWindow);
+  });
+  return { changed, lines: [line] };
 }
 
 export class ClaudeAccountManagement {

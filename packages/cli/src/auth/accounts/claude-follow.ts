@@ -1,5 +1,6 @@
 /**
- * Automatic follow: when the account Claude Code holds (H) is exhausted and a
+ * Automatic follow: when the account Claude Code holds (H) is spent (exhausted,
+ * or at its own maximum: `heldSpent`) and a
  * request was served by another Claude account claudish holds (T), Claude
  * Code's login is switched to T, unattended.
  *
@@ -19,7 +20,11 @@ import { type ClaudeCodeItemGrant, writerRunning } from "../claude-code-credenti
 import {
   FOLLOW_CLAIM_MS,
   FOLLOW_SPACING_MS,
+  type SpentCause,
+  type SpentFacts,
   followEnabled,
+  heldSpent,
+  heldSpentCause,
   itemBindingKey,
 } from "./claude-follow-trigger.js";
 import {
@@ -45,13 +50,14 @@ import {
   type StateStore,
   getStateStore,
 } from "./state-store.js";
-import type { AccountRef, SubscriptionAccountsEntry } from "./types.js";
+import type { AccountRef, SubscriptionAccountsEntry, UsageSnapshot } from "./types.js";
 
 const PROVIDER = "native-anthropic";
 
 const RESUME = "claudish switch claude --resume";
 
-export { followEnabled, itemBindingKey };
+export { followEnabled, heldSpent, heldSpentCause, itemBindingKey };
+export type { SpentCause, SpentFacts };
 
 // ---------------------------------------------------------------------------
 // The decision: pure
@@ -79,7 +85,7 @@ export interface FollowFacts {
   /** H, as the proxy named it. */
   from: string;
   /** The one account Claude Code holds in the item; null when none or several. */
-  held: { id: string; exhaustedUntil?: number } | null;
+  held: ({ id: string } & SpentFacts) | null;
   target: FollowTargetFacts | null;
   /** The claim on disk belongs to a process that still runs, and is not this one's. */
   claimLive: boolean;
@@ -103,21 +109,30 @@ function settingReason(f: FollowFacts): string | null {
   return null;
 }
 
-/** Why H or T stop a follow; null when neither does. */
-function accountReason(f: FollowFacts): string | null {
-  const { held, target: t, now } = f;
-  if (!held || held.id !== f.from) return `${f.from} is not the account Claude Code holds`;
-  if (held.exhaustedUntil === undefined || held.exhaustedUntil <= now) {
-    return `${f.from} is not exhausted`;
-  }
-  if (!t) return "no Claude account has that id";
-  if (t.id === held.id) return `${t.id} is already the account Claude Code holds`;
+/**
+ * Why T may not be the account a follow moves Claude Code's login to; null
+ * when it may. `overThreshold` already reads T's own maximum, so a T at its
+ * own maximum is over its switch threshold.
+ */
+export function targetReason(t: FollowTargetFacts, heldId: string, now: number): string | null {
+  if (t.id === heldId) return `${t.id} is already the account Claude Code holds`;
   if (t.holder !== "claudish") return `${t.id} is not an account claudish holds`;
   if (!t.enabled) return `${t.id} is disabled`;
   if (t.needsReauth) return `${t.id} needs a login`;
   if (t.exhaustedUntil !== undefined && t.exhaustedUntil > now) return `${t.id} is exhausted`;
   if (t.overThreshold) return `${t.id} is over its switch threshold`;
   return null;
+}
+
+/** Why H or T stop a follow; null when neither does. */
+function accountReason(f: FollowFacts): string | null {
+  const { held, target: t, now } = f;
+  if (!held || held.id !== f.from) return `${f.from} is not the account Claude Code holds`;
+  if (heldSpent(held, now) === null) {
+    return `${f.from} is neither exhausted nor at its maximum`;
+  }
+  if (!t) return "no Claude account has that id";
+  return targetReason(t, held.id, now);
 }
 
 /** Why another follow, finished or running, stops this one; null when none does. */
@@ -174,8 +189,16 @@ export function claimLive(
   return writerRunning(grant, { pid: claim.pid, started: claim.lstart });
 }
 
-function heldFacts(id: string, exhaustedUntil: number | undefined): FollowFacts["held"] {
-  return exhaustedUntil === undefined ? { id } : { id, exhaustedUntil };
+function heldFacts(
+  row: SubscriptionAccountsEntry["accounts"][number],
+  state: { exhaustedUntil?: number; usage?: UsageSnapshot } | undefined
+): FollowFacts["held"] {
+  return {
+    id: row.id,
+    ...(state?.exhaustedUntil !== undefined ? { exhaustedUntil: state.exhaustedUntil } : {}),
+    ...(state?.usage ? { usage: state.usage } : {}),
+    ...(row.maxUsageByWindow ? { maxUsageByWindow: row.maxUsageByWindow } : {}),
+  };
 }
 
 export interface FollowRequest {
@@ -218,7 +241,7 @@ export function readFollowFacts(
       ...followState,
     },
     from: request.from,
-    held: heldRow ? heldFacts(heldRow.id, accounts[heldRow.id]?.exhaustedUntil) : null,
+    held: heldRow ? heldFacts(heldRow, accounts[heldRow.id]) : null,
     target: targetRow
       ? {
           id: targetRow.id,
@@ -231,6 +254,7 @@ export function readFollowFacts(
           overThreshold: isUsageOverThreshold(targetState?.usage, now, {
             ...(entry.switchAt !== undefined ? { switchAt: entry.switchAt } : {}),
             ...(entry.switchAtByWindow ? { switchAtByWindow: entry.switchAtByWindow } : {}),
+            ...(targetRow.maxUsageByWindow ? { maxUsageByWindow: targetRow.maxUsageByWindow } : {}),
           }),
         }
       : null,
@@ -249,6 +273,10 @@ export interface FollowResult {
   reason?: string;
   /** A refused follow's closed reason; present only when `outcome` is `refused`. */
   refusal?: FollowRefusalKind;
+  /** Why H was spent when the follow was decided: its limit, or its own maximum. */
+  why?: SpentCause["why"];
+  /** The window that said so, when one did. */
+  window?: SpentCause["window"];
 }
 
 function errorText(err: unknown): string {
@@ -523,6 +551,8 @@ async function settleClaim(
               to: result.to,
               outcome: result.outcome,
               ...(result.reason ? { reason: result.reason } : {}),
+              ...(result.why ? { why: result.why } : {}),
+              ...(result.window ? { window: result.window } : {}),
               item: claim.item,
             },
         ...(result.outcome === "unknown"
@@ -627,8 +657,11 @@ export async function runClaudeFollow(
   const readDeps = { configPath: deps.configPath, state, now };
 
   let decision: FollowDecision;
+  let cause: SpentCause | null = null;
   try {
-    decision = followDecision(readFollowFacts(request, readDeps));
+    const facts = readFollowFacts(request, readDeps);
+    decision = followDecision(facts);
+    cause = facts.held ? heldSpentCause(facts.held, facts.now) : null;
   } catch (err) {
     return refused(err);
   }
@@ -680,7 +713,11 @@ export async function runClaudeFollow(
     decidedAt = now();
     ended = outcomeOf(err);
   }
-  const result = done(ended.outcome, ended.reason, ended.refusal);
+  const result: FollowResult = {
+    ...done(ended.outcome, ended.reason, ended.refusal),
+    ...(cause ? { why: cause.why } : {}),
+    ...(cause?.window ? { window: cause.window } : {}),
+  };
   await settleClaim(state, claim, result, { decidedAt, record: ended.record !== false }, logLine);
   return result;
 }

@@ -445,6 +445,37 @@ describe("an action chosen in the selector returns to the selector", () => {
     expect(opened[1]?.focusId).toBe(SIDE.id);
   });
 
+  test("REQ-10: submitting a maximum edit shows both window changes for the selected row", async () => {
+    const work = tableOf({ ...WORK, maximum: { "7d": 95 } });
+    let side = tableOf({ ...SIDE, maximum: { "5h": 90 } });
+    const notice = "Updated the maximum for side.";
+    const f = fakeBackend([], {
+      rows: async () => [work, side],
+      setMaximum: async (ref, change) => {
+        if (ref.id !== side.id) throw new Error("only side can be edited");
+        const maximum = { ...side.maximum };
+        for (const slot of ["5h", "7d"] as const) {
+          const value = change[slot];
+          if (value === null) delete maximum[slot];
+          else if (value !== undefined) maximum[slot] = value;
+        }
+        side = { ...side, maximum };
+        return [notice];
+      },
+    });
+
+    const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "maximum", row: side, maximum: { "5h": null, "7d": 60 } },
+    ]);
+
+    expect(opened[0]?.maximum).toBe(true);
+    expect(opened[1]?.rows.map(({ id, maximum }) => ({ id, maximum }))).toEqual([
+      { id: WORK.id, maximum: { "7d": 95 } },
+      { id: SIDE.id, maximum: { "7d": 60 } },
+    ]);
+    expect(result).toEqual({ stdout: [notice], stderr: [], exitCode: 0 });
+  });
+
   test("switch offers no `add` when the account needs a name first", async () => {
     const f = fakeBackend([WORK, SIDE]);
     const { opened } = await runSelecting(["switch", "codex"], f.backend, []);

@@ -71,6 +71,8 @@ export interface AccountCandidate {
   ownershipUnknown?: string;
   /** The request's own bearer is this held account's, so it can serve without a token. */
   servableByInbound?: boolean;
+  /** This account's own maximum per window slot; replaces the shared threshold there. */
+  maxUsageByWindow?: Record<string, number>;
 }
 
 export interface SelectOptions {
@@ -195,9 +197,18 @@ export function pressure(candidate: AccountCandidate, now: number): number | nul
   return windows.reduce((max, w) => Math.max(max, w.usedFraction), 0);
 }
 
-/** The threshold for one window: its own override, else the pool default. */
-function thresholdFor(slot: string, opts: SelectOptions): number {
-  return opts.switchAtByWindow?.[slot] ?? opts.switchAt ?? DEFAULT_SWITCH_AT;
+/**
+ * The threshold for one window: the account's own maximum for it, else the
+ * window's override, else the pool default. An account's own maximum replaces
+ * the shared value in either direction: 0.6 switches earlier than a 0.9
+ * `switchAt`, and 1.0 lets that one account drain to its limit.
+ */
+export function thresholdFor(
+  slot: string,
+  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow">,
+  own?: Record<string, number>
+): number {
+  return own?.[slot] ?? opts.switchAtByWindow?.[slot] ?? opts.switchAt ?? DEFAULT_SWITCH_AT;
 }
 
 /**
@@ -211,17 +222,23 @@ export function isOverThreshold(
   now: number,
   opts: SelectOptions
 ): boolean {
-  return isUsageOverThreshold(candidate.usage, now, opts);
+  return isUsageOverThreshold(candidate.usage, now, {
+    ...(opts.switchAt !== undefined ? { switchAt: opts.switchAt } : {}),
+    ...(opts.switchAtByWindow ? { switchAtByWindow: opts.switchAtByWindow } : {}),
+    ...(candidate.maxUsageByWindow ? { maxUsageByWindow: candidate.maxUsageByWindow } : {}),
+  });
 }
 
-/** {@link isOverThreshold} on a usage reading alone. */
+/** {@link isOverThreshold} on a usage reading alone; `maxUsageByWindow` is the account's own. */
 export function isUsageOverThreshold(
   usage: UsageSnapshot | null | undefined,
   now: number,
-  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow">
+  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow"> & {
+    maxUsageByWindow?: Record<string, number>;
+  }
 ): boolean {
   return liveWindows(usage ?? null, now).some(
-    (w) => w.usedFraction >= thresholdFor(w.slot, { now, ...opts })
+    (w) => w.usedFraction >= thresholdFor(w.slot, opts, opts.maxUsageByWindow)
   );
 }
 

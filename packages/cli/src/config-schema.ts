@@ -296,6 +296,14 @@ export const SubscriptionAccountSchema = z.object({
   store: AccountStoreKindSchema,
   enabled: z.boolean().optional(),
   addedAt: z.string(),
+  /**
+   * Claude accounts only: how full this account may get before selection and
+   * the automatic follow move off it, per window slot (`5h`, `7d`), each a
+   * fraction in (0, 1]. It replaces `switchAt` / `switchAtByWindow` for that
+   * account and window. Listed here because `z.object` drops an unlisted key,
+   * so the field would be saved and then gone from every row read back.
+   */
+  maxUsageByWindow: z.record(z.string(), z.number().gt(0).max(1)).optional(),
 });
 
 /** Codex slot names. Positions, not durations — see the block comment above. */
