@@ -12,7 +12,7 @@
  * token.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../../logger.js";
 import {
@@ -72,6 +72,11 @@ export function saveConfigAccount(
   block: ConfigAccountBlock
 ): void {
   atomicWriteFileSync(blockPath(env, id), `${JSON.stringify(block, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** Deletes the copy claudish keeps for `id`; a copy that is not there is not an error. */
+export function deleteSavedConfigAccount(env: NodeJS.ProcessEnv, id: string): void {
+  rmSync(blockPath(env, id), { force: true });
 }
 
 /** The block Claude Code would write for `profile`, read now. Null when the profile names no organization. */

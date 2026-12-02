@@ -11,6 +11,7 @@
 
 import { confirm } from "@inquirer/prompts";
 import { ACCOUNT_LABEL_RULE, emailMatches, labelTaken } from "./account-label.js";
+import { deleteSavedConfigAccount } from "./claude-config-account.js";
 import { sameClaudeAccount } from "./claude-identity.js";
 import { type Holder, claudeOwnership } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
@@ -342,6 +343,11 @@ export class ClaudeAccountManagement {
         await this.store(target.store).delete(target);
       } catch {
         warnings.push(`The account is removed, but claudish couldn't delete its saved login.`);
+      }
+      try {
+        deleteSavedConfigAccount(this.env, target.id);
+      } catch {
+        warnings.push("The account is removed, but claudish couldn't delete its saved details.");
       }
     });
     return [
