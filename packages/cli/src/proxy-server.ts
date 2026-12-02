@@ -34,6 +34,7 @@ import type { FallbackCandidate } from "./handlers/fallback-handler.js";
 import { ROUTED_HANDLER_KEY_PREFIX, createHandlerSet } from "./handlers/handler-set.js";
 import { loadAdvisorSwapConfig } from "./handlers/native-handler-advisor.js";
 import { NativeHandler } from "./handlers/native-handler.js";
+import { withSafeguardResultsStrip } from "./handlers/safeguards-strip.js";
 import { wrapAnthropicError } from "./handlers/shared/anthropic-error.js";
 import {
   LOGIN_ONLY_SIGNING,
@@ -616,6 +617,9 @@ export async function createProxyServer(
   // `probeHopOrigin` is the probe's routed-hop mark, already filtered through
   // `probeHopOriginOf`: always absent on a proxy that is not a probe proxy.
   //
+  // `resolved.native` says the request goes to the `NativeHandler`: the one
+  // handler whose `safeguard_results` is Anthropic's own (`safeguards-strip.ts`).
+  //
   // `resolved.nativeModel` is set when the target was a `claude@<id>` spec: the
   // native passthrough forwards the request's own model, so the caller rewrites
   // it to the bare `<id>` before the handler sees it (Anthropic answers a
@@ -623,11 +627,13 @@ export async function createProxyServer(
   const getHandlerForRequest = async (
     requestedModel: string,
     probeHopOrigin?: "routed",
-    resolved?: { nativeModel?: string; signing?: NativeSigning }
+    resolved?: { nativeModel?: string; signing?: NativeSigning; native?: boolean }
   ): Promise<ModelHandler> => {
     const out: RequestResolution = {};
     const handler = await resolveHandlerForRequest(requestedModel, out, probeHopOrigin);
     if (out.refusal) return new RefusingHandler(out.refusal);
+    // Read here, before the marker wrapper below hides the class.
+    if (resolved) resolved.native = handler instanceof NativeHandler;
     if (resolved && out.nativeModel) resolved.nativeModel = out.nativeModel;
     if (resolved && out.signing) resolved.signing = out.signing;
     return out.markers && (out.markers.mode || out.markers.speed)
@@ -1493,7 +1499,7 @@ export async function createProxyServer(
       // The advisor wrapper goes on the RESOLVED handler (FallbackHandler
       // included), once per request, around the hooks. See `withAdvisor` and
       // `withRequestHooks` above.
-      const resolved: { nativeModel?: string; signing?: NativeSigning } = {};
+      const resolved: { nativeModel?: string; signing?: NativeSigning; native?: boolean } = {};
       const resolvedHandler = await getHandlerForRequest(
         body.model,
         requestProbeHopOrigin(c),
@@ -1502,7 +1508,14 @@ export async function createProxyServer(
       const signing = resolved.signing ?? defaultRequestSigning(body.model);
       setNativeSigning(c, signing);
       if (options.nativeAccountPool) setNativePoolScope(c, options.nativeAccountPool);
-      const handler = withAdvisor(withRequestHooks(resolvedHandler), signing, advisorPresence);
+      // The strip sits outside the hooks, so a hook that replaces the response
+      // is covered too, and is skipped only for the NativeHandler, whose
+      // `safeguard_results` is Anthropic's own. See `safeguards-strip.ts`.
+      const handler = withAdvisor(
+        withSafeguardResultsStrip(withRequestHooks(resolvedHandler), resolved.native === true),
+        signing,
+        advisorPresence
+      );
       if (resolved.nativeModel) body.model = resolved.nativeModel;
 
       // Route. The `await` is load-bearing: `return handler.handle(...)` hands

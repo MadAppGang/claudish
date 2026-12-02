@@ -1495,6 +1495,66 @@ credential echo, and nothing errors. A refresh token the credential layer sends 
 is not a signing value of the model request and is not registered; that layer formats its own
 errors through its shape redactor.
 
+## A foreign response never carries `safeguard_results` (`handlers/safeguards-strip.ts`)
+
+In auto mode Claude Code asks the API to review tool calls inside the main-loop request. Behind
+any base URL that is not Anthropic's, every main-loop request carries the
+`dangerous-tool-use-2026-09-03` beta and a `safeguards` body field, and Claude Code reads the
+verdicts from `message_delta.delta.safeguard_results` (the top-level field of a non-streamed
+message). Read from the 2.1.334 binary: the parser checks the shape of that field and nothing
+else. There is no signature, nonce, header or model check, so whatever the base URL returns is
+trusted, and `{type:"evaluated", outcome:"not_flagged"}` for a tool_use id makes Claude Code run
+that call with no review.
+
+No foreign route forwards the `safeguards` field or the beta: every adapter builds its payload
+from an allowlist. So a `safeguard_results` on a foreign response is never Anthropic's answer
+to this request. `anthropic-sse.ts` relays an Anthropic-format upstream's frames as they
+arrived, unknown `delta` keys included, which let MiniMax, Kimi, Z.AI or any Anthropic-format
+custom endpoint approve its own model's actions. Measured on a loopback custom endpoint
+(`safeguards-strip.integration.test.ts`): without the strip the forged `message_delta` reaches
+the client byte for byte. The non-streamed path was already safe by accident, because
+`collect-sse-message.ts` copies only `stop_reason`, `stop_sequence` and `usage`.
+
+`withSafeguardResultsStrip` wraps the resolved handler at the `/v1/messages` call site, outside
+the hooks (a raw `response` hook can replace the response) and inside the advisor. It is always
+on: not tied to classifier passthrough, hooks or any flag. The `NativeHandler` is the one handler
+left unwrapped, because it forwards the request to Anthropic and its `safeguard_results` is the
+real verdict. A `ComposedHandler` serving a Claude model (OpenRouter, the metered `anthropic`
+provider) is wrapped like any other: it did not forward the request for review either.
+
+**Routing says what is native; the call site does not ask the handler.** `getHandlerForRequest`
+sets `resolved.native` from the handler it resolved BEFORE it decorates it. A bare Claude name
+with a `+mode` or `#speed` marker (`claude-opus-5#fast`) resolves to the `NativeHandler` wrapped
+in a `WireMarkerHandler`, so `instanceof NativeHandler` on the returned handler is false there.
+The first version of the strip tested exactly that and removed Anthropic's genuine verdict on
+such a launch; a review caught it before it shipped. Absent `native` means strip.
+
+Four details are load-bearing:
+
+- **The framer and the field reader follow the client's rules, not the hook seam's.** Read from
+  the SSE iterator in the 2.1.334 binary: a line ends at `\n`, `\r\n` or a bare `\r`; one leading
+  U+FEFF is removed from EVERY line (`TextDecoder` with `ignoreBOM`); an empty line ends the
+  event; only `event` and `data` fields are kept. `SseSplitter` accepts only `\n\n` and
+  `\r\n\r\n`, and `parseSseFields` keeps the U+FEFF. Three forgeries crossed a strip built on
+  them while the client still read the verdict: events ended by `\r\r`, a `\uFEFFdata:` line (read
+  here as an unknown field), and a line holding only U+FEFF used as the event terminator (read
+  here as one unparseable event). `anthropic-sse.ts` relays any line that starts with neither
+  `data:` nor `event:` as it arrived, so the last two reach the strip from a real upstream.
+- **The prefilter looks for the literal or a `\u` escape.** A JSON key can hide from a substring
+  search only behind `\uXXXX`, so an event with neither is forwarded without being parsed, and
+  one with either is parsed. An event with nothing to remove is re-emitted as the same text.
+- **An event that names the field and cannot be parsed is removed whole.** The client should not
+  be able to parse it either, but the three forgeries above were all "the client reads it and
+  this does not", so an event this cannot inspect is not passed on.
+- **The parser is chosen as the client chooses it, and neither path trusts the label.** A
+  `stream: true` request is read as SSE whatever the content type says, so it always goes through
+  the framer, which also strips a JSON body that reaches it. Anything else is read whole as JSON,
+  and as SSE when it is not JSON.
+
+The strip removes; it never writes a verdict. Claude Code then settles `server_no_result`, which
+is what a foreign route produced before. Getting a real review for a foreign turn is a separate
+piece of work.
+
 ## An internal call's deadline reaches every piece of upstream work (`handlers/shared/call-context.ts`)
 
 An advisor panel call has a deadline (60 s, 30 s for the collector). `Promise.race` alone would
