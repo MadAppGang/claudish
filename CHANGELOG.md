@@ -2,6 +2,24 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.2] - 2026-12-02
+
+### Bug Fixes
+
+- pin magmux v0.20.7 in .github/magmux.env *(pane)* ([`4078654`](https://github.com/MadAppGang/claudish/commit/407865451f89684eb50af447d0f0e4831c53d430))
+- match npm view's "npm error code E404" line exactly *(release)* ([`4344615`](https://github.com/MadAppGang/claudish/commit/434461511e22dd4d3182f5156195dcac693cfecc))
+- retry npm publish on the duplicate transparency-log 409 *(release)* ([`9626605`](https://github.com/MadAppGang/claudish/commit/9626605063d35e79e2782bd282b49e0c85ee2041))
+- raise the routing review --max-turns from 60 to 120 *(release)* ([`307631f`](https://github.com/MadAppGang/claudish/commit/307631fd3c0a60d4833b6fa4c3794f9d898ec75f))
+
+### Documentation
+
+- record what magmux 0.20.6 and 0.20.7 fix in the empty box *(pane)* ([`2444b09`](https://github.com/MadAppGang/claudish/commit/2444b096b110e5443707564aecc5862a8e8c7155))
+- update CHANGELOG.md for v14.32.1([`78d5c48`](https://github.com/MadAppGang/claudish/commit/78d5c48314daf40897986bf8096b068a5130d227))
+
+### Refactoring
+
+- state the MAX_TURNS rationale without its history *(release)* ([`824550b`](https://github.com/MadAppGang/claudish/commit/824550b4e0af347469d643d60766ddecf77b82f9))
+
 ## [14.32.1] - 2026-12-02
 
 ### Bug Fixes
