@@ -1,12 +1,34 @@
-import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { NO_USAGE_LINE } from "./account-forecast-render.js";
-import { allowanceReportSchema } from "./auth/accounts/allowance-report-schema.js";
-import { buildResponseRow } from "./auth/accounts/ledger/ledger-row.js";
+/**
+ * `claudish usage codex --forecast` and `claudish remove codex`, run as the
+ * real CLI in a child process over a scratch HOME.
+ */
 
-async function run(args: string[], recorded = false, command = "forecast", probeHelp = false) {
+import { setKeychainTestDeps } from "./providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { afterAll, describe, expect, test } = await import("bun:test");
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { NO_USAGE_LINE } = await import("./account-forecast-render.js");
+const { allowanceReportSchema } = await import("./auth/accounts/allowance-report-schema.js");
+const { buildResponseRow } = await import("./auth/accounts/ledger/ledger-row.js");
+
+afterAll(() => {
+  setKeychainTestDeps(null);
+});
+
+async function run(
+  args: string[],
+  recorded = false,
+  command = "forecast",
+  probeHelp = false,
+  lead: string[] = []
+) {
   const home = mkdtempSync(join(tmpdir(), "allowance-cli-contract-"));
   try {
     const configDir = join(home, ".claudish");
@@ -91,6 +113,11 @@ async function run(args: string[], recorded = false, command = "forecast", probe
         rows.map((r) => JSON.stringify(r)).join("\n") + "\n"
       );
     }
+    // A forecast is `usage codex --forecast …`; any other command is its own verb.
+    const argv =
+      command === "forecast"
+        ? ["usage", "codex", "--forecast", ...args]
+        : [command, ...lead, ...args];
     const helpProbe = `
       const { spyOn } = await import("bun:test");
       const reader = await import(${JSON.stringify(new URL("./auth/accounts/ledger/ledger-reader.ts", import.meta.url).href)});
@@ -98,21 +125,15 @@ async function run(args: string[], recorded = false, command = "forecast", probe
       let reads = 0, reports = 0;
       spyOn(reader, "readLedger").mockImplementation(async () => { reads++; return {rows:[], skipped:0}; });
       spyOn(service.AllowanceService.prototype, "report").mockImplementation(async () => { reports++; throw new Error("help must not build a report"); });
-      const { accountCommand } = await import(${JSON.stringify(new URL("./account-command.ts", import.meta.url).href)});
-      await accountCommand(${JSON.stringify([command, ...args])});
+      const { accountsCli } = await import(${JSON.stringify(new URL("./accounts-cli/run.ts", import.meta.url).href)});
+      const result = await accountsCli(${JSON.stringify(argv)});
+      for (const line of result.stdout) console.log(line);
       console.log("HELP_PROBE " + JSON.stringify({reads, reports}));
     `;
     const child = Bun.spawn(
       probeHelp
         ? [process.execPath, "--no-env-file", "-e", helpProbe]
-        : [
-            process.execPath,
-            "--no-env-file",
-            join(import.meta.dir, "index.ts"),
-            "account",
-            command,
-            ...args,
-          ],
+        : [process.execPath, "--no-env-file", join(import.meta.dir, "index.ts"), ...argv],
       {
         env: {
           ...process.env,
@@ -144,7 +165,7 @@ async function run(args: string[], recorded = false, command = "forecast", probe
     rmSync(home, { recursive: true, force: true });
   }
 }
-describe("account forecast CLI contract", () => {
+describe("usage codex --forecast CLI contract", () => {
   test("32 removing a file-backed account preserves strategy in the rewritten config", async () => {
     const r = await run(["codex", "home", "--yes"], false, "remove");
     expect(r.code).toBe(0);
@@ -196,13 +217,13 @@ describe("account forecast CLI contract", () => {
       expect(r.stderr).toContain("--horizon must be between 1h and 7d");
     }, 30_000);
   }
-  for (const args of [["--help"], ["-h"], ["--json", "--provider", "codex", "--help"]]) {
+  for (const args of [["--help"], ["-h"], ["--json", "--help"]]) {
     test("L3 forecast help exits zero: " + args.join(" "), async () => {
       const r = await run(args);
       expect(r.code).toBe(0);
       expect(r.stdout).toStartWith("Usage:");
       expect(r.stdout).toContain(
-        "claudish account forecast [--json] [--horizon <h|d>] [--provider codex]"
+        "claudish usage  [<provider>] [<account>] [--json] [--verbose] [--refresh] [--forecast [--horizon <h|d>]]"
       );
       expect(r.stderr).toBe("");
     }, 30_000);
@@ -214,31 +235,23 @@ describe("account forecast CLI contract", () => {
     expect(r.stdout).toContain('HELP_PROBE {"reads":0,"reports":0}');
     expect(r.stderr).toBe("");
   }, 30_000);
-  test("L3 an unknown argument exits two with forecast-specific help", async () => {
+  test("L3 an unknown argument exits two with one line", async () => {
     const r = await run(["--bogus"]);
     expect(r.code).toBe(2);
     expect(r.stdout).toBe("");
-    expect(r.stderr).toContain("Unknown account forecast argument: --bogus");
-    expect(r.stderr).toContain("claudish account forecast [--json]");
+    expect(r.stderr).toBe("claudish usage codex: unknown flag --bogus.\n");
   }, 30_000);
-  for (const provider of ["codex", "openai-codex"]) {
-    test("L4 accepts --provider " +
-      provider +
-      " and returns the canonical claudish provider", async () => {
-      const r = await run(["--provider", provider, "--json"]);
-      expect(r.code).toBe(0);
-      expect(allowanceReportSchema.parse(JSON.parse(r.stdout)).provider).toBe("openai-codex");
-    }, 30_000);
-  }
-  for (const [args, message] of [
-    [["--provider", "gemini"], 'unknown provider "gemini"'],
-    [["--provider", "claude"], "has no allowance model yet"],
-    [["--provider", "anthropic"], "has no allowance model yet"],
-    [["--provider"], "--provider needs a value"],
-    [["--provider", "--json"], "--provider needs a value"],
+  test("L4 the provider's claudish name reads the same report", async () => {
+    const r = await run(["--json"], false, "usage", false, ["openai-codex", "--forecast"]);
+    expect(r.code).toBe(0);
+    expect(allowanceReportSchema.parse(JSON.parse(r.stdout)).provider).toBe("openai-codex");
+  }, 30_000);
+  for (const [argv, message] of [
+    [["usage", "claude", "--forecast"], "--forecast applies to codex only"],
+    [["usage", "--forecast"], "--forecast applies to codex only"],
   ] as const) {
-    test("L4 rejects " + args.join(" ") + " with a clear provider error", async () => {
-      const r = await run([...args]);
+    test("L4 rejects " + argv.join(" ") + " with a clear provider error", async () => {
+      const r = await run(argv.slice(1), false, argv[0]);
       expect(r.code).toBe(2);
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain(message);

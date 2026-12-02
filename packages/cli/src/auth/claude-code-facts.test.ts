@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { claudeCodeConfigDir, claudeCodeGlobalConfigPath } from "./claude-code-facts.js";
 
 // Claude Code's rule, measured on 2.1.325: unset → `~/.claude`; any string value,
@@ -43,5 +46,28 @@ describe("claudeCodeGlobalConfigPath", () => {
     expect(claudeCodeGlobalConfigPath({ HOME: "/h", CLAUDE_CONFIG_DIR: " /x " }, "/w")).toBe(
       "/w/ /x /.claude.json"
     );
+  });
+
+  // Claude Code 2.1.333's `nE`: a non-empty legacy `<config dir>/.config.json` wins.
+  test("a non-empty legacy .config.json in the config dir is the file", () => {
+    const home = mkdtempSync(join(tmpdir(), "claudish-legacy-config-"));
+    try {
+      mkdirSync(join(home, ".claude"));
+      writeFileSync(join(home, ".claude", ".config.json"), "{}");
+      expect(claudeCodeGlobalConfigPath({ HOME: home }, "/w")).toBe(
+        join(home, ".claude", ".config.json")
+      );
+      writeFileSync(join(home, ".claude", ".config.json"), "");
+      expect(claudeCodeGlobalConfigPath({ HOME: home }, "/w")).toBe(join(home, ".claude.json"));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // `SD()`: a custom OAuth URL names the file `.claude-custom-oauth.json`.
+  test("a custom OAuth URL adds the -custom-oauth suffix", () => {
+    expect(
+      claudeCodeGlobalConfigPath({ HOME: "/h", CLAUDE_CODE_CUSTOM_OAUTH_URL: "https://x" }, "/w")
+    ).toBe("/h/.claude-custom-oauth.json");
   });
 });

@@ -262,7 +262,7 @@ Report a claudish error to developers. Always ask the user for consent before ca
 
 Read-only. Reports the Codex account pool of this machine: each account's remaining capacity, the
 burn rate, any projected gap with its remedy, the trajectory, and each Claude Code session's share.
-It is the same report `claudish account forecast --json` prints (`claudish.allowance.v1`), wrapped
+It is the same report `claudish usage codex --forecast --json` prints (`claudish.allowance.v1`), wrapped
 as `{contract_version, capabilities, allowance, reason?}`. With no Codex account pool, `allowance`
 is `null` and `reason` says why. It sends nothing to any vendor.
 

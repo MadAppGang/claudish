@@ -76,6 +76,15 @@ host-managed and is not refused. Separately, any launch where claudish does not 
 explicit claudish spec Claude Code cannot serve. Both rules and
 their reasons: [`model-lineup.md`](model-lineup.md) R17 and R18.
 
+**The Claude account pool applies only on a launch that keeps the login.** `nativePoolScopeFor`
+(`launcher/claude-launch.ts`) gives the proxy a pool scope only when `childAuthControl` says
+claudish controls the child's auth, `CLAUDE_CODE_OAUTH_TOKEN` is not in the environment, and no
+settings layer claudish reads sets a Claude login token (`settingsClaudeLoginToken` neither `set`
+nor `unknown`): a login delivered by the environment or a settings `env` block is not the one in
+Claude Code's item, and the pool attributes requests by that item. The scope names the item
+(`claudeCodeItemBinding`); everything else about the child's environment is unchanged. See
+[`accounts.md`](accounts.md), *The Claude pool, as built*.
+
 ## The two Claude launches
 
 `--model claude@<id>` and `--model anthropic@<id>` (`a@`, `api@`) each start a monitor session
@@ -164,7 +173,9 @@ presence only, which credential Claude Code would start with. A stored Console k
 directory but keeps `.claude.json` at `$HOME/.claude.json`, measured; or the Keychain item `Claude
 Code[-<hash>]`) with no claude.ai login refuses the launch: Claude Code 2.1.325 sends that key as
 `x-api-key` with no `authorization` and shows no login screen, so every request would get the
-401. No login of any kind refuses it with the `/login` text. A store that did not answer
+401. No login of any kind refuses it with the `/login` text. `switch claude` writes the same
+`.claude.json`, but only its `oauthAccount` key; it never adds, changes or removes `primaryApiKey`
+(`accounts.md` § Claude Code's config file). A store that did not answer
 (`unknown`) is not refused; each request is still checked. An OAuth Keychain lookup that did not
 answer makes the result `unknown` even when a Console key was found. The check reads the
 environment the child will hold: a non-empty `CLAUDE_CODE_OAUTH_TOKEN` in the `env` block of an

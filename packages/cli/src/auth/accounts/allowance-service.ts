@@ -102,6 +102,7 @@ import { atomicWriteFileSync } from "./atomic-write.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
+  type LedgerProvider,
   type LedgerRow,
   SESSION_PATTERN,
   buildNoEligibleRow,
@@ -114,11 +115,12 @@ import { allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
 import { getAccountRegistry } from "./registry.js";
 import { StateStore, getStateStore } from "./state-store.js";
-import type {
-  AccountProvider,
-  AccountRef,
-  AllowanceSelectionHint,
-  UsageSnapshot,
+import {
+  type AccountProvider,
+  type AccountRef,
+  type AllowanceSelectionHint,
+  type UsageSnapshot,
+  isAccountProvider,
 } from "./types.js";
 
 /** Thread map bounds (§2.2): LRU 512, entries idle for over 24 h dropped. */
@@ -316,7 +318,7 @@ export function allowanceNotice(
   const hours = Math.round((end - start) / HOUR_MS);
   const remedy = remedyText(alert.remedy, start, formatTime);
   const advice = remedy ? ` ${remedy.charAt(0).toUpperCase()}${remedy.slice(1)}.` : "";
-  return `${vendor} allowance: at the current rate ${who} spent ${formatTime(start)} and blocked until ${formatTime(end)} (${hours} h).${advice} \`claudish account forecast\``;
+  return `${vendor} allowance: at the current rate ${who} spent ${formatTime(start)} and blocked until ${formatTime(end)} (${hours} h).${advice} \`claudish usage codex --forecast\``;
 }
 
 function emptyAlertsFile(): AlertsFile {
@@ -364,6 +366,23 @@ export interface UsageAttemptRecord {
   /** null for an attempt that billed nothing this handler saw (quota, early error). */
   tokens: TokenCounts | null;
   finalInput: number | null;
+  usage?: UsageSnapshot;
+}
+
+/** One attempt of an account outside the allowance model, by provider and account id only. */
+export interface UsageHistoryRecord {
+  provider: LedgerProvider;
+  accountId: string;
+  requestId: string;
+  attempt: number;
+  at: number;
+  session: string | null | undefined;
+  model: string;
+  reason: SelectReason | undefined;
+  outcome: ResponseOutcome;
+  tokens: TokenCounts | null;
+  finalInput: number | null;
+  /** The provider's window readings, for a pooled provider; ignored for a single login. */
   usage?: UsageSnapshot;
 }
 
@@ -416,6 +435,40 @@ export class AllowanceService {
       }
       appendUsageRow(row, this.env);
       this.afterResponse(row);
+    } catch {
+      this.warnOnce("a usage row could not be recorded");
+    }
+  }
+
+  /**
+   * Append one attempt's row for an account no allowance model plans: a Claude
+   * account, or a single login's `default`. The row carries no label. History
+   * only, read by `claudish stats`. Synchronous, never throws, never awaits.
+   */
+  recordHistory(attempt: UsageHistoryRecord): void {
+    try {
+      const row = buildResponseRow({
+        provider: attempt.provider,
+        requestId: attempt.requestId,
+        attempt: attempt.attempt,
+        at: attempt.at,
+        accountId: attempt.accountId,
+        label: null,
+        planClass: null,
+        session: attempt.session,
+        model: attempt.model,
+        reason: attempt.reason,
+        outcome: attempt.outcome,
+        tokens: attempt.tokens,
+        finalInput: attempt.finalInput,
+        usage: attempt.usage,
+        parent: this.parentSession,
+      });
+      if (!row) {
+        this.warnOnce("a usage row failed its guards and was not written");
+        return;
+      }
+      appendUsageRow(row, this.env);
     } catch {
       this.warnOnce("a usage row could not be recorded");
     }
@@ -637,7 +690,7 @@ export class AllowanceService {
   }
 
   /**
-   * The `AllowanceReport` (§3.1), the single builder for `account forecast`,
+   * The `AllowanceReport` (§3.1), the single builder for `usage codex --forecast`,
    * its `--json` and the MCP tool: load, refresh, one alert evaluation (which
    * also refreshes the forecast), then the trajectory over `horizonMs` and the
    * contributions of each account's binding window. Validated against
@@ -675,7 +728,7 @@ export class AllowanceService {
   /**
    * The pool's active account as `state.json` says it NOW: the model's
    * `poolActive` is refreshed at most every REFRESH_MIN_MS, and the report's
-   * `accounts[].active` must match `account list`. Read from `statePath(this.env)`,
+   * `accounts[].active` must match `usage`. Read from `statePath(this.env)`,
    * not the process singleton, so a service built for another accounts dir reads
    * its own file. An unreadable or corrupt file falls back to the model's value.
    */
@@ -775,6 +828,8 @@ export class AllowanceService {
   /** After a recorded response: buffer it until the request settles. */
   private afterResponse(row: LedgerRow): void {
     const provider = row.provider;
+    // Only a pool has an allowance model; a single login's rows are history only.
+    if (!isAccountProvider(provider)) return;
     const m = this.modelFor(provider);
     this.buffer(m, toEvent(row));
     if (row.kind === "response" && row.outcome === "ok") {
@@ -1472,9 +1527,9 @@ export function buildReport(input: ReportInput): AllowanceReport {
           })),
         lambda: null,
         calibration: { beta: g?.quality ?? "prior", kappa: k?.quality ?? null },
-        // `account list`'s predicate (pool.ts `isActive`); an active id outside `accounts[]` flags none.
+        // `usage`'s predicate (pool.ts `isActive`); an active id outside `accounts[]` flags none.
         active: poolActive !== null && v.account === poolActive,
-        // The registry position (`accountsEvent`), disabled accounts counted: `account list`'s number − 1.
+        // The registry position (`accountsEvent`), disabled accounts counted: `usage`'s number − 1.
         order: v.order,
         lostAtReset: lost
           ? {

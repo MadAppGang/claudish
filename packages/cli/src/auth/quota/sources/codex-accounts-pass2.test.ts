@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-// `claudish quota codex`: one read-only usage read per configured account,
+// `claudish usage codex`: one read-only usage read per configured account,
 // signed for that account through the Codex transport and the account pool.
 // A subprocess gets HOME before Bun starts; tokens live in file stores only.
 const src = resolve(import.meta.dir, "../../..");

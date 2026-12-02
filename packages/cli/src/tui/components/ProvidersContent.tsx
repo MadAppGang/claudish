@@ -126,7 +126,7 @@ export function ProvidersContent({
 
   // One nested account row, in the provider row's own columns:
   //   bullet  PROVIDER (`├ label`)  STATUS  AUTH (🌐)  KEY (oauth···)  DESCRIPTION
-  // The bullet is filled only for the account used first (`account use`); with
+  // The bullet is filled only for the account used first (`switch`); with
   // no preference every account row shows `○`. Usage windows live in the detail
   // panel, not here.
   const getAccountRow = (p: ProviderDef, account: AccountView, row: ProviderListRow) => {

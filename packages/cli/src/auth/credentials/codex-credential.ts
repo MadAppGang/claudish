@@ -197,7 +197,7 @@ export class CodexPoolHalf implements CredentialProvider {
   /**
    * The legacy browser login. `CodexOAuth.login()` refuses before the browser
    * when Codex rows are configured, so pooled accounts are added with
-   * `claudish account add codex`, never through this path.
+   * `claudish add codex`, never through this path.
    */
   async login(): Promise<void> {
     await this.legacy.login?.();
@@ -205,7 +205,7 @@ export class CodexPoolHalf implements CredentialProvider {
 
   /**
    * The legacy logout. With rows configured `CodexOAuth.logout()` refuses before
-   * anything is unlinked and names `claudish account remove codex <label>` (the
+   * anything is unlinked and names `claudish remove codex <label>` (the
    * enrolled `legacy-codex-file` row's label when there is one); a legacy-only
    * config deletes the file as before. Without this method the composite's
    * `primary.logout?.()` was a silent no-op for every Codex user.

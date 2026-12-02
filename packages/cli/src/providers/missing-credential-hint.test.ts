@@ -72,9 +72,9 @@ describe("describeMissingCredential — dual-mode (OAuth) providers", () => {
     // a second name table. That is the right call, and this is what keeps it
     // true: the failure mode of the coupling rotting is a printed command that
     // silently does not work.
-    const { findProvider } = await import("../auth/auth-commands.js");
+    const { resolveProvider } = await import("../accounts-cli/capabilities.js");
     for (const name of oauthProviders) {
-      expect(findProvider(name)).not.toBeNull();
+      expect(resolveProvider(name)).not.toBeNull();
     }
   });
 });

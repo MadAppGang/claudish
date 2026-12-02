@@ -377,7 +377,7 @@ test("REQ-4 id disambiguates two matching email accounts", async () => {
 test("REQ-4 unknown, control, oversized and absent selectors write nothing", async () => {
   const r = await run("invalid-selectors");
   for (const error of r.errors) expect(error).toBeTruthy();
-  expect(r.errors[0]).toBe("No such Codex account; run `claudish account list`.");
+  expect(r.errors[0]).toBe("No such Codex account; run `claudish usage`.");
   expect(r.after).toEqual(r.before);
 }, 30_000);
 
@@ -394,7 +394,7 @@ test("REQ-5 rename changes only label and generation, preserving row order, disa
     "Renamed Codex account work (id " + accounts.accounts[0].id + ") to jack@example.com."
   );
   expect(r.lines[0]).toContain("work (id " + accounts.accounts[0].id + ")");
-  expect(r.oldError).toBe("No such Codex account; run `claudish account list`.");
+  expect(r.oldError).toBe("No such Codex account; run `claudish usage`.");
   expect(r.selected[0]).toContain("jack@example.com (id " + accounts.accounts[0].id + ")");
 }, 30_000);
 
@@ -445,7 +445,7 @@ test("legacy logout refusal quotes a label containing a space", async () => {
   const r = await run("legacy-logout-hint");
   expect(r.error).toBe(
     "The legacy Codex login is account legacy renamed. Remove it with " +
-      "`claudish account remove codex 'legacy renamed' --delete-file`."
+      "`claudish remove codex 'legacy renamed' --delete-file`."
   );
   expect(r.legacyUnchanged).toBe(true);
 }, 30_000);

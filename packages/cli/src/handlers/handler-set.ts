@@ -33,7 +33,7 @@ import { resolveRemoteProvider } from "../providers/remote-provider-registry.js"
 import { LocalTransport } from "../providers/transport/local.js";
 import { OpenRouterProviderTransport } from "../providers/transport/openrouter.js";
 import { PoeProvider } from "../providers/transport/poe.js";
-import { RefusingHandler } from "../providers/wire-handler.js";
+import { RefusingHandler, bundledListRefusal } from "../providers/wire-handler.js";
 import { bundledTaggedCache } from "./bundled-tagged-cache.js";
 import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
 import type { ModelHandler } from "./types.js";
@@ -68,9 +68,17 @@ type InvocationMode = ComposedHandlerOptions["invocationMode"];
  */
 export const ROUTED_HANDLER_KEY_PREFIX = "routed:";
 
+/** The cache key prefix of a named spec's offline refusal (`openRouter` with `named`). */
+const NAMED_OFFLINE_KEY_PREFIX = "named-offline:";
+
 export interface HandlerSet {
-  /** OpenRouter handler for a target model (a `RefusingHandler` when its wire is not chat). */
-  openRouter(targetModel: string, invocationMode?: InvocationMode): ModelHandler;
+  /**
+   * OpenRouter handler for a target model (a `RefusingHandler` when its wire is
+   * not chat). `named` is true for an explicit `openrouter@` spec, never for a
+   * hop of a routing chain: while the bundled recommended list is the catalog, a
+   * named spec it publishes no OpenRouter connection for is refused.
+   */
+  openRouter(targetModel: string, invocationMode?: InvocationMode, named?: boolean): ModelHandler;
   /** Legacy `poe:` handler; null without a Poe credential. */
   poe(targetModel: string, invocationMode?: InvocationMode): Promise<ModelHandler | null>;
   /** Local handler (`ollama/`, `lmstudio@`, a URL); null when the spec is not local. */
@@ -148,7 +156,8 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
   // Helper to get or create OpenRouter handler for a target model
   const getOpenRouterHandler = (
     targetModel: string,
-    invocationMode?: ComposedHandlerOptions["invocationMode"]
+    invocationMode?: ComposedHandlerOptions["invocationMode"],
+    named?: boolean
   ): ModelHandler => {
     // For explicit @ syntax: strip provider prefix (openrouter@google/gemini → google/gemini)
     // For already-resolved vendor/model IDs (qwen/qwen3.5-plus-02-15): use as-is to preserve
@@ -157,9 +166,26 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
     const parsed = parseModelSpec(targetModel);
     const modelId = targetModel.includes("@") ? parsed.model : targetModel;
 
+    const originAtStart = catalogOrigin();
+    if (named) {
+      // Kept apart from the handler a routed hop of the same model gets. Tagged
+      // as built from the bundled list, so a catalog arriving later rebuilds it.
+      const namedKey = `${NAMED_OFFLINE_KEY_PREFIX}${modelId}`;
+      const refused = openRouterHandlerCache.get(namedKey);
+      if (refused) return refused;
+      const offline = bundledListRefusal(
+        "openrouter",
+        modelId,
+        resolveConnection("openrouter", modelId)
+      );
+      if (offline) {
+        const refusing = new RefusingHandler(offline);
+        openRouterHandlerCache.set(namedKey, refusing, originAtStart);
+        return refusing;
+      }
+    }
     const cached = openRouterHandlerCache.get(modelId);
     if (cached) return cached;
-    const originAtStart = catalogOrigin();
     const wired = chatWireConnection("openrouter", modelId);
     if (wired.refusal) {
       const refusing = new RefusingHandler(wired.refusal);

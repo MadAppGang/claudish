@@ -19,7 +19,7 @@ writeFileSync(configPath, JSON.stringify({version:"1.0.0", defaultProfile:"defau
 const rows = () => JSON.parse(readFileSync(configPath, "utf8")).subscriptionAccounts?.["openai-codex"]?.accounts ?? [];
 const fileStore = new FileTokenStore();
 const legacyStore = new LegacyCodexFileStore();
-let seq = 0, pkceCount = 0, chooserCount = 0;
+let seq = 0, pkceCount = 0;
 let identity = {chatgptAccountId:"identity-work", email:"work@example.com", plan:"Pro"};
 const login = value => ({credentials:{access_token:"test-access-" + pkceCount, refresh_token:"test-refresh-" + pkceCount, expires_at:2000000000000}, identity:value});
 const deps = {
@@ -28,8 +28,6 @@ const deps = {
   pkce: async () => { pkceCount++; return login(identity); },
   print: () => {},
   confirm: async () => true,
-  interactive: () => false,
-  chooseAccount: async () => { chooserCount++; throw new Error("a labelled login must not ask"); },
   newStore: () => fileStore,
   store: kind => kind === "legacy-codex-file" ? legacyStore : fileStore,
   state: new StateStore(), invalidate: () => {},
@@ -49,18 +47,19 @@ if (scenario === "two-label") {
   const before = tokens(), count = pkceCount;
   identity = {chatgptAccountId:"identity-spare", email:"spare@example.com", plan:"Pro"};
   const lines = await manager.loginCodex("spare");
-  result = {lines, before, after:tokens(), logins:pkceCount - count, chooserCount};
+  result = {lines, before, after:tokens(), logins:pkceCount - count};
 } else if (scenario === "two-unknown") {
   await add("work", "work");
   await add("spare", "spare");
   const before = tokens(), count = pkceCount;
   const error = await failure(() => manager.loginCodex("nope"));
   result = {error, before, after:tokens(), logins:pkceCount - count};
-} else if (scenario === "two-no-terminal") {
+} else if (scenario === "two-no-label") {
   await add("work", "work");
   await add("spare", "spare");
+  const before = tokens(), count = pkceCount;
   const error = await failure(() => manager.loginCodex());
-  result = {error, chooserCount};
+  result = {error, before, after:tokens(), logins:pkceCount - count};
 } else if (scenario === "one-no-label") {
   await add("work", "work");
   const count = pkceCount;
@@ -137,7 +136,6 @@ async function run(scenario: string): Promise<any> {
 test("with two accounts, a label logs in that account only, without asking", async () => {
   const r = await run("two-label");
   expect(r.logins).toBe(1);
-  expect(r.chooserCount).toBe(0);
   expect(r.lines.join("\n")).toContain("spare");
   const [workBefore, spareBefore] = r.before;
   const [workAfter, spareAfter] = r.after;
@@ -152,9 +150,10 @@ test("with two accounts, an unknown label refuses before the browser and lists t
   expect(r.error).toBe("No Codex account is named nope. The accounts are: work, spare.");
 }, 30_000);
 
-test("with two accounts and no terminal, the refusal names `claudish login codex <label>`", async () => {
-  const r = await run("two-no-terminal");
-  expect(r.chooserCount).toBe(0);
+test("with two accounts, no label refuses before the browser and names `claudish login codex <label>`", async () => {
+  const r = await run("two-no-label");
+  expect(r.logins).toBe(0);
+  expect(r.after).toEqual(r.before);
   expect(r.error).toBe("Codex has 2 accounts; log one in with `claudish login codex <label>`.");
 }, 30_000);
 

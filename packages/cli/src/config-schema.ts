@@ -271,11 +271,20 @@ export type CustomEndpointWire = z.infer<typeof CustomEndpointWireSchema>;
  * (`locks/<provider>/<id>.lock`, `tokens/<provider>/<id>.json`); the pattern is
  * what keeps an account-list edit from becoming a path traversal.
  */
+/**
+ * Every field of `AccountIdentity` (`auth/accounts/types.ts`): `z.object` drops
+ * a key it does not list, so a field missing here is saved to the file and then
+ * gone from every row read back (`identity-schema.test.ts` pins the set).
+ */
 export const AccountIdentitySchema = z.object({
   accountUuid: z.string().optional(),
+  organizationUuid: z.string().optional(),
+  orgName: z.string().optional(),
   chatgptAccountId: z.string().optional(),
   email: z.string().optional(),
   plan: z.string().optional(),
+  rateLimitTier: z.string().optional(),
+  planName: z.string().optional(),
 });
 
 export const AccountStoreKindSchema = z.enum(["keychain", "file", "legacy-codex-file"]);
@@ -302,12 +311,17 @@ export const SubscriptionAccountsEntrySchema = z.object({
    * The allowance model's selection strategy, exactly `DEPLOYABLE`
    * (`allowance/strategies/strategy.ts`). Declared here because the entry is a
    * non-strict object: an undeclared key is stripped on parse and lost on the
-   * first `account add`/`remove` write. Absent means `sticky`.
+   * first `add`/`remove` write. Absent means `sticky`.
    */
   strategy: z.enum(["sticky", "ebr", "lookahead"]).optional(),
   /**
+   * Claude accounts only: whether claudish switches Claude Code's login by
+   * itself when the account it holds is exhausted. Absent means `on`.
+   */
+  follow: z.enum(["on", "off"]).optional(),
+  /**
    * The generated id of the account selection tries first while it is
-   * eligible (`claudish account use`). An id rather than a label, so a rename
+   * eligible (`claudish switch`). An id rather than a label, so a rename
    * keeps it; one that names no row matches nothing.
    */
   preferred: z

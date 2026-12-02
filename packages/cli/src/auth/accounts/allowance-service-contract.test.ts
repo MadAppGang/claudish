@@ -290,7 +290,7 @@ describe("service and pool contracts", () => {
     const transition = { id: "id", level: "warn" as const, to: "raised" as const, at: T };
     const format = (at: number) => (at === T ? "Thu 14:00" : "Sat 09:00");
     expect(M.allowanceNotice("openai-codex", transition, alert, 2, format)).toBe(
-      "Codex allowance: at the current rate both accounts are spent Thu 14:00 and blocked until Sat 09:00 (43 h). Cut to 60 % of current rate until Sat 09:00, or pause 14 h. `claudish account forecast`"
+      "Codex allowance: at the current rate both accounts are spent Thu 14:00 and blocked until Sat 09:00 (43 h). Cut to 60 % of current rate until Sat 09:00, or pause 14 h. `claudish usage codex --forecast`"
     );
     expect(M.allowanceNotice("openai-codex", { ...transition, to: "cleared" }, undefined, 2)).toBe(
       "Codex allowance: the projected gap has cleared."

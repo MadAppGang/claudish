@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ACCOUNT_VERBS } from "../accounts-cli/capabilities.js";
 import { classifyPassthroughTokens } from "../cli.js";
 import {
   PRINT_ONLY_FLAGS,
@@ -144,6 +145,9 @@ describe("SUBCOMMAND_WORDS matches index.ts's subcommand dispatch (drift guard)"
       /firstPositional === "([^"]+)"/g,
     ])
       for (const m of src.matchAll(re)) if (!m[1]?.startsWith("-")) words.add(m[1] as string);
+    // The account verbs dispatch through one predicate rather than a literal comparison.
+    if (src.includes("isAccountVerbInvocation(args"))
+      for (const verb of ACCOUNT_VERBS) words.add(verb);
     expect(words.size).toBeGreaterThan(10); // the scan still finds the dispatch block
     expect([...words].sort()).toEqual([...SUBCOMMAND_WORDS].sort());
   });

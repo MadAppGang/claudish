@@ -1,16 +1,35 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { accountCommand } from "./account-command.js";
-import {
-  AccountPool,
-  resetAccountPoolsForTests,
-  setAccountPoolForTests,
-} from "./auth/accounts/pool.js";
-import { AccountRegistry, setAccountRegistryForTests } from "./auth/accounts/registry.js";
-import { StateStore, setStateStoreForTests } from "./auth/accounts/state-store.js";
-import type { TokenStore } from "./auth/accounts/token-store.js";
+/**
+ * `claudish usage`: the pooled providers' account blocks from the account list
+ * and `state.json`, never token material, and an unreadable account list
+ * reported as such rather than as zero accounts.
+ */
+
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+const noSecurity = (): never => {
+  throw new Error("test reached the real security");
+};
+setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
+
+const { afterAll, afterEach, beforeEach, describe, expect, test } = await import("bun:test");
+const { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { accountsCli } = await import("./run.js");
+const { codexBackend } = await import("./backends/pool-codex.js");
+const { claudeBackend } = await import("./backends/pool-claude.js");
+const { AccountPool, resetAccountPoolsForTests, setAccountPoolForTests } = await import(
+  "../auth/accounts/pool.js"
+);
+const { AccountRegistry, setAccountRegistryForTests } = await import(
+  "../auth/accounts/registry.js"
+);
+const { StateStore, setStateStoreForTests } = await import("../auth/accounts/state-store.js");
+type TokenStore = import("../auth/accounts/token-store.js").TokenStore;
+
+afterAll(() => {
+  setKeychainTestDeps(null);
+});
 
 let dir = "";
 let configPath = "";
@@ -21,13 +40,13 @@ let stateLockPath = "";
 const displayStore: TokenStore = {
   kind: "file",
   read: async () => {
-    throw new Error("accountCommand must not read token material");
+    throw new Error("usage must not read token material");
   },
   write: async () => {
-    throw new Error("accountCommand must not write token material");
+    throw new Error("usage must not write token material");
   },
   delete: async () => {
-    throw new Error("accountCommand must not delete token material");
+    throw new Error("usage must not delete token material");
   },
   describe: () => "isolated test store",
 };
@@ -63,17 +82,32 @@ function installPools(now = Date.parse("2026-09-12T12:00:00.000Z")): void {
   }
 }
 
+/**
+ * The old `list` is `usage`; the old `status` (detail lines for every pool) is
+ * `usage claude --verbose` then `usage codex --verbose`; `--json` is the
+ * overview's JSON.
+ */
 async function capture(args: string[]): Promise<string> {
+  const json = args.includes("--json");
+  const verb = args.find((a) => !a.startsWith("-"));
+  const runs = json
+    ? [["usage", "--json"]]
+    : verb === "status"
+      ? [
+          ["usage", "claude", "--verbose"],
+          ["usage", "codex", "--verbose"],
+        ]
+      : [["usage"]];
   const lines: string[] = [];
-  const realLog = console.log;
-  const realError = console.error;
-  console.log = (...values: unknown[]) => lines.push(values.map(String).join(" "));
-  console.error = (...values: unknown[]) => lines.push(values.map(String).join(" "));
-  try {
-    await accountCommand(args);
-  } finally {
-    console.log = realLog;
-    console.error = realError;
+  for (const argv of runs) {
+    const result = await accountsCli(argv, {
+      backendFor: async (entry) =>
+        entry.key === "codex"
+          ? codexBackend({ liveUsage: async () => [] })
+          : claudeBackend({ readUsage: async () => new Map() }),
+      terminal: { stdinTTY: false, stdoutTTY: false },
+    });
+    lines.push(...result.stdout, ...result.stderr);
   }
   const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
   return lines.join("\n").replace(sgr, "");
@@ -156,10 +190,11 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("7d 14%");
+      expect(output).toMatch(/\s7D\s/);
+      expect(output).toMatch(/codex-work\s+14% \(5d/);
       expect(output).not.toContain("91%");
-      expect(output).not.toContain("5h");
-      expect(output).not.toContain("refilled since last seen");
+      expect(output).not.toContain("RESET 5H");
+      expect(output).not.toContain("have reset since");
 
       // Mutation caught: print an expired window or discard every window in an old reading.
     });
@@ -200,10 +235,11 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("5h 41%");
-      expect(output).toContain("7d 14%");
-      expect(output).not.toContain("refilled since last seen");
-      expect(output).not.toContain("usage unknown");
+      // The week has no reset time: its cell shows only the percent.
+      expect(output).toMatch(/5H\s+7D$/m);
+      expect(output).toMatch(/codex-work\s+41% \(1h\)\s+14%$/m);
+      expect(output).not.toContain("have reset since");
+      expect(output).not.toContain("No usage seen");
 
       // Mutation caught: hide future windows or treat a missing reset time as expired.
     });
@@ -245,12 +281,14 @@ describe("account command usage window freshness", () => {
       const output = await capture([command]);
 
       expect(output).toContain("codex-work");
-      expect(output).toContain("refilled since last seen");
-      expect(output).not.toContain("usage unknown");
+      if (command === "status") {
+        expect(output).toContain("Its limits have reset since its last use.");
+      }
+      expect(output).not.toContain("No usage seen");
       expect(output).not.toContain("91%");
       expect(output).not.toContain("73%");
-      expect(output).not.toContain("5h");
-      expect(output).not.toContain("7d");
+      expect(output).not.toContain("RESET 5H");
+      expect(output).not.toContain("RESET 7D");
 
       // Mutation caught: label fully reset usage as unknown or keep a reset window's percentage.
     });
@@ -270,8 +308,9 @@ describe("read-only account command", () => {
     const output = await capture(["list"]);
 
     expect(output).toContain("codex");
-    expect(output).toContain("default (legacy file)");
-    expect(output).toContain("never contacted · isolated test store");
+    expect(output).toMatch(/^acct-legacy\s+default$/m);
+    expect(output).not.toContain("never contacted");
+    expect(output).not.toContain("isolated test store");
     expect(() => readFileSync(configPath, "utf8")).toThrow();
 
     // Mutation caught: omit legacy synthesis from list, or persist it as a config
@@ -350,12 +389,10 @@ describe("read-only account command", () => {
     const output = await capture(["status"]);
 
     expect(output).toContain("claude-work");
-    expect(output).toContain("codex-work");
-    expect(output).toContain("7d 81%");
-    expect(output).toContain("active");
-    expect(output).toContain("codex-spare");
-    expect(output).toMatch(/resets .*\(in 1h 0m\)/);
-    expect(output).toContain("switch at 90% (per window: primary 80%)");
+    expect(output).toMatch(/^codex-work\s+pro\s+81%\s+active$/m);
+    expect(output).toMatch(/^codex-spare\s+-$/m);
+    expect(output).toMatch(/Limit reached; resets .*\(in 1h 0m\)\./);
+    expect(output).toContain("Moves to the next account when one is 90% used (primary 80%).");
 
     // Mutation caught: render only one-account/legacy shapes, omit blocker detail,
     // or key the displayed threshold by displayId instead of the primary slot.
@@ -371,7 +408,7 @@ describe("read-only account command", () => {
     expect(output).toContain(configPath);
     expect(output).toContain("invalid JSON");
     expect(output).toContain("Repair the named config field");
-    expect(output).not.toContain("No subscription accounts are configured");
+    expect(output).not.toContain("No accounts yet");
 
     // Mutation caught: catch the registry error as an empty report, which prints
     // the reassuring but false `No subscription accounts` message.
@@ -389,7 +426,7 @@ describe("read-only account command", () => {
         expect(output).toContain("Could not read the");
         expect(output).toContain(configPath);
         expect(output).toContain("Refusing to treat an unreadable account list as an empty one");
-        expect(output).not.toContain("No subscription accounts are configured");
+        expect(output).not.toContain("No accounts yet");
       } finally {
         chmodSync(configPath, 0o600);
       }
@@ -480,12 +517,12 @@ describe("account list shows each Codex account's identity", () => {
     installPools();
 
     const output = await capture(["list"]);
-    const rowOf = (label: string) =>
-      output.split("\n").find((line) => new RegExp(`^\\s*[●○] ${label}(\\s|$)`).test(line)) ?? "";
+    const rowOf = (account: string) =>
+      output.split("\n").find((line) => line.startsWith(`${account} `) || line === account) ?? "";
 
-    expect(rowOf("work")).toContain("work-owner@example.test");
-    expect(rowOf("spare")).toContain("acct-spare-0002");
-    const me = rowOf("me@example\\.test");
+    expect(rowOf("work-owner@example.test")).toMatch(/\swork$/);
+    expect(rowOf("acct-spare-0002")).toMatch(/\sspare$/);
+    const me = rowOf("me@example.test");
     expect(me).not.toBe("");
     expect(me.split("me@example.test")).toHaveLength(2);
 

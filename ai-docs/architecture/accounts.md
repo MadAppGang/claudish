@@ -12,17 +12,20 @@
 **Status:** Phases 0, 1 and **2a** are built, and Phase 2a **shipped in v14.5.0** (2026-10-25,
 merge commit `8567bab8`, PR #351). The Codex pool is **on the request path**:
 `makeCodexCredential()` installs `CodexPoolHalf`, HTTP quota rotation runs in `ComposedHandler`, and
-the mutating `claudish account … codex` verbs exist. Phase 2a is verified two ways. Targeted tests
+the mutating `claudish add|login|remove|switch codex` verbs exist. Phase 2a is verified two ways. Targeted tests
 drive the production factory, transport and handler in an isolated child against loopback OAuth,
 token and metered listeners. A real two-account run on 2026-10-22 used the owner's legacy login
 `default` and a second owned login `second`: after one `cx@` turn `default` read `7d 41%`; with
 `switchAt` lowered to 30% the next turn selected `second` (`5h 0% · 7d 0%  active`). Rotation on a
 real quota 429 was not exercised: claudish never exhausts an account on purpose. D8 (a real
-in-stream `usage_limit_reached` capture) now gates Phase 2b, not a merge. Phase 2b, the Claude
-pool, the `account use` handoff and polish are planned. Phase V ran on 2026-10-29: Claude Code
-facts are measured against Claude Code **2.1.312**. MTL-372 (the legacy Codex file move into the
-Keychain) is built on branch `worktree-mtl-260-pool-binary-validation` and not yet released.
-**Last updated:** 2026-11-03.
+in-stream `usage_limit_reached` capture) now gates Phase 2b, not a merge. **Phases 3 and 4 are
+built**: the Claude pool is on the native request path for a launch that keeps the user's login
+(*The Claude pool, as built*), and `claudish switch claude` switches Claude Code's own login
+item under Claude Code's locks (*Switching Claude Code's login, as built*). Phase 2b and Phase 5 are
+planned. Claude Code facts were measured against **2.1.312** in Phase V (2026-10-29) and re-checked
+against **2.1.332** on 2026-12-01
+([`claude-code-2.1.332-checks-2026-12-01.md`](../reports/claude-code-2.1.332-checks-2026-12-01.md)).
+**Last updated:** 2026-12-01.
 
 **Errors go through main's classifier.** Every failed sign, refresh, forced re-sign and
 response-side accounts query is answered by `ComposedHandler.answerAuthFailure`
@@ -70,8 +73,8 @@ Decisions, rows and code comments cite these.
 | F4 | On a quota rejection, mark exhausted until reset and retry the identical request once. Anthropic: 429 with `anthropic-ratelimit-unified-status: rejected`. Codex: a 429/403 quota body, or in-stream `usage_limit_reached` before any content |
 | F5 | When every account is spent, name each account and its reset, or say it needs a login |
 | F6 | Usage comes from ordinary response headers; idle accounts are polled only in long-lived processes |
-| F7 | `claudish account add\|import\|login\|list\|status\|remove\|enable\|disable\|use` |
-| F8 | `account use <label>` (Claude only) also writes Claude Code's own Keychain item |
+| F7 | `claudish login\|add\|remove\|switch\|usage\|stats` (*The account verbs*) |
+| F8 | `switch claude <account>` also writes Claude Code's own Keychain item |
 | F9 | The TUI Providers tab shows each account's usage, state and reset |
 | F10 | Single-account users migrate with no action: `~/.claudish/codex-oauth.json` becomes account `default` |
 | N1 | Every pooled OAuth artifact carries `arm: "oauth"`; exhaustion never falls through to `OPENAI_CODEX_API_KEY` |
@@ -80,7 +83,7 @@ Decisions, rows and code comments cite these.
 | N4 | No secret in config, output, exports or env vars |
 | N5 | No test touches the real login Keychain; no `mock.module()` |
 | N6 | Nothing changes for a user with one account |
-| C1–C4 | Constraints: the terms-of-service gray area; `account import claude` ships beside claudish's own PKCE login (C2); Claude Code's facts are re-checked, never pinned silently; the unverified facts that became gates D1–D8 |
+| C1–C4 | Constraints: the terms-of-service gray area; `add claude --from-claude-code` ships beside claudish's own PKCE login (C2); Claude Code's facts are re-checked, never pinned silently; the unverified facts that became gates D1–D8 |
 
 ## Built and planned
 
@@ -96,12 +99,12 @@ D8 gates Phase 2b · D2 measured positive; D1/D3 moot under the switch rule (con
 |---|---|---|
 | **V** | Resolve D1–D8 against a scratch `CLAUDE_CONFIG_DIR`, into `ai-docs/reports/claude-oauth-facts-<date>.md` | **Run 2026-10-29 on 2.1.312**: [`claude-oauth-facts-2026-10-29.md`](../reports/claude-oauth-facts-2026-10-29.md) |
 | **0** | Nine existing defects, below | **Built**, on the request path |
-| **1** | `auth/accounts/*`; `subscriptionAccounts` in the config type, `loadConfig`'s allowlist and the Zod schema; read-only `claudish account list\|status [--json] [--refresh]` | **Built**, off the request path |
+| **1** | `auth/accounts/*`; `subscriptionAccounts` in the config type, `loadConfig`'s allowlist and the Zod schema; read-only `claudish usage\|status [--json] [--refresh]` | **Built**, off the request path |
 | **2a** | `CodexPoolHalf`; the three availability projections; routing retention of a failed Codex candidate; HTTP 429/403 quota rotation at the Codex status swap; the capacity-remaining 429; the narrow quota seam in `error-surface.ts`; outcomes and `CLAUDISH_ACCOUNTS_LOG`; false-mode stream marking; the mutating `account … codex` verbs; legacy enrollment and durable suppression; the shared config lock | **Shipped** in v14.5.0, on the request path; loopback-verified by targeted tests and a real two-account run (2026-10-22) |
-| **MTL-372** | The legacy Codex file move into the Keychain (*The legacy file move into the Keychain*): `moveLegacyLogin` and its request-path trigger; `claudish login codex` saves a `keychain` row; the mutating account verbs move first; the two transient branches for readers racing the move; the quota and display readers on the account list | **Built** (commits `a107eea8` … `e78716bb`), not released. `claudish logout codex` is unchanged (the planned one-row removal was dropped) |
+| **MTL-372** | The legacy Codex file move into the Keychain (*The legacy file move into the Keychain*): `moveLegacyLogin` and its request-path trigger; `claudish login codex` saves a `keychain` row; the mutating account verbs move first; the two transient branches for readers racing the move; the quota and display readers on the account list | **Built** (commits `a107eea8` … `e78716bb`), not released. `claudish remove codex` is unchanged (the planned one-row removal was dropped) |
 | **2b** | D8 capture; extended stream watch and in-stream rotation; T-C7, T-M3, T-L1 against the capture | Planned; gated on D8 |
-| **3** | `auth/claude-oauth.ts`, PKCE login, `NativeHandler` rotation, launch modes, `account add claude`, `import` (D2 measured positive 2026-10-29, so it ships under the switch rule) | Planned; blocked on ratifying decision 9 and C6 |
-| **4** | `claude-code-credentials.ts`, the journalled `account use` under the switch rule. The dual-store refresh is SUPERSEDED for the account in Claude Code's item by the switch rule (2026-10-29); it applies only if a later Claude Code build stops honouring the locks (the D1/D2 table's fallback branch) | Planned; ships under the switch rule. T-C5 runs only on the fallback branch |
+| **3** | `auth/claude-oauth.ts` (the profile read), `add\|login claude` through Claude Code's own login (`claude-harness-login.ts`; claudish's own PKCE login was removed), the owner rule (`claude-ownership.ts`, `commitOwnership`), the native swap and its one retry (`native-account-swap.ts`), inbound attribution (`bindInboundBearer`), the launch pool scope (`nativePoolScopeFor`), `account import\|add\|login claude` and the row verbs | **Built**, on the request path for a launch that keeps the user's login |
+| **4** | `claude-code-credentials.ts` (the item grant, reads, the writer, Claude Code's locks), the journalled `switch claude` and its recovery (`claude-handoff.ts`), the four handoff faults. The dual-store refresh is not built: under the switch rule claudish never refreshes the account in Claude Code's item | **Built**. D2 re-measured positive on 2.1.332 (2026-12-01) |
 | **5** | Idle polling, statusline labels, the TUI Accounts block, a `docs/` page, the live run | Planned |
 
 Phase 0, each item independent of the feature:
@@ -115,7 +118,7 @@ Phase 0, each item independent of the feature:
 | (e) | in-stream `usage_limit_reached` froze into the transcript as `[API Error: …]` | a `quota` sniffer verdict, surfaced as 400 with `upstream_status: 429` |
 | (f) | `NativeHandler` dropped the plan-window headers | `anthropic-ratelimit-*`, `retry-after` and request ids pass through on both branches; the body is serialized once |
 | (g) | `count_tokens` republished a 401 as a 200 | signs like `/v1/messages`, keeps the status |
-| (h) | the hardcoded Keychain service missed the `CLAUDE_CONFIG_DIR` hash suffix | `claudeCodeKeychainService(env)` |
+| (h) | the hardcoded Keychain service missed the `CLAUDE_CONFIG_DIR` hash suffix | `claudeCodeSecureStorageServices("-credentials", env, cwd)` (`claude-code-facts.ts`), which lists every candidate service; a caller that needs one item uses `claudeCodeItemBinding`, null unless exactly one candidate remains |
 | (i) | no way to point the real binary at a fake upstream | the loopback-only `CLAUDISH_TEST_UPSTREAM` and the `CLAUDISH_ACCOUNTS_FAULT` vocabulary |
 
 **On the request path:** everything in Phase 0 and Phase 2a. The Codex credential's primary half is
@@ -256,7 +259,7 @@ longer anyone's billing oracle.
 
 **A disabled row still reserves OAuth** (owner question 2). `enabled` is a selection predicate, not
 presence: disabling the last row, or the whole pool, gives `NoUsableAccountError` and never signs the
-key. Only `account remove` makes the key effective, and it says so. **Suppression with zero rows is
+key. Only `remove` makes the key effective, and it says so. **Suppression with zero rows is
 confirmed absence**: after the legacy login is removed, a NEW request may sign the key.
 
 Two escapes shaped presence, both found in plan review:
@@ -283,7 +286,7 @@ provider permitted this.
 
 ### The request's OAuth latch and the nets
 
-Configuration can change mid-request: a row removed by `account remove`, a `claudish logout codex`,
+Configuration can change mid-request: a row removed by `remove`, a `claudish remove codex`,
 a config file going unreadable. So the handler keeps one request-scoped `state.requireOAuth`, set
 once any accepted artifact has `arm: "oauth"` and never cleared, and every later sign (rotation,
 401 forced re-sign, a Responses retry leg's re-sign, which is also pinned to the turn's account)
@@ -553,13 +556,11 @@ before quarantining. The design accepted the objection and rejected both remedie
 sticky quarantine writable by a process that might not hold the lock. Under the gate, claudish
 processes cannot race each other, so three causes of `invalid_grant` remain:
 
-1. **Out-of-band rotation** by Claude Code, under its own lock, in its own item. The detector reads
-   **every** store holding the account (`TokenManager`'s `secondaryStore`, wired in Phase 4), adopts
-   moved material, and retries **once**. Re-reading claudish's record alone would call a healthy
-   shared account revoked. SUPERSEDED for the account in Claude Code's item by the switch rule
-   (2026-10-29): claudish never refreshes that account, so its detector never meets this case
-   there. The `secondaryStore` read applies only if a later Claude Code build stops honouring the
-   locks (the D1/D2 table's fallback branch).
+1. **Out-of-band rotation** by another claudish process's store write: the detector re-reads the
+   store uncached, adopts moved material, and retries **once**. Claude Code's own rotations never
+   meet it: under the owner rule claudish refreshes only a `claudish`-held account, and Claude
+   Code refreshes only the account in its item. The `secondaryStore` seam is not wired to Claude
+   Code's item.
 2. **An interrupted predecessor**: the journal recovery above.
 3. **A genuinely revoked token**, the only cause that sets `needsReauth`.
 
@@ -606,6 +607,7 @@ taken before the lock, under which one process's usage write erases another's ex
 | `loginAt` | `max(existing, incoming)`, epoch ms, written by a login in ONE write (`recordLogin`) that also clears the exhaustion mark the login saw before the browser opened. A `usage` snapshot, quota observation or exhaustion mark observed or decided at or before it is ignored when it arrives later, and removed when it reached the file first (`exhaustedAt` at or before `loginAt`), so another process's pre-login evidence never survives a login in either order. A mark with no `exhaustedAt` goes only through the clear of the mark the login saw |
 | `needsReauth` | set by the gate holder only; a generation-bounded clear keeps a newer failure; a self-heal clear removes only a mark about the material it saw replaced |
 | `owner`, `handoff` | compare-and-set on the previous value |
+| `follow`, `lastFollow`, `followSuspended` (Claude provider node) | compare-and-set through `commitFollow`, under the same lock and deadline as `commitOwnership`; a change decided on a claim that moved meanwhile throws `FollowConflictError` |
 | `active` | compare-and-set with reload-and-reapply; a reapplied target must still be in the account list, or the current value stands (and is cleared if it too was removed) |
 
 - **The pending overlay (B3).** A mark is recorded in memory, then written, and only a write that
@@ -730,8 +732,8 @@ following a symlink: request id, provider, account id and label, the selection r
 (`initial-selection`, `forced-sign`, `quota-switch`), outcome, reset and whether it is estimated,
 and the signed arm. Never request content, tokens, PKCE data or an upstream body. The label is the
 one exception that can hold an email: a default label is the login's email (decision 12), so the
-email reaches this log, the `[accounts]` log lines, the usage ledger, `account list` and
-`account forecast` output (and their `--json`), stderr hints, and the client-facing error body built
+email reaches this log, the `[accounts]` log lines, the usage ledger, `usage` and
+`usage codex --forecast` output (and their `--json`), stderr hints, and the client-facing error body built
 from `ref.label` (`errors.ts:160-167`, `pool.ts:636`). That body does not truncate the label;
 `padEnd` widens. The `identity` object is still never logged. Stats and OTLP carry no label, and a
 label must not be added to `StatsEvent`. A write failure is ignored.
@@ -857,13 +859,535 @@ never probes with the legacy token. Nothing replaces it today: idle Codex accoun
 (decision 11). D7 measured positive on 2026-10-29, so that choice reopens. The window-slot constants live in the dependency leaf
 `auth/quota/codex-window-slots.ts`, which breaks the registry ↔ quota-source import cycle.
 
-**Claude (Phases 3–4).** The native pool stays **outside** `CredentialAuthority`: `NativeHandler`
-calls `getAccountPool()` directly, so `native-anthropic`'s credential filter and `nativeRouteFor()`
-never change. It swaps the inbound `authorization` for the pool's bearer and, on a 429 with
-`unified-status: rejected`, marks the account and re-sends the body once; a per-minute 429 passes
-through, and there is no native in-stream branch. A pool-only launch (mode C, a placeholder token
-and a `forceLoginMethod: "console"` overlay) hard-fails under managed settings; the fallback is
-keeping the existing login (mode A) via `account import claude`.
+**Claude (Phases 3–4).** The native pool stays **outside** `CredentialAuthority`: the native path
+calls `getAccountPool("native-anthropic")` only from `handlers/shared/native-account-swap.ts`, so
+`native-anthropic`'s credential filter and `nativeRouteFor()` never change. There is no pool-only
+launch: the pool applies only on a launch that keeps the user's login, and the first Claude account
+is always the login Claude Code holds (`add claude --from-claude-code`). The whole design is in *The Claude
+pool, as built* and *Switching Claude Code's login, as built*.
+
+## The Claude pool, as built
+
+### The owner rule
+
+Each Claude account has one **holder**, read from `state.json` by the pure
+`claudeOwnership(snapshot, ref)` (`auth/accounts/claude-ownership.ts`):
+
+| `state.json` says | Holder | claudish may sign and refresh from its store |
+|---|---|---|
+| unreadable or corrupt | `unknown: state-unreadable` | no |
+| the open handoff journal names the account | `unknown: handoff-open` | no |
+| no `owner`, or `owner: "claude-code"` with no `heldItem` | `unknown: owner-absent` | no |
+| `owner: "claude-code"` with `heldItem` | `claude-code`, with its item binding | no: Claude Code refreshes it |
+| `owner: "claudish"` | `claudish` | yes |
+
+`mayUseStore(holder)` is true only for `claudish`. **`unknown` is treated as held**: claudish
+never refreshes an account it cannot prove it owns, because two refreshers of one refresh token
+log each other out on the first rotation.
+
+The rule has two layers:
+
+1. **The request path** (pool selection, the lease step, the before-exchange check and
+   `healReauthMarks`) reads the snapshot with `force: false`, the per-process cached read.
+2. **The verbs** (`switch`, adoption (`add claude --from-claude-code`), recovery, `login`, `add`, `remove`, `rename`,
+   `enable`, `disable`) read with `force: true`, re-reading the file. Every decision a verb acts on
+   is re-checked under its account gates.
+
+`OwnershipSnapshot.failure` is `"unreadable"` or `"corrupt"`; `account status` prints the fix by it:
+`chmod 600 '<path>'` or `mv '<path>' '<path>.corrupt'`.
+
+**Ownership changes only through `StateStore.commitOwnership(mutate, {deadline})`.** It takes
+`state.lock` with a 1 s wait, re-reads the document, applies `mutate`, compares and sets, checks
+the lock fence and the deadline, and writes atomically. It throws `OwnershipNotPersistedError` when
+nothing was written (lock, deadline, fence or I/O) and `OwnershipConflictError` when the mutation
+refuses the current document. A corrupt `state.json` whose raw text contains `native-anthropic` is
+never replaced: it may be the only record of who holds a Claude account.
+
+### Claude Code's item binding
+
+`ItemBinding` (`claude-code-facts.ts`) names the one item Claude Code uses on this launch:
+`{backend, service, keychainAccount, configDir, keychainFile?}`, with `backend` one of
+`login-keychain`, `keychain-file`, `credentials-file` (`claudeCodeItemBackend`; keychain.md,
+*Claude Code's login item*). `claudeCodeItemBinding(env, cwd)` is null, and nothing is pooled or
+switched, when any of these hold: no backend; more than one candidate service; `CLAUDE_CONFIG_DIR`
+set but empty; `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to anything but the config directory; a path
+with no realpath; `$USER` unset or outside `^[a-zA-Z0-9._-]+$` (Claude Code rewrites other
+characters).
+
+### Which launches pool
+
+`nativePoolScopeFor(config, env)` (`launcher/claude-launch.ts`) gives a launch a scope only when:
+`childAuthControl(...).controlled` is true; `CLAUDE_CODE_OAUTH_TOKEN` is not in the environment;
+and `settingsClaudeLoginToken` is neither `set` nor `unknown`. The scope is
+`{item: claudeCodeItemBinding(env)}`. `serve`, the MCP in-process proxies and the probe proxies
+never get one, so their native requests are forwarded exactly as before.
+
+### Attribution: which requests are pooled
+
+A request is pooled only when its bearer is **attributed**: the Claude login bearer it carries is
+known to belong to the one account Claude Code holds in the scope's item. `pool().attributeInbound`
+answers from `servableRow`: the row whose holder is `claude-code` for this item and whose
+`inboundBindings.accountOf(fingerprint)` equals its id. `inboundBindings` is seeded from each
+held row's `boundAccess` (`inbound-bindings.ts`), so a restarted process attributes the bearer it
+saw before with no network call.
+
+Anything else is `none`: forwarded unchanged, not reported, retried or counted. Beside such a
+request `bindInboundBearer` runs once per fingerprint: one `fetchClaudeProfile` with that bearer
+(skipped after a 401, while a handoff is open, and with the `reauthRetryDelayMs` backoff after a
+failure), then `pool.bindInbound` decides. The held account records `boundAccess`; another
+registered account that is `claudish`-owned or owner-absent loses its `owner` (the bearer proves
+Claude Code holds it now); an unregistered account, or one held elsewhere, is remembered in process
+memory only.
+
+### The unreadable-list rule for Claude
+
+`pool.nativePool()` returns null, and the request is forwarded on the user's own login, unpooled
+and never with a key, when the registry snapshot throws, `config.state === "failed"`, there are
+no rows, the provider is disabled, or the ownership snapshot is unreadable. This is the opposite of
+Codex, which fails closed: a Claude request already carries a working credential, Claude Code's
+own, and forwarding it unchanged is exactly the behaviour with no pool.
+
+### The swap and the second send
+
+`NativeHandler.send` (`native-handler.ts`) builds the request with `buildForwardRequest` first,
+then `selectNativeAccount` signs it: `applyLease` sets `forward.headers.authorization`, and a
+store bearer is registered on the request's signing lease (`addSigningSecrets`) before the fetch.
+A lease whose source is `inbound` keeps Claude Code's own bearer. Right before it signs, a store
+lease is checked once more (`pool.nativeLeaseHeld`: a forced ownership read says `claudish`, and
+the row is still configured and enabled): the selection awaited after it checked the owner
+(`setActive` takes the state lock), and a switch of another Claude Code's login to that account
+can commit in that time. A lease no longer held is dropped, and the request goes out unpooled on
+Claude Code's own login.
+
+On a quota rejection (`isUnifiedQuotaRejection`: 429 with `anthropic-ratelimit-unified-status:
+rejected`) the handler reports the outcome and calls `retryNativeAccount` with `exclude: [A]`,
+re-sending the **same body bytes** once. The retry takes part on the first send's conditions:
+`attributeInbound` (a readable account list, and the bearer still attributed) before and after
+the choice, and `nativeLeaseHeld` for a store lease. When any of them fails there is no second
+send: the first rejection, already reported, goes to Claude Code unchanged. Otherwise the first
+body is discarded. A per-minute 429 passes through. If the
+second response is also rejected, `nativeCapacityError` decides: the all-accounts error, or the
+transient 429 "Claude account retry deferred; retry this request." with
+`x-claudish-auth-verdict: transient`.
+
+| Upstream answer to a pooled request | Claude Code receives |
+|---|---|
+| 401 to a store-signed request | 403 `permission_error`: "Anthropic rejected the stored login of Claude account X. Run `claudish login claude X`." |
+| 401 to the inbound bearer | the 401 unchanged: Claude Code's own login, its to refresh |
+| an accounts error with an upstream 401 | 403 (`accountsAnswer`) |
+| an accounts error with no upstream status | 503 `api_error` |
+
+Every pooled response is redacted after serialization: `redactPooledSseEvent` on every line of
+each held event, and `redactPooledHeaders`. A pooled non-streaming body that is not JSON is
+refused ("Anthropic's response is not JSON") rather than passed through unredacted.
+
+### The harness field
+
+`StoredTokenRecord.harness` holds the item's `claudeAiOauth` object minus `accessToken`,
+`refreshToken` and `expiresAt`: scopes, subscription type, rate-limit tier and the rest. `account
+use` writes it back with the tokens, so Claude Code sees the fields it wrote. A refresh keeps it
+current: `harness.scopes` follows the response's `scope`; a refresh lifetime that is absent stays
+absent, otherwise it becomes the minimum of the stored value and the exchange's; a 400
+`invalid_scope` is retried once with the stored scopes.
+
+### Which login a row is
+
+A Claude login is an account in an organization: one person in a personal Max organization and in
+a Team organization has one `accountUuid` and two `organizationUuid`s, and those are two
+subscriptions, so two rows. A row's `identity` keeps both; the organization comes from the profile
+read (`organization.uuid`, the `profile fields` fact) and falls back to the item's
+`claudeAiOauth.organizationUuid`. One module answers "is this the same login"
+(`claude-identity.ts`): `sameClaudeAccount` (same account, and the same organization whenever both
+name one) and `findClaudeRow` (the row of that account and organization; a row naming no
+organization only while it is that account's one row). Every site uses them: the duplicate check of
+`add` and `login` (`register`, `saveHeld`), `accountOfItem` (which returns the account and the
+organization), the switch's `refuseOtherAccount` and its pending-row checks, recovery's row check,
+`account remove|rename|enable|disable`, the pool's store-move and manager key, and inbound
+attribution (`bindInbound`). Before, the account uuid alone named a row, so adding the Team login
+of an account registered for its personal organization updated that row and overwrote the other
+organization's stored login. A row registered before rows kept the organization gets it from the
+next profile read of `add`, `login` or `--from-claude-code` (`fillClaudeIdentity`), which changes
+nothing it already names.
+
+The organization's name is kept beside it as `identity.orgName`, for display only: the profile's
+`organization.name` (the `profile organization name` fact; Claude Code shows it as
+`organizationName`, `claude auth status` as `orgName`), read only when it prints as itself (no
+control character, not blank, at most 100 characters, not the token). It is set on a new row and
+filled in by the same `fillClaudeIdentity` on a row that lacks it. It never names a login, and the
+organization's uuid is never shown in its place. `identity` is kept whole by `loadConfig`
+(`subscriptionAccounts` as a whole) and by the registry, so the field needs no allowlist entry.
+
+### The verbs
+
+| Verb | What it does |
+|---|---|
+| `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched: Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints one line: ``Added <email>.``, or ``<email> is already added.`` for a registered account. A displaced account is not mentioned |
+| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). Nothing is printed before Claude Code's own output. A non-zero exit: exit 1, ``Login didn't finish. Nothing changed.``, H still held. (c) Re-reads the item: no tokens is the same exit 1 and line. A dropped `mcpOAuth` is said on stderr as ``Your MCP logins are gone after this login. Log in to them again in Claude Code.`` (any other dropped top-level key by name), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints one line, naming N by its email (its name when it has none): ``Added <email>.`` for a new N, ``Logged in again as <email>.`` for a registered one; nothing about H, and nothing when H is saved first |
+| `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
+
+## Switching Claude Code's login, as built
+
+`claudish switch claude <label|--id>` (`auth/accounts/claude-handoff.ts`) makes Claude Code's
+item hold account T, puts T's `oauthAccount` block into Claude Code's config file, and makes
+claudish's store hold the account H that was there. Claude Code then refreshes T, and claudish
+owns H. It never runs while Claude Code is refreshing: it takes Claude
+Code's own three lock directories for the write, and every step past them has a cap well under
+Claude Code's stale times (60 s refresh, 15 s write, measured on 2.1.332).
+
+The caps (all from the moment the first Claude Code lock is taken unless noted):
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `FIRST_LOCK_WAIT_MS` | 10 000 | wait for `.oauth_refresh.lock` |
+| `LATER_LOCK_WAIT_MS` | 500 | wait for each of the other two |
+| `LOCKS_BY_MS` | 1 000 | all three taken |
+| `VERIFIED_BY_MS` | 2 000 | the item re-read and re-checked |
+| `JOURNAL_BY_MS` | 3 000 | the journal committed and `send()` begun |
+| `WRITTEN_BY_MS` | 4 500 | the writer exited |
+| `READ_BACK_BY_MS` | 5 500 | the item read back |
+| `HOLD_DEADLINE_MS` | 7 000 | the final commit |
+| `ABORT_DEADLINE_MS` | 4 000 | an abandon's wait for exit and its clear |
+| `LOCKED_READ_MS` | 1 000 | one item read under the locks |
+| `CONFIG_LOCK_WAIT_MS` | 500 | wait for Claude Code's config lock (`<config file>.lock`) |
+| `CONFIG_BY_MS` | 6 000 | the config file written |
+| `LOCK_RELEASE_WINDOW_MS` | 10 000 | no lock directory is removed later than this |
+
+The steps:
+
+1. Validate `--id`; take a write grant. Ask and record the notice when absent; check facts groups
+   `item`, `locks` and `account` (a mismatch refuses: the write code is checked against the
+   version the locks were measured on, and the config file code against 2.1.333).
+2. An open journal goes through recovery first; anything but `completed`, `cleared` or `none`
+   (another process settled it after it was read here) is exit 3.
+3. Select T; take a forced ownership snapshot (unreadable is exit 1); find the held row H (none or
+   several refuse); T equal to H is the already-active repair (below); an open handoff refuses; `refuseTarget` refuses
+   a T that is not `claudish`-held, is disabled, needs a login, has no stored login, or whose
+   stored `harness` lacks the fields Claude Code writes at a login.
+4. `proveHeld`: the item's account is H. The account is named from the same parsed read
+   (`accountOfItem`), never from a second one; step 8 does the same with its own read, whose bytes
+   step 10 then proves unchanged and step 8 saves as H's login.
+5. Confirm: "This changes the login of every Claude Code on this Mac that uses <configDir>: H -> T.
+   Continue?"
+6. T's stored login is used as it is: no refresh, whatever its expiry. A refresh rotates T's
+   refresh token, and every other saved copy of that login (another account switcher's, such as
+   claude-swap's) stops working. Claude Code refreshes it once the item holds it. A T marked as
+   needing a login is refused at step 3. T's `oauthAccount` block (`targetBlock`) is the one
+   claudish kept for T; with none kept, one profile read of T's stored access token builds it
+   (`profileFetchedAt` = now) and it is kept. With none kept and T's access token expired (or
+   absent): "claudish can't switch to T yet. Run: claudish login claude T", exit 1. A profile
+   read that fails, or names another account, refuses with "Nothing changed."
+7. Under the account gates of H and T: revalidate; read T's record uncached.
+8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
+   `refuseOtherAccount`; a Keychain overflow refuses; build the next item (written through argv above the line limit,
+   as Claude Code does; `keychain.md`);
+   H's `oauthAccount` block is kept from the config file when that block names H (account, and
+   organization when both are known); a block naming anyone else is never kept as H's.
+   `saveHeld` stores H's current material in H's store at generation + 1 and reads it back. H
+   stays `owner: "claude-code"` until step 14: Claude Code still holds that login and is its only
+   refresher until the item holds T's. Fault point
+   `handoff-exit-after-save`.
+9. Take Claude Code's locks (`withClaudeCodeLocks`); past 1.0 s is too late.
+10. Read the item's creation date (`cdat`, Keychain backends only) and re-read the item; its raw
+    text must be byte-equal to step 8's and the item must exist, else "Claude Code's login
+    changed; retry." Revalidate and check the gates, by 2.0 s.
+11. `startItemWriter` (the writer exists and is named, nothing sent), then commit the journal
+    `{from: H, to: T, writer, itemCreated, configFile}` with deadline 3.0 s. Fault point `handoff-exit-before-send`.
+12. `send()` the line, then wait for the writer's exit; one deadline, 4.5 s, covers both (a
+    writer that has not taken the line by then is waited for no longer, never killed). Fault point
+    `handoff-exit-after-item-write`.
+13. Read back until 5.5 s; `acceptItem` must answer `after` (T's tokens with the other keys kept),
+    and the item's creation date must still be the journal's `itemCreated`: `-U` creates an item
+    when it finds none, so a different date means the item was gone and the write made a new one,
+    which is exit 3 with no owner commit (`keychain.md`). Fault point `handoff-exit-before-finish`.
+13a. Write T's block as the config file's top-level `oauthAccount` (`writeClaudeCodeOauthAccount`,
+    below), waiting for `<config file>.lock` at most `min(500 ms, 6.0 s − elapsed)`. It is taken
+    while claudish still holds Claude Code's three credential locks, so the order is credential
+    then config, as in Claude Code's refresh and in claude-swap. A failure here does not undo the
+    item write.
+14. `finishHandoff` with deadline 7.0 s: T becomes `owner: "claude-code"` with `heldItem`, H becomes
+    `claudish`-held, the journal closes. Ownership follows the item, so this runs whether or not
+    13a wrote the file.
+15. The success rule: "Switched to T." only when the config file now names T. Otherwise exit 1
+    with "Claude Code still shows <who>. Run this again: claudish switch claude T" and no
+    "Switched". Running the same command again is the already-active repair. A file that did not
+    parse adds "Claude Code's settings file couldn't be read; it was saved as <path>."
+
+The already-active repair: when T is the held row, a config file that names T prints "T is
+already active." and writes nothing; otherwise T's block is built from the item's own access
+token (one profile read) and written, under the success rule.
+
+### Failures and recovery
+
+| Where | What happens | Exit |
+|---|---|---|
+| before step 11 | nothing written; locks released | 1 |
+| step 11 commit fails | `abandonUnrecorded`: stdin closed with nothing sent | 1; 3 if the writer has not exited by 4.0 s |
+| step 12 past 3.0 s, or a gate lost | `abandonRecorded`: abandon, wait for exit until 4.0 s, `clearHandoff` | 1; 3 if the writer has not exited or the clear fails |
+| `send()` refuses the target (`ClaudeCodeItemTargetRefusedError`) | `abandonRecorded` | as above |
+| any other `send()` error, or the line not taken or the writer not exited by 4.5 s | `leaveOpen`: lock directories left in place, writer detached, journal open | 3 |
+| read-back not `after` | journal open | 3 |
+| read-back `after` in an item with another creation date | journal open; recovery answers `other-item-state` | 3 |
+| `finishHandoff` throws | journal open | 3 |
+| any armed handoff fault | the process exits at once | 70 |
+
+`leaveOpen` leaves Claude Code's lock directories on purpose: a writer that may still write must
+not race a refresh. Claude Code replaces them after its stale times.
+
+Recovery (`recoverClaudeHandoff`, run by `switch claude --resume`, by the next `switch`
+and by adoption):
+
+1. `readJournal`: unreadable state or a malformed journal is exit 3.
+2. A journal for another item binding is `different-item`.
+3. Under the gates of from and to: the journal is read again, and recovery goes on only when its
+   id is the one read in step 1. A later switch may have replaced the journal before the gates were
+   taken, and its writer and lock directories are not the first journal's, so a replaced journal
+   starts recovery over for the journal open now (at most 3 times; a journal replaced on every
+   attempt is a switch still running, `writer-running`). Then a writer still running
+   (`writerRunning`: pid alive and the same `ps lstart`) is `writer-running`.
+4. Remove the lock directories a claudish that has ended left behind (`removeLeftLockDirs`): every
+   hold records, in its own file in `claude-code-locks/` beside `state.json` (named by a hash of
+   the config directory, the pid and a hash of the start time), its pid, start time and each
+   directory's `(dev, ino, birthtime)`, written once its first `mkdir` succeeds. A hold for another
+   config directory, or a later hold that took nothing, therefore never overwrites or clears that
+   record, and a hold clears only its own file. A directory made by a crash between its `mkdir`
+   and the record write has no record; Claude Code replaces it as stale (60 s, 15 s). A directory is removed only when
+   the recording process is gone and the directory still has that identity, so one Claude Code
+   made since at the same path is never touched. `switch` and adoption run the same
+   step before their own hold; import first reads the state again under its gates and refuses when
+   a switch opened since its own check, or when the writer of the journal it kept still runs. Then take Claude Code's locks; one held is `locks-held`.
+5. Read the item with a 1 s cap (a failed read counts as none). T's tokens: `finishHandoff`,
+   `completed`. H's tokens: `clearHandoff`, `cleared`. Anything else, or an item whose creation
+   date is not the journal's `itemCreated`: `other-item-state`, journal kept. Commits use deadline 7.0 s; a failed commit is exit 3.
+6. On `completed`, T's kept block is written into the journal's `configFile` (`finishConfig`),
+   as step 13a does; a write that fails is logged, and the next `switch claude T` repairs it.
+
+`--resume` prints "No switch of Claude Code's login is open.", "…is finished: the account it wrote
+is held." or "…is undone: nothing was written."; any other outcome is exit 3 with its reason.
+Adoption keeps the journal on `other-item-state` and its own commit closes it, because the
+login now in the item is what import adopts. That commit (`adoptItem`) is a compare-and-set on
+the journal: the one open then must be exactly the kept one, by id, or none when import kept none.
+A kept journal another process settled meanwhile is refused, never closed again.
+
+### Claude Code's config file: `oauthAccount`
+
+Claude Code takes the account it shows from two places: the login item (tokens, and
+`storedLoginOrganizationUuid` in `claude auth status`) and `oauthAccount` in its config file
+(email, `orgId`, `orgName`, and the organization UUID it sends as `x-organization-uuid` on cloud
+sessions). A switch that changes only the item leaves Claude Code showing H with T's tokens. So
+the switch replaces `oauthAccount` too, and only that key, as claude-swap does. It clears none
+of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
+
+- **Which file** (`claudeCodeGlobalConfigPath`, `claude-code-facts.ts`): a non-empty legacy
+  `<configDir>/.config.json` wins; else `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`;
+  `CLAUDE_CODE_CUSTOM_OAUTH_URL` adds the `-custom-oauth` suffix. Facts group `account`.
+- **The writer** (`writeClaudeCodeOauthAccount`, `auth/claude-code-config-file.ts`) is the only
+  code that writes that file. It takes `<file>.lock` as a directory, the way proper-lockfile does
+  (removed when older than 10 s, proper-lockfile's default stale time, which Claude Code's config
+  writer does not override), replaces the byte span of the top-level `oauthAccount` value (or
+  appends the key), and writes through a symlink's target with an atomic rename at mode 0600.
+  Every other byte stays as it was. A file that does not parse is copied to
+  `<file>.unreadable-<ms>` (0600) and replaced by `{oauthAccount}`, never overwritten unread; a
+  missing file is created the same way.
+- **Kept blocks** (`claude-config-account.ts`): one file per account,
+  `<accountsDir>/claude-config-account/<id>.json`, mode 0600. Saved at `add`/`login claude` and at
+  adoption (from the config file when its block names the account, else from the profile read),
+  and for H when a switch moves away from it.
+- **The after-change check** (`confirmClaudeCodeAccount`, 2 s after `switch`, `add` and `login`)
+  requires the item and `oauthAccount` both to name the account recorded as active; either one
+  changed back is the same refusal ("Another program changed Claude Code's login back. Run this
+  again.", naming claude-swap when its Keychain item exists).
+- **Status**: `usage claude` and the selector mark a row `active` only when the item holds it
+  and `oauthAccount` names it. When only one does, both rows involved say `relogin required`
+  (amber), with `Log in again: claudish login claude` under them, and the held row stays pickable,
+  since a switch to it also repairs it. A status names the action, never the cause: the user is
+  not expected to know that Claude Code keeps its login in two records. A row whose stored login
+  the vendor rejected says `relogin required` too, with its own `login` command. `active` is
+  green. `login claude` and `add claude` open no account list: the account the browser login
+  signs in to decides whether a row gets the new login or a row is added.
+- **claude-swap**: no notice is printed when it is installed. Since the switch no longer
+  refreshes T, claudish does not rotate the refresh tokens claude-swap keeps copies of; only the
+  after-change check names it, when its Keychain item exists.
+
+### Known gaps
+
+- **A second switching tool undoes claudish's changes.** Another program that rewrites Claude
+  Code's login or `oauthAccount` (claude-swap was seen doing it right after a claudish login) puts
+  a different account back. claudish detects it once after each change it makes (`login`, `add`,
+  `switch`), and `usage claude` shows `relogin required` while the two disagree. When the other
+  program changed the login item, claudish follows it: `usage claude` (not the overview), the account
+  selector and `switch claude` first compare the item's access-token fingerprint with the held
+  row's `boundAccess`, and only on a difference run the `--from-claude-code` adoption under a read
+  grant (one profile read, bounded by the usage deadline). An account no row is becomes a new row
+  Claude Code holds (`Added <email> from Claude Code.` before the table); a registered one becomes
+  the held row and the row held before becomes `claudish`, with nothing printed. An unreadable
+  state, an open handoff, no Claude rows or a failed read changes nothing. Neither the item nor the
+  config file is written and no token is refreshed. A change to `oauthAccount` alone is still only
+  shown as `relogin required`.
+- **The facts check hashes one level of helpers.** Each lock window's hash covers the window and
+  the code of each helper it calls directly, not the helpers those helpers call, and not a name
+  shadowed in a nested scope or a `(0,F)()` call. A release that changes lock behaviour only below
+  the first level passes the check. Hashing every level (up to 492 helpers, 13 deep on 2.1.332)
+  reaches logging and git helpers that change in nearly every release: 2.1.331 and 2.1.333 then
+  failed although their lock code matches 2.1.332, which turns off `switch claude` and automatic
+  follow on each new release until it is measured. The one-level check passes 2.1.331 to 2.1.333.
+  The cost of a miss is a switch under a changed lock rule: at worst one side's refresh token is
+  revoked, which costs a browser login and a session restart.
+- **Kept `oauthAccount` blocks age.** A kept block is what Claude Code showed when it was saved;
+  a plan or organization name changed since is shown until Claude Code reads the profile again
+  (it does when `profileFetchedAt` is over 24 h old, or a re-read field is missing). Removing an
+  account leaves its kept block file in place.
+- **A late Keychain write.** A writer that is still running when Claude Code replaces the write
+  lock (15 s, measured on 2.1.332) can land after a `/login` made meanwhile, and replace it. Since
+  `/login` takes only `.storage-write.lock` (static, 2.1.332), the window opens at 15 s, not 60 s.
+  The step caps end at 7.0 s; only a writer stalled past them reaches it. The cost is one more
+  browser login.
+- **A Claude Code `/login` to an account claudish owns.** `add claude` and `login claude` record
+  whatever account Claude Code's own login leaves in the item as held by Claude Code, so that
+  path cannot produce two holders. A `/login` made in Claude Code itself is not seen: Claude Code
+  and claudish then hold two logins of one account, and whether one grant's refresh revokes the
+  other's is not known from the code. No lock can cover it, since `/login` can run at any time.
+- **H's saved login during `add claude`, accepted.** H's login is saved before `claude auth
+  login` runs and cannot be saved under Claude Code's locks, since that login takes them itself.
+  A Claude Code session that refreshes H between the save and the login rotates the refresh token
+  claudish saved; H then fails its first refresh with `invalid_grant` (`needsReauth`), and costs
+  one more `login claude H`. Sessions still using H's tokens after the login (about 30 s, the item
+  cache) do the same.
+- **MCP logins share the item.** Claude Code keeps every MCP server's OAuth login (`mcpOAuth`,
+  keyed `<server>|<hash>`, no Claude account id) in the same item as `claudeAiOauth`, so they are
+  shared by every Claude account in that config directory and must stay so: `switch claude`
+  rewrites only `claudeAiOauth` (and drops the account-bound keys), and `add`/`login claude`
+  never write the item. Whether `claude auth login` keeps `mcpOAuth` is not measured; `add`
+  reports a dropped key by name and does not restore it.
+- **The argv write's value in `ps`, accepted.** An item over the `security -i` line limit (every
+  item with MCP logins) is written with its value, hex, in `security`'s argv, as Claude Code
+  writes it. For the few milliseconds `security` runs, the item's tokens are visible to the
+  user's own processes through `ps`: the same exposure Claude Code creates at each of its own
+  writes. The journal names this claudish process as the writer, so a claudish that dies in
+  those milliseconds leaves a `security` recovery does not wait for.
+- **One request on T's stored token after a switch to T commits, accepted.** `selectNativeAccount`
+  checks the owner (`nativeLeaseHeld`, `native-account-swap.ts`), signs synchronously and sends;
+  nothing waits on I/O in between, but another process's switch to T can commit in that interval.
+  The request then goes out once with T's stored access token, which is still valid and is the
+  same token the switch writes into Claude Code's item. No refresh can happen on it: the pool's
+  refresh checks the owner again under the account gate (`pool.ts`), which the switch holds. Holding
+  the gate through `fetch` instead would put a file lock on every pooled request and stall requests
+  for up to 7 to 20 s during a switch, which costs more than the one request.
+- **A writer killed mid-write.** Another program killing `security` as its line is submitted can
+  leave the item in a state recovery reads as `other-item-state`; adoption then takes
+  whatever the item holds.
+- **A local process spending the pool.** The proxy listener checks no caller
+  (`proxy-server.ts`, the route setup), and `app.use("*", cors())` answers any origin, so any local
+  process that reaches the port is signed with a pooled account.
+- **A token split across SSE events.** Redaction works per event; a credential an upstream split
+  over two events would not match.
+- **H's saved login after `other-item-state`.** Step 8 saved H's live login to H's store before
+  the journal opened. When recovery answers `other-item-state` and adoption takes the
+  login now in the item, `adoptItem` removes the owner of both journal rows, H included, so H
+  needs a browser login (`claudish login claude <H>`) although its saved login may still be
+  valid. Keeping H `claudish`-owned would need proof that the item no longer holds H's tokens,
+  which `other-item-state` does not give.
+- **An item deleted after the locked read (H-E), accepted.** The write is `add-generic-password
+  -U`, which creates the item when it is gone. Detection stays: a creation date that is not the
+  journal's `itemCreated` makes the switch exit 3, and any exit 3 suspends automatic follow (below).
+  Claude Code's `/logout` takes `.storage-write.lock` around its delete (static, 2.1.332:
+  `performLogout` runs `ALt(n)`, and `n` reads the item and then calls `delete`). A `/logout` during
+  a switch therefore waits behind claudish's lock and deletes T's login afterwards. When its 10
+  retries (about 7.5 s) run out, it deletes without the lock (`.catch` → `wzr(n)`). The item can
+  vanish under claudish's read only if claudish holds the lock past 7.5 s, beyond its 7.0 s step
+  caps, or if a program that ignores the lock (Keychain Access, a `security delete-generic-password`)
+  deletes it. The cost is a login the user removed coming back as T's, reported by exit 3.
+
+## Automatic follow of Claude Code's login, as built
+
+When the account Claude Code holds (H) is exhausted and claudish serves Claude Code's requests on
+another Claude account it holds (T), claudish switches Claude Code's login to T, so new sessions
+and `/status` match the account that pays. Follow is **on by default with two or more Claude
+accounts**. `subscriptionAccounts["native-anthropic"].follow` is `"on"` or `"off"`, and
+`claudish switch claude --follow on|off` writes it. The field is accepted only on the Claude
+provider (`config-validation.ts`).
+
+### The trigger (proxy side)
+
+`NativeHandler.send` calls `followClaudeCodeLogin` (`native-account-swap.ts`) after a pooled
+request's final response. `followTriggerDecision` (`claude-follow-trigger.ts`, pure) starts a
+follow only when all of these hold:
+
+- the launch may follow: its pool scope's `follow`, decided at launch by `followPermittedFor`
+  (`launcher/claude-launch.ts`), is true only for an interactive launch. Print mode (`-p`) and a
+  single-shot prompt sign from the pool as any launch does, and never start a follow: the switch
+  writes Claude Code's login item with no one at the terminal. `followClaudeCodeLogin` checks it
+  before anything else, and a retry keeps the first send's permission;
+- the request was signed with claudish's **stored** token for T;
+- the answer is neither a 429 (unified quota rejection or a per-minute limit) nor a 401;
+- the account held in the request's item is not T, and has `exhaustedUntil` in the future (a
+  threshold switch never follows: exhaustion only);
+- follow is on, the account list has at least two accounts, and there is no `followSuspended`;
+- no claim younger than 60 s exists, and the last follow is older than 60 s.
+
+The child is `claudish switch claude --id <T> --if-exhausted <H> --item <key>`. It is detached and
+unref'd, with stdout and stderr appended to `~/.claudish/logs/follow-<date>.log` (0600), never to
+the terminal Claude Code owns. The child is the same build as the proxy (`resolveSelfSpawn`,
+`spawn-claudish.ts`): the current runtime (`process.execPath`) with the current entry script
+(`process.argv[1]`, run with `--no-env-file`), or the executable alone for a compiled binary
+(no entry, the entry is the executable, or it lies in Bun's `/$bunfs/`). `CLAUDISH_BIN`, when
+set, still wins. It is never the `claudish` first on PATH: measured, that was an installed
+14.30.0 with no `switch`, and no follow happened. A child that cannot start counts as refused
+and appends one line naming the command and the error to the follow log. Nothing waits for it,
+so the triggering request is answered as it would have been without a follow. `FollowTrigger` keeps one child per item, and sets the next
+attempt by how the child ended:
+
+| Child ends | Next attempt in this process |
+|---|---|
+| exit 0 (switched or skipped) | 60 s later |
+| exit 1 (refused) | 10 min, doubling to 2 h |
+| exit 3, any other code, a signal, or no exit within 120 s | never; `followSuspended` is written |
+
+`NativeHandler` takes the trigger as a constructor option, so tests never start a process.
+
+### The follow (child side)
+
+`runClaudeFollow` (`claude-follow.ts`) reads every fact again with forced reads, decides
+(`followDecision`, pure), takes the claim (`follow` in `state.json`, a `commitFollow`
+compare-and-set that refuses a suspension, a follow within 60 s, or another live claim younger
+than 60 s), and runs `ClaudeHandoff` with no confirmation. The handoff calls the follow's recheck
+after choosing H and T, again under both account gates, and once more under Claude Code's locks,
+after the locked read and immediately before the writer starts. So follow switched off, or H no
+longer exhausted, during T's refresh or while the switch waits for Claude Code's locks skips the
+switch, with Claude Code's login unchanged; `switch claude --follow off` says so. A follow whose
+writer has started finishes. The claim is released and `lastFollow`
+(with the item key) is written in one compare-and-set. The child prints one JSON line
+`{outcome, from, to, reason?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
+for `unknown`.
+
+Any exit 3 of a switch, by hand or automatic, sets `followSuspended`. Automatic follow then stays
+off until `claudish switch claude --resume` settles the switch and clears it. A later successful
+manual switch does not clear it, and nothing starts `--resume` on its own. `usage claude` shows
+the last follow, and a suspension with the `--resume` line; `--json` carries them under `follow`.
+
+### The follow window
+
+After a switch from H to T, running Claude Code sessions keep sending H's bearer until their item
+cache expires (up to 30 s, D5). The window runs from the claim until 60 s after the switch
+committed (`followWindowFrom`, keyed by the item). Inside it, a request whose bearer is bound to H:
+
+- is never re-signed by `selectNativeAccount` or `retryNativeAccount`, so T's stored token, now
+  Claude Code's, is never sent by claudish;
+- on H's unified quota rejection, gets `capacityLeftAnswer`: a 429 with
+  `x-claudish-auth-verdict: transient`, which Claude Code retries on the login it holds by then.
+
+A success, any other error, and any bearer not bound to H go through as they came.
+
+### Gaps
+
+- **N1: the window is time-boxed.** A session idle for more than 60 s after the commit sends
+  H's bearer once more. H is exhausted, so it gets H's own rejection. Its next request reads the
+  item and adopts T.
+- **N2: one process's back-off.** The refusal back-off and the stop after an unknown outcome
+  live in the proxy process; another proxy reads only `followSuspended` and the 60 s spacing.
+- **N3: the child's log is not rotated.** One file per day, appended.
+- **G7: a follow can lose the prompt cache** of every running session, like any switch.
+- **H-E**, above: an item deleted after the locked read. Follow stays suspended after it until
+  `--resume`.
 
 **Contested decision 2.** Round 1 split between "move, never copy" (two refreshers destroy each
 other under rotation) and "move is a CRITICAL defect" (deleting claudish's copy kills a handed-off
@@ -877,13 +1401,13 @@ rule Claude Code is that account's only refresher, and claudish never refreshes 
 named-refresher design and the table below apply only if a later Claude Code build stops
 honouring the locks (the D1/D2 table's fallback branch).
 
-| D1: rotation? | D2: lock interoperable? | `import claude` | `account use` | Login rule |
+| D1: rotation? | D2: lock interoperable? | `import claude` | `switch` | Login rule |
 |---|---|---|---|---|
 | no | irrelevant | plain copy; `owner` advisory | ships | the first Claude account is the imported login |
 | yes | yes | shared material, one named refresher, set before the account is selectable | ships | the same |
 | yes | no | does not ship | does not ship; prints the manual re-login instruction | inverted: the pool is disjoint from Claude Code's login, and a startup line says so |
 
-**The switch rule** (Jack, 2026-10-29). On every `account use` switch claudish reads Claude Code's
+**The switch rule** (Jack, 2026-10-29). On every `switch` switch claudish reads Claude Code's
 current tokens, refresh token included, back into the account being switched away from. Then it
 writes the next account. It holds `.oauth_refresh.lock` with the legacy `<realpath>.lock`, and
 `.storage-write.lock`, across the whole read-save-write. When it writes the next account it still
@@ -954,31 +1478,238 @@ the mitigations.
   Keychain → `file`; otherwise the Keychain store, subject to the test-only
   `CLAUDISH_ACCOUNT_STORE=file` rule above. The row records the chosen store's actual `kind`.
 
+## The account verbs
+
+Every provider whose login claudish keeps answers the same six verbs (`accounts-cli/`):
+
+```
+claudish login  [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
+claudish add    [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
+claudish remove [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
+claudish switch [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
+claudish usage  [<provider>] [<account>] [--json] [--refresh] [--forecast [--horizon <h|d>]]
+claudish stats  [<provider>] [<account>] [--json] [--since <h|d>]
+```
+
+`claudish account`, `claudish logout` and `claudish quota` are gone with no alias;
+`accounts-cli/removed-names.test.ts` fails on any source file or document that names them. The
+anonymous usage-stats consent moved from `claudish stats on|off|status|reset` to `claudish telemetry
+stats on|off|status|reset`, because `stats` is now the account verb (`claudish telemetry on|off`
+stays the error-report consent).
+
+**The capability table** (`accounts-cli/capabilities.ts`) is the one list of providers and verbs.
+A pooled provider keeps several accounts in claudish's account token store; a single-login
+provider keeps its one login in its own credential file and is shown as one account, `default`.
+
+| Key (names) | Accounts | Verbs | `switch` changes | `usage` reads |
+|---|---|---|---|---|
+| `claude` (`native-anthropic`) | pool | all six | Claude Code's login (the switch below) | `state.json`, then the `/api/oauth/usage` read for rows with no fresh reading |
+| `codex` (`openai-codex`) | pool | all six | `preferred` | `state.json`, then the `/wham/usage` adapter |
+| `antigravity` | single | login, remove, usage, stats | — | its quota adapter |
+| `grok` (`grok-subscription`) | single | login, remove, usage, stats | — | its quota adapter |
+| `kimi` (`kimi-coding`) | single | login, remove, stats | — | — |
+| `muse` (`meta-muse-code`) | single | login, remove, stats | — | — |
+
+`usage` of a single-login provider that is not logged in is an answer, not an error: under
+`--json` it prints `{"provider":"grok-subscription","loggedIn":false,"login":"claudish login grok"}`
+(the adapter's provider id, as every `usage --json` reading carries it) and exits 0. Without
+`--json` it keeps the refusal line, exit 1, naming the command with the table key: ``not logged in
+for Grok Build; run `claudish login grok`.``
+
+A verb outside a row's set is refused before any read with exactly one line on stderr, exit 2:
+``claudish <verb> <provider>: not supported``, the verb and the provider as typed, built only by
+`notSupportedLine`. `grammar.test.ts` asserts that line for every excluded pair and every name. A
+claudish provider outside the table is a different refusal, also exit 2: ``claudish <verb> <name>:
+unknown provider; accounts are kept for claude, codex, antigravity, grok, kimi, muse.``
+
+**Verb or prompt.** A word is a verb only when the next positional word (the values of the
+account flags skipped) is absent or a provider name (`isAccountVerbInvocation`): `claudish add
+tests for x` and `claudish stats on` are prompts. A provider name is a table name or any claudish
+provider or shortcut, so `claudish usage glm` reaches the unknown-provider refusal.
+`SUBCOMMAND_WORDS` holds the six verbs.
+
+**`add` and `login` are one verb.** A name a row carries is signed in again; a name no row carries
+is added. `claude` with no row Claude Code holds adopts Claude Code's login (what `import` did);
+`--from-claude-code` forces that. `--enable` and `--rename <new>` change a row with no browser;
+`remove --disable` keeps the row but skips it. The dispatcher (`accounts-cli/dispatch.ts`) resolves
+the name to a generated id against the rows before the management runs, so each management command
+receives an id.
+
+**No account named.** With a terminal on stdin and stdout the selector opens. Without one, the
+command is refused before any browser, lock or store, exit 2, with the accounts it could take:
+``claudish switch claude needs an account: work, side. Example: claudish switch claude side.``
+(`add`/`login`: ``… needs a name for a new account, or one of: work, side.``). An unreadable account
+list prints ``the claude account list could not be read: <reason>`` and exits 1.
+
+**Exit codes**: 0 done or cancelled (a question answered no on the plain command prints
+``Cancelled; nothing was changed.``; leaving a selector or the provider list with esc or Ctrl+C
+prints nothing, and an action cancelled inside the selector says so only in the selector, so
+at exit only the lines of the actions that ran are printed); 1 refused or failed,
+nothing written; 2 usage error, unknown provider, unsupported verb, no terminal for the selector;
+3 outcome unknown (a handoff journal may be open; the line names `claudish switch claude
+--resume`). The management's `ClaudeHandoffError`/`ClaudeImportError` with exit code 3 become
+exit 3 (`translated` in `backends/pool-common.ts`); a `LoginCancelledError` or a closed prompt is a
+cancel.
+
+**`usage` with no provider is local.** It reads the pooled providers' rows from the account list
+and `state.json` only: a single-login provider's usage, Codex's `/wham/usage` read and Claude's
+`/api/oauth/usage` read are vendor calls made only when that provider is named. That keeps
+`--refresh` free of vendor calls.
+
+**Claude usage without a model request** (`accounts-cli/backends/claude-usage-read.ts`). The
+unified rate-limit headers report a window only on a request claudish forwarded, so an idle
+account showed `usage unknown`. `usage claude` and the selector read the plan windows of every row
+whose stored reading is missing, older than 5 minutes or past a reset (`needsUsageRead`), with
+`fetchClaudeUsage` (the `Usage read` fact below), all rows at once under a 3 s deadline; a row
+unanswered by then is unavailable and the command does not wait for it. The token follows the owner
+rule: a row claudish holds reads with its own stored login (`pool.ownAccessToken`, which reads
+ownership before the store and changes no selection state; a refresh is allowed there); a row Claude
+Code holds, or whose holder is unknown, never touches claudish's store or a refresh: Claude Code's
+item is read once under a read grant, and its access token reads only the row its login is
+(`accountOfItem`, `findClaudeRow`), and only when that row is held in that same item. Every other
+row, a 401, a body with no plan window and a failed token are unavailable (the table says
+`usage not available` across the row's usage columns; `--verbose` adds the reason in plain words
+from `USAGE_REASON`, `--json` a `usageUnavailable` field), with one request and no retry. A
+row that lacks its plan name or organization name (one registered before claudish kept them) also
+gets one profile read (`fetchClaudeProfile`, `CLAUDE_OAUTH_PROFILE_URL`) with the token that reads
+its usage, beside that read and under the same deadline, no retry; its fields are saved onto the row
+only when the profile is that row's login (`fillClaudeIdentity`), and a failure changes nothing. A
+reading is recorded through `pool.report` (`kind: "usage"`), so the next `usage claude` and the
+selection policy see the same numbers. The selector's rows are read only once the selector is to
+open (`AccountBackend.selectorRows`), never without a terminal.
+
+**The accounts table** (`accounts-cli/views/account-table.ts`) is what `usage <provider>` prints
+for a pooled provider and what the selector shows: one dim header row, then one row per account,
+columns aligned across rows:
+
+```
+claude
+ACCOUNT              ORGANIZATION  PLAN          SESSION  RESETS IN  WEEK  RESETS IN  NAME    STATUS
+jack@passflow.cloud  Passflow      Claude Max    12%      2h 10m     61%   4d 3h      second
+i@madappgang.com     Jack Rudenko  Claude Ultra  -        -          31%   4d 20h             active
+```
+
+ACCOUNT is the email (a Codex account without one: its ChatGPT id; else the name). Percent is
+used. The window names are Claude Code's own (its `/usage` screen says "Current session" and
+"Current week"): `5h` is `session`, `7d` is `week`; any other window keeps its id. RESETS IN is time
+left in the two largest units (`4d 3h`, `2h 10m`, `25m`, `now`; `formatResetsIn`). `-` means no
+data. A column empty in every row is left out. NAME is the account's name, empty when it is the
+email. STATUS is `active` (for Claude, the account Claude Code uses now: the row held for the item;
+for Codex, the selection) or `disabled`. A row whose usage read failed says `usage not available`
+across its usage columns. A dim line goes under a row only when the user must act: ``Log in again:
+claudish login claude <name>``, ``Finish the switch: claudish switch claude --resume``, ``Add it from
+Claude Code: claudish add claude --from-claude-code`` or ``Fix the account file: <command>``. The
+strategy is printed only when it is not `sticky`.
+
+`--verbose` adds, under each row, the window details with the local reset time (``week 61% used,
+resets in 4d 3h (Fri 09:00)``), the reason a read failed, a reached limit, the reason a login is
+needed and when the account was last used, then ``Moves to the next account when one is 90% used.``
+(with the per-window thresholds the config names). Codex's live quota read runs only under
+`--verbose`. `--json` is unchanged. A single-login provider's `usage` is one plain table per plan
+(`views/quota-view.ts`): `WINDOW`, `USED`, `RESETS IN`.
+
+**The selector** (`picker/AccountPicker.tsx`, booted by `picker/account-picker-run.tsx`) opens
+only through the gate above, reached from `accounts-cli/select.ts` by dynamic import (pinned in
+`picker/import-direction.test.ts`). It follows `picker.md`: inline, one list and one cursor, plain
+aligned columns, stderr quiet while drawn. It draws the same table (`accountPickerFor`): the header
+once, dim, above the rows, each row pre-aligned (`segments`), so a narrow terminal cuts a row from
+its end and the email is the last to go. A row the verb cannot take (for `switch`: the active one,
+`already active`, one claudish cannot switch to now, or a disabled one) is dimmed with its reason
+and skipped by the cursor; what the user must do about the focused row shows under the list. The
+status reads `1 account`, `2 accounts`. `login` and `add` offer `New account…`; a name an existing
+row carries moves the cursor to that row. Without a terminal the command is refused with ``Name the
+account: claudish <verb> <provider> <account>`` and the account names.
+
+**What a row shows.** A Claude plan is shown only by the plan name saved for the account
+(`claudePlanName`, `claude-plan.ts`; the `plan display name`, `plan display name source` and `plan
+display name pattern` facts, read from Claude Code 2.1.333's `Mx`): the profile's
+`organization.plan_display_name`, kept as `identity.planName` when it matches Claude Code's own
+pattern (`CLAUDE_PLAN_DISPLAY_NAME`), is shown as `Claude <planName>` (`Claude Ultra`). With no
+plan name saved the PLAN cell is empty, and the column is left out when every row's is: Claude
+Code's own fallback table (`mti`: `max` → `Claude Max`, and so on) is not copied, because the
+subscription type of a Claude Ultra account is `max` and the table named it `Claude Max`. The next
+profile read saves the plan name (see the usage read's repair above). claudish never builds a name: the rate-limit tier (`default_claude_max_20x`) is a code and is
+never shown. `identity.plan` (the profile's `organization.organization_type`, else the item's
+`claudeAiOauth.subscriptionType`), `identity.planName`, `identity.rateLimitTier` (the profile's,
+else the item's) and `identity.orgName` are display fields: every profile read of `add`, `login`
+and `--from-claude-code` sets them to the read's values (`fillClaudeIdentity`), so a renamed
+organization or a changed plan shows after the next read. So does every other profile read that
+names a row's login (`saveProfileIdentity`): the switch's account check, the check after a change,
+the login's read of the account it replaces, the usage read's item login (`accountOfItem`'s
+`onProfile`) and the usage read's repair above. The email is refreshed the same way. A read on the
+fingerprint fast path reads no profile and changes nothing; the organization's uuid is only ever
+added, never changed.
+
+**The words.** Every message names an account by its email (its name when it has none), and the
+name appears only inside commands. The account Claude Code uses now is `active`. No message uses
+claudish's internal words (holder, owner, item, grant, store, handoff, journal). The fixed lines:
+``Switched to <email>.`` (one line: the verb says it is the active account now, and how the item
+was written goes to the debug log only); ``Added <email>.``, ``Logged in again as <email>.``,
+``<email> is already added.``;
+``<email> is already active.``; an automatic switch: ``Switched to <email>. <other> hit its weekly
+limit.`` (or `session`, from the row's window at 100%); ``Removed <email>.``, and for the active
+account ``Removed <email>. Claude Code stays logged in to it.``; an unknown account in Claude Code:
+``Claude Code is logged in to an account claudish doesn't know. Add it first: claudish add claude
+--from-claude-code``; Claude Code's lock busy: ``Claude Code is saving its login right now. Try
+again in a few seconds.``; a switch's exit 3: ``The switch stopped halfway. Finish it: claudish
+switch claude --resume`` (its cause goes to the debug log; `--resume` keeps its own cause, which
+says what to wait for); a cancel: ``Cancelled. Nothing changed.``
+
+**`stats` reads only the usage ledger** (`views/stats-view.ts` over `readLedger`), never
+`state.json`: per account the requests, outcomes (`ok`, `quota`, other; a day already rolled up
+into hourly rows counts its requests as `summarized`, since a rollup carries no outcome), tokens,
+models, first and last request and quota rejections, and per provider the no-eligible intervals.
+Labels come from the account list when it reads, else from the rows (only a Codex row carries
+one; a Claude row names the account id alone, and a single login is shown as `default`). Every
+provider of the capability table writes rows: Codex and the single logins from `ComposedHandler`,
+the Claude pool from `NativeHandler` (`NativeLedger`); `allowance.md`, "The usage ledger", has
+the table. A provider with no row in the period prints ``<provider>: no usage records yet.``
+
+**The check after a change** (`auth/accounts/claude-change-check.ts`, `confirmClaudeCodeAccount`).
+After `login claude`, `add claude` (Claude Code's own login) and a manual `switch claude`, claudish
+waits 2 s and reads Claude Code's login again under the same grant. It names the account the way
+every reader does (`accountOfItem`: the bound access fingerprint, else a profile read) and compares
+it with the row recorded as active for that login. A match changes nothing. A mismatch means
+another program put a different account back: the command prints no success, the
+`--from-claude-code` adoption records what the login really holds (so claudish never refreshes the
+login Claude Code uses, and the row it had made active returns to claudish), and it exits 1 with
+``Another program changed Claude Code's login back. Run this again.`` When a Keychain item with
+service `claude-swap` exists (an attribute lookup, `find-generic-password -s claude-swap` without
+`-w`; its value is never read) the line is ``Another program changed Claude Code's login back. Quit
+it (claude-swap?) and run this again.`` A second read that fails proves nothing and is only logged.
+The automatic switch does not run this check.
+
+**Who makes the item grant.** `accounts-cli/backends/pool-claude.ts` is the only caller of
+`grantClaudeCodeItemAccess`: a read grant for adoption, `add` and `login`, a write grant for
+`switch` and `--resume`, and none for the row verbs, so a refused grant never blocks
+`--enable`, `--rename`, `--disable` or `remove`.
+
 ## Managing Codex accounts
 
 ```
-claudish account add codex [--label <label>]
-claudish login codex [<label-or-email>]
-claudish account enable|disable codex <label-or-email> [--id <generated-id>]
-claudish account use codex <label-or-email> [--id <generated-id>]
-claudish account rename codex <label-or-email> <new-label> [--id <generated-id>]
-claudish account remove codex <label-or-email> [--id <generated-id>] [--yes] [--delete-file]
-claudish account list|status [--json] [--refresh]
+claudish add codex [<new-label>]
+claudish login codex [<label-or-email>] [--id <generated-id>]
+claudish login codex <label-or-email> --enable [--id <generated-id>]
+claudish login codex <label-or-email> --rename <new-label> [--id <generated-id>]
+claudish remove codex <label-or-email> --disable [--id <generated-id>]
+claudish remove codex <label-or-email> [--id <generated-id>] [--yes] [--delete-file]
+claudish switch codex <label-or-email> [--id <generated-id>]
+claudish usage [codex] [--json] [--refresh] [--forecast [--horizon <h|d>]]
 ```
 
-The parser (`parseAccountMutation`) is strict and runs before any prompt, browser, lock or store:
-duplicate, valueless, unknown or misplaced flags and extra positionals are usage errors. `--id`
-must match the generated-id pattern, so the synthesized legacy account is reachable only by its
-label `default`. `--id` may replace the selector or confirm it; for `rename`, `--id` with one
-positional makes that positional the new label. `--label` belongs to `add` alone. `import` and
-every `claude` mutation answer "not available".
+The parser (`accounts-cli/grammar.ts`, *The account verbs*) is strict and runs before any prompt,
+browser, lock or store: duplicate, valueless, unknown or misplaced flags and extra positionals are
+usage errors, exit 2. `--id` must match the generated-id pattern, so the synthesized legacy account
+is reachable only by its label `default`. `--id` may replace the account name or confirm it. The
+dispatcher resolves the name to a generated id before the management runs, so each management
+command below receives the id.
 
 | Verb | What it does |
 |---|---|
 | `add` | Shows the owned-accounts notice until accepted (`noticeAcceptedAt` is written only inside the publishing config write), prints the store and a plaintext warning for `file`, runs PKCE with no lock, requires a stable `chatgptAccountId`, then under the new id's gate rechecks id and identity and derives the label (`deriveAccountLabel`; exhaustion fails before any token is written), persists the token and proves it by an uncached read-back of its `writeId`, and publishes the row in **one** config write. Nothing names the account before the browser unless `--label` is given. The final config write derives the label again from the live account list, so a concurrent add that took the bare email makes this one `<email>-<plan>`. A failed publication deletes the new token item only when a locked re-read confirms the row absent. Prints `Added Codex account <label> (<identity>); store: <store>.` When the label is longer than 32 characters or holds `@` or `+`, it adds one line: older claudish builds cannot read this label |
 | `rename` | One gated config write that changes `label` and nothing else: id, order, enabled, store, usage and exhaustion stay. The same label writes nothing and leaves the generation alone; a label differing only in case writes. A label taken by another account (case-insensitive) is refused. Renaming the synthesized legacy login records it as a `legacy-codex-file` row with the new label (decision 13) and, like `add`, refuses when it records no `chatgptAccountId`. Prints `Renamed Codex account <old> to <new>.` |
-| `login codex <label>` | There is no `account login` verb: one account is logged in again with `claudish login codex <label>` (`loginCodex(label)` → `loginLabelled`), on every platform and at any row count, with no account question. A label (or email) no row carries is refused before the browser: ``No Codex account is named <label>. The accounts are: <labels>.``, or with no account at all ``There is no Codex account named <label> yet; run `claudish login codex` without a label.`` A named row then takes the per-account login, `run({verb: "login"})`, described here. Synthesized default with no pool: the unchanged legacy login. Otherwise PKCE, the same stable identity or a refusal pointing at `account add`, then a gated generation+1 token write. Label, id, order, enabled and store are untouched. After the write (both paths; the legacy one in `CodexOAuth.login()`, for the synthesized legacy account) one `state.json` write (`recordLogin`) clears the account's `exhaustedUntil` mark seen before the browser opened and its `usage` snapshot, and records `loginAt` = the moment the login began: evidence about the replaced credential never selects against the new one, and a mark recorded while the browser was open survives. A mark decided after the login began survives even when it carries the seen reset (a fixed window reset makes that common): the login clear skips a mark whose `exhaustedAt` is after the login's start. A failed `state.json` write never fails the login; the output line says the usage and exhaustion mark were not reset, and that logging in again retries (the pending change lives only in the login's own process, so `account status` cannot show it). The no-Keychain legacy login names its subject: "The Codex login's usage and exhaustion mark were reset." A Ctrl+C at the account question or the owned-accounts notice is a cancel, like choosing Cancel. `needsReauth` is not cleared here: the new material self-heals it on the next lease. The allowance model drops ledger readings at or before `loginAt` (`allowance.md`, "The login overlay"). On a Keychain platform with the default config the legacy file move runs first, so the synthesized default is already a `keychain` row by the time the account is selected |
-| `use` | One gated config write of `preferred` = the account's generated id; no token read. A label or email no row carries is refused listing the labels; a disabled account is refused, naming `account enable`; the synthesized legacy account (the only account) needs none. Idempotent like `enable`. `account list` marks the account `used first`, and `claudish config` fills its bullet |
+| `login codex <label>` | There is no `account login` verb: one account is logged in again with `claudish login codex <label>` (`loginCodex(label)` → `loginLabelled`), on every platform and at any row count, with no account question. A label (or email) no row carries is refused before the browser: ``No Codex account is named <label>. The accounts are: <labels>.``, or with no account at all ``There is no Codex account named <label> yet; run `claudish login codex` without a label.`` A named row then takes the per-account login, `run({verb: "login"})`, described here. Synthesized default with no pool: the unchanged legacy login. Otherwise PKCE, the same stable identity or a refusal pointing at `add`, then a gated generation+1 token write. Label, id, order, enabled and store are untouched. After the write (both paths; the legacy one in `CodexOAuth.login()`, for the synthesized legacy account) one `state.json` write (`recordLogin`) clears the account's `exhaustedUntil` mark seen before the browser opened and its `usage` snapshot, and records `loginAt` = the moment the login began: evidence about the replaced credential never selects against the new one, and a mark recorded while the browser was open survives. A mark decided after the login began survives even when it carries the seen reset (a fixed window reset makes that common): the login clear skips a mark whose `exhaustedAt` is after the login's start. A failed `state.json` write never fails the login; the output line says the usage and exhaustion mark were not reset, and that logging in again retries (the pending change lives only in the login's own process, so `account status` cannot show it). The no-Keychain legacy login names its subject: "The Codex login's usage and exhaustion mark were reset." A Ctrl+C at the owned-accounts notice is a cancel. `needsReauth` is not cleared here: the new material self-heals it on the next lease. The allowance model drops ledger readings at or before `loginAt` (`allowance.md`, "The login overlay"). On a Keychain platform with the default config the legacy file move runs first, so the synthesized default is already a `keychain` row by the time the account is selected |
+| `use` | One gated config write of `preferred` = the account's generated id; no token read. A label or email no row carries is refused listing the labels; a disabled account is refused, naming `login codex <label> --enable`; the synthesized legacy account (the only account) needs none. Idempotent like `enable`. `usage` marks the account `used first`, and `claudish config` fills its bullet |
 | `enable` / `disable` | One gated config write, no token read, delete or refresh. An idempotent call writes nothing and leaves the generation alone. Disable says configured rows still reserve OAuth |
 | `remove` | Confirmation before any lock unless `--yes`. One config write removes the row (and, for a legacy-backed one, sets the suppression marker), then registry invalidation, then `active` cleared only if it named this account, then deletion of this account's token item only. A cleanup failure is reported, never re-published. Prints the removed identity and the next credential for new requests, warning when that is `OPENAI_CODEX_API_KEY` |
 
@@ -996,19 +1727,19 @@ the pool*). `remove` does not move, because a legacy target keeps its `--delete-
 `list`, `status` and `forecast` do not move, because reads never enroll. Where the move does not
 apply (no Keychain, an alternate config) it returns `not-applicable` and the verb runs as before.
 
-**`claudish login codex` and `claudish logout codex`, by platform and row count.**
+**`claudish login codex` and `claudish remove codex`, by platform and row count.**
 
 | | No Keychain, or `CLAUDISH_DISABLE_KEYCHAIN=1` | Keychain platform (`codexLoginUsesKeychain()`) |
 |---|---|---|
-| `login codex` | the legacy login: refused before the browser while Codex rows exist or the marker is set; otherwise PKCE, a write to `codex-oauth.json`, then the synthesized legacy account's state reset as for `login` | `CodexAccountManagement.loginCodex()`: the move first (a deferral refuses before the browser), then by the active config's CONFIGURED rows (a synthesized login does not count). **0 rows:** `add` with label `default`, no owned-accounts notice, no legacy enrolment; it needs a stable `chatgptAccountId` like any `add`, and writes a `keychain` row. **1 row:** that row's `login` (same identity, generation + 1). A different identity is refused, naming `claudish account add codex` and `claudish account remove codex <label>` (plus `--delete-file` for a `legacy-codex-file` row) followed by `claudish login codex`. **2 or more:** on a terminal (stdin and stdout both a TTY), a select lists each row as its label with its email (or ChatGPT id), then "Add a new account" (the normal `add`, with the owned-accounts notice), then "Cancel" (no browser, no write); a row is that row's `login`, as for 1 row. Cancel, and a declined owned-accounts notice under "Add a new account", throw `LoginCancelledError`: `claudish login codex` prints ``Cancelled; nothing was logged in.`` and exits 0, with no model-list reset, no success line, and no facade reload or "saved" log. `claudish account add codex` with a declined notice still prints ``Cancelled; no account was added.`` With no terminal it is refused before the browser: ``Codex has N accounts; log one in with `claudish login codex <label>`.`` It does not write `codex-oauth.json` (one exception below) |
+| `login codex` | the legacy login: refused before the browser while Codex rows exist or the marker is set; otherwise PKCE, a write to `codex-oauth.json`, then the synthesized legacy account's state reset as for `login` | `CodexAccountManagement.loginCodex()`: the move first (a deferral refuses before the browser), then by the active config's CONFIGURED rows (a synthesized login does not count). **0 rows:** `add` with label `default`, no owned-accounts notice, no legacy enrolment; it needs a stable `chatgptAccountId` like any `add`, and writes a `keychain` row. **1 row:** that row's `login` (same identity, generation + 1). A different identity is refused, naming `claudish add codex` and `claudish remove codex <label>` (plus `--delete-file` for a `legacy-codex-file` row) followed by `claudish login codex`. **2 or more:** refused before the browser, on a terminal or not: ``Codex has N accounts; log one in with `claudish login codex <label>`.`` The account picker of `claudish login codex` chooses the row (or `New account…`) before this method is reached and passes the label, so this method asks nothing and has no menu of its own. `claudish add codex` with a declined owned-accounts notice prints ``Cancelled; no account was added.`` It does not write `codex-oauth.json` (one exception below) |
 
-`claudish logout codex` is the same on both platforms and unchanged by MTL-372. With Codex rows
-configured it refuses before unlinking: a `legacy-codex-file` row is named with ``claudish account
-remove codex <label> --delete-file``, any other row with ``claudish account remove codex <label>``.
+`claudish remove codex` is the same on both platforms and unchanged by MTL-372. With Codex rows
+configured it refuses before unlinking: a `legacy-codex-file` row is named with ``claudish remove
+codex <label> --delete-file``, any other row with ``claudish remove codex <label>``.
 With no rows (marker or not) it unlinks the file. After a move the user has one `keychain` row, so
-`logout codex` refuses and names `account remove`.
+`logout codex` refuses and names `remove`.
 
-The 0-row label is `default` because that is what `account list` already showed for the
+The 0-row label is `default` because that is what `usage` already showed for the
 synthesized login. The notice is skipped because one account never switches. `enrollLegacy:
 false` keeps an alternate config from claiming the default config's shared file (MTL-371). On a
 Keychain platform MTL-371 is moot for two independent reasons: `login codex` writes a Keychain item
@@ -1052,8 +1783,8 @@ behind under the marker (a failed `remove --delete-file`, or a move that stopped
 is deleted by the move's leftover branch (*The legacy file move into the Keychain*).
 
 Where there is no Keychain, with Codex rows configured or the marker set, `claudish login codex`
-without a label refuses before opening a browser, naming `claudish account add codex` and
-`claudish login codex <label>`; with a label it is the per-account login. `claudish logout codex` refuses as *Managing Codex accounts* describes (F8).
+without a label refuses before opening a browser, naming `claudish add codex` and
+`claudish login codex <label>`; with a label it is the per-account login. `claudish remove codex` refuses as *Managing Codex accounts* describes (F8).
 `credentials.logout("openai-codex")` reaches the same refusal, since `CodexPoolHalf` delegates
 `login`/`logout` to the legacy half.
 
@@ -1156,7 +1887,7 @@ shows this `writeId`: the move continues. Otherwise: `deferred/keychain-unverifi
 changed since the copy, is logged and returns `moved` with `fileDeleted: false`. The marker already
 makes the file dead to every reader. A failed leftover delete (gate busy, unreadable config, `rm`
 error) is logged and answers `not-applicable/no-legacy-account`, not `deferred`: a dead file must not
-make `account add` or `login codex` refuse. M8 compares every durable field, so any doubt keeps
+make `add` or `login codex` refuse. M8 compares every durable field, so any doubt keeps
 the file.
 
 **The leftover branch does NOT compare** (checked in review round 4). `deleteLeftover` re-checks
@@ -1327,7 +2058,7 @@ for every `keychain` row. A record over `MAX_STDIN_LINE` defers forever; Codex r
 escape is `CLAUDISH_DISABLE_KEYCHAIN=1`.
 
 **Never run under the real `HOME` by a test or a session.** It would move the owner's real file. The
-move happens when the owner first uses a released build. Afterwards `claudish account list --json`
+move happens when the owner first uses a released build. Afterwards `claudish usage --json`
 shows `4463fa7e5c82` with `store: "keychain"` and label `default`, `~/.claudish/codex-oauth.json` is
 gone, and a `cx@` request signs SUB.
 
@@ -1342,7 +2073,7 @@ handshake lock.
 
 - **`saveConfig()` never writes `subscriptionAccounts` from memory.** Under the lock it re-reads the
   block from disk, validates it and copies it unchanged; absent on disk, a stale in-memory block is
-  dropped. A TUI session that loaded the config before an `account add` or `remove` therefore cannot
+  dropped. A TUI session that loaded the config before an `add` or `remove` therefore cannot
   erase the new row, resurrect a removed one or lose the marker.
 - **Transactions read raw bytes under the lock**, preserve unknown fields and refuse an unreadable or
   invalid file; only a confirmed `ENOENT` permits creating one. `loadConfig()`, which answers a
@@ -1390,7 +2121,7 @@ is the conservative reading. Decisions 12 and 13 were taken by Jack on 2026-10-2
    template and the verdict-free quota seam (`respondAccountsQuotaFailure`), which applies only when
    selection has no eligible account. A spent rotation with capacity remaining is NOT exhaustion and
    answers the transient 429 (R4). E7 pins the bare-chain advance against a real metered socket.
-2. **`account import claude` ships in Phase 3 on the D1/D2 branches that permit it**, and there the
+2. **`add claude --from-claude-code` ships in Phase 3 on the D1/D2 branches that permit it**, and there the
    first Claude account must be the existing login. *Planned.* Phase V result (2026-10-29): D2
    measured positive for both locks, so `import` ships under the switch rule. The D1/D2 table is
    now a fallback branch, used only if a later Claude Code build stops honouring the locks.
@@ -1412,17 +2143,18 @@ is the conservative reading. Decisions 12 and 13 were taken by Jack on 2026-10-2
    (`announceCredentialRejection`). `NoUsableAccountError` and `AccountListInvalidError` follow the
    same rule. An explicit `cx@` stops with the error.
 8. **`native-anthropic`'s subscription label is unchanged in version 1.** *Stated.*
-9. **`account use` (F8), `account import claude` and the Claude pool's relationship to the login are
+9. **`switch` (F8), `add claude --from-claude-code` and the Claude pool's relationship to the login are
    conditional on Phase V.** On the D1-rotation / D2-non-interoperable branch, `use` and `import` are
    dropped, Phase 4 is cut, and the pool is built from claudish's own PKCE logins; claudish-only
    switching ships on every branch. Cutting F8 **amends a user-confirmed requirement**, so this is
    pending the user's ratification. Round 3 added **C6**: the same branch drops C2's `import`, which
    needs the same ratification. The compliant fallback if the user declines: ship `import` and hold
-   the imported account non-selectable until a refresher protocol exists. *Pending; blocks Phase 3.*
-   Phase V result (2026-10-29): D2 measured positive for both locks, and the switch rule makes
-   Claude Code the only refresher of the account in its item. The D1-rotation /
-   D2-non-interoperable branch therefore does not apply on 2.1.312, and the D1/D2 table is now a
-   fallback branch. The ratification above is still pending.
+   the imported account non-selectable until a refresher protocol exists. Phase V result
+   (2026-10-29): D2 measured positive for both locks, and the switch rule makes Claude Code the
+   only refresher of the account in its item. The D1-rotation / D2-non-interoperable branch
+   therefore does not apply, and the D1/D2 table is a fallback branch. *Resolved and built*: F8,
+   `import` and the Claude pool ship under the switch rule (*The Claude pool, as built*); D2 was
+   re-measured positive on 2.1.332 (2026-12-01).
 10. **An exhausted Codex pool fails visibly.** No metered fall-through within `openai-codex` (its
     own api-key half never signs after the OAuth arm failed), and no flag to enable one. *Built* for
     the legacy path (A4) and the pool (2a). Moving a bare chain to ANOTHER hop is the routing
@@ -1458,7 +2190,10 @@ is the conservative reading. Decisions 12 and 13 were taken by Jack on 2026-10-2
 
 Read from the installed 2.1.312 binary and measured against it on 2026-10-29 with fake tokens in a
 throwaway keychain ([report](../reports/claude-oauth-facts-2026-10-29.md)); the real Keychain
-secret was never read. Anthropic documents none of this, and any release can change it (C3).
+secret was never read. Re-checked statically against 2.1.332, with D2 measured again, on
+2026-12-01 ([report](../reports/claude-code-2.1.332-checks-2026-12-01.md)); rows below give the
+2.1.332 value where it changed. Anthropic documents none of this, and any release can change it
+(C3). The values claudish uses are in `claude-code-facts.ts` with the version they were read from.
 
 | Fact | Value | In claudish's code |
 |---|---|---|
@@ -1466,19 +2201,50 @@ secret was never read. Anthropic documents none of this, and any release can cha
 | Account attribute | `$USER`; `claude-code-user` when `$USER` is unreadable or fails `/^[a-zA-Z0-9._-]+$/`. Every start also reads the legacy API-key service `Claude Code-<hash>` | Phase 4 |
 | Item format | JSON with the key `claudeAiOauth`, beside keys such as `designOauth` | the key only |
 | Access | `security -i`, hex `-X`, argv fallback for large payloads — so the ACL trusts `/usr/bin/security`, which claudish also uses | Phase 4 |
-| Refresh lock | `<configDir>/.oauth_refresh.lock` (proper-lockfile, stale 60 s, update 5 s), taken first, then a legacy `<realpath(configDir)>.lock`; re-reads the store under the lock and adopts a stored token that differs. Owner file `.oauth_refresh.lock.owner`: a holder is taken over only with an owner record and the flag `tengu_quiet_marten`; with no record (`no_owner_record`) it is never taken over. Measured wait ≈ 7.9 s, then Claude Code sends with the token it holds | Phase 4 |
-| Write lock | `<configDir>/.storage-write.lock` (stale 15 s, 10 retries of 100 to 1000 ms) around every item read-modify-write. Measured wait 7.5 s, then Claude Code skips its write | Phase 4 |
+| Refresh lock | `<configDir>/.oauth_refresh.lock` (proper-lockfile, stale 60 s, update 5 s), taken first, then a legacy `<realpath(configDir)>.lock`; re-reads the store under the lock and adopts a stored token that differs. Owner file `.oauth_refresh.lock.owner`. On 2.1.312 a holder with no owner record was never taken over and Claude Code sent with the token it held after ≈ 7.9 s. **On 2.1.332 a directory nobody renews is replaced after 60 s with or without an owner record**; until then each prompt ends in an error result ("Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh") after ≈ 7.6 to 7.9 s | `claudeCodeLockPaths`, `withClaudeCodeLocks` (`claude-code-credentials.ts`): taken in this order, never taken over |
+| Write lock | `<configDir>/.storage-write.lock` (stale 15 s, 10 retries) around every item read-modify-write. On 2.1.312 Claude Code skipped its write after 7.5 s; **on 2.1.332 it waits until the directory is 15 s old, replaces it, and writes**. 2.1.332 also takes it before each refresh and writes an item `Claude Code-write-check`, and `/login` saves under this lock only | the third lock of `withClaudeCodeLocks` |
 | Refresh trigger | on demand only, when `now + 300000 >= expiresAt` (5 min before expiry); no timer | Phase 4 |
 | Item cache | item reads are cached 30 s. A running session adopts a changed item at its next request once its 30 s item cache has expired; a 401 or the near-expiry check re-reads at once. An idle session adopts nothing until it sends a request | Phase 4 |
 | Refresh result | stores `refreshTokenExpiresAt`; keeps the old refresh token when the response carries none | Phase 4 |
-| Authorize | subscription `https://claude.com/cai/oauth/authorize`; console `https://platform.claude.com/oauth/authorize` | Phase 3 |
+| Authorize | subscription `https://claude.com/cai/oauth/authorize`; console `https://platform.claude.com/oauth/authorize` | not used: claudish runs no login of its own (`add`/`login claude` run `claude auth login --claudeai`) |
 | Token | `https://platform.claude.com/v1/oauth/token` | Phase 3 |
+| Usage read (static, 2.1.331 to 2.1.333; no answer observed) | `GET https://api.anthropic.com/api/oauth/usage?skip_spend=1` (Claude Code's `windows` read; `fetchUtilization` sends it on its first-party client, default host `BASE_API_URL`, default auth), headers `Authorization: Bearer <access token>`, `anthropic-beta: oauth-2025-04-20` (the default auth of a claude.ai login), `Content-Type: application/json`, timeout 5000 ms. Answer: an object keyed by window (`five_hour`, `seven_day`, `seven_day_oauth_apps`, `seven_day_opus`, `seven_day_sonnet`, `extra_usage`, …); a window is `{utilization, resets_at}`, both nullable, `utilization` the percentage used 0 to 100 (its schema says "Percentage of the window used, 0-100."), `resets_at` ISO 8601 | `CLAUDE_OAUTH_USAGE_URL`, `CLAUDE_OAUTH_BETA`, `CLAUDE_USAGE_WINDOWS`, `fetchClaudeUsage`; facts group `usage` |
 | Client id | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` (prod); the second id `22422756-…` is the local-dev OAuth config (`OAUTH_FILE_SUFFIX: "-local-oauth"`, localhost URLs) | Phase 3 |
-| Scopes | `user:inference`, `user:profile`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`, `user:office` | Phase 3 |
+| Scopes (2.1.332) | login: `org:create_api_key`, `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`, `user:plugins`, `user:privacy_consents:write`. Refresh: `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`, `user:plugins`, plus `user:projects:read`, `user:projects:write`, `user:privacy_consents:write` when granted | the login's list is not used; `CLAUDE_REFRESH_SCOPES`, `CLAUDE_REFRESH_SCOPES_IF_GRANTED` |
+| `claudeAiOauth` fields | 12: `accessToken`, `refreshToken`, `expiresAt`, `refreshTokenExpiresAt`, `scopes`, `subscriptionType`, `subscriptionTypeSource`, `subscriptionTypeVerifiedAt`, `rateLimitTier`, `clientId`, `accountUuid`, `organizationUuid` (the last five optional) | `CLAUDE_CODE_OAUTH_FIELDS` |
+| Account-bound item keys | 11 (static; the list differs between versions), the keys Claude Code removes with `claudeAiOauth`; `switch` leaves them out of the item it writes: `organizationUuid`, `trustedDeviceToken`, `trustedDeviceEnrolledAfterRefusalAtMs`, `enterpriseGateway`, `designOauth`, `chatHistoryOauth`, `cloudSessionsOauth`, `cloudSessionsSignInEnded`, `hybridOauth`, `hybridGatewayAuth`, `hybridGatewayIdp` | `CLAUDE_ACCOUNT_BOUND_KEYS` |
 
-Phase 3 puts the ids and URLs in `claude-code-facts.ts` with their measured version, and
-`scripts/recheck-claude-facts.ts` diffs the installed binary; a mismatch warns by name and disables
-`account add claude`, not the whole pool.
+The facts check (`claude-code-facts-check.ts`, `checkClaudeCodeFacts`) hashes windows of the
+installed binary in groups. `item` covers what `import`, `add` and `login claude` rely on (claudish
+runs no Claude login of its own: `add`/`login claude` run Claude Code's); `login` covers the
+refresh request and the profile read, and no verb requires it; `locks` covers the five lock and write windows in `CLAUDE_CODE_LOCK_FACTS` (hashed and measured
+on 2.1.332). A mismatch refuses the verb that needs the group, by name; the request path never
+checks facts. `switch claude` needs both `item` and `locks`, so it refuses on any Claude Code
+whose write lines differ from 2.1.332's, which today means 2.1.326 to 2.1.330. The check reads
+one binary, the one `findClaudeBinary` picks (`CLAUDE_PATH`, then `~/.claude/local/claude`, then
+the common install paths); a Mac with several Claude Code builds may run another one, so the
+refusal names the checked binary's resolved path.
+
+**A window's hash includes the code of every helper it calls.** Normalization numbers each free
+identifier by first use, so a window that called `foo(a)` and one that called `bar(a)` used to
+read the same text. Now `windowText` finds every free identifier the window calls (`f(`,
+`f?.(`, `new F(`; not a member, not a name the window binds itself, not another window's role,
+not a runtime function such as `setTimeout`) and appends one line per helper, in order of first
+call: `helper #n: <the helper's own normalized code>`. `HelperResolver` resolves a name in the
+window's module: an `import{…}from"/$bunfs/…"` is followed to the chunk, which is the one module
+that exports every name any module imports from that path (chunk paths change with each build,
+so the path is never part of the text), and through its `export{local as name}`; an import from a
+runtime module (`path`, `fs/promises`) is written `import <name> from "<module>"`; otherwise the
+one top-level `function`, `class` or declaration of the name is cut. A name with no definition,
+or with more than one, leaves the window uncut (null), which is a `locks` mismatch: a helper the
+check cannot read is never assumed unchanged. Only one level is followed: a helper's own calls
+are numbered, not resolved. The digests in `CLAUDE_CODE_LOCK_FACTS` were derived with
+`bun scripts/recheck-claude-facts.ts --bin ~/.local/share/claude/versions/2.1.332 --print-locks`
+on 2026-12-01 and replace the earlier, helper-blind ones (old → new: refresh lock options
+`80dd7eb9` → `28651da9`, refresh lock taker `6128432d` → `bf3982f3`, write lock `6cbef269` →
+`2cbebe4a`, write lock caller `10f44f19` → `85142557`, write lines `38a94500` → `d974e8d4`).
+2.1.331 and 2.1.333 read the same five digests. Tests: `claude-code-facts-check.test.ts`, over
+synthetic binary text.
 
 Reported by outside sources, unverified here: Anthropic's `GET /api/oauth/usage` needs
 `user:profile` (a setup-token with only `user:inference` gets 403).
@@ -1498,7 +2264,7 @@ overturns claudish's probe of 2026-08-05, which found no usage endpoint.
 | D3 | Is the old refresh token revoked immediately? | immediate: ship the "a token rotation was interrupted" message and a `docs/` line that it costs one browser login; deferred: journal recovery repairs it silently | moot under the switch rule, given D2 positive for both locks and Claude Code as the only refresher of the account in its item |
 | D4 | The item's account attribute; whether `security -i -U` keeps the ACL | blocks Phase 4 | ACL byte-identical after `-U` for current items; items created by older builds not examined; `acct` = `$USER` |
 | D5 | Does a running `claude` reload a changed item? | if not, the handoff refuses or defers **before** any write | yes, request-driven: a running session adopts the changed item at its next request once its 30 s item cache has expired; a 401 or the near-expiry check re-reads at once. An idle session adopts nothing until it sends a request. The handoff needs no refusal, only the lock |
-| D6 | The PKCE redirect shape and exchange body | blocks claudish's own Claude login | static, from the binary; server acceptance remains to be verified by the first real Phase 3 login |
+| D6 | The PKCE redirect shape and exchange body | moot: claudish's own Claude login was removed; `add`/`login claude` run Claude Code's | static, from the binary; server acceptance remains to be verified by the first real Phase 3 login |
 | D7 | Does a free, non-inference Codex usage endpoint exist? | negative branch decided: idle Codex usage reads `unknown` | **positive**: `GET /backend-api/wham/usage` 200 with the `rate_limit` windows, no inference |
 | D8 | A real in-stream `usage_limit_reached` frame, metadata prefix included | gates Phase 2b (2a shipped in v14.5.0 without it); every quota fixture is PROVISIONAL until then | unchanged (MTL-261) |
 
@@ -1527,8 +2293,8 @@ document. OpenAI's terms page returned HTTP 403 to the fetch, so its wording is 
 The feature must never help anyone use an account they do not own. Hence a one-time notice the user
 accepts (`noticeAcceptedAt`), the identity shown at add time, duplicate identities refused, no token
 export and no `--token` flag, and a documented risk note. The most exposed part is claudish's own
-PKCE login under Claude Code's client id; `account import claude`, adopting a login the user already
-made, is the lower-exposure path — and it is what decision 9 and C6 may cut.
+PKCE login under Claude Code's client id; `add claude --from-claude-code`, adopting a login the user already
+made, is the lower-exposure path, and it is the required first Claude account.
 
 Prior art switches a config directory per account (a relaunch, losing MCP servers and plugins) or
 rewrites Claude Code's Keychain item (the whole machine switches). Neither lets one process choose
@@ -1554,7 +2320,7 @@ per request, which is why claudish owns the tokens.
 | `The OpenAI Codex credential file is gone and the Codex account list could not be read. Retry the request.` (503, transient) | the same refresh found the file gone and `config.json` unreadable | retry; fix `config.json` if it persists |
 | `Could not move the existing Codex login into the macOS Keychain (<reason>: <detail>). The login was not moved; <path> was kept. <hint>` | `claudish login codex` or a mutating `account … codex` verb ran the move and it was deferred; nothing was sent to a browser | the hint: "Retry in a moment." (`gate-busy`, `target-changed`); "Retry in a moment; if this persists, repair config.json." (`config-unavailable`); "Unlock the login keychain and retry." (`keychain-*`); "Repair or remove the file, then retry." (`file-unreadable`) |
 | `Codex has N accounts; log one in with \`claudish login codex <label>\`.` | `claudish login codex` on a Keychain platform with two or more configured rows | name the account |
-| `[accounts] legacy Codex move (request path): <outcome>` (debug log only) | the background move's result in this process; `deferred` and `not-applicable` start a 10-minute cooldown | read the preceding `legacy Codex move deferred (<reason>)` line; `claudish account enable codex <label>` (idempotent, no browser) retries at once and prints the cause; reads such as `account list` never move |
+| `[accounts] legacy Codex move (request path): <outcome>` (debug log only) | the background move's result in this process; `deferred` and `not-applicable` start a 10-minute cooldown | read the preceding `legacy Codex move deferred (<reason>)` line; `claudish account enable codex <label>` (idempotent, no browser) retries at once and prints the cause; reads such as `usage` never move |
 
 ## Tests and seams
 
@@ -1567,12 +2333,14 @@ No test uses `mock.module()`: Bun's registry is process-global and has broken si
   binary; the config file still follows `--config`/`CLAUDISH_CONFIG`.
 - `CLAUDISH_TEST_UPSTREAM` rewrites outbound hosts to **loopback only**; one non-loopback entry
   rejects the whole value, so a typo sends traffic to the vendor, never to a stranger.
-- `CLAUDISH_ACCOUNTS_FAULT` arms one of 13 faults, **only with a valid `CLAUDISH_TEST_UPSTREAM`**, so
-  an env var alone cannot corrupt a real token store. Every accepted name has a live injection site;
-  the two whose site is a later phase are rejected until then. The list is in
-  [`accounts-validation.md`](./accounts-validation.md).
-- Keychain tests install `setKeychainTestDeps` or run under `CLAUDISH_DISABLE_KEYCHAIN=1`; live work
-  targets a throwaway keychain via `CLAUDISH_KEYCHAIN_FILE` ([`keychain.md`](./keychain.md)).
+- `CLAUDISH_ACCOUNTS_FAULT` arms one of 17 faults, **only with a valid `CLAUDISH_TEST_UPSTREAM`**, so
+  an env var alone cannot corrupt a real token store: the 13 pool faults (`ACCOUNTS_FAULTS`) and the
+  four `switch claude` exits (`HANDOFF_FAULTS`, read by `handoffFaultArmed`; an armed one exits
+  70). Every accepted name has a live injection site; an unknown name is logged and ignored. The
+  list is in [`accounts-validation.md`](./accounts-validation.md).
+- Keychain tests install `setKeychainTestDeps` or run under `CLAUDISH_DISABLE_KEYCHAIN=1`; tests of
+  Claude Code's item use `FakeClaudeCodeItem` ([`testing.md`](./testing.md)). Never a real keychain
+  ([`keychain.md`](./keychain.md)).
 
 ## Not built, and why
 
@@ -1597,12 +2365,12 @@ a pooled request uses; a pin the pool could not honour (another account signed) 
 signed values are held on a signing lease for the read. It runs:
 
 - once after every successful `claudish login codex` (labelled or not, Keychain or legacy file) and
-  after `account add` through that path, printing `Usage now: …`, `Codex reports this account still
+  after `add` through that path, printing `Usage now: …`, `Codex reports this account still
   spent (…); resets …`, or `Could not read usage yet; it appears after the next request.` A failed
   read never fails the login;
 - for every account when `claudish config` opens the Providers tab and on its `r` key, after the
   first frame (the token read is a synchronous `security` call per account);
-- for every account in `claudish quota codex`, one box per account labelled with the account, which
+- for every account in `claudish usage codex`, one box per account labelled with the account, which
   replaces the spending one-token probe (`fetchExplicit`, removed).
 
 Parsed fields: `plan_type` (a plain word, else the label is `Codex`), and per
@@ -1618,20 +2386,22 @@ reading below 100 % is recorded as a response's usage (`pool.report({kind: "usag
 `codexQuotaOutcome(null, usage)`: `exhaustedUntil` = that window's reset, decided after `loginAt`, so
 a genuinely spent account reads `exhausted` right after its login. No usage-ledger row is written: the
 ledger counts request attempts, and a reading is not one.
-- **The Claude pool, `account add|import claude`, `account use claude`** (Phases 3–4): blocked on decision 9
-  and C6. The handoff is no longer blocked on D1/D2: Phase V (2026-10-29) measured D2 positive
-  for both locks. With Claude Code as the only refresher of the account in its item, the switch
-  rule makes D1/D3 moot. `NativeHandler` is unchanged.
+- **The dual-store refresh.** Under the switch rule claudish never refreshes the account in Claude
+  Code's item, so nothing writes both stores. It is needed only if a later Claude Code stops
+  honouring its locks.
+- **A pool-only Claude launch.** The pool applies only on a launch that keeps the user's login.
 - **The TUI Accounts block, statusline labels, a `docs/` page** (Phase 5).
 - **Re-enrolling a suppressed legacy file.** No verb exists; a suppressed user adds accounts with
-  `account add`.
+  `add`.
 
 ## Known gaps, carried
 
 - **T-C4**, the fence read/write window; **T-C5**, whether `journal.committed` must precede each
   destination write (fallback branch only; MTL-263 replaces it with switch-rule cases); **T-C7**, a one-account in-stream quota must still write
   `exhaustedUntil` (2a marks it on scripted frames; closing T-C7 needs D8).
-- **C6 and decision 9**: the user's ratification, blocking Phase 3.
+- **The four Claude gaps** in *Switching Claude Code's login, as built*, *Known gaps*: a late
+  Keychain write (from 15 s), a writer killed mid-write, a local process spending the pool, a token
+  split across SSE events.
 - **M3**: extended mode has no absolute ceiling and no latency test for a healthy pooled stream; a
   logged 60 s ceiling is the fallback if real streams show long runs without a delta (T-M3, 2b).
 - **L1**: the provisional regex sentence, until D8.
@@ -1646,10 +2416,8 @@ ledger counts request attempts, and a reading is not one.
   `add`; disclosed in step 11.
 - **The `needsReauth` self-heal runs on a lease, not on display.** `account status` is read-only and
   shows a re-logged-in account as needing a login until the next `acquire()`. The heal reads the
-  primary store only; whether a rotation found in Claude Code's item (`secondaryStore`) should also
-  heal is a Phase 4 decision. SUPERSEDED for the account in Claude Code's item by the switch rule
-  (2026-10-29): claudish never refreshes that account, so the decision arises only if a later
-  Claude Code build stops honouring the locks (the D1/D2 table's fallback branch).
+  primary store only. claudish never refreshes the account in Claude Code's item, so no rotation
+  found there needs to heal a mark.
 - **`forceRefreshAuth` transports** (Vertex, Antigravity, Grok subscription) keep raw-status and
   bare-401 returns after a failed re-sign: the #148 shape, older than this branch, left unchanged.
 

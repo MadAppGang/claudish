@@ -42,7 +42,12 @@ import {
   RefreshUnavailableError,
   isAccountsError,
 } from "../auth/accounts/errors.js";
-import { planClassOf } from "../auth/accounts/ledger/ledger-row.js";
+import {
+  SINGLE_LOGIN_ACCOUNT_ID,
+  type SingleLoginLedgerProvider,
+  isSingleLoginLedgerProvider,
+  planClassOf,
+} from "../auth/accounts/ledger/ledger-row.js";
 import {
   type AccountOutcomeFold,
   codexQuotaOutcome,
@@ -307,6 +312,12 @@ interface LedgerDraft {
   finalInput: number;
   /** Set when the answer is a stream: how the stream ended, read once its body ends. */
   streamOutcome?: () => ResponseOutcome;
+  /**
+   * The request was signed for a single-login provider of the account verb
+   * table: one row for its one account is due once the request is over.
+   * `written` once it is.
+   */
+  singleLogin?: { provider: SingleLoginLedgerProvider; written: boolean };
   /** Ends this request's in-flight mark in the allowance service; idempotent. */
   releaseFlight: () => void;
 }
@@ -1389,7 +1400,8 @@ export class ComposedHandler implements ModelHandler {
    * with no attempt (not the subscription arm) is returned untouched.
    */
   private settleLedger(response: Response, ledger: LedgerDraft): Response {
-    if (ledger.attempts.every((a) => a.written)) {
+    const singleLoginDue = ledger.singleLogin !== undefined && !ledger.singleLogin.written;
+    if (ledger.attempts.every((a) => a.written) && !singleLoginDue) {
       this.settleAllowance(ledger);
       return response;
     }
@@ -1416,10 +1428,31 @@ export class ComposedHandler implements ModelHandler {
         attempt.outcome = isLast ? lastOutcome : "error";
         this.recordLedgerAttempt(ledger, attempt, isLast);
       }
+      this.recordSingleLogin(ledger, lastOutcome);
     } catch {
       // The ledger is observational.
     }
     this.settleAllowance(ledger);
+  }
+
+  /** The one row of a request a single login signed, with its billed tokens; once. */
+  private recordSingleLogin(ledger: LedgerDraft, outcome: ResponseOutcome): void {
+    const single = ledger.singleLogin;
+    if (!single || single.written) return;
+    single.written = true;
+    getAllowanceService().recordHistory({
+      provider: single.provider,
+      accountId: SINGLE_LOGIN_ACCOUNT_ID,
+      requestId: ledger.requestId,
+      attempt: 0,
+      at: Date.now(),
+      session: ledger.session,
+      model: this.targetModel,
+      reason: undefined,
+      outcome,
+      tokens: ledger.billed ?? null,
+      finalInput: ledger.billed ? ledger.finalInput : null,
+    });
   }
 
   /**
@@ -2326,6 +2359,13 @@ export class ComposedHandler implements ModelHandler {
       addSigningSecrets(c, credentialValuesFromRequest(fetched, this.signedEndpoint(b)));
       addSigningSecrets(c, transportSecrets(b));
       signing.headers = fetched;
+      // A single-login provider signs only with its one login (Kimi Code's
+      // KIMI_CODING_API_KEY buys the same plan), so a signed request is that
+      // account's: its row is written once the request is over.
+      const providerName = this.provider.name;
+      if (!ledger.singleLogin && isSingleLoginLedgerProvider(providerName)) {
+        ledger.singleLogin = { provider: providerName, written: false };
+      }
       return fetched;
     };
     let headers: Record<string, string>;

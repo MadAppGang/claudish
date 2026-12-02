@@ -8,6 +8,8 @@
 // markers, …), and every other name those files set, when Bun loaded this directory's
 // env files for the process, before the pane child below can act on one. See
 // launch-env.ts.
+import { resolveProvider } from "./accounts-cli/capabilities.js";
+import { isAccountVerbInvocation } from "./accounts-cli/grammar.js";
 import { droppedAtLaunch } from "./launch-guard.js";
 
 // SECOND: in an MCP pane child it restores the server's exact environment and cwd at
@@ -102,8 +104,9 @@ function classifyStartupKind(): string {
     "keychain",
     "subscription",
     "login",
-    "logout",
-    "quota",
+    "add",
+    "remove",
+    "switch",
     "usage",
     "herdr",
   ]);
@@ -403,10 +406,8 @@ const isProfileCommand =
   args.some((a, i) => a === "profile" && (i === 0 || !args[i - 1]?.startsWith("-")));
 // Find first positional (non-flag) arg — handles aliases like `claudish -y config`
 const firstPositional = args.find((a) => !a.startsWith("-"));
-// Check for telemetry management subcommand
+// Check for telemetry management subcommand (error reports; `telemetry stats` is usage-stats consent)
 const isTelemetryCommand = firstPositional === "telemetry";
-// Check for stats management subcommand
-const isStatsCommand = firstPositional === "stats";
 // Check for interactive config TUI
 const isConfigCommand = firstPositional === "config";
 // Serve subcommand: claudish serve --port <n> --models <path> (Claude Desktop redirect gateway)
@@ -419,8 +420,22 @@ const isKeychainCommand = firstPositional === "keychain";
 const isSubscriptionCommand = firstPositional === "subscription";
 // Hooks subcommand: claudish hooks list|check|init|corpus|telemetry
 const isHooksCommand = firstPositional === "hooks";
-// Account subcommand: read-only views and transactional Codex management.
-const isAccountCommand = firstPositional === "account";
+/**
+ * A provider name for the verb-or-prompt rule: a table name, or any claudish
+ * provider or shortcut, so `claudish usage glm` reaches the unknown-provider
+ * refusal. Loads the provider table only when the word is not a table name.
+ */
+function isProviderName(name: string): boolean {
+  if (resolveProvider(name)) return true;
+  const defs = require("./providers/provider-definitions.js") as typeof import(
+    "./providers/provider-definitions.js"
+  );
+  const lower = name.toLowerCase();
+  return defs.BUILTIN_PROVIDERS.some((p) => p.name === lower) || lower in defs.getShortcuts();
+}
+// Account verbs: claudish login|add|remove|switch|usage|stats [<provider>] [<account>]. A verb
+// word followed by a word that is not a provider name is a prompt (`claudish add tests for x`).
+const isAccountVerbCommand = isAccountVerbInvocation(args, isProviderName);
 // Team subcommand: claudish team run|run-and-judge (multi-model orchestration)
 const isTeamCommand = firstPositional === "team";
 // View subcommand: claudish view <target> | --list [--json] | --feed | --feed-check | --print-root
@@ -429,11 +444,6 @@ const isViewCommand = firstPositional === "view";
 // herdr subcommand: claudish herdr rows (prints sidebar rows) | install-app-mod (copies the
 // Herdr.app mod into Herdr.app's mods folder)
 const isHerdrCommand = firstPositional === "herdr";
-// Auth subcommands: claudish login [provider], claudish logout [provider]
-const isLoginCommand = firstPositional === "login";
-const isLogoutCommand = firstPositional === "logout";
-// Quota subcommand: claudish quota [provider]
-const isQuotaCommand = firstPositional === "quota" || firstPositional === "usage";
 // Legacy auth flags (deprecated, redirect to new subcommands)
 // NOTE: --gemini-login/--gemini-logout were removed with the Gemini Code Assist
 // provider (Google retired it for individuals). The Gemini subscription flow is
@@ -581,43 +591,24 @@ if (isMcpMode) {
       return 1;
     })
     .then((code) => process.exit(code));
-} else if (isAccountCommand) {
-  // Account views never enroll; only explicit Codex management publishes mutations.
-  const accountArgIndex = args.indexOf("account");
-  import("./account-command.js").then((m) =>
-    m.accountCommand(args.slice(accountArgIndex + 1)).catch((e) => {
-      console.error(`[claudish account] ${e instanceof Error ? e.message : String(e)}`);
-      process.exit(1);
-    })
-  );
-} else if (isLoginCommand) {
-  // Auth login subcommand: claudish login [provider] [account-label]
-  const [loginProviderArg, loginAccountArg] = args.filter(
-    (a, i) => i > args.indexOf("login") && !a.startsWith("-")
-  );
-  import("./auth/auth-commands.js").then((m) =>
-    m.loginCommand(loginProviderArg, loginAccountArg).catch(handlePromptExit)
-  );
-} else if (isLogoutCommand) {
-  // Auth logout subcommand: claudish logout [provider]
-  const logoutProviderArg = args.find((a, i) => i > args.indexOf("logout") && !a.startsWith("-"));
-  import("./auth/auth-commands.js").then((m) =>
-    m.logoutCommand(logoutProviderArg).catch(handlePromptExit)
-  );
+} else if (isAccountVerbCommand) {
+  // Account verbs: parsed strictly, refused with exit 2 before any read.
+  const verbAt = args.findIndex((a) => !a.startsWith("-"));
+  import("./accounts-cli/run.js")
+    .then((m) => m.runAccountsCliAndExit(args.slice(verbAt)))
+    .catch(handlePromptExit);
 } else if (isLegacyKimiLogin) {
   // Deprecated --kimi-login flag — redirect to the new subcommand
   console.log("Note: --kimi-login is deprecated. Use: claudish login kimi");
-  import("./auth/auth-commands.js").then((m) => m.loginCommand("kimi").catch(handlePromptExit));
+  import("./accounts-cli/run.js")
+    .then((m) => m.runAccountsCliAndExit(["login", "kimi"]))
+    .catch(handlePromptExit);
 } else if (isLegacyKimiLogout) {
   // Deprecated --kimi-logout flag — redirect to the new subcommand
-  console.log("Note: --kimi-logout is deprecated. Use: claudish logout kimi");
-  import("./auth/auth-commands.js").then((m) => m.logoutCommand("kimi").catch(handlePromptExit));
-} else if (isQuotaCommand) {
-  // Quota/usage subcommand: claudish quota [provider]
-  const quotaProviderArg = args.find(
-    (a, i) => i > args.indexOf(firstPositional!) && !a.startsWith("-")
-  );
-  import("./auth/quota-command.js").then((m) => m.quotaCommand(quotaProviderArg));
+  console.log("Note: --kimi-logout is deprecated. Use: claudish remove kimi");
+  import("./accounts-cli/run.js")
+    .then((m) => m.runAccountsCliAndExit(["remove", "kimi"]))
+    .catch(handlePromptExit);
 } else if (isUpdateCommand) {
   // Self-update command (checked early to work with aliases like `claudish -y update`)
   import("./update-command.js").then((m) => m.updateCommand(args));
@@ -635,19 +626,19 @@ if (isMcpMode) {
   import("./profile-commands.js").then((pc) =>
     pc.profileCommand(args.slice(profileArgIndex + 1)).catch(handlePromptExit)
   );
+} else if (isTelemetryCommand && args[args.indexOf("telemetry") + 1] === "stats") {
+  // Anonymous usage-stats consent: claudish telemetry stats on|off|status|reset
+  const subcommand = args[args.indexOf("telemetry") + 2] ?? "status";
+  import("./stats.js").then((stats) => {
+    stats.initStats({ interactive: true } as any);
+    return stats.handleStatsCommand(subcommand);
+  });
 } else if (isTelemetryCommand) {
-  // Telemetry management: claudish telemetry on|off|status|reset
+  // Error-report consent: claudish telemetry on|off|status|reset
   const subcommand = args[1] ?? "status";
   import("./telemetry.js").then((tel) => {
     tel.initTelemetry({ interactive: true } as any);
     return tel.handleTelemetryCommand(subcommand);
-  });
-} else if (isStatsCommand) {
-  // Stats management: claudish stats on|off|status|reset
-  const subcommand = args[1] ?? "status";
-  import("./stats.js").then((stats) => {
-    stats.initStats({ interactive: true } as any);
-    return stats.handleStatsCommand(subcommand);
   });
 } else if (isConfigCommand) {
   // Interactive configuration TUI: claudish config (full-screen btop-inspired TUI).
@@ -1384,9 +1375,8 @@ async function runCli() {
     // API key, and a settings layer that would hand the child one refuses the
     // launch here, before spawn. A Claude API launch (`anthropic@<id>`) resolves
     // its key here, and the proxy signs every request with it.
-    const { advisorKeyLookupAllowed, claudeRowsAsPicked, prepareClaudeLaunch } = await import(
-      "./launcher/claude-launch.js"
-    );
+    const { advisorKeyLookupAllowed, claudeRowsAsPicked, nativePoolScopeFor, prepareClaudeLaunch } =
+      await import("./launcher/claude-launch.js");
     const preparedLaunch = await traceSpan("startup:claude-launch", () =>
       prepareClaudeLaunch(cliConfig)
     );
@@ -1562,6 +1552,7 @@ async function runCli() {
       await reportModelLineup(cliConfig, lineup);
     }
 
+    const nativeAccountPool = nativePoolScopeFor(cliConfig, process.env);
     const proxy = await traceSpan("startup:proxy-start", () =>
       createProxyServer(
         port,
@@ -1575,6 +1566,7 @@ async function runCli() {
         modelMap,
         {
           ...(launchSigning ? { nativeSigning: launchSigning } : {}),
+          ...(nativeAccountPool ? { nativeAccountPool } : {}),
           ...(cliConfig.claudeLaunch === "api" && cliConfig.claudeLaunchModel
             ? { claudeApiMainModel: cliConfig.claudeLaunchModel }
             : {}),

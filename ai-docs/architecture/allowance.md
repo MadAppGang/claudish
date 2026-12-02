@@ -29,7 +29,7 @@ ledger rows │ allowance/  observe/observeAll → AllowanceState → forecast /
  I/O shell:  ledger/ (writer, reader) · allowance-service.ts (process singleton: lazy state,
              memo, plans off the request path, alert cadence, alert file, notice, label)
  seams:      ComposedHandler attempts → ledger · pool.evaluate() → SelectOptions.rank
- surfaces:   claudish account forecast [--json] · stderr notice · status line ·
+ surfaces:   claudish usage codex --forecast [--json] · stderr notice · status line ·
              MCP allowance_status → mod band
 ```
 
@@ -51,6 +51,23 @@ closed sets and pattern-checked identifiers (`ledger-row.ts`): the plan type map
 `PlanClass`, labels pass `ACCOUNT_LABEL_PATTERN` (a label may be an email: personal data, not a secret), a session id must match `^[A-Za-z0-9-]{1,64}$`,
 a model id `^[A-Za-z0-9._:/@-]{1,80}$`, else `"other"`. No body text, no header text, no project.
 That is why the ledger needs no redaction pass (`adapters.md`, sink table).
+
+**Every provider of the account verb table writes rows** (`LEDGER_PROVIDERS`, pinned to
+`accounts-cli/capabilities.ts` by `ledger-providers-contract.test.ts`):
+
+| Provider | Writer | Account id | Label | Windows |
+|---|---|---|---|---|
+| `openai-codex` | `ComposedHandler`, one row per pooled attempt (`AllowanceService.record`) | pooled id or `legacy-codex` | the account's, pattern-checked | Codex headers |
+| `native-anthropic` | `NativeHandler` through `NativeLedger` (`handlers/shared/native-ledger.ts`): a quota rejection or a refused stored login at once, the answer when its body ends | pooled id | none (null) | `anthropic-ratelimit-unified-*` |
+| `antigravity`, `grok-subscription`, `kimi-coding`, `meta-muse-code` | `ComposedHandler`, one row per request it signed, once the request is over | `default` | none (null) | none |
+
+`accountIdFits` refuses a pooled id for a single login and `default` for a pool, when a row is
+built and when it is parsed. The Claude and single-login rows go through
+`AllowanceService.recordHistory`, which never feeds an allowance model: they are history for
+`claudish stats`, nothing plans on them. Kimi Code's `KIMI_CODING_API_KEY` buys the same Coding
+Plan as the device-code login, so a request it signs is counted as the account `default` too. No
+row and no `StatsEvent` field carries a credential; the only label a row may carry is a Codex
+account's.
 
 `parent` (optional, the session pattern) is the Claude Code conversation that delegated the session
 through the MCP server. The server resolves it once per `create_session` / `team` call
@@ -232,7 +249,7 @@ slice under 20 ms while the unit is one whole `simulate`.
 So, **when `strategy` is `lookahead`, alerts and the trajectory simulate `ebr`**
 (`alertStrategy`/`alertModelConfig` in `constants.ts`); selection still uses `lookahead`. The
 trajectory follows the alerts so that the graph and the alert line on one screen come from one
-model. `account forecast` prints `alerts simulate ebr (lookahead alert model pending)` under the
+model. `usage codex --forecast` prints `alerts simulate ebr (lookahead alert model pending)` under the
 header. This reopens, for `lookahead` users only, exactly the disagreement above: on an opus-H1
 shape the alert reports ebr's 50 h gap that `lookahead` will in fact avoid (a false WARN, the safe
 direction), and a gap only `lookahead`'s hysteresis creates is not forecast. Lifted when a
@@ -254,7 +271,7 @@ then `LOOKAHEAD_TRAJ_PATHS` (40), whose p10/p90 band is about ±5 percentile poi
 
 ## Surfaces
 
-- `claudish account forecast [--json] [--horizon <1h–7d>] [--provider codex]`: header, alerts with
+- `claudish usage codex --forecast [--json] [--horizon <1h–7d>] [--provider codex]`: header, alerts with
   binding windows and remedy, a 60 × 10 graph, the top 10 sessions by share plus the unattributed
   row. `--json` prints the `claudish.allowance.v1` report (`allowance-report-schema.ts`), validated
   before it is returned.
@@ -383,5 +400,5 @@ burn.long` holds exactly, and both are published contracts (the user, 2026-10-29
 | `auth/accounts/allowance/sim/` | vendor emulator, `adversarial.ts`, `oracle.ts`, `tournament.ts`, `cli.ts` |
 | `auth/accounts/ledger/` | row guards, writer, reader |
 | `auth/accounts/allowance-service.ts` | load, memo, plans, alert cadence, `report()`, `safeRanker` |
-| `account-forecast-render.ts`, `account-command.ts` | the CLI view |
+| `account-forecast-render.ts`, `accounts-cli/backends/pool-codex.ts` | the CLI view |
 | `ai-docs/benches/allowance-sim-*/` | tournament runs; a default changes only with one |

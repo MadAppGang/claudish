@@ -62,11 +62,25 @@ export type AccountStoreKind = "keychain" | "file" | "legacy-codex-file";
 export interface AccountIdentity {
   /** Anthropic's account uuid, when the profile endpoint reported one. */
   accountUuid?: string;
+  /**
+   * Anthropic's organization uuid: with `accountUuid`, which Claude login the
+   * row is (`claude-identity.ts`). Absent on a row registered before rows kept it.
+   */
+  organizationUuid?: string;
+  /** The organization's name, for display; never its uuid. */
+  orgName?: string;
   /** `chatgpt-account-id`, extracted from the Codex id_token. */
   chatgptAccountId?: string;
   email?: string;
   /** Plan name as the vendor reports it (`pro`, `max`, `plus`) — display only. */
   plan?: string;
+  /** A Claude organization's rate-limit tier as reported (`default_claude_max_20x`) — display only. */
+  rateLimitTier?: string;
+  /**
+   * A Claude organization's plan name as Anthropic names it for display
+   * (`organization.plan_display_name`, shown as `Claude <planName>`) — display only.
+   */
+  planName?: string;
 }
 
 /**
@@ -89,7 +103,7 @@ export interface AccountRecord {
   /**
    * True for the Codex `default` account SYNTHESIZED in memory from
    * `~/.claudish/codex-oauth.json`. It is never written into `config.json`, and
-   * `account remove` refuses it without `--delete-file`.
+   * `remove` refuses it without `--delete-file`.
    */
   legacy: boolean;
 }
@@ -206,14 +220,16 @@ export interface SubscriptionAccountsEntry {
   switchAt?: number;
   /** Per-window override, keyed on `UsageWindow.slot`. */
   switchAtByWindow?: Record<string, number>;
-  /** ISO 8601 — the one-time notice shown on the first `account add`. */
+  /** ISO 8601 — the one-time notice shown on the first `add`. */
   noticeAcceptedAt?: string;
   /** Durable opt-out from synthesizing the legacy Codex file after removal. */
   legacyCodexSuppressed?: boolean;
   /** The allowance model's selection strategy. Absent means `sticky`. */
   strategy?: StrategyName;
-  /** The id of the account selection tries first while it is eligible (`account use`). */
+  /** The id of the account selection tries first while it is eligible (`switch`). */
   preferred?: string;
+  /** Claude only: follow Claude Code's login on exhaustion. Absent means `on`. */
+  follow?: "on" | "off";
   /** Bumped by every account-list mutation, so a reader can detect one. */
   generation: number;
   accounts: Array<{

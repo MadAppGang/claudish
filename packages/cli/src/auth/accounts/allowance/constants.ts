@@ -180,7 +180,7 @@ export function trajPaths(cfg: Pick<AllowanceConfig, "strategy" | "TRAJ_PATHS">)
  * is configured. `lookahead` simulates `ebr`: a cold lookahead alert evaluation
  * measured 3.7 s wall against the 0.5 s budget (sliced, 187 ms longest block),
  * ebr's 390–489 ms. Selection still uses `lookahead`; only the forecast of what
- * it will do is ebr's. `account forecast` discloses it. Lifted when a per-bucket
+ * it will do is ebr's. `usage codex --forecast` discloses it. Lifted when a per-bucket
  * generator `simulate` brings lookahead's cold evaluation under 0.5 s
  * (orchestrator decision after step 13).
  */

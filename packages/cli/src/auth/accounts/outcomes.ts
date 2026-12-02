@@ -25,6 +25,8 @@ export interface AccountOutcomeReport {
   usage?: UsageSnapshot;
   observedAt?: number;
   reason?: string;
+  /** What signed the response (`NativeLease.source`); absent for a store lease. */
+  leaseSource?: "store" | "inbound";
 }
 
 /** Opt-in, allowlisted metadata only. Logging can never change routing. */
@@ -143,7 +145,11 @@ export async function reportAccountOutcome(
   let reporter = pool;
   try {
     reporter ??= getAccountPool(report.account.provider);
-    const context = { requestId: report.requestId, observedAt: entry.observedAt };
+    const context = {
+      requestId: report.requestId,
+      observedAt: entry.observedAt,
+      ...(report.leaseSource ? { leaseSource: report.leaseSource } : {}),
+    };
     const observedOutcome: AccountOutcome =
       outcome.kind === "quota" || outcome.kind === "ok"
         ? { ...outcome, usage: newest }

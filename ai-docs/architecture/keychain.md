@@ -186,6 +186,20 @@ Reproducing a miss needs no real keychain and no logout: `antigravity-token.ts` 
 so a `PATH` shim that exits 44 intercepts exactly the one call. Measured that way against the real
 `hasSharedAntigravityToken()`: **2 leaked lines before the fix, 0 after.**
 
+### 5. `-T` on an EXISTING item prompts for the login keychain password
+
+`add-generic-password -U -T <app>` on an existing item asks macOS to change its access list and
+prompts for the login keychain password (seen live 2026-12-01; followed by repeated "wants to use
+the login keychain" prompts until reboot). Update without `-T`.
+
+`writeKeychainItem` therefore asks first, from attributes only: `find-generic-password -s <svc>
+-a <acct>` with neither `-w` nor `-g`, so no item data is read and no dialog opens. Exit 0: the item
+exists, and the write is `add-generic-password … -U` without `-T`. Exit 44: it is absent, and the
+write creates it with `-T /usr/bin/security`, as before. Any other exit throws, and nothing is
+written. The stdin size cap is measured on the creation line, the longer of the two, before either
+`security` call. The other `add-generic-password` writers never pass `-T`: the Antigravity token
+(`antigravity-token.ts`) and Claude Code's login item (`claude-code-credentials.ts`).
+
 ### Other measured constants
 
 | Condition | exit |
@@ -204,7 +218,8 @@ is Apple-signed with a stable path, so a value written through it reads back thr
 A native binding inside a `bun`-compiled executable presents a different identity that changes
 with every rebuild and every `bun` upgrade — surfacing as a fresh "claudish wants to access your
 keychain" dialog each time. The subprocess is the less elegant option and the only quiet one.
-Writes pass `-T /usr/bin/security` to pin that ACL explicitly.
+A NEW item is written with `-T /usr/bin/security` to pin that ACL explicitly; an existing item is
+updated without `-T` (trap 5).
 
 ## Secrets never touch argv
 
@@ -263,7 +278,8 @@ The multi-subscription pool keeps one JSON token record per account under servic
 `claudish-accounts`, account `<provider>:<id>` (`KeychainTokenStore`, `auth/accounts/token-store.ts`;
 rationale in [`accounts.md`](./accounts.md)). A separate service means `hydrateKeychainIntoEnv` can
 never copy a refresh token into a child's environment. Writes go through `writeKeychainItem` with
-`-U` (overwrite) and `-T /usr/bin/security` (pin the ACL), and verify themselves by reading back.
+`-U` (overwrite), and `-T /usr/bin/security` (pin the ACL) only when the item is new (trap 5), and
+verify themselves by reading back.
 
 **Since MTL-372 this service also receives the migrated legacy Codex login.** On a Keychain platform
 with the default config, `~/.claudish/codex-oauth.json` is copied into
@@ -284,6 +300,94 @@ per request.
 `-U` matters for the move: an item left by a crashed attempt, under a row that still names the file,
 is unpublished. The file is authoritative while the row names it, so the next attempt overwrites the
 item, or reuses it when it already holds the same fingerprint and generation.
+
+## Claude Code's login item
+
+Claude Code keeps its login in a generic password item: service `Claude Code-credentials` with a
+`-<sha256(configDir)[0:8]>` suffix whenever `CLAUDE_CONFIG_DIR` is set, account `$USER`, data a JSON
+object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*).
+`add claude --from-claude-code` reads it and `switch claude` writes it. Nothing else in claudish
+touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**.
+
+**The grant.** `grantClaudeCodeItemAccess(env, mode)` is the only way to obtain a
+`ClaudeCodeItemGrant`, and every read, write and lock function takes one; a grant is recognised by
+identity (a module-private `WeakMap`), so it cannot be forged by building the object. It is called
+only from `accounts-cli/backends/pool-claude.ts`. Mode `read` reads; only mode `write` may start a writer. The grant
+picks one of three backends from positive evidence only (`claudeCodeItemBackend`):
+
+| Backend | Chosen when | Reached through | Extra refusals |
+|---|---|---|---|
+| `keychain-file` | `CLAUDISH_KEYCHAIN_FILE` is defined, even empty | `security` with the file as the trailing argument of every call | the path must be absolute, an existing regular file with one name, inside a `CLAUDE_CONFIG_DIR` that is not the real home's `~/.claude`, not under any `Library/Keychains`, not the login keychain by `(dev, ino)`, the service must be the config directory's own (suffixed) one, and `HOME` must be a scratch directory, not the account database's home: when `security` cannot open the named file it searches the user's search list, which is empty only under a scratch `HOME` (measured below). A scratch `HOME` is not taken as proof: before every `security` call and before the writer's line, `security list-keychains -d user` runs under the grant's environment and any keychain it names refuses (the grant itself is synchronous, so the first check is the one before the first call) |
+| `credentials-file` | `CLAUDISH_DISABLE_KEYCHAIN=1` | `<CLAUDE_CONFIG_DIR>/.credentials.json`, no `security` at all | `CLAUDE_CONFIG_DIR` must be a scratch directory, not the real home's `~/.claude` |
+| `login-keychain` | neither | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no `<configDir>/.credentials.json` beside it (Claude Code may be using that file, and the Keychain copy would be stale) |
+
+Every backend also refuses a control character in `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDISH_KEYCHAIN_FILE`, `$USER` or any binding field, and a binding that is not one certain item
+(`claudeCodeItemBinding` null). `recheckTarget` runs again before **every** `security` call: the
+arguments must be exactly a read of the binding's own item (its value with `-w`, or its attributes
+without), and the backend's conditions are run
+again. On the keychain-file backend that is every keychain-file condition above, on the file as it
+is at that call (`keychainFileTarget`): a new inode is allowed, and a symlink, a second name
+(`nlink` > 1) or the login keychain by `(dev, ino)` is refused. No grant-time `(dev, ino)` of the
+file is kept, because `security` replaces the file on every write. `recheckWriteTarget` does the
+same before the writer starts and again right before the line is sent.
+
+Measured on 2026-11-30 with the real `security` and a scratch keychain file under a scratch `HOME`:
+the `security -i` write exited 0 and replaced the file (inode 729119627 → 729119630), so a check
+pinned to the grant's inode refused the read-back that followed. In the same scratch `HOME`,
+`security create-keychain` left the user search list empty.
+
+**Reads.** `find-generic-password -a <acct> -w -s <svc> [<file>]`. `security -w` prints a value with
+non-ASCII bytes as hex with nothing saying so, so output that does not start with `{` and is all
+hex is decoded as strict UTF-8 (a decoding error refuses). A read is never killed, because
+`security` may be showing the access dialog; a caller stops waiting instead
+(`ITEM_READ_TIMEOUT_MS` 60 s outside the locks, 1 s under them).
+
+**The write: one line, `-U` on an existing item only.** `startItemWriter` starts `security -i` and
+gives it nothing until the caller has recorded the writer's pid and start time in the journal. The
+line is `add-generic-password -U -a <acct> -s <svc> -w|-X <json> [<file>]`, every argument quoted
+for `security -i`, on stdin up to the line limit (below). It carries no `-T`, `-l`, `-D` or `-j`: `-U` over the
+item that exists keeps Claude Code's ACL and attributes (D4: the ACL is byte-identical after `-U`).
+`-U` updates the item it finds and creates one when it finds none (Apple's `keychain_add.c` tries
+the update, then the create), so a write cannot by itself refuse a missing item. The item's
+creation date tells the two apart: under the locks the switch reads the item's attributes
+(`find-generic-password -a <acct> -s <svc> [<file>]`, no `-w`, so no value and no dialog) and
+records the `"cdat"<timedate>` line in the journal (`itemCreated`); the read-back and recovery read
+it again. An update keeps it (D4: the `dump-keychain` attribute dump was byte-identical across a
+`-U`; the attribute output carries `cdat`, as the Muse capture of 2026-10-16 shows). A different
+date, or none, is exit 3 with no owner commit, and recovery answers `other-item-state`, which
+`import` settles. `recheckTarget` allows exactly these two reads. On the credentials-file backend
+`send()` refuses when the file is gone.
+**Above the line limit: argv, as Claude Code does.** A line longer than `ITEM_LINE_LIMIT`
+(`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte chunk) is written as
+`/usr/bin/security add-generic-password -U -a <acct> -s <svc> -X <hex> [<file>]` in argv, the
+command Claude Code 2.1.333 runs above its own 4032-byte stdin limit (static: it logs "the
+credentials exceed the security -i stdin limit; using argv"). Claude Code's item carries every MCP
+server's OAuth login (`mcpOAuth`), so a real item is far over the limit (55,908 bytes as a line,
+measured on the owner's Mac), and a stdin-only switch refused every time. One line goes to the
+debug log first (never the terminal), naming no value: "Claude Code's login item exceeds the
+security -i line limit; writing it as an argument, as Claude Code does". The same grant checks apply (target, service, keychain-file
+argument, the empty search list, `recheckWriteTarget` right before the spawn). The journal's writer
+is this process, named before anything is started; `security` is started only by `send()`,
+detached, with its streams ignored, and never killed, so the value is in the process table only
+while `security` runs. The fake (`FakeClaudeCodeItem.startArgvWriter`) accepts exactly that argv
+and refuses any other. A write that took fewer bytes than the line leaves
+stdin open, because a partial line followed by end of input may still run. The writer is never
+killed: `writerRunning` asks whether a journal's writer may still write (pid alive and `ps -o
+lstart=` under `LC_ALL=C`, `TZ=UTC` equal to the recorded start; a failing `ps` while the pid
+exists counts as running). On the credentials-file backend the writer is claudish itself: a
+temporary file renamed over `.credentials.json`, mode 0600.
+
+**Scratch and smoke scripts.** A script that exercises the accounts code installs a
+`setKeychainTestDeps` that throws on any spawn **before** it imports or builds anything else, and
+sets `CLAUDISH_DISABLE_KEYCHAIN=1`, `CLAUDISH_ACCOUNT_STORE=file`, a scratch `HOME`,
+`CLAUDISH_ACCOUNTS_DIR` and `CLAUDE_CONFIG_DIR`, and `CLAUDISH_TEST_UPSTREAM` pointing at a loopback
+listener. The reason is in the code's shape: the grant guards only Claude Code's item, and
+claudish's own token store (`KeychainTokenStore`) is chosen from the environment. A smoke run
+that built that store from a keychain-file environment with no `CLAUDISH_DISABLE_KEYCHAIN` reached
+the real `/usr/bin/security` (service `claudish-accounts`, fake tokens, scratch `HOME`), and its
+cleanup made one more call. `FakeClaudeCodeItem` now sets `CLAUDISH_DISABLE_KEYCHAIN=1` on the
+keychain-file and credentials-file backends for that reason.
 
 ## The laziness gate, and why no name index
 
@@ -555,8 +659,10 @@ file in the test's temp `HOME`), so two child processes that move at once share 
 It accepts exactly three operations and throws on anything else, so a real `security` call cannot
 pass unnoticed:
 
-- `-i` with one `add-generic-password` line: it requires `-U` and `-T /usr/bin/security`, and exactly
-  one of `-w` or `-X`;
+- `-i` with one `add-generic-password` line: it requires `-U`, exactly one of `-w` or `-X`, and
+  `-T /usr/bin/security` on a creation and no `-T` on an update of an existing item;
+- `find-generic-password -s -a` without `-w`: the existence check a write makes first, exit 0 or 44
+  (the `presenceExit` fault fails it);
 - `find-generic-password -s -a -w`: the value plus `\n`, or exit 44;
 - `delete-generic-password`.
 

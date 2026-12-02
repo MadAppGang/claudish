@@ -8,7 +8,7 @@
  * 1. **A pin wins.** `acquire({pin})` is the 401 forced re-sign of the SAME
  *    account; honouring anything else there would re-sign a different account and
  *    the retry would prove nothing.
- * 1a. **The preferred account (`account use`), if eligible and under threshold.**
+ * 1a. **The preferred account (`switch`), if eligible and under threshold.**
  *    The user named it; once it is spent or over threshold the order below picks
  *    as before, and it is chosen again as soon as it is eligible.
  * 2. **The active account, if eligible and under threshold.** Stickiness is not a
@@ -65,6 +65,12 @@ export interface AccountCandidate {
    * wedged account costs one request its wait, not every request.
    */
   recentCredentialFailure?: boolean;
+  /** Claude Code holds this Claude account, so claudish's copy of it is not used. */
+  heldByClaudeCode?: boolean;
+  /** Set when who holds this Claude account is not known: why. Treated as held. */
+  ownershipUnknown?: string;
+  /** The request's own bearer is this held account's, so it can serve without a token. */
+  servableByInbound?: boolean;
 }
 
 export interface SelectOptions {
@@ -112,7 +118,7 @@ export type SelectResult =
  *
  * A genuinely revoked token is therefore retried on this schedule rather than
  * pinned off after one failure. The cost is a bounded trickle of failed
- * exchanges and a persistent re-login line in `account status`; a false lockout
+ * exchanges and a persistent re-login line in `usage`; a false lockout
  * of a working paid account is strictly more expensive.
  */
 export function reauthRetryDelayMs(attempts: number): number {
@@ -205,8 +211,17 @@ export function isOverThreshold(
   now: number,
   opts: SelectOptions
 ): boolean {
-  return liveWindows(candidate.usage, now).some(
-    (w) => w.usedFraction >= thresholdFor(w.slot, opts)
+  return isUsageOverThreshold(candidate.usage, now, opts);
+}
+
+/** {@link isOverThreshold} on a usage reading alone. */
+export function isUsageOverThreshold(
+  usage: UsageSnapshot | null | undefined,
+  now: number,
+  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow">
+): boolean {
+  return liveWindows(usage ?? null, now).some(
+    (w) => w.usedFraction >= thresholdFor(w.slot, { now, ...opts })
   );
 }
 
@@ -216,10 +231,24 @@ function isExcluded(candidate: AccountCandidate, opts: SelectOptions): boolean {
   );
 }
 
+/** The blocker of an account claudish does not hold and the request cannot serve. */
+function heldBlocker(candidate: AccountCandidate): AccountBlocker | null {
+  if (candidate.servableByInbound) return null;
+  if (candidate.heldByClaudeCode) {
+    return { kind: "unavailable", ref: candidate.ref, reason: "held by Claude Code" };
+  }
+  if (candidate.ownershipUnknown === undefined) return null;
+  return {
+    kind: "unavailable",
+    ref: candidate.ref,
+    reason: `ownership unknown: ${candidate.ownershipUnknown}`,
+  };
+}
+
 /**
  * Why this account cannot serve, or null when it can.
  *
- * Exported because `account status` must be able to say why EACH account is
+ * Exported because `usage` must be able to say why EACH account is
  * blocked, whether or not some other account happens to be selectable — reading
  * the blocker list off a failed selection shows nothing at all whenever the pool
  * still has one working account, which is the case a user is most likely to be
@@ -240,7 +269,10 @@ export function blockerFor(
       ...(candidate.exhaustedEstimated ? { estimated: true } : {}),
     };
   }
-  if (candidate.needsReauth) {
+  const held = heldBlocker(candidate);
+  if (held) return held;
+  // A servable one is signed with the request's own bearer, not the stored login.
+  if (candidate.needsReauth && !candidate.servableByInbound) {
     return {
       kind: "needs-reauth",
       ref: candidate.ref,
@@ -293,6 +325,8 @@ export function selectAccount(candidates: AccountCandidate[], opts: SelectOption
     if (!pinned.enabled) return { kind: "none", blockers: [{ kind: "disabled", ref: pinned.ref }] };
     if (isExcluded(pinned, opts))
       return { kind: "none", blockers: [{ kind: "excluded", ref: pinned.ref }] };
+    const held = heldBlocker(pinned);
+    if (held) return { kind: "none", blockers: [held] };
     return { kind: "selected", candidate: pinned, reason: "pinned" };
   }
 
@@ -307,7 +341,7 @@ export function selectAccount(candidates: AccountCandidate[], opts: SelectOption
 
   // Accounts this process just failed to lease are a last resort: the normal
   // order runs over the rest, and only when nothing else is eligible over them.
-  const preferred = eligible.filter((c) => !c.recentCredentialFailure);
+  const preferred = eligible.filter((c) => !c.recentCredentialFailure || c.servableByInbound);
   const pool = preferred.length > 0 ? preferred : eligible;
   const chosen = opts.preferred ? pool.find((c) => c.ref.id === opts.preferred) : undefined;
   if (chosen && !isOverThreshold(chosen, now, opts)) {

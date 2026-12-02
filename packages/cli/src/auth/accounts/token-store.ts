@@ -82,6 +82,12 @@ export interface StoredTokenRecord {
   /** `chatgpt-account-id` / Anthropic account uuid, when known. */
   accountId?: string;
   /**
+   * The other fields of the login in its harness's own format: for Claude, the
+   * `claudeAiOauth` object without `accessToken`, `refreshToken` and `expiresAt`.
+   * Kept whole, so the login can be written back with nothing lost.
+   */
+  harness?: Record<string, unknown>;
+  /**
    * Monotonic per account. Bumped on every successful persist, and the ONLY way
    * a waiter can tell "someone rotated while I queued" from "nothing happened".
    */
@@ -155,7 +161,7 @@ export interface TokenStore {
   read(ref: AccountRef, opts?: ReadOptions): Promise<StoredTokenRecord | null>;
   write(ref: AccountRef, record: StoredTokenRecord): Promise<void>;
   delete(ref: AccountRef): Promise<void>;
-  /** For `account status` — never contains material. */
+  /** For `usage` — never contains material. */
   describe(): string;
 }
 
@@ -178,6 +184,7 @@ export function sameDurableRecord(a: StoredTokenRecord, b: StoredTokenRecord): b
     a.accountId === b.accountId &&
     a.generation === b.generation &&
     a.fingerprint === b.fingerprint &&
+    isDeepStrictEqual(a.harness ?? null, b.harness ?? null) &&
     isDeepStrictEqual(a.journal ?? null, b.journal ?? null)
   );
 }
@@ -185,6 +192,10 @@ export function sameDurableRecord(a: StoredTokenRecord, b: StoredTokenRecord): b
 /** `sha256(refreshToken).slice(0,16)`. An identity, never reversible to the token. */
 export function fingerprintOf(refreshToken: string): string {
   return createHash("sha256").update(refreshToken).digest("hex").slice(0, 16);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseRecord(kind: AccountStoreKind, text: string): StoredTokenRecord {
@@ -209,6 +220,7 @@ function parseRecord(kind: AccountStoreKind, text: string): StoredTokenRecord {
       typeof raw.fingerprint === "string" ? raw.fingerprint : fingerprintOf(raw.refreshToken),
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : 0,
     ...(typeof raw.accountId === "string" ? { accountId: raw.accountId } : {}),
+    ...(isPlainObject(raw.harness) ? { harness: raw.harness } : {}),
     ...(raw.journal ? { journal: raw.journal } : {}),
     ...(typeof raw.writeId === "string" ? { writeId: raw.writeId } : {}),
   };
@@ -252,7 +264,7 @@ export interface FileTokenStoreOptions {
  * Plaintext, `0600`, in a `0700` directory.
  *
  * A genuine fallback where there is no Keychain (Linux/WSL) and the default in
- * tests. `account status` prints a visible plaintext warning wherever it is live,
+ * tests. `usage` prints a visible plaintext warning wherever it is live,
  * because a user who believes their token is encrypted at rest and is wrong has
  * been told something untrue by omission.
  */

@@ -22,11 +22,74 @@ Three structural rules follow, and each removes a class of defect:
 
 1. **Inline** — `screenMode: "main-screen"`, never the alternate screen. The shell prompt and
    the claudish banner stay above the dialog. (`@opentui/core@0.1.107` renamed
-   `useAlternateScreen` to `screenMode`; the old key is silently ignored.)
+   `useAlternateScreen` to `screenMode`; the old key is silently ignored.) The model picker
+   keeps its last frame (`clearOnShutdown: false`). The account selector clears it
+   (`clearOnShutdown: true`, which ends with `ESC[H ESC[J`, measured under a pty): the row it
+   returns runs a command on the same terminal at once (Claude Code's login prints its browser
+   URL and code prompt), and over a kept frame those lines were written into the dialog's
+   leftovers.
+
+   A switch or login chosen in the account selector returns to it (`inSelector`,
+   `accounts-cli/dispatch.ts`): the selector closes, the action runs on the clean terminal, then
+   the selector opens again on a fresh read of the account list, with the action's result line
+   (or its error) dim under the rule, hidden after `NOTICE_MS` like a copy's notice, and the
+   cursor on the account the action took. Esc ends it; every action's lines are printed once
+   the selector is gone, and the exit code is the last action's. A command that names its
+   account opens no selector and stays one-shot. `remove` stays one-shot too.
+
+   `switch` on every provider with an account list offers `d  remove` in the hints. `d` asks in
+   the status area (`Remove <email or name> from claudish? y yes · n no`); only `y` answers yes,
+   and any other key ends the question with nothing done. Yes runs the same
+   `backend.remove(ref, { yes: true, disable: false, deleteFile: false })` as `claudish remove
+   <provider> <account> --yes`, then back to the selector with the backend's line (or its
+   refusal, the row still listed) and the cursor on the row after the removed one, or the one
+   before it when it was last. Which account may be removed is the backend's rule alone. The
+   last account removed reopens the selector with no rows; Enter and `d` do nothing there, and
+   `a` (Claude) still adds one.
+
+   `switch` on a provider whose browser login decides the account (`loginDecidesAccount`, the
+   Claude pool) offers `a  add` in the hints: the same `signIn({})` as `claudish add claude`,
+   then back to the selector with the cursor on the row that was not listed before, or on the
+   row the result line names (a login of an account already listed). `a` is a key of the list
+   view only, so it is text in the new-name input. A provider whose new account needs a name
+   first (Codex) offers no `a` in `switch`; its `login`/`add` keep the `New account…` row.
+
+   A login started from a selector (a row or `a` in the account selector, or a provider chosen
+   in the provider selector) runs Claude Code's `auth login` inside the login dialog
+   (`picker/login-dialog-run.tsx`, `LoginDialog.tsx`), not on the terminal: the dispatcher hands
+   `signIn` a `LoginRunner` (`loginRunner` in `accounts-cli/select.ts`), and `pool-claude.ts`
+   passes it to `ClaudeHarnessLogin` as its `runLogin`. Only that step is in the dialog; the
+   notice confirmation before it and a name question after it still ask on the terminal. The
+   child runs with piped stdio, which Claude Code 2.1.334 supports (read from its bundled
+   source, not measured live): with stdin or stdout not a terminal its readline runs with
+   `terminal: false`, it prints `Opening browser to sign in…`, `If the browser didn't open,
+   visit:` and the URL (wrapped in an OSC 8 link even when piped), then `Paste code here if
+   prompted > ` with no newline, and reads the code as a plain line; closing stdin does not
+   cancel a non-TTY login. `LoginOutput` drops escapes, starts a line after the prompt,
+   redacts with `redactSecrets`, and the dialog wraps the URL whole, takes a typed or pasted
+   code masked, copies the link on `^Y`, and stops the login on esc. A login that ends with 0
+   closes the dialog after `CLOSE_AFTER_MS`; one that does not waits for a key. A command
+   typed with its provider, or naming its account, keeps the login on the terminal.
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
    left is the credential sweep's `done/total`, which is real progress over countable work.
+
+**Centred.** `main-screen` gives the renderer the whole terminal (`CliRendererConfig` has no
+`height` key), so a dialog drawn at row one leaves the rest blank. Every dialog sits inside
+`Centred` (`chrome.tsx`): a full-size column box with `justifyContent` and `alignItems` set to
+`center`, which centres a fixed-width, content-height dialog on both axes and centres it again on
+a resize with no code. The model picker and the account selector (`AccountPicker.tsx`) share it.
+The account selector's width is what its widest line needs (`accountDialogWidth`: a row with its
+cursor and reason, the title and status, the hints), capped at the terminal less two columns on
+each side; under 60 columns it takes the whole width. A table wider than the dialog drops whole
+columns, PLAN first and then ORGANIZATION (`fitTable`, `DROPPABLE_COLUMNS`), and the focused row's
+dropped values move to the line under the list (`Jack Rudenko · Ultra`). A cell is never shortened
+with `…`: a usage cell cut to `5…` or a status cut to `R…` reads as a different value, while a
+missing column reads as missing. Only a table still too wide after both drops is cut from its end,
+so its first column, the email, is the last to go. `AccountPicker-fit.test.tsx` pins the order.
+`AccountPicker-centred.test.tsx` measures the border box's offsets at 120x40 and 80x24 and after
+a resize.
 
 ## The provider list is the default screen, and nothing is prefetched
 

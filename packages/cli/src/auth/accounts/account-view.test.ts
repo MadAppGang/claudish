@@ -52,7 +52,7 @@ describe("accountView", () => {
     expect(v.identity).toBe("me@example.com");
     expect(v.plan).toBe("pro");
     expect(v.usage).toEqual({ kind: "unknown", text: "usage unknown" });
-    expect(v.lastSeen).toBe("never contacted · macOS Keychain (claudish-accounts)");
+    expect(v.lastSeen).toBe("not used yet");
     expect(v.loginCommand).toBe("claudish login codex work");
   });
 
@@ -64,6 +64,12 @@ describe("accountView", () => {
     const r = row();
     r.record.label = "ME@example.com";
     expect(accountView(r, pool, NOW).identity).toBeNull();
+  });
+
+  test("a Claude account's uuid stands in when no email is known", () => {
+    const r = row();
+    r.record.identity = { accountUuid: "11111111-2222-3333-4444-555555555555" };
+    expect(accountView(r, pool, NOW).identity).toBe("11111111-2222-3333-4444-555555555555");
   });
 
   test("the ChatGPT account id stands in when no email is known", () => {
@@ -117,11 +123,21 @@ describe("accountView", () => {
       kind: "windows",
       windows: [
         {
-          text: "5h 95%",
+          name: "session",
+          usedPercent: 95,
+          resetsIn: "1m",
+          resetsInMs: 1000,
+          text: "session 95% used, resets in 1m",
           overThreshold: true,
-          detail: expect.stringMatching(/^5h {2}95% used · 5% left · resets in 1m \(/),
+          detail: expect.stringMatching(/^session 95% used, resets in 1m \(\d\d:\d\d\)$/),
         },
-        { text: "7d 20%", overThreshold: false, detail: "7d  20% used · 80% left" },
+        {
+          name: "week",
+          usedPercent: 20,
+          text: "week 20% used",
+          overThreshold: false,
+          detail: "week 20% used",
+        },
       ],
     });
     const refilled = view({
@@ -143,9 +159,32 @@ describe("accountView", () => {
     expect(v.plan).toBe("pro");
   });
 
-  test("last seen is minutes since the last outcome, with the store", () => {
-    expect(view({ state: { lastSeenAt: NOW - 5 * 60_000 } }).lastSeen).toBe(
-      "last seen 5 min ago · macOS Keychain (claudish-accounts)"
+  test("last used is minutes since the last outcome; the store is never named", () => {
+    expect(view({ state: { lastSeenAt: NOW - 5 * 60_000 } }).lastSeen).toBe("last used 5 min ago");
+  });
+});
+
+describe("accountView of a Claude row", () => {
+  function claudeRow(identity: AccountDescription["record"]["identity"]): AccountDescription {
+    const base = row();
+    return {
+      ...base,
+      ref: { provider: "native-anthropic", id: "acct_1", label: "work" },
+      record: { ...base.record, provider: "native-anthropic", identity },
+    };
+  }
+
+  test("the plan is the saved plan name", () => {
+    const v = accountView(
+      claudeRow({ accountUuid: "u", plan: "claude_max", planName: "Ultra" }),
+      pool,
+      NOW
     );
+    expect(v.plan).toBe("Ultra");
+  });
+
+  test("with no plan name saved the plan is empty, never the subscription type's name", () => {
+    const v = accountView(claudeRow({ accountUuid: "u", plan: "claude_max" }), pool, NOW);
+    expect(v.plan).toBeNull();
   });
 });

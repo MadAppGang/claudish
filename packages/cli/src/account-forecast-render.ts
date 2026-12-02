@@ -1,5 +1,5 @@
 /**
- * `claudish account forecast` human view (allowance architecture §3.1): pure,
+ * `claudish usage codex --forecast` human view (allowance architecture §3.1): pure,
  * `AllowanceReport` → lines. The header, each active alert with its binding
  * windows and remedy, a 60 × 10 trajectory graph (the CLI's own; every other
  * surface draws `spark48`), and the ranked session list of each binding window

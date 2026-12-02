@@ -507,6 +507,14 @@ member runs (a routed-only panel never resolves an Anthropic key):
    1Password; never `ANTHROPIC_AUTH_TOKEN`, never a placeholder) — metered;
 4. else S7/S9 "no Claude credential".
 
+**On a launch with a Claude account pool, the login arm spends the account in Claude Code's
+item.** The pool swaps the bearer on the main request's forwarded headers only
+(`selectNativeAccount`, [adapters.md](adapters.md)); `claudeRequestFacts` reads the bearer from
+the inbound request, which the swap never changes. So an advisor call signs with Claude Code's own
+login even when the main request it advises went out on another pooled account, is not counted in
+the pool's usage, and is never retried on another account. A quota rejection of the advisor call
+surfaces as that member's failure.
+
 **The key arm follows the native signing** ([adapters.md](adapters.md), `NativeSigning`). One
 mapping, `advisorKeyArmFor` (`handlers/advisor-decorator.ts`), turns a signing into a key arm, and
 both startup planning and the proxy call it, so the plan and the call agree:

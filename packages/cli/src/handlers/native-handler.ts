@@ -1,5 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
+import { shellWord } from "../auth/accounts/account-label.js";
+import { type FollowTrigger, getFollowTrigger } from "../auth/accounts/claude-follow-trigger.js";
+import type { AccountsError } from "../auth/accounts/types.js";
+import { isUnifiedQuotaRejection } from "../auth/accounts/usage/anthropic.js";
 import { credentials } from "../auth/credentials/authority.js";
+import { extractSessionId } from "../hooks/harness.js";
 import { requestHooksOf } from "../hooks/request-stage.js";
 import { log, maskCredential } from "../logger.js";
 import { redactForClient } from "../redact.js";
@@ -11,19 +17,33 @@ import {
   logAdvisorEvent,
   stripAdvisorBeta,
 } from "./native-handler-advisor.js";
-import { wrapAnthropicError } from "./shared/anthropic-error.js";
+import { statusToErrorType, wrapAnthropicError } from "./shared/anthropic-error.js";
 import {
+  type ForwardRequest,
   type NativeSigning,
   buildForwardRequest,
   inboundAuthHeaders,
   nativeSigningOf,
 } from "./shared/anthropic-forward.js";
+import { authVerdictHeaders } from "./shared/auth-failure.js";
+import { signingSecretsOf } from "./shared/call-context.js";
 import {
   type AnthropicUsage,
   type ClaudeApiMeter,
   type ClaudeApiTurn,
   mergeSseUsage,
 } from "./shared/claude-api-usage.js";
+import {
+  type NativeAccountUse,
+  bindInboundBearer,
+  followClaudeCodeLogin,
+  followWindowRetry,
+  nativeCapacityError,
+  reportNativeResponse,
+  retryNativeAccount,
+  selectNativeAccount,
+} from "./shared/native-account-swap.js";
+import { NativeLedger } from "./shared/native-ledger.js";
 import {
   type UpstreamReaderSlot,
   cancelEndsUpstreamWork,
@@ -100,6 +120,66 @@ export function redactSseErrorEvent(lines: string[]): string[] {
 }
 
 /**
+ * The lines of one complete SSE event of a pooled request, which may echo the
+ * bearer of an account the client never had. Every line is redacted, and so are the
+ * event's `data:` values read together: as the JSON they form, where a bearer may be
+ * escaped, and joined, where it may be split over two lines. A match there replaces
+ * the `data:` lines by one. Nothing changes when nothing matches.
+ */
+export function redactPooledSseEvent(lines: string[]): string[] {
+  const isData = (line: string) => !line.startsWith(":") && sseField(line).name === "data";
+  const out = lines.map((line) => redactForClient(line));
+  const values = lines.filter(isData).map((line) => sseField(line).value);
+  if (values.length === 0) return out;
+  const replacement = redactedData(values);
+  if (replacement === null) return out;
+  const first = lines.findIndex(isData);
+  return out.flatMap((line, i) => {
+    if (!isData(lines[i] as string)) return [line];
+    if (i !== first) return [];
+    return [`data: ${replacement}${(lines[i] as string).endsWith("\r") ? "\r" : ""}`];
+  });
+}
+
+/** One event's `data:` values as one redacted value; null when they hold nothing to redact. */
+function redactedData(values: string[]): string | null {
+  const candidates: string[] = [];
+  try {
+    candidates.push(JSON.stringify(JSON.parse(values.join("\n"))));
+  } catch {
+    // Not JSON: only the joined text can be checked.
+  }
+  candidates.push(values.join(""));
+  for (const text of candidates) {
+    const redacted = redactForClient(text);
+    if (redacted !== text) return redacted;
+  }
+  return null;
+}
+
+/**
+ * The finished response headers of a pooled request: values redacted, and a header
+ * whose NAME carries a bearer dropped. Names arrive lower-cased.
+ */
+function redactPooledHeaders(c: Context, headers: Record<string, string>): Record<string, string> {
+  const bearers = [...signingSecretsOf(c).values]
+    .filter((value) => value.length >= 8)
+    .map((value) => value.toLowerCase());
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (bearers.some((bearer) => lower.includes(bearer))) continue;
+    out[name] = redactForClient(value);
+  }
+  return out;
+}
+
+/** Drop a response that is not the answer. */
+function discard(response: Response): void {
+  void response.body?.cancel().catch(() => {});
+}
+
+/**
  * Response headers the native path must pass through to Claude Code.
  *
  * `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset}` plus `-status` and
@@ -131,6 +211,8 @@ export class NativeHandler implements ModelHandler {
   private advisorModels?: string[];
   private advisorCollector?: string | null;
   private meter?: ClaudeApiMeter;
+  /** Starts automatic follow of Claude Code's login; the process's own unless injected. */
+  private followTrigger?: FollowTrigger;
 
   /**
    * Who signs a request is decided per request by the proxy and set on its
@@ -145,10 +227,12 @@ export class NativeHandler implements ModelHandler {
     apiKey?: string,
     advisorModels?: string[],
     advisorCollector?: string | null,
-    meter?: ClaudeApiMeter
+    meter?: ClaudeApiMeter,
+    options: { followTrigger?: FollowTrigger } = {}
   ) {
     this.apiKey = apiKey;
     this.meter = meter;
+    this.followTrigger = options.followTrigger;
     // Always forward to the real Anthropic API (the origin the advisor's Claude
     // call uses too). `resolveUpstreamUrl` is a no-op unless
     // CLAUDISH_TEST_UPSTREAM names a LOOPBACK target, which is how the
@@ -274,12 +358,23 @@ export class NativeHandler implements ModelHandler {
         ...rest,
       });
     };
+    // The pooled sends' usage-ledger rows; a request the pool does not sign writes none.
+    const ledger = new NativeLedger(extractSessionId(payload) ?? null, target);
     try {
-      const anthropicResponse = await fetch(url, {
-        method: "POST",
-        headers,
-        body,
-      });
+      const sent = await this.send(c, forward, ledger, () =>
+        fetch(url, {
+          method: "POST",
+          headers,
+          body,
+        })
+      );
+      if ("answer" in sent) return sent.answer;
+      const anthropicResponse = sent.response;
+      // Signed by the account pool: what it returns may echo a bearer the client
+      // never had, so all of it is redacted, not only its errors.
+      const pooled = sent.use !== undefined;
+      const redactEvent = pooled ? redactPooledSseEvent : redactSseErrorEvent;
+      const finishHeaders = (h: Record<string, string>) => (pooled ? redactPooledHeaders(c, h) : h);
 
       const contentType = anthropicResponse.headers.get("content-type") || "";
 
@@ -305,8 +400,10 @@ export class NativeHandler implements ModelHandler {
         // The first error event the stream carried: Anthropic reports an
         // overload or a mid-stream failure inside an HTTP 200 stream.
         let streamErrorType: string | undefined;
+        // The meter and the ledger read the stream's usage; nothing else does.
+        const counted = meter !== undefined || ledger.pooled;
         const noteEvent = (event: readonly string[]) => {
-          if (meter && streamErrorType === undefined) streamErrorType = sseErrorTypeOf(event);
+          if (counted && streamErrorType === undefined) streamErrorType = sseErrorTypeOf(event);
         };
         return c.body(
           new ReadableStream(
@@ -331,7 +428,7 @@ export class NativeHandler implements ModelHandler {
                 const forward = (lines: string[], text: string) => {
                   for (const line of lines) {
                     if (line.trim()) eventLog += `${line}\n`;
-                    if (meter) mergeSseUsage(line, usage);
+                    if (counted) mergeSseUsage(line, usage);
                   }
                   if (cancelled || !text) return;
                   controller.enqueue(encoder.encode(text));
@@ -343,7 +440,7 @@ export class NativeHandler implements ModelHandler {
                   if (held.length === 0 && !tail) return;
                   const event = tail ? [...held, tail] : held;
                   noteEvent(event);
-                  const lines = redactSseErrorEvent(event);
+                  const lines = redactEvent(event);
                   held = [];
                   forward(lines, tail ? lines.join("\n") : `${lines.join("\n")}\n`);
                 };
@@ -368,7 +465,7 @@ export class NativeHandler implements ModelHandler {
                       held.push(line);
                       if (line === "" || line === "\r") {
                         noteEvent(held);
-                        const event = redactSseErrorEvent(held);
+                        const event = redactEvent(held);
                         held = [];
                         lines.push(...event);
                         out += `${event.join("\n")}\n`;
@@ -383,6 +480,14 @@ export class NativeHandler implements ModelHandler {
                     cancelled,
                     ...(streamErrorType !== undefined ? { streamErrorType } : {}),
                   });
+                  ledger.finish(
+                    cancelled
+                      ? "cancelled"
+                      : anthropicResponse.ok && streamErrorType === undefined
+                        ? "ok"
+                        : "error",
+                    usage
+                  );
                   if (!cancelled) controller.close();
                 } catch (e) {
                   // The lines already read are forwarded, as they were before
@@ -402,6 +507,7 @@ export class NativeHandler implements ModelHandler {
                           ...(streamErrorType !== undefined ? { streamErrorType } : {}),
                         }
                   );
+                  ledger.finish(cancelled ? "cancelled" : "error", usage);
                   if (!cancelled) {
                     try {
                       controller.close();
@@ -418,32 +524,40 @@ export class NativeHandler implements ModelHandler {
             })
           ),
           {
-            headers: {
+            headers: finishHeaders({
               "Content-Type": contentType,
               "Cache-Control": "no-cache",
               Connection: "keep-alive",
               "anthropic-version": "2023-06-01",
               ...passthrough,
-            },
+            }),
           }
         );
       }
 
       // Handle JSON. A non-success body is upstream text that may echo the
       // request's credential, so it is redacted before it is logged or returned;
-      // a success body is parsed exactly as it arrived.
+      // a success body is parsed exactly as it arrived. A pooled request's body is
+      // redacted below instead, after it was parsed and serialized, when no escape
+      // can hide a bearer.
       const raw = await anthropicResponse.text();
       // biome-ignore lint/suspicious/noExplicitAny: the Messages API response is untyped at this layer
       let data: any;
       try {
-        data = JSON.parse(anthropicResponse.ok ? raw : redactForClient(raw));
+        data = JSON.parse(anthropicResponse.ok || pooled ? raw : redactForClient(raw));
       } catch (parseError) {
         // A body that is not JSON (a gateway's HTML 502 page) keeps the status
         // that came with it.
         meterTurn(anthropicResponse.status, { error: parseError });
-        throw parseError;
+        ledger.finish("error");
+        // The parser quotes part of the text, which redaction by value cannot match.
+        throw pooled ? new Error("Anthropic's response is not JSON") : parseError;
       }
       meterTurn(anthropicResponse.status, anthropicResponse.ok ? { usage: data?.usage } : {});
+      ledger.finish(
+        anthropicResponse.ok ? "ok" : "error",
+        anthropicResponse.ok ? data?.usage : undefined
+      );
       log("\n=== [NATIVE] Response ===");
       log(JSON.stringify(data, null, 2));
 
@@ -455,13 +569,129 @@ export class NativeHandler implements ModelHandler {
         responseHeaders["anthropic-version"] = anthropicResponse.headers.get("anthropic-version")!;
       }
 
+      if (pooled) {
+        return c.body(redactForClient(JSON.stringify(data)), {
+          status: anthropicResponse.status as any,
+          headers: finishHeaders(responseHeaders),
+        });
+      }
       return c.json(data, { status: anthropicResponse.status as any, headers: responseHeaders });
     } catch (error) {
       const message = redactForClient(String(error));
       log(`[Native] Fetch Error: ${message}`);
       if (!metered) meterTurn(0, { error });
+      ledger.finish("error");
       return c.json(wrapAnthropicError(500, message), 500);
     }
+  }
+
+  /**
+   * Send the request, on an account of the pool when it takes part: one retry on
+   * another account after a quota rejection, the same bytes, and every response
+   * reported. `answer` is a response of claudish's own; `use` is absent when the
+   * request went out exactly as it came.
+   */
+  private async send(
+    c: Context,
+    forward: ForwardRequest,
+    ledger: NativeLedger,
+    post: () => Promise<Response>
+  ): Promise<{ response: Response; use?: NativeAccountUse } | { answer: Response }> {
+    const selected = await selectNativeAccount(c, forward);
+    if (selected.kind === "failed") return { answer: this.accountsAnswer(c, selected.error) };
+    if (selected.kind === "none") {
+      const response = await post();
+      void bindInboundBearer(c, forward, response.status);
+      if (this.followWindowAnswer(c, forward, response)) {
+        discard(response);
+        return { answer: this.capacityLeftAnswer(c) };
+      }
+      return { response };
+    }
+    const requestId = randomUUID();
+    const report = (use: NativeAccountUse, response: Response) =>
+      reportNativeResponse(use, response.status, response.headers, {
+        requestId,
+        observedAt: Date.now(),
+      });
+    let { use } = selected;
+    log(`[Native] account ${use.lease.account.label} (${use.lease.source})`);
+    let response = await post();
+    ledger.observe(use, response);
+    if (isUnifiedQuotaRejection(response.status, response.headers)) {
+      await report(use, response);
+      ledger.closeOpen("quota");
+      const retried = await retryNativeAccount(c, forward, use);
+      // No second send: the first rejection, already reported, is the answer.
+      if (retried.kind === "none") {
+        if (!this.followWindowAnswer(c, forward, response)) return { response, use };
+        discard(response);
+        return { answer: this.capacityLeftAnswer(c) };
+      }
+      discard(response);
+      if (retried.kind === "failed") return { answer: this.accountsAnswer(c, retried.error) };
+      use = retried.use;
+      log(`[Native] retry on account ${use.lease.account.label} (${use.lease.source})`);
+      response = await post();
+      ledger.observe(use, response);
+      if (isUnifiedQuotaRejection(response.status, response.headers)) {
+        await report(use, response);
+        ledger.closeOpen("quota");
+        discard(response);
+        const error = nativeCapacityError(use);
+        return { answer: error ? this.accountsAnswer(c, error) : this.capacityLeftAnswer(c) };
+      }
+    }
+    await report(use, response);
+    if (response.status === 401 && use.lease.source === "store") {
+      ledger.closeOpen("error");
+      discard(response);
+      return { answer: this.rejectedLoginAnswer(c, use.lease.account.label) };
+    }
+    followClaudeCodeLogin(use, response, this.followTrigger ?? getFollowTrigger());
+    return { response, use };
+  }
+
+  /** A unified quota rejection to a bearer the follow window holds back. */
+  private followWindowAnswer(c: Context, forward: ForwardRequest, response: Response): boolean {
+    if (!isUnifiedQuotaRejection(response.status, response.headers)) return false;
+    if (!followWindowRetry(c, forward)) return false;
+    log("[Native] quota rejection inside the follow window: answered as a transient 429");
+    return true;
+  }
+
+  /**
+   * A pool that cannot serve. Never 401: Claude Code takes one for its own token's
+   * failure and starts a login recovery of its own.
+   */
+  private accountsAnswer(c: Context, error: AccountsError): Response {
+    const message = redactForClient(error.message);
+    log(`[Native] accounts: ${message}`);
+    const status = error.upstreamStatus === 401 ? 403 : (error.upstreamStatus ?? 503);
+    const type = error.upstreamStatus === undefined ? "api_error" : statusToErrorType(status);
+    // biome-ignore lint/suspicious/noExplicitAny: the status is the error's own
+    return c.json(wrapAnthropicError(status, message, type), status as any);
+  }
+
+  /** The one retry is spent, and an account is left: the client's own retry may take it. */
+  private capacityLeftAnswer(c: Context): Response {
+    return c.json(
+      wrapAnthropicError(
+        429,
+        "Claude account retry deferred; retry this request.",
+        "rate_limit_error",
+        429
+      ),
+      429,
+      authVerdictHeaders("transient")
+    );
+  }
+
+  private rejectedLoginAnswer(c: Context, label: string): Response {
+    const message =
+      `Anthropic rejected the stored login of Claude account ${label}. ` +
+      `Run \`claudish login claude ${shellWord(label)}\`.`;
+    return c.json(wrapAnthropicError(403, redactForClient(message), "permission_error"), 403);
   }
 
   /** `inbound` with this handler's key, then the credential authority, as the fallback. */

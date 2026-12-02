@@ -78,7 +78,13 @@ describe("ProvidersContent account rows", () => {
             usage: {
               kind: "windows",
               windows: [
-                { text: "5h 41%", overThreshold: false, detail: "5h  41% used · 59% left" },
+                {
+                  name: "session",
+                  usedPercent: 41,
+                  text: "5h 41%",
+                  overThreshold: false,
+                  detail: "5h  41% used · 59% left",
+                },
               ],
             },
           }),

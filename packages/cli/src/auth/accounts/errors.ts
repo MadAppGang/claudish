@@ -408,8 +408,8 @@ export function isAccountsError(err: unknown): err is AccountsError {
 }
 
 /**
- * The user cancelled a login (the account question, or the owned-accounts
- * notice) before anything was written. Not a failure and not part of the pool
+ * The user cancelled a login (the owned-accounts notice) before anything was
+ * written. Not a failure and not part of the pool
  * taxonomy: `claudish login` prints the message and exits 0, and nothing that
  * follows a login (the model-list reset, the success line) runs.
  */

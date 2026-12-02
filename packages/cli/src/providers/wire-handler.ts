@@ -25,6 +25,7 @@ import type { ModelHandler } from "../handlers/types.js";
 import { log } from "../logger.js";
 import { catalogOrigin, ensureRouteRegistryReady } from "./catalog-client.js";
 import {
+  type ConnectionResolution,
   type ResolvedConnection,
   connectionBaseUrl,
   resolveConnection,
@@ -222,6 +223,24 @@ export class RefusingHandler implements ModelHandler {
 }
 
 /**
+ * Why a named spec is not sent while the bundled recommended list is the
+ * catalog and publishes no connection of `definitionName` for `modelName`, or
+ * null when it may be. A trimmed list's silence is no evidence about the
+ * provider, so an unpublished name is not sent.
+ */
+export function bundledListRefusal(
+  definitionName: string,
+  modelName: string,
+  resolution: ConnectionResolution
+): string | null {
+  if (resolution.ok || resolution.reason !== "no-connection") return null;
+  if (catalogOrigin() !== "bundled") return null;
+  return resolution.detail === "model-absent"
+    ? `no cloud models catalog; ${modelName} is not in the bundled recommended list`
+    : `no cloud models catalog; the bundled recommended list has no ${definitionName} connection for ${modelName}`;
+}
+
+/**
  * How long building a catalog handler waits for a refresh that writes the
  * route registry. A full refresh (model pages, plans, registry) measured 9.3s
  * on 2026-10-12; the old 5s wait refused the first requests after an upgrade.
@@ -313,19 +332,13 @@ export async function buildWireHandler(
       if (ctx.catalogCachePath) return { kind: "refused", message };
       return { kind: "handler", handler: new CatalogPendingHandler(ctx, definitionName, message) };
     }
-    if (
-      resolution.reason === "no-connection" &&
-      !ctx.hopOrigin &&
-      !ctx.catalogCachePath &&
-      catalogOrigin() === "bundled"
-    ) {
-      // A trimmed list's silence is no evidence about the provider, so an unpublished
-      // name is not sent. Pending, because a catalog arriving later can answer it.
-      const message =
-        resolution.detail === "model-absent"
-          ? `no cloud models catalog; ${ctx.modelName} is not in the bundled recommended list`
-          : `no cloud models catalog; the bundled recommended list has no ${definitionName} connection for ${ctx.modelName}`;
-      return { kind: "handler", handler: new CatalogPendingHandler(ctx, definitionName, message) };
+    const offline =
+      !ctx.hopOrigin && !ctx.catalogCachePath
+        ? bundledListRefusal(definitionName, ctx.modelName, resolution)
+        : null;
+    if (offline) {
+      // Pending, because a catalog arriving later can answer it.
+      return { kind: "handler", handler: new CatalogPendingHandler(ctx, definitionName, offline) };
     }
     // The catalog does not publish this model on this provider (a model newer
     // than the generation, or one only the account knows). The route profile

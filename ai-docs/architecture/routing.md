@@ -750,7 +750,7 @@ from a stored list, and with none it returns at once and starts one background r
 (`cold-account`). `computeMainThreadContextWindow` then takes the cloud models catalog's window.
 
 **What empties or refreshes a list.** A new credential derives a new key and misses. A login or
-logout through the credential authority or `auth-commands.ts` deletes the provider's file
+logout through the credential authority or `claudish remove` (`accounts-cli/backends/single-login.ts`) deletes the provider's file
 (`forgetAccountModelsLists`). An `unauthorized` answer deletes that account's entry; any other
 failure leaves disk untouched. Refreshes start, without being awaited, on bare-name routing (a
 list older than 24 h, and the chain's own providers past 5 min), on an explicit spec, on

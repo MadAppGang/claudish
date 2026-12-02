@@ -564,7 +564,6 @@ const MODE_FLAGS = [
  * a subcommand instead of the REPL, which the child-side assertion cannot catch.
  */
 export const SUBCOMMAND_WORDS = [
-  "account",
   "update",
   "init",
   "profile",
@@ -578,8 +577,9 @@ export const SUBCOMMAND_WORDS = [
   "hooks",
   "team",
   "login",
-  "logout",
-  "quota",
+  "add",
+  "remove",
+  "switch",
   "usage",
   "view",
   "herdr",

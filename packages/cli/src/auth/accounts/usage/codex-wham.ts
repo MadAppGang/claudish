@@ -5,7 +5,7 @@
  * the ChatGPT backend (`/api/codex/usage` under any other base). Reading it
  * sends no inference request, so it spends nothing: claudish reads it after a
  * login, when `claudish config` shows the account list, on its refresh key, and
- * for `claudish quota codex`.
+ * for `claudish usage codex`.
  *
  * Usage belongs to the ChatGPT account, not to the token: a login does not
  * reset it. The reading taken right after a login is what the account list
@@ -21,6 +21,7 @@ import { acquireSigningLease } from "../../../redact.js";
 import type { RequestAuth } from "../../credentials/types.js";
 import { CODEX_WINDOW_SLOTS } from "../../quota/codex-window-slots.js";
 import { codexPlanLabel, formatWindowMinutes } from "../../quota/sources/codex.js";
+import { windowDetail, windowName } from "../account-view.js";
 import { formatReset } from "../errors.js";
 import { codexQuotaOutcome } from "../outcomes.js";
 import { type AccountPool, getAccountPool } from "../pool.js";
@@ -260,10 +261,6 @@ export async function refreshCodexAccountUsage(
   }
 }
 
-function windowText(w: UsageWindow): string {
-  return `${w.displayId} ${Math.round(w.usedFraction * 100)}%`;
-}
-
 /** The one line a login prints about the account's usage. */
 export function codexUsageLine(record: CodexUsageRecord, now: number = Date.now()): string {
   if (record.kind === "failed") {
@@ -273,12 +270,9 @@ export function codexUsageLine(record: CodexUsageRecord, now: number = Date.now(
   if (record.kind === "exhausted") {
     const spent = windows
       .filter((w) => w.usedFraction >= 1)
-      .map(windowText)
+      .map((w) => windowName(w.displayId))
       .join(", ");
-    return `Codex reports this account still spent (${spent}); ${formatReset(record.resetAt, now, record.estimated)}.`;
+    return `This account is at its ${spent} limit; ${formatReset(record.resetAt, now, record.estimated)}.`;
   }
-  const parts = windows.map((w) =>
-    w.resetAt === undefined ? windowText(w) : `${windowText(w)} (${formatReset(w.resetAt, now)})`
-  );
-  return `Usage now: ${parts.join(" · ")}.`;
+  return `Usage now: ${windows.map((w) => windowDetail(w, now)).join(", ")}.`;
 }

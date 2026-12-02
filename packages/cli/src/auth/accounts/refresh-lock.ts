@@ -16,7 +16,7 @@
  * `CLAUDISH_NO_OP_HANDSHAKE_LOCK` is scoped to 1Password and is NOT read here:
  * an unlocked refresh is two exchanges against a rotating server, i.e. an
  * `invalid_grant` and a logged-out account. Anything other than `EEXIST` from
- * `mkdir`/`open` DISABLES refresh and is surfaced in `account status` as
+ * `mkdir`/`open` DISABLES refresh and is surfaced in `usage` as
  * "refresh disabled: <reason>".
  *
  * What a caller does when acquisition fails is specified by the design and is

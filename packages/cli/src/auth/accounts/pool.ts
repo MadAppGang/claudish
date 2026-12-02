@@ -28,20 +28,31 @@
  * an unreadable store becomes a visible failed request instead of an invisible
  * charge. That is the intended direction.
  *
- * ## Nothing here is on the request path in this phase
+ * ## A Claude account is claudish's only while `state.json` says so
  *
- * Phase 1 (phases: ai-docs/architecture/accounts.md) builds the pool and the
- * read-only CLI. No handler, transport or
- * credential half calls `acquire()` yet, so a user with one account sees
- * byte-identical behaviour.
+ * Claude Code may hold a Claude account too. Selection, a lease, an exchange and
+ * the `needsReauth` self-heal each ask `claudeOwnership` first, and an account
+ * claudish does not hold has its token neither read, sent nor refreshed. The one
+ * Claude Code holds can still serve a request that carries its own bearer.
  */
 
 import { classifyConnectionError } from "../../handlers/shared/connection-error.js";
 import { log } from "../../logger.js";
+import { type ItemBinding, claudeCodeItemBinding } from "../claude-code-facts.js";
 import { shellWord } from "./account-label.js";
 import { getAllowanceService, safeRanker } from "./allowance-service.js";
 import type { StrategyName } from "./allowance/types.js";
+import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
+import {
+  type Holder,
+  type OwnershipSnapshot,
+  claudeOwnership,
+  mayUseStore,
+  parseItemBinding,
+  sameItemBinding,
+} from "./claude-ownership.js";
 import { exchangeFor } from "./exchange.js";
+import { InboundBindings } from "./inbound-bindings.js";
 import { accountRefreshLockPath } from "./paths.js";
 import {
   type AccountCandidate,
@@ -53,8 +64,17 @@ import {
   pressure,
   selectAccount,
 } from "./policy.js";
+import { withRefreshGate } from "./refresh-lock.js";
 import { type AccountRegistry, codexSourceFailed, getAccountRegistry } from "./registry.js";
-import { type AccountState, type StateStore, getStateStore } from "./state-store.js";
+import {
+  type AccountState,
+  type FollowState,
+  OwnershipConflictError,
+  type StateDoc,
+  type StateStore,
+  claudeAccountNode,
+  getStateStore,
+} from "./state-store.js";
 import {
   type AccessTokenResult,
   type GetAccessTokenOptions,
@@ -91,9 +111,35 @@ export interface AccountLease {
   /** From the leased token record, never the config's display identity. */
   accountId?: string;
   selectionContext?: AccountSelectionContext;
-  /** Why the policy chose it — logged, and shown by `account status`. */
+  /** Why the policy chose it — logged, and shown by `usage`. */
   reason: SelectReason;
 }
+
+/** The request's own Claude login bearer, by fingerprint, and the item it comes from. */
+export interface InboundFor {
+  item: ItemBinding;
+  inboundFingerprint: string;
+}
+
+/**
+ * What a native request is handed: one of claudish's own tokens, or its own bearer,
+ * forwarded as it came because the account it belongs to was selected.
+ */
+export type NativeLease =
+  | (AccountLease & { source: "store"; selectionContext: AccountSelectionContext })
+  | {
+      source: "inbound";
+      account: AccountRef;
+      selectionContext: AccountSelectionContext;
+      reason: SelectReason;
+    };
+
+/** What `AccountPool.bindInbound` found out about a bearer. */
+export type InboundBinding =
+  /** The account Claude Code holds in the item, so its requests are pooled from now on. */
+  | { kind: "bound"; account: AccountRef }
+  /** Another account, registered or not. */
+  | { kind: "elsewhere" };
 
 export interface AcquireOptions {
   exclude?: AccountRef[];
@@ -106,6 +152,9 @@ export interface AcquireOptions {
   rejectedAccessToken?: string;
   selectionContext?: AccountSelectionContext;
 }
+
+/** With `inboundFor`, the account that bearer belongs to can serve without a token. */
+type PoolQuery = AcquireOptions & { inboundFor?: InboundFor };
 
 interface PoolEvaluation {
   records: AccountRecord[];
@@ -274,6 +323,21 @@ class ReauthAttemptStamps {
   }
 }
 
+/** The vendor account a row is bound to, as one string: a Claude login is account and organization. */
+function vendorAccountKey(record: AccountRecord): string {
+  return record.provider === "native-anthropic"
+    ? `${record.identity.accountUuid ?? ""}/${record.identity.organizationUuid ?? ""}`
+    : (record.identity.chatgptAccountId ?? "");
+}
+
+/** Both rows name the same vendor account, which a login to another account changes. */
+function sameVendorAccount(a: AccountRecord, b: AccountRecord): boolean {
+  return a.provider === "native-anthropic"
+    ? sameClaudeAccount(a.identity, b.identity) ||
+        (a.identity.accountUuid === undefined && b.identity.accountUuid === undefined)
+    : a.identity.chatgptAccountId === b.identity.chatgptAccountId;
+}
+
 /**
  * Is `current` the same live account as `leased`, rebound only to another store?
  * Disabled, removed and identity-changed rows are not: those stay terminal for a pin.
@@ -284,7 +348,7 @@ function isStoreOnlyMove(leased: AccountRecord, current: AccountRecord | undefin
     current.id === leased.id &&
     current.enabled &&
     current.store !== leased.store &&
-    current.identity.chatgptAccountId === leased.identity.chatgptAccountId
+    sameVendorAccount(current, leased)
   );
 }
 
@@ -328,7 +392,7 @@ function leaseFailureBlocker(ref: AccountRef, err: unknown): AccountBlocker | nu
   return null;
 }
 
-/** One row of `account list` / `account status`. */
+/** One row of `usage`. */
 export interface AccountDescription {
   ref: AccountRef;
   record: AccountRecord;
@@ -341,6 +405,8 @@ export interface AccountDescription {
   eligible: boolean;
   blocker: AccountBlocker | null;
   store: string;
+  /** Who holds it. Claude accounts only. */
+  holder?: Holder;
 }
 
 export interface PoolDescription {
@@ -350,13 +416,20 @@ export interface PoolDescription {
   switchAtByWindow: Record<string, number>;
   /** The selection strategy in config (`sticky` when unset), allowance §2.5. */
   strategy: StrategyName;
-  /** The id of the account selection tries first (`account use`), when one is set. */
+  /** The id of the account selection tries first (`switch`), when one is set. */
   preferred?: string;
   poolEnabled: boolean;
   /** Selection-relevant state updates this process could not persist. */
   dropped: readonly { field: string; account: string; reason: string }[];
-  /** Account-list source states — `account status` must be able to SAY "failed". */
+  /** Account-list source states — `usage` must be able to SAY "failed". */
   sources: ReturnType<AccountRegistry["sources"]>;
+  /** What an unknown holder's remedy depends on. Claude accounts only. */
+  ownership?: {
+    statePath: string;
+    failure?: OwnershipSnapshot["failure"];
+    /** Claude Code holds one of the rows in the item it uses here. */
+    heldHere: boolean;
+  };
 }
 
 export interface AccountPoolOptions {
@@ -377,6 +450,13 @@ function vendorName(provider: AccountProvider): string {
 function loginCommandFor(ref: AccountRef): string {
   const vendor = ref.provider === "openai-codex" ? "codex" : "claude";
   return `claudish login ${vendor} ${shellWord(ref.label)}`;
+}
+
+/** No ownership changes under an open handoff but the handoff's own. */
+function refuseOpenHandoff(doc: StateDoc): void {
+  if (doc.handoff !== undefined && doc.handoff !== null) {
+    throw new OwnershipConflictError("a handoff is open");
+  }
 }
 
 /** Selection-observation bugs are never a newly metered unknown auth failure. */
@@ -400,6 +480,8 @@ export class AccountPool {
   private readonly lastReauthAttempt = new ReauthAttemptStamps();
   /** The last failed lease per account, which deprioritises it for a while. */
   private readonly leaseFailures = new Map<string, AccountLeaseFailure>();
+  /** The Claude login bearers this process has met. */
+  private readonly inboundBindings = new InboundBindings();
 
   constructor(provider: AccountProvider, opts: AccountPoolOptions = {}) {
     this.provider = provider;
@@ -462,8 +544,239 @@ export class AccountPool {
     }
   }
 
+  // -- who holds a Claude account ------------------------------------------
+
+  private ownership(force: boolean): OwnershipSnapshot {
+    const snapshot = this.state.ownershipSnapshot({ force });
+    this.inboundBindings.learn(snapshot);
+    return snapshot;
+  }
+
+  /** May claudish use its own copy of this account? Always, for a Codex account. */
+  private ownedByClaudish(ref: AccountRef, force: boolean): boolean {
+    return (
+      this.provider !== "native-anthropic" ||
+      mayUseStore(claudeOwnership(this.ownership(force), ref))
+    );
+  }
+
+  /**
+   * The access token of row `id`, for a read of that account's own usage: its
+   * stored login through its token manager (a refresh included), only while
+   * claudish holds it. Ownership is read before the store, so a row Claude Code
+   * holds, or whose holder is unknown, is answered null with its store untouched.
+   * Changes nothing about selection: no active account, no lease failure.
+   */
+  async ownAccessToken(id: string): Promise<string | null> {
+    const record = this.accounts().find((a) => a.id === id);
+    if (!record) return null;
+    const ref = this.refOf(record);
+    if (!this.ownedByClaudish(ref, true)) return null;
+    const token = await this.managerFor(record).getAccessToken(ref);
+    return this.ownedByClaudish(ref, true) ? token.accessToken : null;
+  }
+
+  /** The one row Claude Code holds in `item`; none when several say so. */
+  private heldRow(
+    records: AccountRecord[],
+    snapshot: OwnershipSnapshot,
+    item: ItemBinding
+  ): AccountRecord | null {
+    const held = records.filter((record) => {
+      const holder = claudeOwnership(snapshot, this.refOf(record));
+      return holder.kind === "claude-code" && sameItemBinding(holder.item, item);
+    });
+    return held.length === 1 ? (held[0] as AccountRecord) : null;
+  }
+
+  /** The held row the bearer is known to belong to. */
+  private servableRow(
+    records: AccountRecord[],
+    snapshot: OwnershipSnapshot,
+    inboundFor: InboundFor
+  ): AccountRecord | null {
+    const row = this.heldRow(records, snapshot, inboundFor.item);
+    if (!row) return null;
+    const account = this.inboundBindings.accountOf(inboundFor.inboundFingerprint);
+    return account === row.id ? row : null;
+  }
+
+  /**
+   * The rows and their owners, or null when the pool takes no part in a native
+   * request: no row, disabled, or either document unreadable. The request then
+   * goes out on the user's own login, so unreadable never means another payer.
+   */
+  private nativePool(
+    force: boolean
+  ): { records: AccountRecord[]; snapshot: OwnershipSnapshot } | null {
+    let list: ReturnType<AccountRegistry["snapshot"]>;
+    try {
+      list = this.registry.snapshot(this.provider);
+    } catch {
+      return null;
+    }
+    const records = list.accounts[this.provider];
+    if (list.config.state === "failed" || records.length === 0) return null;
+    if (list.settings[this.provider]?.enabled === false) return null;
+    const snapshot = this.ownership(force);
+    return snapshot.readable ? { records, snapshot } : null;
+  }
+
+  /** The account a bearer is attributed to: the one Claude Code holds in its item. */
+  attributeInbound(inboundFor: InboundFor): AccountRef | null {
+    const native = this.nativePool(false);
+    const row = native && this.servableRow(native.records, native.snapshot, inboundFor);
+    return row ? this.refOf(row) : null;
+  }
+
+  /**
+   * The account a bearer is known to belong to, held or not: bound in this
+   * process or named by `state.json`. Null when nothing is known.
+   */
+  boundAccountOf(inboundFor: InboundFor): string | null {
+    const native = this.nativePool(false);
+    if (!native) return null;
+    return this.inboundBindings.accountOf(inboundFor.inboundFingerprint) ?? null;
+  }
+
+  /** The follow fields of `state.json`, from a cached read; null when it cannot be read. */
+  followState(): FollowState | null {
+    const followed = this.state.followSnapshot({ force: false });
+    if (!followed.readable) return null;
+    const { readable: _readable, ...state } = followed;
+    return state;
+  }
+
+  /**
+   * What the automatic follow reads about the account list and the state, from
+   * cached reads: the follow setting, the number of accounts, H's exhaustion and
+   * the follow fields. Null when either document cannot be read.
+   */
+  nativeFollowFacts(held: AccountRef): {
+    setting: "on" | "off" | undefined;
+    accounts: number;
+    heldExhaustedUntil: number | undefined;
+    state: FollowState;
+  } | null {
+    const native = this.nativePool(false);
+    const state = this.followState();
+    if (!native || !state) return null;
+    let setting: "on" | "off" | undefined;
+    try {
+      setting = this.registry.snapshot(this.provider).settings[this.provider]?.follow;
+    } catch {
+      return null;
+    }
+    return {
+      setting,
+      accounts: native.records.length,
+      heldExhaustedUntil: this.state.stateFor(held).state.exhaustedUntil,
+      state,
+    };
+  }
+
+  /**
+   * May a native lease still sign, right before its request goes out? A store
+   * lease was decided on who held its account when it was selected; the
+   * selection then awaited, and an ownership commit in that time (a switch of
+   * another Claude Code's login to it) leaves the copy Claude Code's. So the
+   * owners are read again from disk, and the row must still be configured as
+   * leased. An inbound lease signs with the request's own bearer: always.
+   */
+  nativeLeaseHeld(lease: NativeLease): boolean {
+    if (lease.source === "inbound") return true;
+    let rows: AccountRecord[];
+    try {
+      rows = this.accounts();
+    } catch {
+      return false;
+    }
+    const row = rows.find((record) => record.id === lease.account.id);
+    return row?.enabled === true && this.ownedByClaudish(lease.account, true);
+  }
+
+  /**
+   * Should the account of this bearer be read now? True starts the attempt, which
+   * `endInboundBind` ends. One per bearer, and none while a handoff is open.
+   */
+  beginInboundBind(inboundFor: InboundFor): boolean {
+    const native = this.nativePool(false);
+    if (!native || native.snapshot.handoff) return false;
+    return this.inboundBindings.begin(inboundFor.inboundFingerprint, this.now());
+  }
+
+  endInboundBind(inboundFor: InboundFor, succeeded: boolean): void {
+    this.inboundBindings.end(inboundFor.inboundFingerprint, succeeded, this.now());
+  }
+
+  /**
+   * Record that the bearer belongs to the login `key` (account and organization).
+   *
+   * The account held in the item: the bearer is bound to it. Another registered
+   * account that claudish held: Claude Code was signed in to it, so it stops being
+   * claudish's, under its refresh gate. Any other: kept in this process only.
+   * Throws when a commit did not land.
+   */
+  async bindInbound(inboundFor: InboundFor, key: ClaudeAccountKey): Promise<InboundBinding> {
+    const native = this.nativePool(true);
+    if (!native || native.snapshot.handoff) {
+      throw new OwnershipConflictError("the accounts changed while it was read");
+    }
+    const { records, snapshot } = native;
+    const { item, inboundFingerprint } = inboundFor;
+    const row = findClaudeRow(records, key);
+    if (!row) {
+      this.inboundBindings.remember(inboundFingerprint, null);
+      return { kind: "elsewhere" };
+    }
+    const ref = this.refOf(row);
+    if (claudeOwnership(snapshot, ref).kind !== "claude-code") {
+      await this.giveUpRow(row, snapshot.accounts[row.id]?.owner, inboundFingerprint);
+      this.inboundBindings.remember(inboundFingerprint, row.id);
+      return { kind: "elsewhere" };
+    }
+    const held = this.heldRow(records, snapshot, item);
+    if (held?.id === row.id) {
+      await this.state.commitOwnership((doc) => {
+        refuseOpenHandoff(doc);
+        const node = claudeAccountNode(doc, row.id);
+        const current = parseItemBinding(node.heldItem);
+        if (node.owner !== "claude-code" || !current || !sameItemBinding(current, item)) {
+          throw new OwnershipConflictError(`${row.label} is no longer held by Claude Code`);
+        }
+        node.boundAccess = inboundFingerprint;
+      });
+    }
+    this.inboundBindings.remember(inboundFingerprint, row.id);
+    return held?.id === row.id ? { kind: "bound", account: ref } : { kind: "elsewhere" };
+  }
+
+  /** Claude Code is signed in to a row claudish held: nobody is known to hold it now. */
+  private async giveUpRow(
+    row: AccountRecord,
+    owner: AccountState["owner"],
+    inboundFingerprint: string
+  ): Promise<void> {
+    await withRefreshGate(
+      row.provider,
+      row.id,
+      () =>
+        this.state.commitOwnership((doc) => {
+          refuseOpenHandoff(doc);
+          const node = claudeAccountNode(doc, row.id);
+          if (node.owner !== owner) {
+            throw new OwnershipConflictError(`the owner of ${row.label} changed`);
+          }
+          node.owner = undefined;
+          node.heldItem = undefined;
+          node.boundAccess = inboundFingerprint;
+        }),
+      { path: accountRefreshLockPath(row, this.env) }
+    );
+  }
+
   /** One registry read, one shared-state read, one evaluation time. No token I/O. */
-  private evaluate(opts: AcquireOptions, context: AccountSelectionContext): PoolEvaluation {
+  private evaluate(opts: PoolQuery, context: AccountSelectionContext): PoolEvaluation {
     try {
       if (context.provider !== this.provider)
         throw new Error("selection context belongs to another claudish provider");
@@ -473,7 +786,11 @@ export class AccountPool {
       const now = this.now();
       const read = this.state.read();
       const providerState = read.state.providers[this.provider];
+      const ownership = this.provider === "native-anthropic" ? this.ownership(false) : null;
+      const servable =
+        ownership && opts.inboundFor ? this.servableRow(records, ownership, opts.inboundFor) : null;
       const candidates = records.map((record, order) => {
+        const holder = ownership && claudeOwnership(ownership, this.refOf(record));
         const state = providerState?.accounts[record.id] ?? {};
         const retryDue = isReauthRetryDue(
           state.needsReauth,
@@ -493,6 +810,9 @@ export class AccountPool {
           needsReauth: state.needsReauth && !retryDue ? state.needsReauth : null,
           recentCredentialFailure:
             failure !== undefined && now - failure.at < LEASE_FAILURE_DEPRIORITIZE_MS,
+          ...(holder?.kind === "claude-code" ? { heldByClaudeCode: true } : {}),
+          ...(holder?.kind === "unknown" ? { ownershipUnknown: holder.reason } : {}),
+          ...(servable?.id === record.id ? { servableByInbound: true } : {}),
         } satisfies AccountCandidate;
       });
       const options: SelectOptions = {
@@ -520,7 +840,7 @@ export class AccountPool {
   }
 
   /** Read-only capacity query. Never leases, heals, refreshes or writes active. */
-  errorIfNoEligible(opts: AcquireOptions = {}): AccountsError | null {
+  errorIfNoEligible(opts: PoolQuery = {}): AccountsError | null {
     try {
       const context = opts.selectionContext ?? this.createSelectionContext();
       const evaluation = this.evaluate(opts, context);
@@ -561,8 +881,13 @@ export class AccountPool {
    * because that capacity returns on a clock and the chain should advance with
    * the cost warning). A disabled, logged-out or transiently unavailable pool
    * never says "usage limit".
+   *
+   * With `inboundFor`, the account that bearer belongs to is a candidate too. Its
+   * lease takes no token: the request keeps its own bearer.
    */
-  async acquire(opts: AcquireOptions = {}): Promise<AccountLease> {
+  async acquire(opts: AcquireOptions & { inboundFor: InboundFor }): Promise<NativeLease>;
+  async acquire(opts?: AcquireOptions & { inboundFor?: undefined }): Promise<AccountLease>;
+  async acquire(opts: PoolQuery = {}): Promise<AccountLease | NativeLease> {
     const context = opts.selectionContext ?? this.createSelectionContext();
     // Check exact pins before any heal can read another account's store.
     let evaluation = this.evaluate(opts, context);
@@ -595,15 +920,18 @@ export class AccountPool {
         continue;
       }
       const at = this.now();
-      const step = await this.leaseStep(record, candidate.ref, reason, at, context, opts);
-      if (step === STORE_MOVED) {
-        if (storeMovesLeft-- > 0) attempt--;
-        continue;
+      let token: AccessTokenResult | null = null;
+      if (!candidate.servableByInbound) {
+        const step = await this.leaseStep(record, candidate.ref, reason, at, context, opts);
+        if (step === STORE_MOVED) {
+          if (storeMovesLeft-- > 0) attempt--;
+          continue;
+        }
+        if (!step) continue;
+        token = step;
+        this.leaseFailures.delete(record.id);
+        context.leaseFailures.delete(record.id);
       }
-      if (!step) continue;
-      const token = step;
-      this.leaseFailures.delete(record.id);
-      context.leaseFailures.delete(record.id);
       // Only successful leases may change stickiness; capacity queries never do.
       // Under the allowance model a threaded request keeps its stickiness in the
       // service's thread map instead, so two threads on different accounts do
@@ -624,11 +952,12 @@ export class AccountPool {
         }
       }
       log(`[accounts] ${this.provider}: selected ${record.label} (${reason})`);
+      const lease = { account: candidate.ref, reason, selectionContext: context };
+      if (!token) return { ...lease, source: "inbound" };
       return {
-        account: candidate.ref,
+        ...lease,
+        ...(opts.inboundFor ? { source: "store" as const } : {}),
         accessToken: token.accessToken,
-        reason,
-        selectionContext: context,
         ...(token.record.accountId ? { accountId: token.record.accountId } : {}),
       };
     }
@@ -746,7 +1075,18 @@ export class AccountPool {
       const stillConfigured = rows.some(
         (a) => a.id === record.id && a.enabled && a.store === record.store
       );
-      if (stillConfigured) return token;
+      if (stillConfigured) {
+        if (this.ownedByClaudish(ref, false)) return token;
+        // Claude Code took the account while the token was read: drop the token.
+        // The next pass reads who holds it, so nothing is recorded against it.
+        restore();
+        if (opts.pin) {
+          throw new NoUsableAccountError(
+            `Pinned ${vendorName(this.provider)} account ${record.label} is no longer held by claudish.`
+          );
+        }
+        return null;
+      }
       if (!this.noteLeaseChanged(record, ref, rows, context, opts)) return null;
       restore();
       return STORE_MOVED;
@@ -880,8 +1220,8 @@ export class AccountPool {
    * cleared and is a candidate on THIS request. Same material: nothing changes,
    * and the retry schedule decides.
    *
-   * Token material is read only for MARKED accounts, so an unmarked pool reads
-   * exactly what it read before. Never throws (see `healNeedsReauth`), apart
+   * Token material is read only for MARKED accounts claudish holds, so an unmarked
+   * pool reads exactly what it read before. Never throws (see `healNeedsReauth`), apart
    * from an unreadable account list, which the lease loop would raise anyway.
    */
   private async healReauthMarks(context: AccountSelectionContext, pin?: AccountRef): Promise<void> {
@@ -889,6 +1229,7 @@ export class AccountPool {
       const ref = this.refOf(record);
       if (!record.enabled || (pin && !sameAccount(pin, ref))) continue;
       if (!this.state.stateFor(ref).state.needsReauth) continue;
+      if (!this.ownedByClaudish(ref, false)) continue;
       let healed = await this.managerFor(record).healNeedsReauth(ref);
       if (!healed) {
         // The old store may have read empty because the row was just rebound
@@ -931,7 +1272,8 @@ export class AccountPool {
             ? "no longer configured."
             : !pinned.enabled
               ? "disabled."
-              : "excluded for this request."),
+              : (blockers.find((b) => b.kind === "unavailable")?.reason ??
+                "excluded for this request.")),
         blockers
       );
     }
@@ -1020,13 +1362,15 @@ export class AccountPool {
     // included. Removed, disabled or re-identified rows stay terminal.
     if (isStoreOnlyMove(record, current)) throw new AccountStoreMovedDuringLeaseError(record.label);
     const rebound =
-      !current ||
-      current.store !== record.store ||
-      current.identity.chatgptAccountId !== record.identity.chatgptAccountId;
+      !current || current.store !== record.store || !sameVendorAccount(current, record);
     if (rebound || (phase !== "before-persist" && !current.enabled)) {
       throw new AccountChangedDuringLeaseError(
         `Account ${record.label} was removed, disabled or rebound during refresh.`
       );
+    }
+    // Not before the persist: by then the vendor has rotated the token.
+    if (phase !== "before-persist" && !this.ownedByClaudish(this.refOf(record), true)) {
+      throw new RefreshUnavailableError("not held by claudish", record.label);
     }
   }
 
@@ -1037,7 +1381,7 @@ export class AccountPool {
   }
 
   private managerFor(record: AccountRecord): TokenManager {
-    const key = `${record.id}:${record.store}:${record.identity.chatgptAccountId ?? ""}`;
+    const key = `${record.id}:${record.store}:${vendorAccountKey(record)}`;
     const existing = this.managers.get(key);
     if (existing) return existing;
     const manager = new TokenManager({
@@ -1056,7 +1400,7 @@ export class AccountPool {
   /**
    * Record what a request learned about an account.
    *
-   * Errors are logged and surfaced through `account status` rather than
+   * Errors are logged and surfaced through `usage` rather than
    * swallowed: routing this through `capturePlanUsage`, whose body discards every
    * error as non-fatal, would make a failed `state.json` write invisible — and an
    * exhaustion that was never recorded is an account that gets picked again on
@@ -1101,7 +1445,7 @@ export class AccountPool {
   async report(
     ref: AccountRef,
     outcome: AccountOutcome,
-    context?: { requestId: string; observedAt: number }
+    context?: { requestId: string; observedAt: number; leaseSource?: "store" | "inbound" }
   ): Promise<void> {
     try {
       switch (outcome.kind) {
@@ -1143,8 +1487,20 @@ export class AccountPool {
           // this path only records that a request saw the condition.
           log(`[accounts] ${ref.label}: reported needs-reauth (${outcome.reason})`);
           break;
-        case "http-error":
         case "auth-failed":
+          log(`[accounts] ${ref.label}: ${outcome.kind}`);
+          if (this.provider === "native-anthropic" && context?.leaseSource !== "inbound") {
+            this.leaseFailures.set(ref.id, {
+              at: this.now(),
+              blocker: {
+                kind: "unavailable",
+                ref,
+                reason: `Anthropic answered ${outcome.status} to its stored login`,
+              },
+            });
+          }
+          break;
+        case "http-error":
         case "transport-error":
           log(`[accounts] ${ref.label}: ${outcome.kind}`);
           break;
@@ -1163,12 +1519,14 @@ export class AccountPool {
     );
   }
 
-  /** Everything `account list` / `account status` renders. Read-only. */
+  /** Everything `usage` renders. Read-only. */
   describe(): PoolDescription {
     const settings = this.settings();
     const evaluation = this.evaluate({}, this.createSelectionContext());
     const { candidates, records, options: selectOpts } = evaluation;
     const { now } = selectOpts;
+    const ownership = this.provider === "native-anthropic" ? this.ownership(false) : null;
+    const item = ownership && claudeCodeItemBinding(this.env);
 
     const accounts: AccountDescription[] = candidates.map((candidate, i) => {
       const record = records[i] as AccountRecord;
@@ -1187,6 +1545,7 @@ export class AccountPool {
         eligible: blocker === null,
         blocker,
         store: this.storeFactory(record).describe(),
+        ...(ownership ? { holder: claudeOwnership(ownership, candidate.ref) } : {}),
       };
     });
 
@@ -1200,6 +1559,18 @@ export class AccountPool {
       poolEnabled: settings.enabled,
       dropped: this.state.dropped(),
       sources: this.registry.sources(),
+      ...(ownership
+        ? {
+            ownership: {
+              statePath: this.state.path(),
+              ...(ownership.failure ? { failure: ownership.failure } : {}),
+              heldHere: accounts.some(
+                ({ holder }) =>
+                  item && holder?.kind === "claude-code" && sameItemBinding(holder.item, item)
+              ),
+            },
+          }
+        : {}),
     };
   }
 }

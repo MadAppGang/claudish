@@ -1980,7 +1980,7 @@ verb is unknown would send every mod into the unsupported state for nothing. Eve
   `{contract_version: 1, capabilities, allowance: AllowanceReport | null, reason?: string}`.
   `AllowanceReport` is the zod schema `claudish.allowance.v1` in
   `auth/accounts/allowance-report-schema.ts` (`allowanceStatusAnswerSchema` for the whole answer),
-  the same report `claudish account forecast --json` prints. `allowance: null` carries a one-line
+  the same report `claudish usage codex --forecast --json` prints. `allowance: null` carries a one-line
   `reason` (no account pool for the provider, the report failed). Fields are only ever added. It
   is in the `agentic` group (so in the default `all`) and NOT in `NESTED_MCP_TOOL_NAMES`. Bad
   arguments (`provider` other than `codex`, `horizon_hours` outside 1–168) are a JSON

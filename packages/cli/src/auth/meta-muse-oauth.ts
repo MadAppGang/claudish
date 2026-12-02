@@ -33,7 +33,7 @@
  *
  * ## Logout
  *
- * `claudish logout muse` removes BOTH claudish files — the own login and the
+ * `claudish remove muse` removes BOTH claudish files — the own login and the
  * borrowed copy of the Muse Code CLI's login. It never touches the Muse Code
  * CLI's Keychain item, and it does not revoke remotely (the revocation
  * endpoint's shape was not captured).

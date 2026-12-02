@@ -55,6 +55,15 @@ describe("import direction", () => {
     expect(src.includes('await import("./picker/model-picker-run.js")')).toBe(true);
   });
 
+  test("accounts-cli/ reaches picker/ only through select.ts's dynamic import", () => {
+    const offenders = walk(join(SRC, "accounts-cli")).filter((f) =>
+      /^\s*import\s[^\n]*from\s+"[^"]*picker\//m.test(read(f))
+    );
+    expect(offenders.map((f) => f.replace(SRC, ""))).toEqual([]);
+    const select = read(join(SRC, "accounts-cli", "select.ts"));
+    expect(select.includes('await import("../picker/account-picker-run.js")')).toBe(true);
+  });
+
   test("tui/hooks/ never imports from tui/components/", () => {
     const hooks = join(SRC, "tui", "hooks");
     const offenders = walk(hooks).filter((f) => /from\s+"[^"]*\/components\//.test(read(f)));

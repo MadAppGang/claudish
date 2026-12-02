@@ -1,7 +1,7 @@
 /**
  * `~/.claudish/accounts/state.json` — the shared, cross-process account state:
- * usage snapshots, `exhaustedUntil`, `needsReauth`, the named refresher, and the
- * sticky `active` account.
+ * usage snapshots, `exhaustedUntil`, `needsReauth`, who holds each Claude account,
+ * and the sticky `active` account.
  *
  * ## Every write is a FIELD-WISE read-modify-write under `state.lock`
  *
@@ -18,7 +18,8 @@
  * | `exhaustedUntil` | `max(existing, incoming)` — a later reset is never walked back; a clear removes only marks it had SEEN |
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
- * | `owner`, `handoff` | compare-and-set on the previous value |
+ * | `owner`, `heldItem`, `boundAccess`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
+ * | `follow`, `lastFollow`, `followSuspended` | only {@link StateStore.commitFollow}, never the overlay |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
  *
  * ## The pending overlay: what this process knows that the document does not
@@ -49,10 +50,13 @@
  * worse than the mark being late. So an update that cannot be written is
  * dropped — **silently** when it is coalescible (a sub-threshold usage
  * movement), **loudly** when it is selection-relevant (a threshold crossing,
- * exhaustion, `needsReauth`, `active`, `owner`, `handoff`): logged, and surfaced
- * in `account status` as "state not persisted — <field> for <account>" until a
- * later write carries it. The pending value is still used for this process's own
- * selection.
+ * exhaustion, `needsReauth`, `active`): logged, and surfaced in `usage`
+ * as "state not persisted — <field> for <account>" until a later write carries it.
+ * The pending value is still used for this process's own selection.
+ *
+ * Ownership is the opposite: a change that did not reach the file never happened.
+ * {@link StateStore.commitOwnership} throws instead of keeping it in memory, and
+ * {@link StateStore.ownershipSnapshot} reads the file alone.
  *
  * ## `failed` is not `absent`, and a file we could not read is NEVER overwritten
  *
@@ -67,7 +71,9 @@
  * - **corrupt** (unparseable, or not an object) — reads report `unknown-failed`.
  *   Under the lock the file is moved to `state.json.corrupt-<ts>` (the evidence
  *   is kept) and only then is a fresh document written. If it cannot be moved,
- *   nothing is written.
+ *   nothing is written. A corrupt file that mentions `native-anthropic` may hold
+ *   the owners of Claude accounts, so it is never replaced: the marks stay
+ *   pending, as for an unreadable file.
  *
  * Quarantine happens ONLY under `state.lock`. A lock-free reader that renamed a
  * corrupt file aside could, between its read and its rename, move a VALID
@@ -82,6 +88,11 @@
 import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { log } from "../../logger.js";
 import { atomicWriteFileSync } from "./atomic-write.js";
+import {
+  type OwnershipFields,
+  type OwnershipSnapshot,
+  ownershipOfDocument,
+} from "./claude-ownership.js";
 import type { FileLockOptions, LockHandle } from "./file-lock.js";
 import { stateLockFilePath, statePath } from "./paths.js";
 import { getAccountRegistry } from "./registry.js";
@@ -110,9 +121,11 @@ export interface AccountState {
   quotaEstimateCount?: number;
   quotaObservations?: Record<string, QuotaObservation>;
   needsReauth?: NeedsReauthRecord;
-  /** Who may refresh unilaterally. `state.json` is the sole authority. */
-  owner?: "claudish" | "claude-code";
-  /** Epoch ms of the last outcome report, for `account status`'s "last seen". */
+  /** Who may refresh a Claude account; read through `claudeOwnership` only. */
+  owner?: OwnershipFields["owner"];
+  heldItem?: OwnershipFields["heldItem"];
+  boundAccess?: OwnershipFields["boundAccess"];
+  /** Epoch ms of the last outcome report, for `usage`'s "last seen". */
   lastSeenAt?: number;
   /**
    * Epoch ms of the last login. Usage, quota and exhaustion evidence observed
@@ -131,10 +144,7 @@ export interface ProviderState {
 export interface AccountsState {
   version: 1;
   providers: Partial<Record<AccountProvider, ProviderState>>;
-  /**
-   * The in-flight `account use` handoff (Phase 4 writes it; Phase 1 preserves it).
-   * Phases: ai-docs/architecture/accounts.md.
-   */
+  /** The open `HandoffJournal`, as it is in the file. */
   handoff?: Record<string, unknown>;
 }
 
@@ -151,7 +161,7 @@ export function emptyState(): AccountsState {
   return { version: 1, providers: {} };
 }
 
-/** A dropped update, surfaced by `account status` until a later write carries it. */
+/** A dropped update, surfaced by `usage` until a later write carries it. */
 export interface DropRecord {
   field: string;
   account: string;
@@ -179,7 +189,153 @@ export interface StateStoreOptions {
 /** One write per 5 s per process for sub-threshold usage movements. */
 export const COALESCE_MS = 5_000;
 
-type Owner = "claudish" | "claude-code";
+/** How long an ownership commit waits for `state.lock`. */
+const OWNERSHIP_LOCK_TIMEOUT_MS = 1_000;
+
+/** The provider key every owner and the journal are stored under. */
+const CLAUDE_PROVIDER: AccountProvider = "native-anthropic";
+
+/** A raw `state.json`, as a commit's `mutate` gets it. */
+export type StateDoc = Record<string, unknown>;
+
+/** An ownership change that is not in the file, and is kept nowhere else. */
+export class OwnershipNotPersistedError extends Error {
+  constructor(detail: string, options?: ErrorOptions) {
+    super(`The account ownership change was not saved: ${detail}`, options);
+    this.name = new.target.name;
+  }
+}
+
+/** The file does not say what the change was decided on. */
+export class OwnershipConflictError extends OwnershipNotPersistedError {}
+
+/** The follow fields under `providers["native-anthropic"]`. */
+export type FollowOutcome = "switched" | "skipped" | "refused" | "unknown";
+
+/** The one process switching Claude Code's login to follow an exhausted account. */
+export interface FollowClaim {
+  id: string;
+  from: string;
+  to: string;
+  /** The item binding key the switch writes. */
+  item: string;
+  pid: number;
+  /** The claimant's start time as `ps -o lstart=` prints it; with `pid`, its identity. */
+  lstart: string;
+  startedAt: number;
+}
+
+export interface LastFollow {
+  at: number;
+  from: string;
+  to: string;
+  outcome: FollowOutcome;
+  reason?: string;
+  /** The item binding key the follow was for. */
+  item?: string;
+}
+
+/** Set by any switch whose outcome is unknown; automatic follow stays off until `--resume` settles. */
+export interface FollowSuspended {
+  at: number;
+  reason: string;
+}
+
+export interface FollowState {
+  follow?: FollowClaim;
+  lastFollow?: LastFollow;
+  followSuspended?: FollowSuspended;
+}
+
+/** The follow fields as the file has them; `readable` false when it could not be read. */
+export type FollowSnapshot = FollowState & { readable: boolean };
+
+/** A follow change that is not in the file. */
+export class FollowNotPersistedError extends Error {
+  constructor(detail: string, options?: ErrorOptions) {
+    super(`The follow state was not saved: ${detail}`, options);
+    this.name = new.target.name;
+  }
+}
+
+/** The follow fields are not what the change was decided on. */
+export class FollowConflictError extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = "FollowConflictError";
+  }
+}
+
+const FOLLOW_OUTCOMES: readonly string[] = ["switched", "skipped", "refused", "unknown"];
+
+function parseFollowClaim(raw: unknown): FollowClaim | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { id, from, to, item, pid, lstart, startedAt } = raw;
+  return typeof id === "string" &&
+    typeof from === "string" &&
+    typeof to === "string" &&
+    typeof item === "string" &&
+    typeof pid === "number" &&
+    Number.isInteger(pid) &&
+    typeof lstart === "string" &&
+    typeof startedAt === "number" &&
+    Number.isFinite(startedAt)
+    ? { id, from, to, item, pid, lstart, startedAt }
+    : undefined;
+}
+
+function parseLastFollow(raw: unknown): LastFollow | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { at, from, to, outcome, reason, item } = raw;
+  if (
+    typeof at !== "number" ||
+    !Number.isFinite(at) ||
+    typeof from !== "string" ||
+    typeof to !== "string" ||
+    typeof outcome !== "string" ||
+    !FOLLOW_OUTCOMES.includes(outcome)
+  ) {
+    return undefined;
+  }
+  return {
+    at,
+    from,
+    to,
+    outcome: outcome as FollowOutcome,
+    ...(typeof reason === "string" ? { reason } : {}),
+    ...(typeof item === "string" ? { item } : {}),
+  };
+}
+
+function parseFollowSuspended(raw: unknown): FollowSuspended | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { at, reason } = raw;
+  return typeof at === "number" && Number.isFinite(at) && typeof reason === "string"
+    ? { at, reason }
+    : undefined;
+}
+
+/** The follow fields of a raw document; a malformed field reads as absent. */
+export function followOfDocument(raw: Record<string, unknown>): FollowState {
+  const providers = isRecord(raw.providers) ? raw.providers : {};
+  const node = isRecord(providers[CLAUDE_PROVIDER]) ? providers[CLAUDE_PROVIDER] : {};
+  const follow = parseFollowClaim(node.follow);
+  const lastFollow = parseLastFollow(node.lastFollow);
+  const followSuspended = parseFollowSuspended(node.followSuspended);
+  return {
+    ...(follow ? { follow } : {}),
+    ...(lastFollow ? { lastFollow } : {}),
+    ...(followSuspended ? { followSuspended } : {}),
+  };
+}
+
+/** One Claude account's entry in `doc`, created when absent. */
+export function claudeAccountNode(
+  doc: StateDoc,
+  accountId: string
+): OwnershipFields & Record<string, unknown> {
+  return accountNode(doc, { provider: CLAUDE_PROVIDER, id: accountId });
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -236,8 +392,11 @@ type DiskRead =
   | { kind: "ok"; raw: Record<string, unknown>; stamp: FileStamp }
   /** Could not be READ. Never cached, never overwritten. */
   | { kind: "unreadable"; error: string }
-  /** Read, but not a JSON object. Cached against its stamp; quarantined under the lock. */
-  | { kind: "corrupt"; error: string; stamp: FileStamp };
+  /**
+   * Read, but not a JSON object. Cached against its stamp; quarantined under the
+   * lock unless it `mayHoldOwners`.
+   */
+  | { kind: "corrupt"; error: string; stamp: FileStamp; mayHoldOwners: boolean };
 
 type StatProbe = { kind: "absent" } | { kind: "present"; stamp: FileStamp } | { kind: "error" };
 
@@ -253,6 +412,11 @@ function statProbe(file: string): StatProbe {
 
 function sameStamp(a: FileStamp, b: FileStamp): boolean {
   return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+/** Decided on the text alone, so it holds whatever account list this process has. */
+function namesClaude(text: string): boolean {
+  return text.includes(CLAUDE_PROVIDER);
 }
 
 function readDisk(file: string): DiskRead {
@@ -276,9 +440,16 @@ function readDisk(file: string): DiskRead {
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    return { kind: "corrupt", error: errorText(err), stamp };
+    return { kind: "corrupt", error: errorText(err), stamp, mayHoldOwners: namesClaude(text) };
   }
-  if (!isRecord(parsed)) return { kind: "corrupt", error: "state.json is not an object", stamp };
+  if (!isRecord(parsed)) {
+    return {
+      kind: "corrupt",
+      error: "state.json is not an object",
+      stamp,
+      mayHoldOwners: namesClaude(text),
+    };
+  }
   return { kind: "ok", raw: parsed, stamp };
 }
 
@@ -313,7 +484,6 @@ interface PendingAccount {
      * that same material. See {@link mergeNeedsReauth}.
      */
     | { op: "clear"; belowGeneration?: number; failedAgainst?: ReauthMaterial };
-  owner?: { value: Owner; expected?: Owner };
 }
 
 interface PendingActive {
@@ -338,7 +508,10 @@ function providerNode(doc: Record<string, unknown>, provider: string): Record<st
 }
 
 /** Reach into `doc.providers[p].accounts[id]`, creating the path. */
-function accountNode(doc: Record<string, unknown>, ref: AccountRef): Record<string, unknown> {
+function accountNode(
+  doc: Record<string, unknown>,
+  ref: Pick<AccountRef, "provider" | "id">
+): Record<string, unknown> {
   const provider = providerNode(doc, ref.provider);
   if (!isRecord(provider.accounts)) provider.accounts = {};
   const accounts = provider.accounts as Record<string, unknown>;
@@ -346,23 +519,13 @@ function accountNode(doc: Record<string, unknown>, ref: AccountRef): Record<stri
   return accounts[ref.id] as Record<string, unknown>;
 }
 
-/**
- * Merge one account's pending marks into a document node, by the table in the
- * header. Returns false when the pending `owner` compare-and-set does not hold
- * against this node — the caller decides whether that is an error.
- */
-function mergeAccount(node: Record<string, unknown>, p: PendingAccount): boolean {
+/** Merge one account's pending marks into a document node, by the table in the header. */
+function mergeAccount(node: Record<string, unknown>, p: PendingAccount): void {
   mergeLoginAt(node, p);
   mergeUsage(node, p);
   mergeExhaustion(node, p);
   mergeQuotaObservations(node, p);
   mergeNeedsReauth(node, p);
-  if (p.owner) {
-    const current = node.owner as Owner | undefined;
-    if (p.owner.expected !== undefined && current !== p.owner.expected) return false;
-    node.owner = p.owner.value;
-  }
-  return true;
 }
 
 /** The login bound on this node, or 0 when the account was never logged in. */
@@ -563,11 +726,6 @@ export class StateStore {
 
   /** Selection-relevant updates still not on disk, keyed by `${field}:${account}`. */
   private readonly drops = new Map<string, DropRecord>();
-  /**
-   * Accounts whose pending `owner` compare-and-set failed inside ANOTHER call's
-   * write. The `setOwner` that queued it must still reject, not report success.
-   */
-  private readonly staleOwnerConflicts = new Set<string>();
   /** Last usage write attempt per `${provider}:${id}`, for coalescing. */
   private readonly lastUsageWrite = new Map<string, number>();
   private flushHookInstalled = false;
@@ -640,6 +798,44 @@ export class StateStore {
     return { state, failed: read.kind === "failed" };
   }
 
+  /**
+   * Who holds each Claude account, from the file alone: what this process has not
+   * written is no evidence of ownership. `force` re-reads the file even when its
+   * stamp has not moved.
+   */
+  ownershipSnapshot(opts: { force: boolean }): OwnershipSnapshot {
+    const disk = this.diskState(opts.force);
+    switch (disk.kind) {
+      case "ok":
+        return ownershipOfDocument(disk.raw);
+      case "absent":
+        return { readable: true, accounts: {} };
+      default:
+        return { readable: false, failure: disk.kind, accounts: {} };
+    }
+  }
+
+  /**
+   * The follow fields, from the file alone, as {@link ownershipSnapshot} reads
+   * owners. `force` re-reads the file even when its stamp has not moved.
+   */
+  followSnapshot(opts: { force: boolean }): FollowSnapshot {
+    const disk = this.diskState(opts.force);
+    switch (disk.kind) {
+      case "ok":
+        return { readable: true, ...followOfDocument(disk.raw) };
+      case "absent":
+        return { readable: true };
+      default:
+        return { readable: false };
+    }
+  }
+
+  /** The file this store reads and writes, for a message that names it. */
+  path(): string {
+    return this.file;
+  }
+
   /** The sticky account id for a provider, or undefined. */
   activeId(provider: AccountProvider): string | undefined {
     return this.read().state.providers[provider]?.active;
@@ -671,21 +867,18 @@ export class StateStore {
   }
 
   /**
-   * Layer every pending mark onto `doc`. Returns the account keys whose pending
-   * `owner` compare-and-set failed against it.
+   * Layer every pending mark onto `doc`.
    *
    * `forDisk` gates the diagnostics only: the same merge runs for the view and
    * for the write, so what this process selects on is what it would persist.
    */
-  private applyPending(doc: Record<string, unknown>, forDisk: boolean): Set<string> {
-    const ownerConflicts = new Set<string>();
-    for (const [key, pending] of this.pendingAccounts) {
-      if (!mergeAccount(accountNode(doc, pending.ref), pending)) ownerConflicts.add(key);
+  private applyPending(doc: Record<string, unknown>, forDisk: boolean): void {
+    for (const pending of this.pendingAccounts.values()) {
+      mergeAccount(accountNode(doc, pending.ref), pending);
     }
     for (const [provider, pending] of this.pendingActive) {
       this.mergeActive(providerNode(doc, provider), provider, pending, forDisk);
     }
-    return ownerConflicts;
   }
 
   /** `active`: compare-and-set, reload-and-reapply, and never a deleted target. */
@@ -724,19 +917,13 @@ export class StateStore {
    * Returns true when the write landed, which clears the whole overlay. On any
    * failure to write, the marks STAY pending (still honoured in memory, merged
    * into the next write that lands) and the drop is recorded — loudly unless
-   * `coalescible`. An `owner` compare-and-set that fails for THIS call's own
-   * mark rejects with an error, and nothing is written.
+   * `coalescible`.
    */
-  private async persist(
-    field: string,
-    account: string,
-    coalescible: boolean,
-    ownOwnerKey?: string
-  ): Promise<boolean> {
+  private async persist(field: string, account: string, coalescible: boolean): Promise<boolean> {
     let outcome: WriteOutcome | { kind: "lock-unavailable" };
     try {
       outcome =
-        (await withStateLock(async (handle) => this.writeUnderLock(handle, ownOwnerKey), {
+        (await withStateLock(async (handle) => this.writeUnderLock(handle), {
           path: this.lockFile,
           ...(this.lockDeps ? { deps: this.lockDeps } : {}),
         })) ?? ({ kind: "lock-unavailable" } as const);
@@ -748,13 +935,7 @@ export class StateStore {
       outcome = { kind: "write-failed", error: err instanceof Error ? err.message : String(err) };
     }
 
-    if (outcome.kind === "written") {
-      if (ownOwnerKey !== undefined && this.staleOwnerConflicts.delete(ownOwnerKey)) {
-        throw new Error(`owner for ${account} changed under us`);
-      }
-      return true;
-    }
-    if (outcome.kind === "owner-conflict") throw new Error(outcome.message);
+    if (outcome.kind === "written") return true;
 
     const reason =
       outcome.kind === "lock-unavailable"
@@ -765,7 +946,9 @@ export class StateStore {
             ? `state.json could not be read under the lock, so it was not overwritten (${outcome.error})`
             : outcome.kind === "corrupt-unmovable"
               ? `state.json is corrupt and could not be moved aside, so it was not overwritten (${outcome.error})`
-              : `state.json could not be written (${outcome.error})`;
+              : outcome.kind === "corrupt-kept"
+                ? `state.json is corrupt and may say who holds the Claude accounts, so it was not overwritten (${outcome.error})`
+                : `state.json could not be written (${outcome.error})`;
     if (!coalescible) {
       const record: DropRecord = { field, account, reason, at: this.now() };
       this.drops.set(`${field}:${account}`, record);
@@ -778,7 +961,7 @@ export class StateStore {
   }
 
   /** The critical section. Synchronous from here on: nothing can interleave. */
-  private writeUnderLock(handle: LockHandle, ownOwnerKey: string | undefined): WriteOutcome {
+  private writeUnderLock(handle: LockHandle): WriteOutcome {
     // A concurrent call in this process already carried everything pending onto
     // disk while this one waited for the lock: its marks landed, nothing to do.
     if (!this.hasPending()) return { kind: "written" };
@@ -791,6 +974,7 @@ export class StateStore {
         log(`[accounts] state.json could not be read under the lock: ${disk.error}`);
         return { kind: "unreadable", error: disk.error };
       case "corrupt": {
+        if (disk.mayHoldOwners) return { kind: "corrupt-kept", error: disk.error };
         if (!handle.holdsLock()) return { kind: "fenced" };
         const moved = this.quarantine(disk.error);
         if (!moved) return { kind: "corrupt-unmovable", error: disk.error };
@@ -804,36 +988,35 @@ export class StateStore {
         doc = disk.raw;
     }
 
-    const conflicts = this.applyPending(doc, true);
-    if (ownOwnerKey !== undefined && conflicts.has(ownOwnerKey)) {
-      const pending = this.pendingAccounts.get(ownOwnerKey);
-      if (pending) pending.owner = undefined;
-      this.touched();
-      return {
-        kind: "owner-conflict",
-        message: `owner for ${pending?.ref.label ?? ownOwnerKey} changed under us`,
-      };
-    }
-    for (const key of conflicts) {
-      // Another call's compare-and-set that no longer holds: not written, and
-      // remembered so THAT call rejects rather than reporting success.
-      const pending = this.pendingAccounts.get(key);
-      if (pending) pending.owner = undefined;
-      this.staleOwnerConflicts.add(key);
-      log(`[accounts] dropped a stale owner change for ${pending?.ref.label ?? key}`);
-    }
+    this.applyPending(doc, true);
 
     // The FENCE, immediately before the commit. `state.lock` has no heartbeat
     // and a 10 s stale TTL; a holder suspended past it may have been stolen
     // from, and a stolen-from holder must not rename over its successor's merge.
+    // Checked again once the file is flushed, right before the rename: a write
+    // that stalled past the TTL lost the lock while it wrote.
     if (!handle.holdsLock()) return { kind: "fenced" };
+    let fenced = false;
     try {
-      atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+      atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, {
+        mode: 0o600,
+        beforePublish: () => {
+          if (handle.holdsLock()) return;
+          fenced = true;
+          throw new Error("state.lock was lost");
+        },
+      });
     } catch (err) {
+      if (fenced) return { kind: "fenced" };
       // Nothing landed: the marks stay pending, as for any other failed write.
       return { kind: "write-failed", error: err instanceof Error ? err.message : String(err) };
     }
+    this.pendingLanded();
+    return { kind: "written" };
+  }
 
+  /** A write that merged every pending mark is on disk. */
+  private pendingLanded(): void {
     // Everything pending was merged into what just landed.
     this.pendingAccounts.clear();
     this.pendingActive.clear();
@@ -842,7 +1025,111 @@ export class StateStore {
     // Re-read on the next answer rather than trusting our own copy: another
     // process may write between this rename and the next stat.
     this.disk = null;
-    return { kind: "written" };
+  }
+
+  /**
+   * The only way ownership or the handoff journal changes: `mutate` compares and
+   * sets on the document as it is on disk, under `state.lock`. It throws
+   * {@link OwnershipConflictError} when the document is not what the change was
+   * decided on.
+   *
+   * Waits at most 1 s for the lock and never past `deadline` (epoch ms, this
+   * store's clock). Any failure throws {@link OwnershipNotPersistedError}: the
+   * change is discarded, and this process's pending marks stay pending.
+   */
+  async commitOwnership(
+    mutate: (doc: StateDoc) => void,
+    opts: { deadline?: number } = {}
+  ): Promise<void> {
+    const remaining = this.untilDeadline(opts.deadline);
+    let done: true | null;
+    try {
+      done = await withStateLock(
+        async (handle): Promise<true> => {
+          this.commitUnderLock(handle, mutate, opts.deadline);
+          return true;
+        },
+        {
+          path: this.lockFile,
+          timeoutMs: Math.min(OWNERSHIP_LOCK_TIMEOUT_MS, remaining),
+          ...(this.lockDeps ? { deps: this.lockDeps } : {}),
+        }
+      );
+    } catch (err) {
+      if (err instanceof OwnershipNotPersistedError || err instanceof FollowConflictError) {
+        throw err;
+      }
+      throw new OwnershipNotPersistedError(errorText(err), { cause: err });
+    }
+    if (done === null) throw new OwnershipNotPersistedError("state.lock could not be acquired");
+  }
+
+  /**
+   * The only way the follow fields change, built like {@link commitOwnership}:
+   * `change` gets the fields as they are on disk, under `state.lock`, and
+   * returns them as they should be; a field it leaves out is removed. It throws
+   * {@link FollowConflictError} when they are not what the change was decided
+   * on, which propagates unchanged. Any other failure throws
+   * {@link FollowNotPersistedError}. Returns what was written.
+   */
+  async commitFollow(
+    change: (current: FollowState) => FollowState,
+    opts: { deadline?: number } = {}
+  ): Promise<FollowState> {
+    let written: FollowState = {};
+    try {
+      await this.commitOwnership((doc) => {
+        written = change(followOfDocument(doc));
+        const node = providerNode(doc, CLAUDE_PROVIDER);
+        for (const key of ["follow", "lastFollow", "followSuspended"] as const) {
+          if (written[key] === undefined) delete node[key];
+          else node[key] = { ...written[key] };
+        }
+      }, opts);
+    } catch (err) {
+      if (err instanceof FollowConflictError) throw err;
+      const detail =
+        err instanceof OwnershipNotPersistedError
+          ? err.message.replace(/^The account ownership change was not saved: /, "")
+          : errorText(err);
+      throw new FollowNotPersistedError(detail, { cause: err });
+    }
+    return written;
+  }
+
+  /** The ms left until `deadline`; throws when there are none. */
+  private untilDeadline(deadline: number | undefined): number {
+    if (deadline === undefined) return Number.POSITIVE_INFINITY;
+    const remaining = deadline - this.now();
+    if (remaining <= 0) throw new OwnershipNotPersistedError("the time for it ran out");
+    return remaining;
+  }
+
+  /** Synchronous, like {@link writeUnderLock}. */
+  private commitUnderLock(
+    handle: LockHandle,
+    mutate: (doc: StateDoc) => void,
+    deadline: number | undefined
+  ): void {
+    const disk = readDisk(this.file);
+    if (disk.kind === "unreadable" || disk.kind === "corrupt") {
+      throw new OwnershipNotPersistedError(`state.json is ${disk.kind} (${disk.error})`);
+    }
+    const doc: StateDoc = disk.kind === "ok" ? disk.raw : { version: 1, providers: {} };
+    this.applyPending(doc, true);
+    mutate(doc);
+    // The lock and the deadline are checked again once the file is flushed,
+    // right before the rename: a write that stalled may have outlived either.
+    const fence = () => {
+      if (!handle.holdsLock()) throw new OwnershipNotPersistedError("state.lock was lost");
+      this.untilDeadline(deadline);
+    };
+    fence();
+    atomicWriteFileSync(this.file, `${JSON.stringify(doc, null, 2)}\n`, {
+      mode: 0o600,
+      beforePublish: fence,
+    });
+    this.pendingLanded();
   }
 
   /**
@@ -1077,14 +1364,6 @@ export class StateStore {
     return this.persist("needsReauth", ref.label, false);
   }
 
-  /** Set the named refresher. Compare-and-set on the previous value. */
-  async setOwner(ref: AccountRef, owner: Owner, expected?: Owner): Promise<boolean> {
-    this.staleOwnerConflicts.delete(accountKey(ref));
-    this.pendingFor(ref).owner = { value: owner, ...(expected === undefined ? {} : { expected }) };
-    this.touched();
-    return this.persist("owner", ref.label, false, accountKey(ref));
-  }
-
   /**
    * Set the sticky account, compare-and-set on `expectedPrevious`.
    *
@@ -1108,7 +1387,7 @@ export class StateStore {
 
   /**
    * Write everything still pending now. Called on `beforeExit` and by
-   * `account status --refresh`. A failure leaves it pending, as any write does.
+   * `usage --refresh`. A failure leaves it pending, as any write does.
    */
   async flush(): Promise<void> {
     if (!this.hasPending()) return;
@@ -1133,9 +1412,10 @@ type WriteOutcome =
   | { kind: "written" }
   | { kind: "unreadable"; error: string }
   | { kind: "corrupt-unmovable"; error: string }
+  /** It may say who holds the Claude accounts: never replaced. */
+  | { kind: "corrupt-kept"; error: string }
   | { kind: "fenced" }
-  | { kind: "write-failed"; error: string }
-  | { kind: "owner-conflict"; message: string };
+  | { kind: "write-failed"; error: string };
 
 // ---------------------------------------------------------------------------
 // Process singleton + the test seam
@@ -1170,6 +1450,19 @@ function processAccountListHas(provider: AccountProvider, accountId: string): bo
 export function getStateStore(): StateStore {
   if (!store) store = new StateStore({ accountListHas: processAccountListHas });
   return store;
+}
+
+/** {@link StateStore.ownershipSnapshot} of the process state store. */
+export function ownershipSnapshot(opts: { force: boolean }): OwnershipSnapshot {
+  return getStateStore().ownershipSnapshot(opts);
+}
+
+/** {@link StateStore.commitOwnership} on the process state store. */
+export function commitOwnership(
+  mutate: (doc: StateDoc) => void,
+  opts?: { deadline?: number }
+): Promise<void> {
+  return getStateStore().commitOwnership(mutate, opts);
 }
 
 /** Replace (or with `null`, restore) the process state store. */

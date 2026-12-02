@@ -69,11 +69,11 @@ export type ProviderLoginAction =
   | { kind: "claudish"; slug: NonNullable<ProviderDef["oauthSlug"]> }
   /** `claudish login codex <label>`: one account, selected by its label. */
   | { kind: "claudish-account-login"; vendor: "codex"; label: string }
-  /** `claudish account add codex`. */
+  /** `claudish add codex`. */
   | { kind: "claudish-account-add"; vendor: "codex" }
-  /** `claudish account remove codex <label> --yes`, confirmed in the TUI first. */
+  /** `claudish remove codex <label> --yes`, confirmed in the TUI first. */
   | { kind: "claudish-account-remove"; vendor: "codex"; label: string; deleteFile: boolean }
-  /** `claudish account use codex <label>`: the account selection tries first. */
+  /** `claudish switch codex <label>`: the account selection tries first. */
   | { kind: "claudish-account-use"; vendor: "codex"; label: string }
   | { kind: "gcloud-adc" };
 
@@ -117,10 +117,9 @@ export function loginArgs(action: Exclude<ProviderLoginAction, { kind: "gcloud-a
     case "claudish-account-login":
       return ["login", action.vendor, action.label];
     case "claudish-account-add":
-      return ["account", "add", action.vendor];
+      return ["add", action.vendor];
     case "claudish-account-remove":
       return [
-        "account",
         "remove",
         action.vendor,
         action.label,
@@ -128,7 +127,7 @@ export function loginArgs(action: Exclude<ProviderLoginAction, { kind: "gcloud-a
         ...(action.deleteFile ? ["--delete-file"] : []),
       ];
     case "claudish-account-use":
-      return ["account", "use", action.vendor, action.label];
+      return ["switch", action.vendor, action.label];
   }
 }
 

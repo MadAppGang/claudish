@@ -46,11 +46,15 @@ describe("AccountDetail usage lines", () => {
           kind: "windows",
           windows: [
             {
+              name: "session",
+              usedPercent: 12,
               text: "5h 12%",
               overThreshold: false,
               detail: "5h  12% used · 88% left · resets in 3h 12m (Fri 27 Nov 23:12)",
             },
             {
+              name: "week",
+              usedPercent: 43,
               text: "7d 43%",
               overThreshold: false,
               detail: "7d  43% used · 57% left · resets in 6d 15h (Fri 5 Dec 11:02)",
@@ -75,6 +79,8 @@ describe("AccountDetail usage lines", () => {
           kind: "windows",
           windows: [
             {
+              name: "week",
+              usedPercent: 100,
               text: "7d 100%",
               overThreshold: true,
               detail: "7d  100% used · resets in 6d 15h (Fri 5 Dec 11:02)",

@@ -5,7 +5,7 @@
  *
  * ## One schema, three readers
  *
- * `claudish account forecast --json`, the MCP tool `allowance_status` and the
+ * `claudish usage codex --forecast --json`, the MCP tool `allowance_status` and the
  * magus mod's `allowance-source.ts` all read this shape. Fields are only ever
  * ADDED within v1: a renamed or removed field breaks a script or blanks the mod
  * band with no error on our side. Times are ISO strings for scripts; the pure
@@ -72,14 +72,14 @@ const accountSchema = z.object({
   calibration: z.object({ beta: z.string(), kappa: z.string().nullable() }),
   /**
    * The account the pool is on: `state.json` `active` read at report time, the
-   * same predicate as `account list`. At most one is true; all are false when
+   * same predicate as `usage`. At most one is true; all are false when
    * no account is active or the active one is disabled or removed (it is then
    * not in `accounts[]`). Added within v1; absent from a report of an older
    * claudish.
    */
   active: z.boolean().optional(),
   /**
-   * The 0-based position in `account list`, disabled accounts counted.
+   * The 0-based position in `usage`, disabled accounts counted.
    * `accounts[]` holds only ENABLED accounts, so an index into it is not the
    * profile number; the number is `order + 1`. Added within v1; absent from a
    * report of an older claudish.

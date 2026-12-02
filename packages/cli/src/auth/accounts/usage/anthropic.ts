@@ -12,8 +12,10 @@
  * ## The window set is DISCOVERED, never pinned
  *
  * `5h` and `7d` are what today's accounts report, and nothing here depends on
- * that: the header names are scanned for the `-utilization` suffix and whatever
- * window names appear become the snapshot's windows. Hardcoding the pair would
+ * that: the header names are scanned for the `-utilization` suffix and every
+ * name that is a duration (`<count><unit>`) becomes one of the snapshot's windows.
+ * A group with another name (`overage`) is not a plan window and yields none, and
+ * a window the headers do not name is absent, never 0 %. Hardcoding the pair would
  * make a vendor-side window change look like "this account reports no usage",
  * which is indistinguishable from an account claudish has never contacted — and
  * the repo has a standing rule against pinning a hardcoded model list for exactly
@@ -37,7 +39,7 @@
  * mirrored.
  */
 
-import type { UsageSnapshot, UsageWindow } from "../types.js";
+import type { AccountOutcome, UsageSnapshot, UsageWindow } from "../types.js";
 
 const PREFIX = "anthropic-ratelimit-unified-";
 const UTILIZATION = /^anthropic-ratelimit-unified-(.+)-utilization$/;
@@ -46,13 +48,19 @@ const UTILIZATION = /^anthropic-ratelimit-unified-(.+)-utilization$/;
  * Minutes encoded by a DISCOVERED window name, or `undefined`.
  *
  * Nothing here pins a fixed list of window names: any `<count><unit>` name yields a length,
- * and an unrecognised shape yields `undefined` rather than a guess.
+ * and a count that is no duration (`0h`) yields `undefined` rather than a guess.
  * `lengthMinutes` is optional precisely so "the vendor did not say" stays
  * distinguishable from a fabricated duration — inventing one would be the
  * discovery rule's own failure mode, one level down.
  */
 const NAME_UNIT_MINUTES: Record<string, number> = { m: 1, h: 60, d: 1440, w: 10_080 };
 const WINDOW_NAME = /^(\d+)([mhdw])$/;
+
+/** A claim name that is safe to print: no control characters, no long text. */
+const LABEL = /^[A-Za-z0-9_ -]{1,40}$/;
+
+/** How long an account stays exhausted when the rejection names no future reset. */
+const ESTIMATED_RESET_MS = 15 * 60_000;
 
 function lengthMinutesFromName(windowName: string): number | undefined {
   const match = WINDOW_NAME.exec(windowName);
@@ -155,7 +163,7 @@ export function snapshotFromAnthropicHeaders(
   const windows: UsageWindow[] = [];
   for (const [name, value] of utilization) {
     const windowName = UTILIZATION.exec(name)?.[1];
-    if (windowName === undefined) continue;
+    if (windowName === undefined || !WINDOW_NAME.test(windowName)) continue;
     const window = windowFrom(headers, windowName, value, accountStatus);
     if (window !== null) windows.push(window);
   }
@@ -166,7 +174,7 @@ export function snapshotFromAnthropicHeaders(
   return {
     windows,
     observedAt: now,
-    ...(label ? { label } : {}),
+    ...(label && LABEL.test(label) ? { label } : {}),
   };
 }
 
@@ -188,4 +196,28 @@ export function rejectedResetAt(headers: Headers): number | undefined {
     .filter((v): v is number => v !== undefined)
     .sort((a, b) => a - b)[0];
   return earliest;
+}
+
+/**
+ * What one Anthropic response says about the account that signed it.
+ *
+ * Only a unified rejection is `quota`; a per-minute 429 is an `http-error` and
+ * exhausts nothing. A reset that already passed is not a reset.
+ */
+export function anthropicOutcome(status: number, headers: Headers, now: number): AccountOutcome {
+  const usage = snapshotFromAnthropicHeaders(headers, now) ?? undefined;
+  if (isUnifiedQuotaRejection(status, headers)) {
+    const named = rejectedResetAt(headers);
+    const resetAt = named !== undefined && named > now ? named : undefined;
+    return {
+      kind: "quota",
+      resetAt: resetAt ?? now + ESTIMATED_RESET_MS,
+      estimated: resetAt === undefined,
+      ...(usage ? { usage } : {}),
+    };
+  }
+  if (status >= 200 && status < 300) return { kind: "ok", ...(usage ? { usage } : {}) };
+  return status === 401 || status === 403
+    ? { kind: "auth-failed", status }
+    : { kind: "http-error", status };
 }

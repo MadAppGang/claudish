@@ -7,6 +7,8 @@ export interface SecurityFaults {
   writeExit?: number;
   writeKilled?: "before" | "after";
   readExit?: number;
+  /** Exit code of the attribute-only existence check a write makes first. */
+  presenceExit?: number;
   truncateStored?: boolean;
 }
 export interface SecurityCall {
@@ -173,8 +175,12 @@ export class FakeSecurity {
     const key = service + ":" + account;
     const disk = this.load();
 
+    if (command === "find-generic-password" && !flags.has("-w")) {
+      // The attribute-only existence check a write makes first: no value read.
+      if (disk.faults.presenceExit) return result(disk.faults.presenceExit, "", LOCKED);
+      return disk.items[key] === undefined ? result(44, "", ABSENT) : result(0);
+    }
     if (command === "find-generic-password") {
-      assert.ok(flags.has("-w"), "only value reads are expected in these scenarios");
       if (disk.faults.readExit) return result(disk.faults.readExit, "", LOCKED);
       return disk.items[key] === undefined
         ? result(44, "", ABSENT)
@@ -188,7 +194,13 @@ export class FakeSecurity {
     }
 
     assert.ok(flags.has("-U"), "writes must upsert unpublished crash debris");
-    assert.equal(fields.get("-T"), "/usr/bin/security", "writes must pin the ACL");
+    // `-T` on an existing item changes its access list, which macOS answers with
+    // a login keychain password prompt: only a creation may carry it.
+    assert.equal(
+      fields.get("-T"),
+      disk.items[key] === undefined ? "/usr/bin/security" : undefined,
+      "a new item pins the ACL; an existing item is updated without -T"
+    );
     assert.notEqual(fields.has("-w"), fields.has("-X"), "exactly one payload encoding is required");
     if (disk.faults.writeKilled === "before") return result(-1, "", "security killed by SIGTERM");
     if (disk.faults.writeExit) return result(disk.faults.writeExit, "", LOCKED);
@@ -226,7 +238,7 @@ export class FakeSecurity {
       assert.equal(call.payloadInArgv, false);
       if (call.command === "add-generic-password") {
         assert.equal(call.update, true);
-        assert.equal(call.trusted, "/usr/bin/security");
+        assert.ok(call.trusted === undefined || call.trusted === "/usr/bin/security");
       }
     }
   }

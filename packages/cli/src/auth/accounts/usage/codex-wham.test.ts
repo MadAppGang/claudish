@@ -244,7 +244,7 @@ describe("codexUsageLine", () => {
   const usage = parseCodexUsageBody(weeklyOnly, NOW)!;
   test("a reading prints its windows and resets", () => {
     const line = codexUsageLine({ kind: "recorded", usage, cleared: false }, NOW);
-    expect(line).toStartWith("Usage now: 7d 3% (resets ");
+    expect(line).toMatch(/^Usage now: week 3% used, resets in \d+d( \d+h)?\.$/);
   });
   test("a spent account names the spent window and its reset", () => {
     const spent: CodexUsageRecord = {
@@ -253,9 +253,7 @@ describe("codexUsageLine", () => {
       resetAt: RESET_AT_S * 1000,
       estimated: false,
     };
-    expect(codexUsageLine(spent, NOW)).toStartWith(
-      "Codex reports this account still spent (7d 100%); resets "
-    );
+    expect(codexUsageLine(spent, NOW)).toStartWith("This account is at its week limit; resets ");
   });
   test("a failed read never claims a number", () => {
     expect(
@@ -372,18 +370,20 @@ describe("the reading after a login", () => {
     const result = await loginThenRead({ PERCENT: "3" });
     expect(result.reads).toBe(1);
     expect(result.kind).toBe("recorded");
-    expect(result.line).toStartWith("Usage now: 7d 3% (resets ");
+    expect(result.line).toMatch(/^Usage now: week 3% used, resets in \d+d( \d+h)?\.$/);
     expect(result.status).toMatch(/^(active|ready)$/);
     expect(result.usage).toEqual({
       kind: "windows",
       windows: [
         {
-          text: "7d 3%",
+          name: "week",
+          usedPercent: 3,
+          resetsIn: expect.stringMatching(/^\d+d( \d+h)?$/),
+          resetsInMs: expect.any(Number),
+          text: expect.stringMatching(/^week 3% used, resets in \d+d( \d+h)?$/),
           overThreshold: false,
-          // The reading's own reset (2100-01-01), shown in local time.
-          detail: expect.stringMatching(
-            /^7d {2}3% used · 97% left · resets in \d+d \d+h \(\w{3} \d+ \w{3} \d\d:\d\d\)$/
-          ),
+          // The reading's own reset (2100-01-01): a week or more away reads as its day and month.
+          detail: expect.stringMatching(/^week 3% used, resets in \d+d( \d+h)? \(\d{1,2} \w{3}\)$/),
         },
       ],
     });
@@ -394,7 +394,7 @@ describe("the reading after a login", () => {
     const result = await loginThenRead({ PERCENT: "100" });
     expect(result.reads).toBe(1);
     expect(result.kind).toBe("exhausted");
-    expect(result.line).toStartWith("Codex reports this account still spent (7d 100%); resets ");
+    expect(result.line).toStartWith("This account is at its week limit; resets ");
     expect(result.status).toBe("exhausted");
     expect(result.exhaustedUntil).toBe(result.resetAtMs);
   });
