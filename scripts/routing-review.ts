@@ -86,7 +86,12 @@ export const VERDICT_SCHEMA =
   '{"type":"object","additionalProperties":false,"required":["verdict","violations"],"properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"violations":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["ruleId","file","line","explanation"],"properties":{"ruleId":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer"},"explanation":{"type":"string"}}}}}}';
 
 export const REVIEW_MODEL = "claude-sonnet-5-5";
-export const MAX_TURNS = 60;
+/**
+ * `--max-turns` counts model requests, not tool calls. A finished review makes 72 to 111 tool
+ * calls; batched three or four to a request that is 23 to 38 requests, but a run that reads one
+ * file per request needs one request per call, about 112.
+ */
+export const MAX_TURNS = 120;
 export const MAX_BUDGET_USD = 3;
 export const AGENT_FILE_NAMES = [
   "CLAUDE.md",
@@ -156,11 +161,10 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * The schema-validated object from `claude -p --output-format json`: one result object, or an
- * array of messages whose last `result` element carries it. A string-encoded object is decoded
- * once. Anything else, an error result included, is undefined.
+ * The result object of `claude -p --output-format json`: the one object printed, or the last
+ * `result` element of an array of messages. Anything else is undefined.
  */
-export function structuredOutputOf(stdout: string): unknown | undefined {
+function resultOf(stdout: string): Record<string, unknown> | undefined {
   let parsed = parseJson(stdout.trim());
   if (Array.isArray(parsed)) {
     const entries: unknown[] = parsed;
@@ -174,9 +178,30 @@ export function structuredOutputOf(stdout: string): unknown | undefined {
       );
   }
   if (parsed === null || typeof parsed !== "object") return undefined;
-  const output = (parsed as { structured_output?: unknown }).structured_output;
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * The schema-validated object from the result object. A string-encoded object is decoded once.
+ * Anything else, an error result included, is undefined.
+ */
+export function structuredOutputOf(stdout: string): unknown | undefined {
+  const output = resultOf(stdout)?.structured_output;
   if (typeof output === "string") return parseJson(output);
   return output ?? undefined;
+}
+
+/** What Claude Code says, as the result subtype, when a limit stops it before the answer. */
+const LIMIT_STOPS: Record<string, string> = {
+  error_max_turns: `stopped at the turn limit (--max-turns ${MAX_TURNS}) before it returned a verdict`,
+  error_max_budget_usd: `stopped at the budget limit (--max-budget-usd ${MAX_BUDGET_USD}) before it returned a verdict`,
+  error_max_structured_output_retries: "could not return a verdict that matches the verdict schema",
+};
+
+/** The limit that stopped a run, as a sentence after "Claude Code", or undefined for any other end. */
+function limitStop(stdout: string): string | undefined {
+  const subtype = resultOf(stdout)?.subtype;
+  return typeof subtype === "string" ? LIMIT_STOPS[subtype] : undefined;
 }
 
 export interface Violation {
@@ -544,9 +569,12 @@ interface Outcome {
 /** The exit code and result.json body of one finished review run. */
 function judge(run: ReviewRun): Outcome {
   if (run.timedOut || run.code !== 0) {
+    const stop = run.timedOut ? undefined : limitStop(run.stdout);
     const reason = run.timedOut
       ? `Claude Code did not finish within ${DEADLINE_MS / 60000} minutes`
-      : `Claude Code exited with code ${run.code}`;
+      : stop
+        ? `Claude Code ${stop}`
+        : `Claude Code exited with code ${run.code}`;
     console.error(`routing-review: ${reason}`);
     return { exitCode: 1, body: { ok: false, reason, stdout: run.stdout } };
   }

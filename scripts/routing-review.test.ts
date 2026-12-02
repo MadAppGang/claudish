@@ -136,7 +136,7 @@ describe("reviewArgv", () => {
     expect(flagValue("--disallowedTools")).toBe("mcp__*");
     expect(flagValue("--model")).toBe("claude-sonnet-5-5");
     expect(REVIEW_MODEL).toBe("claude-sonnet-5-5");
-    expect(flagValue("--max-turns")).toBe("60");
+    expect(flagValue("--max-turns")).toBe("120");
     expect(flagValue("--max-budget-usd")).toBe("3");
     expect(flagValue("--output-format")).toBe("json");
     expect(flagValue("--json-schema")).toBe(VERDICT_SCHEMA);
@@ -361,6 +361,68 @@ describe("the Keychain probe", () => {
       expect(seen[0]).not.toHaveProperty("CLAUDISH_KEYCHAIN_FILE");
       expect(seen[0]).toEqual(spawned[0]!.env);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a review Claude Code stopped on a limit", () => {
+  // Claude Code 2.1.334 ends `-p --output-format json` with a result element of one of these
+  // subtypes, and exit code 1, when it stops before the answer.
+  const stopped = (subtype: string): ReviewRun => ({
+    code: 1,
+    stdout: JSON.stringify([
+      { type: "system", subtype: "init" },
+      { type: "result", subtype, is_error: true, num_turns: 121 },
+    ]),
+    timedOut: false,
+  });
+  const cases: [string, string][] = [
+    ["error_max_turns", "stopped at the turn limit (--max-turns 120) before it returned a verdict"],
+    [
+      "error_max_budget_usd",
+      "stopped at the budget limit (--max-budget-usd 3) before it returned a verdict",
+    ],
+    [
+      "error_max_structured_output_retries",
+      "could not return a verdict that matches the verdict schema",
+    ],
+  ];
+  for (const [subtype, reason] of cases) {
+    test(`${subtype} exits 1 and says which limit stopped it`, async () => {
+      const { root, deps } = fakeReview({ spawnReview: async () => stopped(subtype) });
+      const printed: string[] = [];
+      const error = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+        printed.push(parts.join(" "));
+      });
+      try {
+        expect(await runRoutingReview([], deps)).toBe(1);
+        const [work] = workDirs(root);
+        const result = JSON.parse(readFileSync(join(root, work!, "result.json"), "utf8"));
+        expect(result).toMatchObject({ ok: false, reason: `Claude Code ${reason}` });
+        expect(printed.join("\n")).toContain(`routing-review: Claude Code ${reason}`);
+      } finally {
+        error.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("any other failure keeps its exit code as the reason", async () => {
+    const run: ReviewRun = {
+      code: 1,
+      stdout: '{"type":"result","subtype":"error"}',
+      timedOut: false,
+    };
+    const { root, deps } = fakeReview({ spawnReview: async () => run });
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await runRoutingReview([], deps)).toBe(1);
+      const [work] = workDirs(root);
+      const result = JSON.parse(readFileSync(join(root, work!, "result.json"), "utf8"));
+      expect(result.reason).toBe("Claude Code exited with code 1");
+    } finally {
+      error.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   });
