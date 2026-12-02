@@ -71,7 +71,9 @@ afterAll(() => {
 });
 
 const T_LOGIN = { access: "sk-ant-oat-target-cc", refresh: "sk-ant-ort-target-cc" };
+const N_LOGIN = { access: "sk-ant-oat-new-cc", refresh: "sk-ant-ort-new-cc" };
 const PROFILES: Record<string, { accountUuid: string; email: string }> = {
+  [N_LOGIN.access]: { accountUuid: "ffffffff-new-uuid", email: "new@example.invalid" },
   [H_TOKENS.access]: { accountUuid: `${H}-uuid`, email: "held@example.invalid" },
   [T_TOKENS.access]: { accountUuid: `${T}-uuid`, email: "target@example.invalid" },
   [T_LOGIN.access]: { accountUuid: `${T}-uuid`, email: "target@example.invalid" },
@@ -243,3 +245,47 @@ test("a runner handed to signIn runs Claude Code's login in place of the termina
   expect(ran).toEqual([["/opt/claude/bin/claude", "auth", "login", "--claudeai"]]);
   expect(lines).toEqual(["Logged in again as target@example.invalid."]);
 });
+
+test("a new account added through the login dialog is named by its email, with no question", async () => {
+  const s = await setup();
+  const {
+    runLogin: _terminal,
+    askLabel: _ask,
+    ...login
+  } = {
+    ...s.deps,
+    newStore: () => s.store,
+    profile,
+    warn: () => {},
+    findClaude: async () => "/opt/claude/bin/claude",
+    runLogin: undefined,
+    askLabel: undefined,
+  };
+  const lines = await claudeBackend({
+    grantAccess: (_env, mode) => s.fake.grant(mode),
+    env: s.env,
+    interactive: true,
+    handoff: { ...s.deps, profile },
+    login,
+    check: { sleep: async () => {}, claudeSwapPresent: async () => false },
+  }).signIn(
+    {},
+    {
+      fromHarness: false,
+      runLogin: async () => {
+        s.fake.setItem(claudeCodeItemFor(N_LOGIN));
+        showInConfig(s, {
+          accountUuid: "ffffffff-new-uuid",
+          emailAddress: "new@example.invalid",
+        });
+        return 0;
+      },
+    }
+  );
+  expect(lines[0]).toBe("Added new@example.invalid.");
+  getAccountRegistry().invalidate();
+  const labels = getAccountRegistry()
+    .snapshot()
+    .accounts["native-anthropic"].map((a) => a.label);
+  expect(labels).toContain("new@example.invalid");
+}, 3000);

@@ -334,7 +334,9 @@ async function harnessLogin(
   const loginDeps = {
     configPath: await configPath(),
     ...(deps.env ? { env: deps.env } : {}),
-    ...(runLogin ? { runLogin } : {}),
+    // A login started from the selector asks nothing on the terminal: a new
+    // account is named by its email, the name the question would offer.
+    ...(runLogin ? { runLogin, askLabel: async (offered: string) => offered } : {}),
     ...deps.login,
   };
   const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run(
