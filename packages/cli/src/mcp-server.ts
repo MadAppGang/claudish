@@ -947,13 +947,29 @@ export interface ModelChoiceFacts {
 }
 
 /**
- * The recommended list a model check reads: the one last stored, else the
- * bundled recommended list while it is the catalog. Null when neither exists.
+ * The recommended list read when the live one cannot be: the bundled
+ * recommended list while it is the catalog (offline), else the one last
+ * stored. An empty bundled list gives way to the stored one. Null when
+ * neither exists.
  */
+export function recommendedSource(
+  bundledActive: boolean,
+  stored: () => RecommendedModelsDoc | null,
+  bundled: () => RecommendedModelsDoc
+): { doc: RecommendedModelsDoc; source: "bundled" | "stored" } | null {
+  if (bundledActive) {
+    const doc = bundled();
+    if (doc.models.length > 0) return { doc, source: "bundled" };
+  }
+  const doc = stored();
+  return doc ? { doc, source: "stored" } : null;
+}
+
+/** The recommended list a model check reads (`recommendedSource`). */
 function recommendedModelsForChoice(): RecommendedModelEntry[] | null {
   return (
-    readLastRecommendedModels()?.models ??
-    (bundledListActive() ? bundledRecommendedModelsDoc().models : null)
+    recommendedSource(bundledListActive(), readLastRecommendedModels, bundledRecommendedModelsDoc)
+      ?.doc.models ?? null
   );
 }
 
@@ -1914,22 +1930,23 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         }
       }
       if (!doc) {
-        doc = readLastRecommendedModels();
-        if (doc) {
+        const fallback = recommendedSource(
+          bundledListActive(),
+          readLastRecommendedModels,
+          bundledRecommendedModelsDoc
+        );
+        if (fallback?.source === "bundled") {
+          doc = fallback.doc;
+          note = `_${bundledListNote()}_`;
+          log("[mcp] list_models: answered from the bundled recommended list");
+        } else if (fallback) {
+          doc = fallback.doc;
           note =
             "_The live catalog could not be read; this list is from generation " +
             `${doc.generationId ?? "unknown"}, the last one this machine stored._`;
           log(
             `[mcp] list_models: answered from stored generation ${doc.generationId ?? "unknown"}`
           );
-        }
-      }
-      if (!doc && bundledListActive()) {
-        const bundled = bundledRecommendedModelsDoc();
-        if (bundled.models.length > 0) {
-          doc = bundled;
-          note = `_${bundledListNote()}_`;
-          log("[mcp] list_models: answered from the bundled recommended list");
         }
       }
 

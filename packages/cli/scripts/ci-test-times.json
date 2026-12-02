@@ -456,6 +456,7 @@
   "src/mcp-preflight-row.test.ts": 3.3,
   "src/mcp-provider-strip.test.ts": 0,
   "src/mcp-recommended-search.test.ts": 0,
+  "src/mcp-recommended-source.test.ts": 0,
   "src/mcp-run-prompt-effort.test.ts": 0,
   "src/mcp-session/e2e-sessions.test.ts": 0.1,
   "src/mcp-session/home-dir.test.ts": 0,
