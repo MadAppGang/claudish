@@ -289,7 +289,14 @@ async function withProvider(
     return inSelector(command, entry, rows, deps, backend, async (choice) => {
       if (choice.kind === "add") return backend.signIn({}, inDialog(deps, "add", entry));
       if (choice.kind !== "row") return [CANCELLED];
-      return switchOrLogin(command, backend, choice.row, inDialog(deps, "login", entry));
+      // Choosing the row is the answer: a switch from the selector asks no
+      // question. Only the destructive action, remove, asks in the selector.
+      return switchOrLogin(
+        { ...command, yes: true },
+        backend,
+        choice.row,
+        inDialog(deps, "login", entry)
+      );
     });
   }
   let target = row;

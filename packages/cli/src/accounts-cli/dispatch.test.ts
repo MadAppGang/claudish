@@ -249,6 +249,12 @@ describe("an action chosen in the selector returns to the selector", () => {
     expect(result).toEqual({ stdout: ["Switched to side."], stderr: [], exitCode: 0 });
   });
 
+  test("a switch chosen in the selector asks no question: choosing the row is the answer", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    await runSelecting(["switch", "claude"], f.backend, [{ kind: "row", row: tableOf(SIDE) }]);
+    expect(f.calls[0]).toEqual({ method: "switchTo", args: [{ id: SIDE.id }, { yes: true }] });
+  });
+
   test("the selector reopens on a fresh read of the account list", async () => {
     let reads = 0;
     const f = fakeBackend([WORK, SIDE], {
