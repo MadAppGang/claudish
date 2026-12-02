@@ -2,13 +2,22 @@
  * publish-npm-package.ts passes exactly two npm outcomes: a publish that succeeded, and npm's
  * "cannot publish over the previously published versions" (a rerun of the release job). Every
  * other failure fails the release step. A provenance error such as TLOG_CREATE_ENTRY_ERROR once
- * left a platform package unpublished while the job stayed green.
+ * left a platform package unpublished while the job stayed green. One of them, the transparency
+ * log's 409 "an equivalent entry already exists", is published again while npm does not serve the
+ * version, and still fails the step when the attempts run out.
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  PUBLISH_ATTEMPTS,
+  type PublishAnswer,
+  type PublishDeps,
+  type Served,
+  publishPackage,
+} from "./publish-npm-package";
 
 const SCRIPT = join(import.meta.dir, "publish-npm-package.ts");
 const scratch = mkdtempSync(join(tmpdir(), "publish-npm-"));
@@ -61,6 +70,99 @@ describe("publish-npm-package", () => {
       1
     );
     expect(r.status).toBe(1);
+  });
+});
+
+describe("publishPackage: the duplicate transparency-log entry (409)", () => {
+  const TLOG_409 =
+    "npm error code TLOG_CREATE_ENTRY_ERROR\nnpm error error creating tlog entry - (409) an equivalent entry already exists in the transparency log with UUID 108e9186";
+
+  /** Fake npm: each publish takes the next answer; each `npm view` takes the next served state. */
+  function fake(publishes: PublishAnswer[], served: Served[] = []) {
+    const calls: string[] = [];
+    const sleeps: number[] = [];
+    const deps: PublishDeps = {
+      publish: () => {
+        calls.push("publish");
+        return publishes.shift() ?? { exitCode: 1, stderr: "no more answers" };
+      },
+      served: () => {
+        calls.push("view");
+        return served.shift() ?? "unknown";
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      log: () => {},
+    };
+    return { deps, calls, sleeps };
+  }
+
+  test("is published again after a wait when npm does not serve the version", async () => {
+    const { deps, calls, sleeps } = fake(
+      [
+        { exitCode: 1, stderr: TLOG_409 },
+        { exitCode: 0, stderr: "" },
+      ],
+      ["absent"]
+    );
+    expect(await publishPackage("pkg", deps)).toBe(0);
+    expect(calls).toEqual(["publish", "view", "publish"]);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  test("is not published again when npm already serves the version", async () => {
+    const { deps, calls } = fake([{ exitCode: 1, stderr: TLOG_409 }], ["served"]);
+    expect(await publishPackage("pkg", deps)).toBe(0);
+    expect(calls).toEqual(["publish", "view"]);
+  });
+
+  test("fails, and publishes no more, when npm cannot say whether it serves the version", async () => {
+    const { deps, calls } = fake([{ exitCode: 1, stderr: TLOG_409 }], ["unknown"]);
+    expect(await publishPackage("pkg", deps)).toBe(1);
+    expect(calls).toEqual(["publish", "view"]);
+  });
+
+  test(`fails after ${PUBLISH_ATTEMPTS} attempts that all end in it`, async () => {
+    const answers = Array.from({ length: PUBLISH_ATTEMPTS + 2 }, () => ({
+      exitCode: 1,
+      stderr: TLOG_409,
+    }));
+    const { deps, calls } = fake(
+      answers,
+      Array.from({ length: PUBLISH_ATTEMPTS + 2 }, (): Served => "absent")
+    );
+    expect(await publishPackage("pkg", deps)).toBe(1);
+    expect(calls.filter((c) => c === "publish")).toHaveLength(PUBLISH_ATTEMPTS);
+  });
+
+  test("a transparency-log error that is not the duplicate entry is not retried", async () => {
+    const { deps, calls } = fake(
+      [
+        {
+          exitCode: 1,
+          stderr:
+            "npm error code TLOG_CREATE_ENTRY_ERROR\nnpm error error creating tlog entry - (500) internal error",
+        },
+      ],
+      ["absent"]
+    );
+    expect(await publishPackage("pkg", deps)).toBe(1);
+    expect(calls).toEqual(["publish"]);
+  });
+
+  test("a staged version is not retried", async () => {
+    const { deps, calls } = fake(
+      [
+        {
+          exitCode: 1,
+          stderr: 'npm error 409 Conflict - Cannot publish over previously staged version "1.2.3".',
+        },
+      ],
+      ["absent"]
+    );
+    expect(await publishPackage("pkg", deps)).toBe(1);
+    expect(calls).toEqual(["publish"]);
   });
 });
 
