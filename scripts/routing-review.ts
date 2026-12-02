@@ -89,7 +89,7 @@ export const REVIEW_MODEL = "claude-sonnet-5-5";
 /**
  * `--max-turns` counts model requests, not tool calls. A finished review makes 72 to 111 tool
  * calls; batched three or four to a request that is 23 to 38 requests, but a run that reads one
- * file per request needs one request per call, about 112. 60 stopped such a run before its verdict.
+ * file per request needs one request per call, about 112.
  */
 export const MAX_TURNS = 120;
 export const MAX_BUDGET_USD = 3;

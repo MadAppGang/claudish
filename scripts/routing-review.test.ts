@@ -373,7 +373,7 @@ describe("a review Claude Code stopped on a limit", () => {
     code: 1,
     stdout: JSON.stringify([
       { type: "system", subtype: "init" },
-      { type: "result", subtype, is_error: true, num_turns: 61 },
+      { type: "result", subtype, is_error: true, num_turns: 121 },
     ]),
     timedOut: false,
   });
