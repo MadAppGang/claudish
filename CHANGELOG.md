@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.1] - 2026-12-02
+
+### Bug Fixes
+
+- pin magmux v0.20.6 in .github/magmux.env *(pane)* ([`0454044`](https://github.com/MadAppGang/claudish/commit/0454044468dab461aebdbcdf0f990e1baa6108cd))
+
+### Documentation
+
+- name test:macos, not test.yml, as the pane run against the pin *(pane)* ([`3e535fe`](https://github.com/MadAppGang/claudish/commit/3e535fed9ce1e8f9de6827d53493923fc7878fe3))
+- update CHANGELOG.md for v14.32.0([`5c439cb`](https://github.com/MadAppGang/claudish/commit/5c439cbcae0b5ae5cb779c0738662c447c7a2d54))
+
 ## [14.32.0] - 2026-12-02
 
 ### ⚠ BREAKING CHANGES
