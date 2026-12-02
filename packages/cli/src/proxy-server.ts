@@ -817,7 +817,7 @@ export async function createProxyServer(
         ).target;
         const handler =
           parsed.provider === "openrouter"
-            ? getOpenRouterHandler(resolvedSpec, invocationMode)
+            ? getOpenRouterHandler(resolvedSpec, invocationMode, !pinnedHopOrigin)
             : ((await getRemoteProviderHandler(resolvedSpec, invocationMode, pinnedHopOrigin)) ??
               getLocalProviderHandler(resolvedSpec, invocationMode));
         // A candidate that cannot be built is DROPPED, never fatal: the parent
