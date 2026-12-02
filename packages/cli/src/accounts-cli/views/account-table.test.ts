@@ -26,7 +26,7 @@ test("one column per window: the percent and the reset in parentheses, aligned a
   expect(accountTable(ROWS).map(segmentsText)).toEqual([
     "ACCOUNT        5H            7D           STATUS",
     "a@example.com  16% (4h 34m)  61% (4d 3h)",
-    "b@example.com  -             9% (6d 1h)",
+    "b@example.com  ∞             9% (6d 1h)",
     "c@example.com  usage not available        relogin required",
   ]);
 });
@@ -67,8 +67,18 @@ test("a window with no reset time shows only the percent", () => {
   expect(lines).toEqual(["ACCOUNT        7D", "a@example.com  14%", "b@example.com  7% (2d 1h)"]);
 });
 
-test("a row without the window shows a dim dash", () => {
+test("a row whose usage was read but has no open window shows ∞: nothing used", () => {
   const line = accountTable(ROWS)[2] ?? [];
+  const free = line.find((s) => s.column === "5H" && s.text.trim() === "∞");
+  expect(free?.style).toBe("plain");
+});
+
+test("a row with no usage read at all shows a dim dash", () => {
+  const line =
+    accountTable([
+      { account: "a@example.com", windows: [{ name: "session", usedPercent: 4 }] },
+      { account: "b@example.com", windows: [] },
+    ])[2] ?? [];
   const dash = line.find((s) => s.column === "5H" && s.text.trim() === "-");
   expect(dash?.style).toBe("dim");
 });

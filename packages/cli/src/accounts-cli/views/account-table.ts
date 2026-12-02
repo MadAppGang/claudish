@@ -132,8 +132,14 @@ function weekBadge(w: TableWindow): "badge-ok" | "badge-warn" | undefined {
  * A window's cell: `16% (4h 34m)`, `16%` with no reset, `-` with no window.
  * A badged reset is ` 1d 21h ` on its colour, as wide as `(1d 21h)`.
  */
-function windowCell(w: TableWindow | undefined): Run[] {
-  if (!w) return [{ text: NONE, style: "dim" }];
+/**
+ * A window the usage read did not return while it returned another: the
+ * window opens with the account's next request, so none of it is used yet.
+ */
+const UNUSED = "∞";
+
+function windowCell(w: TableWindow | undefined, usageRead: boolean): Run[] {
+  if (!w) return usageRead ? [{ text: UNUSED, style: "plain" }] : [{ text: NONE, style: "dim" }];
   const used: Run = { text: `${w.usedPercent}%`, style: w.overThreshold ? "warn" : "plain" };
   if (!w.resetsIn) return [used];
   const badge = weekBadge(w);
@@ -161,7 +167,7 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
     columns.push({
       header: windowHeader(name),
       usage: true,
-      cell: (r) => windowCell(windowOf(r, name)),
+      cell: (r) => windowCell(windowOf(r, name), r.windows.length > 0),
     });
   }
   if (columns.every((c) => !c.usage) && rows.some((r) => r.usageNote)) {
