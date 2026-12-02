@@ -76,6 +76,9 @@ function inDialog(
 
 const CANCELLED = "Cancelled; nothing was changed.";
 
+/** Leaving a selector with esc or Ctrl+C: nothing ran, so nothing is printed. */
+const LEFT: AccountCommandResult = { stdout: [], stderr: [], exitCode: 0 };
+
 /**
  * The row `name` names: its label or its email, case-insensitively. A label
  * wins; an email several rows carry names none of them, and throws a refusal
@@ -184,7 +187,7 @@ async function withoutProvider(
     );
   }
   const entry = await deps.selectProvider(command.verb, entries);
-  if (!entry) return ok([CANCELLED]);
+  if (!entry) return LEFT;
   return withProvider({ ...command, provider: { typed: entry.key, entry } }, entry, deps, true);
 }
 
@@ -386,10 +389,10 @@ type SelectorAction = Exclude<AccountChoice, { kind: "cancel" } | { kind: "remov
 async function runChosen(
   command: AccountCommand,
   run: () => Promise<string[]>
-): Promise<{ result: AccountCommandResult; notice: string | undefined }> {
+): Promise<{ result: AccountCommandResult; notice: string | undefined; cancelled: boolean }> {
   try {
     const lines = await run();
-    return { result: ok(lines), notice: resultLine(lines) };
+    return { result: ok(lines), notice: resultLine(lines), cancelled: false };
   } catch (err) {
     const notice =
       err instanceof AccountCancelled
@@ -397,7 +400,11 @@ async function runChosen(
         : err instanceof Error
           ? err.message
           : String(err);
-    return { result: failure(command, err), notice };
+    return {
+      result: failure(command, err),
+      notice,
+      cancelled: err instanceof AccountCancelled,
+    };
   }
 }
 
@@ -436,7 +443,7 @@ async function inSelector(
       if (!last) return choice.result;
       return { stdout, stderr, exitCode: last.exitCode };
     }
-    if (choice.kind === "cancel") return ok([CANCELLED]);
+    if (choice.kind === "cancel") return LEFT;
     const ran = await runChosen(command, () =>
       choice.kind === "remove"
         ? backend.remove({ id: choice.row.id }, { yes: true, disable: false, deleteFile: false })
@@ -444,7 +451,8 @@ async function inSelector(
     );
     last = ran.result;
     const notice = ran.notice;
-    stdout.push(...last.stdout);
+    // An action cancelled inside the selector says so there, and prints nothing.
+    if (!ran.cancelled) stdout.push(...last.stdout);
     stderr.push(...last.stderr);
     const before = current;
     try {
@@ -501,7 +509,7 @@ async function choose(
   // The selector's rows may carry a usage read; a failed read shows the plain rows.
   const shown = backend.selectorRows ? await backend.selectorRows().catch(() => rows) : rows;
   const choice = await deps.selectAccount({ verb: command.verb, entry, rows: shown, ...extras });
-  if (choice.kind === "cancel") return { result: ok([CANCELLED]) };
+  if (choice.kind === "cancel") return { result: LEFT };
   return choice;
 }
 

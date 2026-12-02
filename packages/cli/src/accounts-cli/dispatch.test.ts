@@ -307,7 +307,48 @@ describe("an action chosen in the selector returns to the selector", () => {
       { kind: "row", row: tableOf(SIDE) },
     ]);
     expect(opened[1]?.notice).toBe("Cancelled; nothing was changed.");
-    expect(result.exitCode).toBe(0);
+    expect(result).toEqual({ stdout: [], stderr: [], exitCode: 0 });
+  });
+
+  test("esc on the first open prints nothing, exit 0", async () => {
+    for (const argv of [
+      ["switch", "claude"],
+      ["switch", "codex"],
+      ["login", "codex"],
+      ["remove", "claude"],
+    ]) {
+      const f = fakeBackend([WORK, SIDE]);
+      const { result, opened } = await runSelecting(argv, f.backend, []);
+      expect(opened).toHaveLength(1);
+      expect(result).toEqual({ stdout: [], stderr: [], exitCode: 0 });
+      expect(f.calls).toEqual([]);
+    }
+  });
+
+  test("esc after an action prints only that action's lines", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      switchTo: async () => ["Switched to side.", "Open sessions move within 30 seconds."],
+    });
+    const { result } = await runSelecting(["switch", "claude"], f.backend, [
+      { kind: "row", row: tableOf(SIDE) },
+    ]);
+    expect(result).toEqual({
+      stdout: ["Switched to side.", "Open sessions move within 30 seconds."],
+      stderr: [],
+      exitCode: 0,
+    });
+  });
+
+  test("esc in the provider list prints nothing, exit 0", async () => {
+    const f = fakeBackend([WORK, SIDE]);
+    const parsed = parseAccountArgv(["switch"]);
+    if (!parsed.ok) throw new Error(parsed.stderr);
+    const result = await runAccountCommand(parsed.command, {
+      backendFor: async () => f.backend,
+      terminal: TTY,
+      selectProvider: async () => null,
+    });
+    expect(result).toEqual({ stdout: [], stderr: [], exitCode: 0 });
   });
 
   test("two actions in one selector print both results once it closes", async () => {

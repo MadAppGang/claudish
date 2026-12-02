@@ -1541,7 +1541,10 @@ command is refused before any browser, lock or store, exit 2, with the accounts 
 (`add`/`login`: ``… needs a name for a new account, or one of: work, side.``). An unreadable account
 list prints ``the claude account list could not be read: <reason>`` and exits 1.
 
-**Exit codes**: 0 done or cancelled (``Cancelled; nothing was changed.``); 1 refused or failed,
+**Exit codes**: 0 done or cancelled (a question answered no on the plain command prints
+``Cancelled; nothing was changed.``; leaving a selector or the provider list with esc or Ctrl+C
+prints nothing, and an action cancelled inside the selector says so only in the selector, so
+at exit only the lines of the actions that ran are printed); 1 refused or failed,
 nothing written; 2 usage error, unknown provider, unsupported verb, no terminal for the selector;
 3 outcome unknown (a handoff journal may be open; the line names `claudish switch claude
 --resume`). The management's `ClaudeHandoffError`/`ClaudeImportError` with exit code 3 become

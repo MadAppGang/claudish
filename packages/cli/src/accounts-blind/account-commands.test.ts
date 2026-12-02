@@ -132,6 +132,6 @@ test("A.4 REQ-40: cancelling the switch provider list changes nothing", async ()
   });
   expect(lists).toEqual([["claude", "codex"]]);
   expect(result.exitCode).toBe(0);
-  expect([...result.stdout, ...result.stderr]).toEqual(["Cancelled; nothing was changed."]);
+  expect([...result.stdout, ...result.stderr]).toEqual([]);
   expect(actions).toEqual([]);
 });
