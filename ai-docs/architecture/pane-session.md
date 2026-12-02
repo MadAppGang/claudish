@@ -870,6 +870,20 @@ files still pass against 0.20.3. The fake child's `self_submit` reader draws a p
 it is and presses its Enter only once the whole line is in the box (`wholeLineTyped`), because a
 reader that never draws the box gives magmux no evidence for the next chunk.
 
+*magmux 0.20.6 and 0.20.7: an empty box is read as empty.* Before 0.20.6 a gated send refused an
+empty box whose placeholder had no attribute, which is how Claude Code draws it under `NO_COLOR`,
+`FORCE_COLOR=0` or `CI=true`. 0.20.6 also waits for a reader that stalled before Enter instead of
+ending in `text_mismatch`, and keeps a SIGWINCH that arrives during startup. Before 0.20.7 an empty
+box was read as holding one letter when Claude Code 2.1.334 draws its own cursor, which it does
+unless told to use the terminal's: the cursor is an inverse cell on the placeholder's first rune,
+magmux dropped the faint rest and kept that rune, and every gated send answered `busy` /
+`box_not_empty`. A fresh `HOME` with no settings is enough to hit it. 0.20.7 reads a one-row box
+whose first rune is inverse and whose other visible runes are all faint as the empty placeholder;
+the one typed text it reads as empty, a single character with the cursor on it and faint text
+after it, has Enter withheld by the pre-Enter check, so nothing is submitted. Both releases change
+only how magmux reads the box and add no field claudish reads, so `MIN_MAGMUX_VERSION` stays 0.20.3;
+the pin is what ships them.
+
 *Which replies count as empty.* magmux says so in a field: `boxEmpty`, a boolean beside
 `maybeSubmitted` on a gated send's `text_mismatch` (true: the box was read empty after typing;
 false: it held text). When present it decides, over any prose. Without it claudish matches
