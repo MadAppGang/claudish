@@ -20,6 +20,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createCliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
+import { LoginCancelledError } from "../auth/accounts/errors.js";
 import { setStderrQuiet } from "../logger.js";
 import { applyRendererThemeMode } from "../theme/renderer-theme.js";
 import { LoginSessionDialog } from "./LoginDialog.js";
@@ -52,6 +53,8 @@ export async function runLoginDialog(
     });
     mounted.render(<LoginSessionDialog title={title} session={session} onClose={close} />);
     const code = await session.done;
+    // A login the user cancelled is a cancel, never a failed login.
+    if (session.cancelled) throw new LoginCancelledError();
     if (code === 0) {
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, CLOSE_AFTER_MS))]);
     } else {

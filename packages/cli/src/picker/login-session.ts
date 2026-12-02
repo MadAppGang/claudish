@@ -76,7 +76,11 @@ export class LoginSession {
     this.changed();
   }
 
+  /** True once the user cancelled: the child's exit then says nothing about the login. */
+  cancelled = false;
+
   cancel(): void {
+    this.cancelled = true;
     this.child.kill("SIGTERM");
   }
 

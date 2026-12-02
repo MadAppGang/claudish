@@ -84,8 +84,10 @@ test("a child ended by a signal ends the session with 1", async () => {
 test("cancel stops the child", async () => {
   const { child } = fakeChild();
   const session = new LoginSession(child);
+  expect(session.cancelled).toBe(false);
   session.cancel();
   expect(child.killed).toEqual(["SIGTERM"]);
+  expect(session.cancelled).toBe(true);
 });
 
 test("a child that cannot start rejects", async () => {

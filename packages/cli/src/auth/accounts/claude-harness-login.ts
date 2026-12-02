@@ -227,6 +227,7 @@ export class ClaudeHarnessLogin {
         this.env
       );
     } catch (err) {
+      if (err instanceof LoginCancelledError) throw err;
       throw new ClaudeHarnessLoginError(
         `Claude Code's login couldn't start: ${errorText(err)}. Nothing changed.`
       );

@@ -28,6 +28,7 @@ const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js")
 const { ClaudeHarnessLogin, CLAUDE_CODE_LOGIN_ARGS } = await import("./claude-harness-login.js");
 const { claudeOwnership } = await import("./claude-ownership.js");
 const { fingerprintOf } = await import("./token-store.js");
+const { LoginCancelledError } = await import("./errors.js");
 
 type Setup = Awaited<ReturnType<typeof switchSetup>>;
 const setups: Setup[] = [];
@@ -52,6 +53,8 @@ interface Options {
   /** What Claude Code's login leaves in the item; null leaves no login. */
   logsIn?: { access: string; refresh: string } | null;
   exitCode?: number;
+  /** The login is cancelled by the user (esc in the login dialog). */
+  cancels?: boolean;
   interactive?: boolean;
   binary?: string | null;
   askLabel?: (defaultLabel: string) => Promise<string>;
@@ -81,6 +84,7 @@ async function harness(opts: Options = {}) {
     findClaude: async () => (opts.binary === undefined ? "/opt/claude/bin/claude" : opts.binary),
     runLogin: async (binary, args) => {
       runs.push({ binary, args });
+      if (opts.cancels) throw new LoginCancelledError();
       const tokens = opts.logsIn === undefined ? N_TOKENS : opts.logsIn;
       s.fake.setItem(
         tokens === null
@@ -216,6 +220,18 @@ test("a non-zero exit leaves H held by Claude Code: Login didn't finish", async 
   );
   expect(err?.exitCode).toBe(1);
   expect(String(err?.message)).toBe("Login didn't finish. Nothing changed.");
+  expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
+  expect(rows().map((row) => row.id)).toEqual([H, T]);
+});
+
+test("a login the user cancelled stays a cancel, not a failed login; H stays held", async () => {
+  const { s, login, rows } = await harness({ cancels: true });
+  s.fake.setItem(claudeCodeItemFor(H_TOKENS));
+  const err = await login.run({ label: "side" }).then(
+    () => null,
+    (e) => e
+  );
+  expect(err).toBeInstanceOf(LoginCancelledError);
   expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
   expect(rows().map((row) => row.id)).toEqual([H, T]);
 });
