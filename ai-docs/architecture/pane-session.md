@@ -802,7 +802,7 @@ Enter and never answers ok, `in_box` or `submitted_by_other`; its detail starts 
 after W of T writes (reason), so the rest of the text was never written". `failureOf`
 (`magmux-client.ts`) keeps a count only when it is a non-negative integer and a stop reason only
 when it is one of those seven; anything else reads as absent. `MIN_MAGMUX_VERSION` is "0.20.3" and
-`.github/magmux.env` pins v0.20.6.
+`.github/magmux.env` pins v0.20.7.
 
 *A partly written send is cleared and typed again.* A `text_mismatch` whose reply says it stopped
 partway (`stopped` on the outcome, from `stoppedOf` in `input-gate.ts`) records the anomaly
@@ -1816,7 +1816,7 @@ reserves N panes before a run's spawn loop; each start consumes one, whether it 
   panes need a 0.x release >= 0.20.3 (…): <path> reports <v>, …; upgrade: brew upgrade
   MadAppGang/tap/magmux`; claudish never falls back
   to the box-reading path or to print mode: one validator per fact. The release job bundles the
-  magmux pinned in `.github/magmux.env` (v0.20.6), `bun run test:macos` runs the pane suites against that pin,
+  magmux pinned in `.github/magmux.env` (v0.20.7), `bun run test:macos` runs the pane suites against that pin,
   and release.yml checks the pin against `MIN_MAGMUX_VERSION`.
 - **The `--version` probe must settle on its own deadline, never on the child's exit.**
   `assertMagmuxAvailable` shares ONE in-flight probe per binary with every caller, so a probe that
