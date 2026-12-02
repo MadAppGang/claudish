@@ -1816,7 +1816,7 @@ reserves N panes before a run's spawn loop; each start consumes one, whether it 
   panes need a 0.x release >= 0.20.3 (…): <path> reports <v>, …; upgrade: brew upgrade
   MadAppGang/tap/magmux`; claudish never falls back
   to the box-reading path or to print mode: one validator per fact. The release job bundles the
-  magmux pinned in `.github/magmux.env` (v0.20.6), test.yml runs the pane suites against that pin,
+  magmux pinned in `.github/magmux.env` (v0.20.6), `bun run test:macos` runs the pane suites against that pin,
   and release.yml checks the pin against `MIN_MAGMUX_VERSION`.
 - **The `--version` probe must settle on its own deadline, never on the child's exit.**
   `assertMagmuxAvailable` shares ONE in-flight probe per binary with every caller, so a probe that
