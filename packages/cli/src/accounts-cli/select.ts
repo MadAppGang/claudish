@@ -37,6 +37,8 @@ export interface SelectorRow {
   segments?: readonly SelectorSegment[];
   disabledReason?: string;
   detail?: string;
+  /** How the removal question names the account; the label when absent. */
+  name?: string;
 }
 
 /** Why `verb` cannot take `row`, or undefined when it can. */
@@ -81,6 +83,7 @@ export function accountPickerFor(
         segments: selectorSegments(lines[i] ?? []),
         ...(reason === undefined ? {} : { disabledReason: reason }),
         ...(row.problem ? { detail: row.problem } : {}),
+        ...(row.email ? { name: row.email } : {}),
       };
     }),
   };
@@ -121,6 +124,7 @@ export async function selectAccount(
     ...(input.notice === undefined ? {} : { notice: input.notice }),
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.add ? { add: true } : {}),
+    ...(input.remove ? { remove: true } : {}),
     ...(offersNew(input.verb)
       ? {
           newAccount: {
@@ -135,7 +139,8 @@ export async function selectAccount(
   if (choice.kind === "cancel") return choice;
   if (choice.kind === "new" || choice.kind === "add") return choice;
   const row = input.rows.find((r) => r.id === choice.id);
-  return row ? { kind: "row", row } : { kind: "cancel" };
+  if (!row) return { kind: "cancel" };
+  return choice.kind === "remove" ? { kind: "remove", row } : { kind: "row", row };
 }
 
 export async function selectProvider(

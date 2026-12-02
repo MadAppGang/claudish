@@ -37,6 +37,16 @@ Three structural rules follow, and each removes a class of defect:
    the selector is gone, and the exit code is the last action's. A command that names its
    account opens no selector and stays one-shot. `remove` stays one-shot too.
 
+   `switch` on every provider with an account list offers `d  remove` in the hints. `d` asks in
+   the status area (`Remove <email or name> from claudish? y yes · n no`); only `y` answers yes,
+   and any other key ends the question with nothing done. Yes runs the same
+   `backend.remove(ref, { yes: true, disable: false, deleteFile: false })` as `claudish remove
+   <provider> <account> --yes`, then back to the selector with the backend's line (or its
+   refusal, the row still listed) and the cursor on the row after the removed one, or the one
+   before it when it was last. Which account may be removed is the backend's rule alone. The
+   last account removed reopens the selector with no rows; Enter and `d` do nothing there, and
+   `a` (Claude) still adds one.
+
    `switch` on a provider whose browser login decides the account (`loginDecidesAccount`, the
    Claude pool) offers `a  add` in the hints: the same `signIn({})` as `claudish add claude`,
    then back to the selector with the cursor on the row that was not listed before, or on the

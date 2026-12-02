@@ -17,6 +17,10 @@
  * result line where a copy's notice goes, and starts the cursor on the
  * account the action took. `a` (when offered) asks for a new account.
  *
+ * `d` (when offered) asks, in the status area, whether to remove the account
+ * under the cursor. Only `y` reports the removal; any other key ends the
+ * question and returns to the list with nothing chosen.
+ *
  * `c` copies the list as a Markdown table, built from the rows' data so every
  * cell is whole however narrow the dialog drew it. It is offered only with a
  * header, since the header names the table's columns. What a copy did shows
@@ -68,6 +72,8 @@ export interface PickerAccountRow {
   disabledReason?: string;
   /** Shown under the list while the row is focused. */
   detail?: string;
+  /** How the removal question names the account; the label when absent. */
+  name?: string;
 }
 
 export type AccountPickerChoice =
@@ -75,6 +81,8 @@ export type AccountPickerChoice =
   | { kind: "new"; label: string }
   /** The `a` key, offered by {@link AccountPickerProps.add}. */
   | { kind: "add" }
+  /** The `d` key confirmed with `y`, offered by {@link AccountPickerProps.remove}. */
+  | { kind: "remove"; id: string }
   | { kind: "cancel" };
 
 export interface AccountPickerProps {
@@ -97,6 +105,8 @@ export interface AccountPickerProps {
   focusId?: string;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
   add?: boolean;
+  /** Offers the `d` key, which asks first and then returns `{ kind: "remove" }`. */
+  remove?: boolean;
   onDone: (choice: AccountPickerChoice) => void;
 }
 
@@ -362,6 +372,15 @@ export function logoFor(
   return termHeight >= dialogRows + wordmarkRows(kind === "compact") ? kind : null;
 }
 
+/** The removal question for `row`: its name plain, the rest dim. */
+export function removalQuestion(row: PickerAccountRow): RowSegment[] {
+  return [
+    { text: "Remove ", dim: true },
+    { text: row.name ?? row.label, dim: false },
+    { text: " from claudish? y yes · n no", dim: true },
+  ];
+}
+
 export function AccountPicker({
   title,
   header,
@@ -372,6 +391,7 @@ export function AccountPicker({
   notice: openingNotice,
   focusId,
   add,
+  remove,
   onDone,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -391,6 +411,8 @@ export function AccountPicker({
   const [view, setView] = useState<"list" | "new">("list");
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  // The row the removal question is about, while it is asked.
+  const [confirming, setConfirming] = useState<PickerAccountRow | null>(null);
   const [notice, setNotice] = useState<{ text: string; seq: number } | null>(
     openingNotice ? { text: openingNotice, seq: 0 } : null
   );
@@ -481,6 +503,13 @@ export function AccountPicker({
     }
     setNotice(null);
     if (renderer.hasSelection) renderer.clearSelection();
+    if (confirming) {
+      setConfirming(null);
+      if (name === "y" && !key.ctrl && !key.meta && !key.shift) {
+        onDone({ kind: "remove", id: confirming.id });
+      }
+      return;
+    }
     if (name === "escape") {
       onDone({ kind: "cancel" });
       return;
@@ -493,12 +522,17 @@ export function AccountPicker({
       onDone({ kind: "add" });
       return;
     }
+    if (name === "d" && !key.ctrl && !key.meta && !key.shift && remove) {
+      const row = rows[cursor];
+      if (row && choosable(cursor)) setConfirming(row);
+      return;
+    }
     if (name === "up" || name === "down") {
       setCursor((c) => step(c, name === "up" ? -1 : 1));
       return;
     }
     if (name === "return" || name === "enter") {
-      if (!choosable(cursor)) return;
+      if (cursor >= count || !choosable(cursor)) return;
       if (cursor >= rows.length) {
         setView("new");
         setDraft("");
@@ -652,17 +686,42 @@ export function AccountPicker({
         ))}
         <box height={1} flexShrink={0}>
           <text>
-            <span fg={tokens.subtle}>{notice ? `  ${truncate(notice.text, inner - 2)}` : ""}</span>
+            {confirming ? (
+              [
+                { text: "  ", dim: true },
+                ...clipSegments(removalQuestion(confirming), inner - 2),
+              ].map((s, k) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
+                  key={k}
+                  fg={s.dim ? tokens.subtle : tokens.text}
+                >
+                  {s.text}
+                </span>
+              ))
+            ) : (
+              <span fg={tokens.subtle}>
+                {notice ? `  ${truncate(notice.text, inner - 2)}` : ""}
+              </span>
+            )}
           </text>
         </box>
         <Hints
-          hints={[
-            { key: "↑↓", label: "move" },
-            { key: "⏎", label: "choose" },
-            ...(add ? [{ key: "a", label: "add" }] : []),
-            ...(header ? [{ key: "c", label: "copy table" }] : []),
-            { key: "esc", label: "cancel" },
-          ]}
+          hints={
+            confirming
+              ? [
+                  { key: "y", label: "remove" },
+                  { key: "n", label: "keep" },
+                ]
+              : [
+                  { key: "↑↓", label: "move" },
+                  { key: "⏎", label: "choose" },
+                  ...(add ? [{ key: "a", label: "add" }] : []),
+                  ...(remove && rows.length > 0 ? [{ key: "d", label: "remove" }] : []),
+                  ...(header ? [{ key: "c", label: "copy table" }] : []),
+                  { key: "esc", label: "cancel" },
+                ]
+          }
         />
       </Dialog>
     </Centred>

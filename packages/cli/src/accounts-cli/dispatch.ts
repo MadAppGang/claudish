@@ -28,6 +28,8 @@ export type AccountChoice =
   | { kind: "new"; label: string }
   /** The `add` key: a login whose browser sign-in decides the account. */
   | { kind: "add" }
+  /** The `remove` key, confirmed in the selector. */
+  | { kind: "remove"; row: AccountRow }
   | { kind: "cancel" };
 
 /** What the selector shows besides the rows. */
@@ -38,6 +40,8 @@ export interface SelectorExtras {
   focusId?: string;
   /** Offers the `add` key. */
   add?: boolean;
+  /** Offers the `remove` key. */
+  remove?: boolean;
 }
 
 export interface AccountDispatchDeps {
@@ -334,7 +338,7 @@ function resultLine(lines: readonly string[]): string | undefined {
  * or label the result line names.
  */
 function actedOn(
-  choice: Exclude<AccountChoice, { kind: "cancel" }>,
+  choice: SelectorAction,
   before: readonly AccountRow[],
   after: readonly AccountRow[],
   line: string | undefined
@@ -355,14 +359,36 @@ function actedOn(
   )?.id;
 }
 
+/**
+ * After a removal, the row that was next to the removed one, or the one
+ * before it when it was last; the removed row itself when it is still listed.
+ */
+function neighbourOf(
+  removed: AccountRow,
+  before: readonly AccountRow[],
+  after: readonly AccountRow[]
+): string | undefined {
+  const kept = new Set(after.map((r) => r.id));
+  if (kept.has(removed.id)) return removed.id;
+  const at = before.findIndex((r) => r.id === removed.id);
+  const next = before.slice(at + 1).find((r) => kept.has(r.id));
+  const previous = before
+    .slice(0, Math.max(0, at))
+    .reverse()
+    .find((r) => kept.has(r.id));
+  return (next ?? previous ?? after[0])?.id;
+}
+
+/** A chosen action other than a removal, which the selector runs itself. */
+type SelectorAction = Exclude<AccountChoice, { kind: "cancel" } | { kind: "remove" }>;
+
 /** One chosen action's outcome, and the line the reopened selector shows for it. */
 async function runChosen(
   command: AccountCommand,
-  choice: Exclude<AccountChoice, { kind: "cancel" }>,
-  act: (choice: Exclude<AccountChoice, { kind: "cancel" }>) => Promise<string[]>
+  run: () => Promise<string[]>
 ): Promise<{ result: AccountCommandResult; notice: string | undefined }> {
   try {
-    const lines = await act(choice);
+    const lines = await run();
     return { result: ok(lines), notice: resultLine(lines) };
   } catch (err) {
     const notice =
@@ -381,6 +407,9 @@ async function runChosen(
  * the account list, with the action's result line under it and the cursor on
  * the account it took. Esc ends it; the result is every action's lines, and
  * the exit code of the last one.
+ *
+ * In `switch`, a removal confirmed in the selector runs what `remove <account>
+ * --yes` runs, and the cursor comes back on the row next to the removed one.
  */
 async function inSelector(
   command: AccountCommand,
@@ -388,14 +417,19 @@ async function inSelector(
   rows: AccountRow[],
   deps: AccountDispatchDeps,
   backend: AccountBackend,
-  act: (choice: Exclude<AccountChoice, { kind: "cancel" }>) => Promise<string[]>
+  act: (choice: SelectorAction) => Promise<string[]>
 ): Promise<AccountCommandResult> {
   const add = command.verb === "switch" && backend.loginDecidesAccount === true;
+  const remove = command.verb === "switch";
+  const offered: SelectorExtras = {
+    ...(add ? { add } : {}),
+    ...(remove ? { remove } : {}),
+  };
   const stdout: string[] = [];
   const stderr: string[] = [];
   let last: AccountCommandResult | undefined;
   let current = rows;
-  let extras: SelectorExtras = add ? { add } : {};
+  let extras: SelectorExtras = offered;
   for (;;) {
     const choice = await choose(command, entry, current, deps, backend, extras);
     if ("result" in choice) {
@@ -403,7 +437,11 @@ async function inSelector(
       return { stdout, stderr, exitCode: last.exitCode };
     }
     if (choice.kind === "cancel") return ok([CANCELLED]);
-    const ran = await runChosen(command, choice, act);
+    const ran = await runChosen(command, () =>
+      choice.kind === "remove"
+        ? backend.remove({ id: choice.row.id }, { yes: true, disable: false, deleteFile: false })
+        : act(choice)
+    );
     last = ran.result;
     const notice = ran.notice;
     stdout.push(...last.stdout);
@@ -419,9 +457,12 @@ async function inSelector(
         exitCode: 1,
       };
     }
-    const focusId = actedOn(choice, before, current, notice);
+    const focusId =
+      choice.kind === "remove"
+        ? neighbourOf(choice.row, before, current)
+        : actedOn(choice, before, current, notice);
     extras = {
-      ...(add ? { add } : {}),
+      ...offered,
       ...(notice === undefined ? {} : { notice }),
       ...(focusId === undefined ? {} : { focusId }),
     };

@@ -381,6 +381,125 @@ describe("an action chosen in the selector returns to the selector", () => {
     const { opened } = await runSelecting(["switch", "codex"], f.backend, []);
     expect(opened[0]?.add).toBeFalsy();
   });
+
+  describe("remove chosen in the switch selector", () => {
+    const THIRD: Row = { id: "cccccccccccc", label: "third", email: "third@example.com" };
+
+    /** A backend whose list loses each row `remove` is called with. */
+    function removing(initial: Row[], answer?: (id: string) => Promise<string[]>) {
+      let current = [...initial];
+      const f = fakeBackend(initial, { rows: async () => current.map((r) => tableOf(r)) });
+      f.backend.remove = async (...args) => {
+        f.calls.push({ method: "remove", args });
+        const id = (args[0] as { id: string }).id;
+        if (answer) return answer(id);
+        current = current.filter((r) => r.id !== id);
+        return [`Removed ${id}.`];
+      };
+      return f;
+    }
+
+    test("switch offers remove on every provider with an account list", async () => {
+      for (const provider of ["claude", "codex"]) {
+        const f = fakeBackend([WORK, SIDE]);
+        const { opened } = await runSelecting(["switch", provider], f.backend, []);
+        expect(opened[0]?.remove).toBe(true);
+      }
+    });
+
+    test("runs remove --yes, then reopens with its result and the cursor on the next row", async () => {
+      const f = removing([WORK, SIDE, THIRD]);
+      const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+        { kind: "remove", row: tableOf(SIDE) },
+      ]);
+      expect(f.calls).toEqual([
+        {
+          method: "remove",
+          args: [{ id: SIDE.id }, { yes: true, disable: false, deleteFile: false }],
+        },
+      ]);
+      expect(opened).toHaveLength(2);
+      expect(opened[1]?.rows.map((r) => r.id)).toEqual([WORK.id, THIRD.id]);
+      expect(opened[1]?.notice).toBe(`Removed ${SIDE.id}.`);
+      expect(opened[1]?.focusId).toBe(THIRD.id);
+      expect(opened[1]?.remove).toBe(true);
+      expect(result).toEqual({ stdout: [`Removed ${SIDE.id}.`], stderr: [], exitCode: 0 });
+    });
+
+    test("the last row removed puts the cursor on the row before it", async () => {
+      const f = removing([WORK, SIDE, THIRD]);
+      const { opened } = await runSelecting(["switch", "codex"], f.backend, [
+        { kind: "remove", row: tableOf(THIRD) },
+      ]);
+      expect(opened[1]?.focusId).toBe(SIDE.id);
+    });
+
+    test("the only account removed reopens the selector with no rows", async () => {
+      const f = removing([WORK]);
+      const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
+        { kind: "remove", row: tableOf(WORK) },
+      ]);
+      expect(opened).toHaveLength(2);
+      expect(opened[1]?.rows).toEqual([]);
+      expect(opened[1]?.notice).toBe(`Removed ${WORK.id}.`);
+      expect(opened[1]?.focusId).toBeUndefined();
+      expect(result.exitCode).toBe(0);
+    });
+
+    test("a refusal reopens with its message and the row still listed; esc exits 1", async () => {
+      const f = removing([WORK, SIDE], async () => {
+        throw new AccountCommandError(
+          1,
+          "the old Codex login file is removed only with --delete-file."
+        );
+      });
+      const { result, opened } = await runSelecting(["switch", "codex"], f.backend, [
+        { kind: "remove", row: tableOf(SIDE) },
+      ]);
+      expect(opened).toHaveLength(2);
+      expect(opened[1]?.notice).toBe(
+        "the old Codex login file is removed only with --delete-file."
+      );
+      expect(opened[1]?.rows.map((r) => r.id)).toEqual([WORK.id, SIDE.id]);
+      expect(opened[1]?.focusId).toBe(SIDE.id);
+      expect(result).toEqual({
+        stdout: [],
+        stderr: [
+          "claudish switch codex: the old Codex login file is removed only with --delete-file.",
+        ],
+        exitCode: 1,
+      });
+    });
+
+    test("a refusal returned as lines is shown as the result line", async () => {
+      const f = removing([WORK, SIDE], async () => [
+        "Not removed: Claude Code is logged in to it.",
+      ]);
+      const { opened } = await runSelecting(["switch", "claude"], f.backend, [
+        { kind: "remove", row: tableOf(WORK) },
+      ]);
+      expect(opened[1]?.notice).toBe("Not removed: Claude Code is logged in to it.");
+      expect(opened[1]?.focusId).toBe(WORK.id);
+    });
+
+    test("esc after a remove that followed a failed one exits with the last code", async () => {
+      let tries = 0;
+      const f = removing([WORK, SIDE], async (id) => {
+        tries++;
+        if (tries === 1) throw new Error("locks held");
+        return [`Removed ${id}.`];
+      });
+      const { result } = await runSelecting(["switch", "claude"], f.backend, [
+        { kind: "remove", row: tableOf(SIDE) },
+        { kind: "remove", row: tableOf(SIDE) },
+      ]);
+      expect(result).toEqual({
+        stdout: [`Removed ${SIDE.id}.`],
+        stderr: ["claudish switch claude: locks held"],
+        exitCode: 0,
+      });
+    });
+  });
 });
 
 describe("a login started from a selector runs in the login dialog", () => {
