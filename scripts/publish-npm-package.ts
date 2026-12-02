@@ -44,6 +44,21 @@ export interface PublishDeps {
   log(line: string): void;
 }
 
+/**
+ * What `npm view <name>@<version> version` says about `version`: the version on stdout with exit
+ * 0 is served, npm's `code E404` is absent, and every other answer is unknown.
+ */
+export function servedFromView(
+  exitCode: number,
+  stdout: string,
+  stderr: string,
+  version: string
+): Served {
+  if (exitCode === 0 && stdout.trim() === version) return "served";
+  if (/^npm error code E404$/m.test(stderr)) return "absent";
+  return "unknown";
+}
+
 function isDuplicateTlogEntry(stderr: string): boolean {
   return DUPLICATE_TLOG_ENTRY.every((marker) => stderr.includes(marker));
 }
@@ -103,9 +118,7 @@ function npmDeps(dir: string): PublishDeps {
         stdout: "pipe",
         stderr: "pipe",
       });
-      if (r.exitCode === 0 && r.stdout.toString().trim() === pkg.version) return "served";
-      if (r.stderr.toString().includes("E404")) return "absent";
-      return "unknown";
+      return servedFromView(r.exitCode ?? 1, r.stdout.toString(), r.stderr.toString(), pkg.version);
     },
     sleep: (ms) => Bun.sleep(ms),
     log: (line) => console.error(line),

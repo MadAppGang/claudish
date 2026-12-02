@@ -17,6 +17,7 @@ import {
   type PublishDeps,
   type Served,
   publishPackage,
+  servedFromView,
 } from "./publish-npm-package";
 
 const SCRIPT = join(import.meta.dir, "publish-npm-package.ts");
@@ -163,6 +164,37 @@ describe("publishPackage: the duplicate transparency-log entry (409)", () => {
     );
     expect(await publishPackage("pkg", deps)).toBe(1);
     expect(calls).toEqual(["publish"]);
+  });
+});
+
+describe("servedFromView: what `npm view <name>@<version> version` says", () => {
+  // Outputs of npm 11.21.3 (the npm of Node 24, which release.yml installs), captured 2026-12-02.
+  test("the version on stdout and exit 0 is served", () => {
+    expect(servedFromView(0, "14.32.1\n", "", "14.32.1")).toBe("served");
+  });
+
+  test("npm's E404 for the version is absent", () => {
+    const stderr = [
+      "npm error code E404",
+      "npm error 404 No match found for version 999.0.0",
+      "npm error 404",
+      "npm error 404  The requested resource 'claudish@999.0.0' could not be found or you do not have permission to access it.",
+    ].join("\n");
+    expect(servedFromView(1, "", stderr, "999.0.0")).toBe("absent");
+  });
+
+  test("a refused connection is unknown", () => {
+    const stderr = [
+      "npm error code ECONNREFUSED",
+      "npm error errno ECONNREFUSED",
+      "npm error FetchError: request to http://127.0.0.1:9/claudish failed, reason: connect ECONNREFUSED 127.0.0.1:9",
+    ].join("\n");
+    expect(servedFromView(1, "", stderr, "14.32.1")).toBe("unknown");
+  });
+
+  test("exit 0 with no version, or another version, is unknown", () => {
+    expect(servedFromView(0, "", "", "14.32.1")).toBe("unknown");
+    expect(servedFromView(0, "14.32.0\n", "", "14.32.1")).toBe("unknown");
   });
 });
 
