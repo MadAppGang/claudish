@@ -144,7 +144,7 @@ test("c copies every row as a Markdown table, untruncated, and says so", async (
   // Narrow enough that the drawn rows lose cells; the copy keeps them all.
   const ui = await mount(copied, { width: 50 });
   try {
-    expect(await ui.frame()).toContain(" c  copy ");
+    expect(await ui.frame()).toContain(" c  copy table ");
     await ui.press("c");
     expect(copied).toEqual([
       [

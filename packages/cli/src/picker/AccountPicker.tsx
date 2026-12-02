@@ -660,7 +660,7 @@ export function AccountPicker({
             { key: "↑↓", label: "move" },
             { key: "⏎", label: "choose" },
             ...(add ? [{ key: "a", label: "add" }] : []),
-            ...(header ? [{ key: "c", label: "copy" }] : []),
+            ...(header ? [{ key: "c", label: "copy table" }] : []),
             { key: "esc", label: "cancel" },
           ]}
         />
