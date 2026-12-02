@@ -294,6 +294,7 @@
   "src/handlers/fallback-handler.stream-failure.test.ts": 0,
   "src/handlers/fallback-handler.subscription-only.test.ts": 0,
   "src/handlers/fallback-handler.test.ts": 0,
+  "src/handlers/handler-set-offline-openrouter.test.ts": 0,
   "src/handlers/native-handler-advisor.test.ts": 0,
   "src/handlers/native-handler-follow.test.ts": 0.1,
   "src/handlers/native-handler-forward.test.ts": 0,

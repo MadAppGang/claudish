@@ -1094,8 +1094,13 @@ export async function createProxyServer(
       }
     }
 
-    // 7. OpenRouter Handler (default for any model with "/" or explicit OpenRouter spec)
-    return getOpenRouterHandler(target, invocationMode);
+    // 7. OpenRouter Handler (default for any model with "/" or explicit OpenRouter spec).
+    // An explicit `openrouter@` spec that is not a routed hop is named, so the
+    // bundled recommended list's offline refusal applies to it.
+    const hopOrigin = isPinnedSingleSpec ? pinnedHopOrigin : requestHopOrigin;
+    const named =
+      hasExplicitProvider && parseModelSpec(target).provider === "openrouter" && !hopOrigin;
+    return getOpenRouterHandler(target, invocationMode, named);
   };
 
   const app = new Hono();
