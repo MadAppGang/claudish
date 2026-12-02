@@ -2,6 +2,66 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.31.1] - 2026-12-01
+
+### Bug Fixes
+
+- record Claude Code trust for the pane root before a slot *(team)* ([`f71ea04`](https://github.com/MadAppGang/claudish/commit/f71ea0456d7ed77e7371cf731e50e84ed43ce021))
+- report the --add-dir trust dialog as first_run_dialog *(team)* ([`78d5b4a`](https://github.com/MadAppGang/claudish/commit/78d5b4a1752faf98926f7b568904d7a5bd81d077))
+
+### Documentation
+
+- update CHANGELOG.md for v14.31.0([`6cd45b3`](https://github.com/MadAppGang/claudish/commit/6cd45b305b37fba0dd25cfad2c2c770f1a3dcdb2))
+
+## [14.31.0] - 2026-12-01
+
+### Bug Fixes
+
+- run only the essential tier in a plain bun run test *(test)* ([`2f3248c`](https://github.com/MadAppGang/claudish/commit/2f3248cdcbd1caa3ff309689f196907eb022fb34))
+- document the require_pattern miss on a bold verdict word *(mcp)* ([`ca12b5a`](https://github.com/MadAppGang/claudish/commit/ca12b5a0f7b850858e00f52a4ed3f39ef315ae4f))
+- state in the team tool text that slots share your checkout *(mcp)* ([`c32af0d`](https://github.com/MadAppGang/claudish/commit/c32af0d3df113f70275a4a0a985e6c563e528a47))
+
+### Documentation
+
+- update CHANGELOG.md for v14.30.2([`07dedc2`](https://github.com/MadAppGang/claudish/commit/07dedc28f41e8f733f23732e34eaab9d9aa466cd))
+- list the scroll, transcript and replay team modes *(mcp)* ([`99b3ba8`](https://github.com/MadAppGang/claudish/commit/99b3ba8200844c794444384f4c970e5555badc0c))
+
+### New Features
+
+- limit test runs to two at once per machine with flock slots *(test)* ([`6c991d6`](https://github.com/MadAppGang/claudish/commit/6c991d6292e5466290262151d6ce2053ad53be5e))
+
+### Refactoring
+
+- build tools/list entries in enabledToolDefinitions *(mcp)* ([`e2cbeb7`](https://github.com/MadAppGang/claudish/commit/e2cbeb70ace11d6b64ce69dc6f141a95c70aa97a))
+
+## [14.30.2] - 2026-12-01
+
+### Bug Fixes
+
+- send the conversation key as the session-id header *(openai-codex)* ([`595e45c`](https://github.com/MadAppGang/claudish/commit/595e45c708b34231021e1d1d0db37c11b5b435d3))
+- run half the core count of hermetic tests in test:macos *(test)* ([`08f3a57`](https://github.com/MadAppGang/claudish/commit/08f3a574e3472058d4c8bbdad17c8bb762df1394))
+- write the fake Claude env dump by rename, not in place *(test)* ([`c782109`](https://github.com/MadAppGang/claudish/commit/c7821097fddb26c17debc23b394c8c7a980ec617))
+
+### Documentation
+
+- read the nightly --check on m1, where the parts run *(workbook)* ([`c7e491d`](https://github.com/MadAppGang/claudish/commit/c7e491dc7fe28e90e5f06a98cbc861272519e596))
+- run the nightly weekly parts on m1, not on the working Mac *(test)* ([`307ce7f`](https://github.com/MadAppGang/claudish/commit/307ce7f251f5c5b93e2d475a8a32f4a22ee2170a))
+- update CHANGELOG.md for v14.30.1([`16aff88`](https://github.com/MadAppGang/claudish/commit/16aff8868e7a87ca6e234f7e5d70b2b6d5174199))
+
+## [14.30.1] - 2026-11-30
+
+### Bug Fixes
+
+- show the Sonnet and Opus baselines missing from a session *(summary)* ([`df05780`](https://github.com/MadAppGang/claudish/commit/df05780754cec5aa264bed7b940b8e2e16407526))
+- use the newest Sonnet when no model is named *(classifier)* ([`ffdb671`](https://github.com/MadAppGang/claudish/commit/ffdb671b82b8ae7a5f7a8852a224d1a51f34d5c6))
+- use the newest Sonnet, not claude-sonnet-4-6, for images *(vision)* ([`a8857b5`](https://github.com/MadAppGang/claudish/commit/a8857b53a8531d4a501d35ead72c9a979a88b8a6))
+- trust an untrusted work_dir before its child boots *(mcp)* ([`9847587`](https://github.com/MadAppGang/claudish/commit/98475876b7a8295297b9f2cf6806546373aa313d))
+- read a work_dir child's plugin rows from installed_plugins.json *(mcp)* ([`32bc594`](https://github.com/MadAppGang/claudish/commit/32bc594fcb59ed6b36aa5a33399406a27e2a8d96))
+
+### Documentation
+
+- update CHANGELOG.md for v14.30.0([`c2605b5`](https://github.com/MadAppGang/claudish/commit/c2605b54d82b45fc1b707bbbb8ec9036e0256a14))
+
 ## [14.30.0] - 2026-11-29
 
 ### ⚠ BREAKING CHANGES

@@ -16,7 +16,6 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  lstatSync,
   openSync,
   readFileSync,
   readSync,
@@ -651,16 +650,6 @@ function remoteSettingsPath(
   return managed.remoteSettingsFile;
 }
 
-/** The hybrid sign-in cache's folder `managed` names for a child with `env` in `cwd`. */
-function hybridSettingsDirOf(
-  managed: Partial<ManagedPaths>,
-  env: Record<string, string | undefined>,
-  cwd: string
-): string | undefined {
-  if (managed.hybridSettingsDir === null) return join(claudeCodeConfigDir(env, cwd), "state");
-  return managed.hybridSettingsDir;
-}
-
 /**
  * The readable managed policy sources in `managed` ({@link ManagedPolicy}). A field absent
  * from `managed` is a source not read. `remoteSettingsFile: null` reads
@@ -698,87 +687,6 @@ export function readManagedPolicy(
     else if (value !== null) objects.push({ path, value });
   }
   return { objects, oversize };
-}
-
-/**
- * Whether anything exists at `path`, unread: `lstat` succeeds (a dangling symlink, a named
- * pipe and a folder all exist), or fails with anything but `ENOENT`/`ENOTDIR`.
- */
-function pathPresent(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return code !== "ENOENT" && code !== "ENOTDIR";
-  }
-}
-
-/**
- * The entries of folder `dir` that `keep` names: `[]` when nothing is at `dir`, `[dir]` when
- * something is there that cannot be listed (not a folder, or a folder that cannot be read).
- */
-function presentEntries(dir: string, keep: (name: string) => boolean): string[] {
-  if (!pathPresent(dir)) return [];
-  try {
-    return readdirSync(dir)
-      .filter(keep)
-      .sort()
-      .map((name) => join(dir, name));
-  } catch {
-    return [dir];
-  }
-}
-
-/**
- * Whether a `remote-settings.json` that exists sets nothing: a regular file (not a symlink) of
- * at most 8 MiB holding one JSON object whose every key starts with `$`. Claude Code drops
- * `$`-prefixed keys other than `$schema` as metadata before it applies the cache (2.1.332:
- * `_Vr`, `a.startsWith("$")&&a!=="$schema"`), and `$schema` sets nothing; an ordinary login
- * leaves a two-byte `{}` there. Anything else, unreadable included, sets something.
- */
-function remoteSettingsSetsNothing(path: string): boolean {
-  try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > REMOTE_SETTINGS_MAX_BYTES) return false;
-    const parsed: unknown = JSON.parse(readText(path));
-    return isPlainObject(parsed) && Object.keys(parsed).every((key) => key.startsWith("$"));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The first managed policy source that exists in any form, readable or not, else undefined.
- * Nothing is read or parsed but one case: `remote-settings.json` counts as absent when it sets
- * nothing ({@link remoteSettingsSetsNothing}). The rest: the managed preference plists,
- * `managed-settings.json`, any entry of `managed-settings.d` (one Claude Code skips included),
- * `managed-mcp.json`, any `hybrid-settings*.json` of the hybrid sign-in cache, and every
- * registry policy key `managed` lists.
- */
-export function managedPolicySourcePresent(
-  managed: Partial<ManagedPaths>,
-  env: Record<string, string | undefined>,
-  cwd: string
-): string | undefined {
-  const remote = remoteSettingsPath(managed, env, cwd);
-  if (remote !== undefined && pathPresent(remote) && !remoteSettingsSetsNothing(remote)) {
-    return remote;
-  }
-  const files = [...(managed.managedPreferencePlists ?? []), managed.managedSettingsFile];
-  for (const path of files) if (path !== undefined && pathPresent(path)) return path;
-  const dropInDir = managed.managedSettingsDropInDir;
-  const dropIn = dropInDir ? presentEntries(dropInDir, () => true)[0] : undefined;
-  if (dropIn !== undefined) return dropIn;
-  if (managed.managedMcpFile !== undefined && pathPresent(managed.managedMcpFile)) {
-    return managed.managedMcpFile;
-  }
-  const hybridDir = hybridSettingsDirOf(managed, env, cwd);
-  const hybrid = hybridDir
-    ? presentEntries(hybridDir, (n) => n.startsWith("hybrid-settings") && n.endsWith(".json"))[0]
-    : undefined;
-  if (hybrid !== undefined) return hybrid;
-  return managed.registryPolicyKeys?.[0];
 }
 
 /**
@@ -860,23 +768,34 @@ function registryPolicyState(answer: RegistryAnswer | null): "present" | "absent
 }
 
 /**
- * Whether a Windows policy key keeps a `--mcp-config` from the child: one that holds a
- * `Settings` value, or whose query cannot say, with a log line naming the key. Off win32
- * `managed.registryPolicyKeys` is empty and nothing is queried.
+ * The first Windows policy key that holds a `Settings` value claudish does not read, or whose
+ * query cannot say, with its state; else undefined. Off win32 `managed.registryPolicyKeys` is
+ * empty and nothing is queried.
  */
-function registryPolicyBlocksMcpConfig(managed: Partial<ManagedPaths>): boolean {
+export function unreadRegistryPolicy(
+  managed: Partial<ManagedPaths>
+): { key: string; state: "present" | "unknown" } | undefined {
   const read = managed.readRegistry ?? regQuery;
   for (const key of managed.registryPolicyKeys ?? []) {
     const state = registryPolicyState(read(key));
-    if (state === "absent") continue;
-    log(
-      state === "present"
-        ? `[mcp-session] no MCP server handed over: the policy key ${key} holds a Settings value, which claudish does not read`
-        : `[mcp-session] no MCP server handed over: the policy key ${key} could not be queried, so claudish cannot tell whether it is present`
-    );
-    return true;
+    if (state !== "absent") return { key, state };
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Whether a Windows policy key keeps a `--mcp-config` from the child ({@link
+ * unreadRegistryPolicy}), with a log line naming the key.
+ */
+function registryPolicyBlocksMcpConfig(managed: Partial<ManagedPaths>): boolean {
+  const unread = unreadRegistryPolicy(managed);
+  if (unread === undefined) return false;
+  log(
+    unread.state === "present"
+      ? `[mcp-session] no MCP server handed over: the policy key ${unread.key} holds a Settings value, which claudish does not read`
+      : `[mcp-session] no MCP server handed over: the policy key ${unread.key} could not be queried, so claudish cannot tell whether it is present`
+  );
+  return true;
 }
 
 /**
@@ -920,12 +839,6 @@ export interface ManagedPaths {
    * child's config dir (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
    */
   remoteSettingsFile: string | null;
-  /**
-   * The folder of the hybrid sign-in cache, whose `hybrid-settings*.json` feed Claude Code's
-   * policy layer. `null`: `state` in the child's config dir. Only its presence is checked,
-   * by the plugin probe's gate.
-   */
-  hybridSettingsDir: string | null;
   /**
    * The Windows policy keys Claude Code reads (win32 only; empty elsewhere). Each is queried
    * for a `Settings` value ({@link regQuery}).
@@ -981,7 +894,7 @@ function currentUsername(): string {
  * The managed policy sources on this machine: the three files in the directory of
  * `managedSettingsPath()` (macOS `/Library/Application Support/ClaudeCode`, Linux
  * `/etc/claude-code`), the managed preference plists on macOS, the child's own
- * `remote-settings.json` and hybrid sign-in cache, and on win32 the registry policy keys.
+ * `remote-settings.json`, and on win32 the registry policy keys.
  */
 export function realManagedPaths(platform: NodeJS.Platform = process.platform): ManagedPaths {
   const managedSettingsFile = managedSettingsPath();
@@ -993,7 +906,6 @@ export function realManagedPaths(platform: NodeJS.Platform = process.platform): 
     managedPreferencePlists:
       platform === "darwin" ? managedPreferencePlistsFor(currentUsername()) : [],
     remoteSettingsFile: null,
-    hybridSettingsDir: null,
     registryPolicyKeys: platform === "win32" ? [...WINDOWS_POLICY_KEYS] : [],
   };
 }

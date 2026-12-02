@@ -6,7 +6,7 @@
  *   bun scripts/ci-tests.ts --plan pane@6 [--tier essential|weekly|full|github]
  *   bun scripts/ci-tests.ts --run pane@1/6,pane@2/6,rest [--tier essential|weekly|full|github] [-- <bun test args>]
  *   bun scripts/ci-tests.ts --update-times <junit.xml>…
- *   bun scripts/ci-tests.ts --local <junit.xml> [-- <bun test args>]
+ *   bun scripts/ci-tests.ts --local <junit.xml> [--tier essential|weekly|full|github] [<file>…] [-- <bun test args>]
  *
  * Four tiers. `full` is every file. `essential` (the default of `--plan` and `--run`) is what a
  * pull request and `bun run test:macos` run: test-tiers.json names at most three files for each
@@ -22,11 +22,18 @@
  * a file twice, more than three files for one category, a category twice, or a prefix twice or
  * sharing files with another, stops `--plan` and `--run`.
  *
- * `--local` is the package's `test` script: a plain `bun test` that also writes a junit report
- * and prints the slowest files from it, so a slow local run names its slow files.
+ * `--local` is the package's `test` script: a `bun test` that also writes a junit report and
+ * prints the slowest files from it, so a slow local run names its slow files. With no file
+ * arguments it runs the essential tier (`--tier` picks another), every group, for this platform;
+ * with file arguments (`bun run test src/x.test.ts`) it runs exactly those.
+ *
+ * `--local` and `--run` first take a machine-wide test slot (test-slots.ts): at most
+ * `CLAUDISH_TEST_SLOTS` (default 2) runs at once across every worktree, and a run that finds
+ * none free waits. `--list`, `--plan` and `--update-times` take none.
  *
  * `--run` takes groups (`rest`) and slices (`pane@2/6`: the 2nd of 6 slices of `pane`). Several
- * run as concurrent `bun test` processes, each output line prefixed with its label. `{label}` in
+ * run as concurrent `bun test` processes, each output line prefixed with its label. `--jobs N`
+ * runs at most N of them at once, in the listed order; without it they all start together. `{label}` in
  * a passed-through argument becomes the label (`pane-2of6`), so each process can write its own
  * `--reporter-outfile`. The exit code is non-zero when any process fails.
  *
@@ -43,6 +50,7 @@
  */
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { takeTestSlot } from "./test-slots.ts";
 
 const CLI = join(import.meta.dir, "..");
 const TIMES = join(import.meta.dir, "ci-test-times.json");
@@ -488,10 +496,60 @@ export function slowestReport(times: Record<string, number>, n: number): string[
   ];
 }
 
+/** `bun test` options that take the next argument as their value (`-t name`, `--timeout 9000`). */
+const VALUE_OPTIONS = new Set([
+  "-t",
+  "--test-name-pattern",
+  "--timeout",
+  "--rerun-each",
+  "--retry",
+  "--seed",
+  "--coverage-reporter",
+  "--coverage-dir",
+  "--reporter",
+  "--reporter-outfile",
+  "--max-concurrency",
+  "--path-ignore-patterns",
+  "--parallel-delay",
+  "--shard",
+  "--timings",
+  "--preload",
+  "-r",
+]);
+
+/** True when `args` name test files or path filters, not only options. */
+function hasFileArguments(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (VALUE_OPTIONS.has(a)) i++;
+    else if (!a.startsWith("-")) return true;
+  }
+  return false;
+}
+
 /**
- * A plain `bun test` in this package (Bun's own discovery and file order, every file), with a
- * junit report written to `outfile` and the slowest files printed after it. The exit code is
- * `bun test`'s, report or not.
+ * What `--local` passes to `bun test` after its reporter options: `args` alone when they name
+ * files (`bun run test src/x.test.ts`), else `args` and the files of `tier` (`essential` when
+ * absent), every group, for `platform`.
+ */
+export function localBunArgs(
+  args: string[],
+  tier: Tier | undefined,
+  files: string[],
+  data: TierData,
+  times: Record<string, number>,
+  platform: string
+): string[] {
+  if (hasFileArguments(args)) return args;
+  return [
+    ...args,
+    ...forPlatform(filesInTier(files, tier ?? "essential", data, times), data, platform),
+  ];
+}
+
+/**
+ * A `bun test` in this package with a junit report written to `outfile` and the slowest files
+ * printed after it. The exit code is `bun test`'s, report or not.
  */
 async function local(outfile: string, bunArgs: string[]): Promise<number> {
   const out = resolvePath(process.cwd(), outfile);
@@ -499,7 +557,9 @@ async function local(outfile: string, bunArgs: string[]): Promise<number> {
   rmSync(out, { force: true });
   const proc = Bun.spawn(
     [process.execPath, "test", "--reporter=junit", `--reporter-outfile=${out}`, ...bunArgs],
-    { cwd: CLI, stdout: "inherit", stderr: "inherit" }
+    // `env` spelled out: Bun.spawn's default is the environment this process STARTED with,
+    // without the held-slot marker takeTestSlot set since.
+    { cwd: CLI, env: { ...process.env }, stdout: "inherit", stderr: "inherit" }
   );
   const code = await proc.exited;
   let times: Record<string, number> = {};
@@ -542,6 +602,7 @@ async function run(
   const started = performance.now();
   const proc = Bun.spawn([process.execPath, "test", ...args, ...files], {
     cwd: CLI,
+    env: { ...process.env },
     stdout: prefixed ? "pipe" : "inherit",
     stderr: prefixed ? "pipe" : "inherit",
   });
@@ -558,7 +619,38 @@ async function run(
 }
 
 const USAGE =
-  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [-- <bun test args>]";
+  "usage: ci-tests.ts --list | --plan <group>@<n> [--tier essential|weekly|full|github] | --run <group|group@i/n>[,…] [--tier essential|weekly|full|github] [--jobs <n>] [-- <bun test args>] | --update-times <junit.xml>… | --local <junit.xml> [--tier essential|weekly|full|github] [<file>…] [-- <bun test args>]";
+
+/** `--jobs <n>` taken out of our own arguments; `undefined` (every run at once) when absent. */
+export function takeJobs(own: string[]): { jobs: number | undefined; rest: string[] } {
+  const at = own.indexOf("--jobs");
+  if (at === -1) return { jobs: undefined, rest: own };
+  const value = own[at + 1] ?? "";
+  if (!/^[1-9]\d*$/.test(value))
+    throw new Error(`--jobs needs a whole number of 1 or more, not "${value}"`);
+  return { jobs: Number(value), rest: [...own.slice(0, at), ...own.slice(at + 2)] };
+}
+
+/**
+ * Runs `task` over `items` with at most `jobs` in flight, starting them in order.
+ * The results keep the order of `items`.
+ */
+export async function runPool<T, R>(
+  items: readonly T[],
+  jobs: number,
+  task: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await task(items[i] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, worker));
+  return results;
+}
 
 /** `--tier <name>` taken out of our own arguments; `essential` when absent. */
 function takeTier(own: string[]): { tier: Tier; rest: string[] } {
@@ -572,10 +664,32 @@ function takeTier(own: string[]): { tier: Tier; rest: string[] } {
   return { tier: name as Tier, rest: [...own.slice(0, at), ...own.slice(at + 2)] };
 }
 
+/**
+ * Takes a machine-wide test slot (test-slots.ts) for the rest of this process, waiting for one
+ * when every slot is held; exits 2 on an invalid `CLAUDISH_TEST_SLOTS`. The kernel frees the
+ * slot when this process exits, however it exits.
+ */
+async function takeSlotOrExit(): Promise<void> {
+  try {
+    await takeTestSlot();
+  } catch (err) {
+    console.error(`[ci-tests] ${(err as Error).message}`);
+    process.exit(2);
+  }
+}
+
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const dash = argv.indexOf("--");
-  const { tier, rest: own } = takeTier(dash === -1 ? argv : argv.slice(0, dash));
+  const { tier, rest: afterTier } = takeTier(dash === -1 ? argv : argv.slice(0, dash));
+  let jobs: number | undefined;
+  let own: string[];
+  try {
+    ({ jobs, rest: own } = takeJobs(afterTier));
+  } catch (err) {
+    console.error(`[ci-tests] ${(err as Error).message}`);
+    process.exit(2);
+  }
   const bunArgs = dash === -1 ? [] : argv.slice(dash + 1);
   const all = byGroup(discover());
   const times = readTimes();
@@ -622,7 +736,14 @@ if (import.meta.main) {
     console.log(`[ci-tests] ${Object.keys(sorted).length} files timed in ${TIMES}`);
   } else if (command === "--local" && value) {
     // `bun run test <file>` appends the file with no `--`, so it arrives as our own argument.
-    process.exit(await local(value, [...own.slice(2), ...bunArgs]));
+    const args = [...own.slice(2), ...bunArgs];
+    let selected = args;
+    if (!hasFileArguments(args)) {
+      selected = localBunArgs(args, tier, discover(), checkedTiers(), times, process.platform);
+      console.log(`[ci-tests] tier ${tier}: ${selected.length - args.length} files`);
+    }
+    await takeSlotOrExit();
+    process.exit(await local(value, selected));
   } else if (command === "--run" && value) {
     const wanted = value.split(",").filter(Boolean);
     const groups = tiered();
@@ -634,15 +755,14 @@ if (import.meta.main) {
       }
     }
     console.log(`[ci-tests] tier ${tier}`);
+    await takeSlotOrExit();
     // A slice of a group the tier has thinned can be empty; the group's files are all in the
     // other slices, so it has nothing to run and nothing to fail.
-    const codes = await Promise.all(
-      runs.map((r) => {
-        if (r.files.length > 0) return run(r.label, r.files, bunArgs, runs.length > 1);
-        console.log(`[ci-tests] ${r.label}: no files in the ${tier} tier`);
-        return Promise.resolve(0);
-      })
-    );
+    const codes = await runPool(runs, jobs ?? runs.length, (r) => {
+      if (r.files.length > 0) return run(r.label, r.files, bunArgs, runs.length > 1);
+      console.log(`[ci-tests] ${r.label}: no files in the ${tier} tier`);
+      return Promise.resolve(0);
+    });
     process.exit(codes.some((c) => c !== 0) ? 1 : 0);
   } else {
     throw new Error(USAGE);

@@ -42,6 +42,21 @@ The one derivation is `conversationKey()` (`providers/transport/conversation-key
 `claudish_` + sha256 of Claude Code's `session_id` from `metadata.user_id`, 32 hex.
 Codex sends it as `prompt_cache_key`; OpenCode Zen sends it as `x-opencode-session`.
 
+The ChatGPT Codex backend routes cache affinity on the `session-id` request header,
+not on the body's `prompt_cache_key` (Codex CLI source: `codex-rs/core/src/client.rs`,
+`responses_session_id`: "ChatGPT derives cache affinity from the Responses session-id
+header"). On the OAuth path only (`auth.arm === "oauth"`, the discriminator billing
+uses) claudish therefore also sends the conversation key as the `session-id` and
+`thread-id` headers, derived per call in `getHeaders`. That header value equals the
+body's `prompt_cache_key` unless the payload set that key explicitly, which
+`transformPayload` keeps. The metered api-key path to api.openai.com sends its
+artifact's headers unchanged, with neither header. A request with no Claude Code
+session id falls back to the per-process key, so under `serve` all such conversations
+share one `session-id` and one cache affinity, as they already shared the body key.
+Measured before this: the `cx@` ledger read 27.6% of input from cache (3873 responses,
+2026-11-28 to 12-01), while Codex CLI on the same accounts read 96.9% (472 turns). Codex CLI also echoes the server's `x-codex-turn-state` within a turn for
+sticky routing; claudish does not send it.
+
 OpenCode Zen Go began answering every request without that header with
 `400 {"type":"MissingSessionID"}` (measured 2026-09-12; claudish's routing chain
 then stepped silently to the next provider). `OpenCodeZenTransport` adds it on

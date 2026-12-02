@@ -1,18 +1,25 @@
 /** Process-level coverage for caller setup inheritance in a real headless magmux pane. */
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 
-import * as logger from "../logger.js";
+import { sockRootFor } from "../pane/pane-launch.js";
+import {
+  MAX_LIVE_PANES,
+  livePaneCount,
+  releasePaneReservations,
+  reservePanes,
+} from "../pane/pane-registry.js";
 import {
   MAGMUX,
   NO_MAGMUX_MESSAGE,
@@ -22,17 +29,16 @@ import {
   waitNoOrphans,
 } from "../pane/test-helpers/hermetic-env.js";
 import { FINISH_PANE_TEST_HOOK_MS, FINISH_PANE_TEST_MS } from "../test-helpers/team-pane.js";
-import type { HostLaunchReader } from "./host-launch.js";
 import { SessionManager } from "./session-manager.js";
-import {
-  type FakeClaude,
-  processAlive,
-  writeFakeClaude,
-} from "./test-helpers/fake-claude-plugin-probe.js";
 
 const T_PANE = 30_000;
 
-type ChildProbe = { argv: string[]; env: Record<string, string>; cwd: string };
+type ChildProbe = {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  claudeJson: string | null;
+};
 type InheritedSettings = { enabledPlugins: Record<string, boolean>; model?: string };
 type McpConfigFile = { mcpServers: Record<string, unknown> };
 
@@ -97,16 +103,12 @@ describe.skipIf(!MAGMUX)(
     let sessionsDir: string;
     let probe: string;
     let managers: SessionManager[];
-    let fake: FakeClaude;
 
     beforeEach(() => {
       t = makePaneTestEnv();
       sessionsDir = join(t.tmp, "sessions");
       probe = join(t.tmp, "probe-{session}.json");
       managers = [];
-      const fakeDir = join(t.tmp, "fake-claude");
-      mkdirSync(fakeDir);
-      fake = writeFakeClaude(fakeDir);
     });
 
     afterEach(async () => {
@@ -117,31 +119,13 @@ describe.skipIf(!MAGMUX)(
       expect(report).toEqual({ processes: [], files: [] });
     }, FINISH_PANE_TEST_HOOK_MS);
 
-    function makeManager(
-      env: Record<string, string> = t.env,
-      opts: {
-        pluginProbeTimeoutMs?: number;
-        readHostLaunch?: HostLaunchReader;
-      } = {}
-    ): SessionManager {
+    function makeManager(env: Record<string, string> = t.env): SessionManager {
       // An empty managed dir: the machine's own managed files never decide a result here.
       const managed = join(t.tmp, "managed");
       const manager = new SessionManager({
         sessionsDir,
         hostPid: 1,
-        // The caller is a plain `claude` launch in the caller repository: no process of the
-        // machine is read.
-        readHostLaunch: (pid) =>
-          pid === 1 ? { argv: ["claude"], cwd: join(t.tmp, "caller"), env: {} } : null,
-        pluginPolicyPlatform: "other",
-        // The plugin probe runs the fake `claude`, never Claude Code.
-        parentEnv: {
-          ...env,
-          FAKE_PROBE_FILE: probe,
-          CLAUDE_PATH: fake.binary,
-          FAKE_CLAUDE_PLAN: fake.planFile,
-        },
-        ...opts,
+        parentEnv: { ...env, FAKE_PROBE_FILE: probe },
         paneTimings: { replStableMs: 200 },
         managedPaths: {
           managedSettingsFile: join(managed, "managed-settings.json"),
@@ -152,7 +136,6 @@ describe.skipIf(!MAGMUX)(
             join(managed, "prefs", "com.anthropic.claudecode.plist"),
           ],
           remoteSettingsFile: join(managed, "remote-settings.json"),
-          hybridSettingsDir: join(managed, "state"),
           registryPolicyKeys: [],
           // the plists are JSON text here: no plutil, and nothing under /Library
           readPlist: (path) => readFileSync(path, "utf-8"),
@@ -487,23 +470,14 @@ describe.skipIf(!MAGMUX)(
       T_PANE
     );
 
-    /* ───────────── the caller's plugin copies, from the plugin probe ───────────── */
+    /* ───────────── the caller's plugin copies, from Claude Code's config files ───────────── */
 
-    type Loaded = { name: string; path: string; source: string; version?: string };
-
-    /** A plugin copy under the test's temp dir whose manifest names it `name`. */
-    function pluginCopy(name: string, version: string, folder = name): string {
-      const dir = join(t.tmp, "cache", "m", folder, version);
+    /** A plugin copy in the test's plugin cache whose manifest names it `name`. */
+    function pluginCopy(name: string, version: string): string {
+      const dir = join(t.env.CLAUDE_CONFIG_DIR as string, "plugins", "cache", "m", name, version);
       put(join(dir, ".claude-plugin", "plugin.json"), { name, version });
       return dir;
     }
-
-    const loaded = (name: string, path: string, version?: string): Loaded => ({
-      name,
-      path,
-      source: `${name}@m`,
-      ...(version ? { version } : {}),
-    });
 
     /** Every `--plugin-dir` value in an argv, in order; fails on the `=` spelling. */
     function pluginDirs(argv: string[]): string[] {
@@ -518,62 +492,60 @@ describe.skipIf(!MAGMUX)(
       >;
     }
 
-    /** Every fake probe run so far is gone. */
-    function expectProbesGone(): void {
-      for (const run of fake.runs()) expect(processAlive(run.pid)).toBe(false);
-    }
-
     function expectNoInheritedPlugins(child: ChildProbe, sessionDir: string): void {
       expect(pluginDirs(child.argv)).toEqual([]);
       expect(spawnRecord(sessionDir)).not.toHaveProperty("inheritedPlugins");
     }
 
     /**
-     * The probe lists of a caller at `caller` (created, a main checkout) and a `work` (created):
-     * the caller loads alpha 2.0.0, gamma 1.0.0, beta 1.0.0, a caller `@inline` copy and a
-     * builtin; the child loads alpha 1.0.0 and gamma 1.0.0.
+     * Claude Code's config for a caller at `caller` (created, a main checkout) and a `work`
+     * (created): alpha is installed for the caller's project at 2.0.0, listed before its user
+     * row at 1.0.0; beta is installed for the caller's project only; gamma for the user only.
+     * The user settings enable all three.
      */
-    function scriptProbes(
-      caller: string,
-      work: string,
-      opts: { alphaFolder?: string } = {}
-    ): { alpha2: string; beta1: string } {
+    function installPlugins(caller: string, work: string): { alpha2: string; beta1: string } {
       mainCheckout(caller);
       mkdirSync(work, { recursive: true });
-      const alpha2 = pluginCopy("alpha", "2.0.0", opts.alphaFolder);
-      const alpha1 = pluginCopy("alpha", "1.0.0", opts.alphaFolder);
+      const callerReal = realpathSync(caller);
+      const alpha2 = pluginCopy("alpha", "2.0.0");
+      const alpha1 = pluginCopy("alpha", "1.0.0");
       const beta1 = pluginCopy("beta", "1.0.0");
       const gamma1 = pluginCopy("gamma", "1.0.0");
-      const own = pluginCopy("own", "0.1.0");
-      fake.setPlan({
-        mode: "ok",
-        lists: {
-          [realpathSync(caller)]: [
-            loaded("alpha", alpha2, "2.0.0"),
-            loaded("gamma", gamma1, "1.0.0"),
-            loaded("beta", beta1, "1.0.0"),
-            { name: "own", path: own, source: "own@inline", version: "0.1.0" },
-            { name: "cc-plugin-privacy", path: "builtin", source: "cc-plugin-privacy@builtin" },
-          ],
-          [realpathSync(work)]: [
-            loaded("alpha", alpha1, "1.0.0"),
-            loaded("gamma", gamma1, "1.0.0"),
-          ],
+      const cfg = t.env.CLAUDE_CONFIG_DIR as string;
+      const row = (scope: string, installPath: string, version: string) => ({
+        scope,
+        ...(scope === "project" ? { projectPath: callerReal } : {}),
+        installPath,
+        version,
+        installedAt: "2026-01-01T00:00:00.000Z",
+        lastUpdated: "2026-01-01T00:00:00.000Z",
+      });
+      put(join(cfg, "plugins", "installed_plugins.json"), {
+        version: 2,
+        plugins: {
+          "alpha@m": [row("project", alpha2, "2.0.0"), row("user", alpha1, "1.0.0")],
+          "beta@m": [row("project", beta1, "1.0.0")],
+          "gamma@m": [row("user", gamma1, "1.0.0")],
         },
+      });
+      put(join(cfg, "settings.json"), {
+        enabledPlugins: { "alpha@m": true, "beta@m": true, "gamma@m": true },
       });
       return { alpha2, beta1 };
     }
 
     test(
-      "hands an outside work_dir child the caller's copies the two probes disagree on, after the inherited --mcp-config and before the caller's flags",
+      "hands an outside work_dir child the caller's copies it would load at another version or not at all, after the inherited --mcp-config and before the caller's flags",
       async () => {
         const caller = join(t.tmp, "caller");
         const work = join(t.tmp, "work");
-        const { alpha2, beta1 } = scriptProbes(caller, work);
+        const { alpha2, beta1 } = installPlugins(caller, work);
         writeCallerMcp(caller);
-        // the empty server-managed cache an ordinary login leaves does not stop the probes
-        put(join(t.tmp, "managed", "remote-settings.json"), "{}");
-        const manager = makeManager({ ...t.env, ANTHROPIC_API_KEY: "sk-ant-probe-never-sees" });
+        // a managed source that sets no plugin key does not stop the hand-over
+        put(join(t.tmp, "managed", "managed-settings.json"), {
+          permissions: { deny: ["Bash(rm:*)"] },
+        });
+        const manager = makeManager();
 
         const { child, sessionDir } = await startChild(manager, {
           cwd: work,
@@ -598,29 +570,10 @@ describe.skipIf(!MAGMUX)(
           { id: "alpha@m", version: "2.0.0" },
           { id: "beta@m", version: "1.0.0" },
         ]);
-        expect(spawn.pluginProbe).toBe("ok");
+        expect(spawn.pluginHandover).toBe("ok");
         expect(readFileSync(join(sessionDir, "spawn.json"), "utf-8")).not.toContain(
-          join(t.tmp, "cache")
+          join(t.env.CLAUDE_CONFIG_DIR as string, "plugins")
         );
-
-        const runs = fake.runs();
-        expect(runs.map((r) => r.cwd).sort()).toEqual(
-          [realpathSync(caller), realpathSync(work)].sort()
-        );
-        for (const run of runs) {
-          expect(run.baseUrl).toBe("http://127.0.0.1:9");
-          expect(run.credentialVars).toEqual([]);
-          expect(run.argv.slice(-2)).toEqual(["-p", "/effort"]);
-          expect(run.argv).not.toContain("--effort");
-          const settings = run.settings as {
-            disableAllHooks?: unknown;
-            env?: Record<string, string>;
-          };
-          expect(settings.disableAllHooks).toBe(true);
-          expect(settings.env?.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:9");
-          expect(settings.env?.ANTHROPIC_API_KEY).toBe("");
-        }
-        expectProbesGone();
         await manager.shutdownAll();
         expect(readdirSync(work)).toEqual([]);
       },
@@ -628,11 +581,11 @@ describe.skipIf(!MAGMUX)(
     );
 
     test(
-      "starts no probe and hands no --plugin-dir to a child in the same repository",
+      "hands no --plugin-dir to a child in the same repository",
       async () => {
         const caller = join(t.tmp, "caller");
         const work = join(caller, "sub");
-        scriptProbes(caller, work);
+        installPlugins(caller, work);
         const manager = makeManager();
 
         const { child, sessionDir } = await startChild(manager, {
@@ -642,207 +595,57 @@ describe.skipIf(!MAGMUX)(
         });
 
         expectNoInheritedPlugins(child, sessionDir);
-        expect(spawnRecord(sessionDir)).not.toHaveProperty("pluginProbe");
-        expect(fake.runs()).toEqual([]);
+        expect(spawnRecord(sessionDir)).not.toHaveProperty("pluginHandover");
         await manager.shutdownAll();
       },
       T_PANE
     );
 
     test(
-      "starts no probe when setup inheritance is off",
+      "hands no --plugin-dir when setup inheritance is off",
       async () => {
         const caller = join(t.tmp, "caller");
         const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
+        installPlugins(caller, work);
         const manager = makeManager();
 
         const { child, sessionDir } = await startChild(manager, { cwd: work, claudishFlags: [] });
 
         expectNoInheritedPlugins(child, sessionDir);
-        expect(fake.runs()).toEqual([]);
+        expect(spawnRecord(sessionDir)).not.toHaveProperty("pluginHandover");
         await manager.shutdownAll();
       },
       T_PANE
     );
 
     test(
-      "starts no probe and hands no --plugin-dir and no --mcp-config under a managed disableSideloadFlags",
+      "hands no --plugin-dir and no --mcp-config under a managed disableSideloadFlags, in the settings file or a preference plist",
       async () => {
         const caller = join(t.tmp, "caller");
         const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
+        installPlugins(caller, work);
         writeCallerMcp(caller);
-        put(join(t.tmp, "managed", "managed-settings.json"), { disableSideloadFlags: true });
-        const manager = makeManager();
+        for (const source of [
+          join(t.tmp, "managed", "managed-settings.json"),
+          join(t.tmp, "managed", "prefs", "com.anthropic.claudecode.plist"),
+        ]) {
+          rmSync(join(t.tmp, "managed"), { recursive: true, force: true });
+          put(source, { disableSideloadFlags: true });
+          const manager = makeManager();
 
-        const { child, sessionDir } = await startChild(manager, {
-          cwd: work,
-          setupFrom: caller,
-          claudishFlags: [],
-        });
+          const { child, sessionDir } = await startChild(manager, {
+            cwd: work,
+            setupFrom: caller,
+            claudishFlags: [],
+          });
 
-        expectNoInheritedPlugins(child, sessionDir);
-        expectNoInheritedMcp(child, sessionDir);
-        expect(spawnRecord(sessionDir).pluginProbe).toBe("managed_policy_present");
-        expect(fake.runs()).toEqual([]);
-        await manager.shutdownAll();
-      },
-      T_PANE
-    );
-
-    test(
-      "a probe that prints an assistant event, never prints init, exits 1, prints malformed plugins or ends on a fatal result hands over nothing, logs why, and is gone",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
-        const { lists } = JSON.parse(readFileSync(fake.planFile, "utf-8")) as {
-          lists: Record<string, unknown[]>;
-        };
-        const manager = makeManager(t.env, { pluginProbeTimeoutMs: 1_000 });
-        const cases = [
-          ["assistant", "assistant_before_init"],
-          ["noinit", "timeout"],
-          ["exit1", "exited_before_init"],
-          ["malformed", "plugins_malformed"],
-          ["fatal", "bad_result"],
-        ] as const;
-
-        for (const [mode, cause] of cases) {
-          fake.setPlan({ mode, lists });
-          const logged = spyOn(logger, "log").mockImplementation(() => {});
-          let started: { child: ChildProbe; sessionDir: string };
-          let lines: string[];
-          try {
-            started = await startChild(manager, {
-              cwd: work,
-              setupFrom: caller,
-              claudishFlags: [],
-            });
-          } finally {
-            lines = logged.mock.calls.map((c) => String(c[0]));
-            logged.mockRestore();
-          }
-          expect(lines.filter((l) => l.includes(cause))).toHaveLength(1);
-          expectNoInheritedPlugins(started.child, started.sessionDir);
-          expect(spawnRecord(started.sessionDir).pluginProbe).toBe(cause);
-          expectProbesGone();
+          expectNoInheritedPlugins(child, sessionDir);
+          expectNoInheritedMcp(child, sessionDir);
+          expect(spawnRecord(sessionDir).pluginHandover).toBe("sideload_flags_disabled");
+          await manager.shutdownAll();
         }
-        await manager.shutdownAll();
       },
       T_PANE * 2
-    );
-
-    test(
-      "hands a plugin path with a space over as one argv token",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        const { alpha2 } = scriptProbes(caller, work, { alphaFolder: "alpha sp" });
-        const manager = makeManager();
-
-        const { child } = await startChild(manager, {
-          cwd: work,
-          setupFrom: caller,
-          claudishFlags: [],
-        });
-
-        expect(alpha2).toContain(" ");
-        expect(pluginDirs(child.argv)[0]).toBe(alpha2);
-        await manager.shutdownAll();
-      },
-      T_PANE
-    );
-
-    test(
-      "a shutdown while the plugin probes hang kills them, removes their settings files and starts no pane",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
-        const { lists } = JSON.parse(readFileSync(fake.planFile, "utf-8")) as {
-          lists: Record<string, unknown[]>;
-        };
-        fake.setPlan({ mode: "noinit", lists });
-        const manager = makeManager(t.env, { pluginProbeTimeoutMs: 25_000 });
-
-        const logged = spyOn(logger, "log").mockImplementation(() => {});
-        let created: { error?: unknown };
-        try {
-          const creating = manager
-            .createSession({ model: "fake-env_probe", cwd: work, setupFrom: caller })
-            .then(
-              () => ({}),
-              (error: unknown) => ({ error })
-            );
-          await waitUntil(() => fake.runs().length === 2);
-          const shutdownStarted = Date.now();
-          await manager.shutdownAll();
-          // the hung probes are killed, not waited out
-          expect(Date.now() - shutdownStarted).toBeLessThan(10_000);
-          expectProbesGone();
-          created = await creating;
-        } finally {
-          logged.mockRestore();
-        }
-
-        expect(String(created.error)).toContain("shutting down");
-        for (const run of fake.runs()) {
-          const settings = run.argv[run.argv.indexOf("--settings") + 1] as string;
-          expect(existsSync(settings)).toBe(false);
-        }
-        expect(existsSync(sessionsDir) ? readdirSync(sessionsDir) : []).toEqual([]);
-      },
-      T_PANE
-    );
-
-    test(
-      "a start that enters while a shutdown is under way starts no probe and no pane",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
-        const { lists } = JSON.parse(readFileSync(fake.planFile, "utf-8")) as {
-          lists: Record<string, unknown[]>;
-        };
-        fake.setPlan({ mode: "noinit", lists });
-        const manager = makeManager(t.env, { pluginProbeTimeoutMs: 4_000 });
-        const settle = (p: Promise<string>) =>
-          p.then(
-            () => ({}),
-            (error: unknown) => ({ error })
-          );
-
-        const logged = spyOn(logger, "log").mockImplementation(() => {});
-        let first: { error?: unknown };
-        let late: { error?: unknown };
-        try {
-          const creating = settle(
-            manager.createSession({ model: "fake-env_probe", cwd: work, setupFrom: caller })
-          );
-          await waitUntil(() => fake.runs().length === 2);
-          // the shutdown has begun and is waiting on the first start when the second arrives
-          const shutdown = manager.shutdownAll();
-          const lateStart = settle(
-            manager.createSession({ model: "fake-env_probe", cwd: work, setupFrom: caller })
-          );
-          await shutdown;
-          first = await creating;
-          late = await lateStart;
-          // a late start that slipped through would be probing now
-          await Bun.sleep(500);
-        } finally {
-          logged.mockRestore();
-        }
-
-        expect(String(first.error)).toContain("shutting down");
-        expect(String(late.error)).toContain("shutting down");
-        expect(fake.runs()).toHaveLength(2);
-        expectProbesGone();
-        expect(existsSync(sessionsDir) ? readdirSync(sessionsDir) : []).toEqual([]);
-      },
-      T_PANE
     );
 
     test(
@@ -850,23 +653,17 @@ describe.skipIf(!MAGMUX)(
       async () => {
         const caller = join(t.tmp, "caller");
         const work = join(t.tmp, "work");
-        const { beta1 } = scriptProbes(caller, work);
+        const { beta1 } = installPlugins(caller, work);
         const manager = makeManager();
 
-        const logged = spyOn(logger, "log").mockImplementation(() => {});
-        let started: { child: ChildProbe; sessionDir: string };
-        try {
-          started = await startChild(manager, {
-            cwd: work,
-            setupFrom: caller,
-            claudishFlags: ["--settings", '{"enabledPlugins":{"alpha@m":false}}'],
-          });
-        } finally {
-          logged.mockRestore();
-        }
+        const { child, sessionDir } = await startChild(manager, {
+          cwd: work,
+          setupFrom: caller,
+          claudishFlags: ["--settings", '{"enabledPlugins":{"alpha@m":false}}'],
+        });
 
-        expect(pluginDirs(started.child.argv)).toEqual([beta1]);
-        expect(spawnRecord(started.sessionDir).inheritedPlugins).toEqual([
+        expect(pluginDirs(child.argv)).toEqual([beta1]);
+        expect(spawnRecord(sessionDir).inheritedPlugins).toEqual([
           { id: "beta@m", version: "1.0.0" },
         ]);
         await manager.shutdownAll();
@@ -874,87 +671,118 @@ describe.skipIf(!MAGMUX)(
       T_PANE
     );
 
-    test(
-      "does not hand over a plugin the caller's own launch --settings turn off, read from the host process",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        const { beta1 } = scriptProbes(caller, work);
-        // The fake lists alpha for the caller only when its settings do not turn it off.
-        const plan = JSON.parse(readFileSync(fake.planFile, "utf-8")) as {
-          lists: Record<string, unknown[]>;
-        };
-        fake.setPlan({ mode: "ok", lists: plan.lists, unlessDisabled: true });
-        // the caller probe runs in the host's cwd, which reads the relative --settings path
-        put(join(caller, "launch.json"), { enabledPlugins: { "alpha@m": false } });
-        const manager = makeManager(t.env, {
-          readHostLaunch: () => ({
-            argv: ["/Users/u/.local/bin/claude", "--settings", "launch.json"],
-            cwd: realpathSync(caller),
-            env: {},
-          }),
-        });
-
-        const { child, sessionDir } = await startChild(manager, {
-          cwd: work,
-          setupFrom: caller,
-          claudishFlags: [],
-        });
-
-        expect(pluginDirs(child.argv)).toEqual([beta1]);
-        expect(spawnRecord(sessionDir).pluginProbe).toBe("ok");
-        await manager.shutdownAll();
-      },
-      T_PANE
-    );
+    /* ───────────── the work_dir's folder trust ───────────── */
 
     test(
-      "starts no probe and hands no --plugin-dir when the caller's launch cannot be read",
+      "records folder trust for an untrusted work_dir in the child's .claude.json before the child starts, and leaves every other key",
       async () => {
-        const caller = join(t.tmp, "caller");
         const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
-        writeCallerMcp(caller);
-        const manager = makeManager(t.env, { readHostLaunch: () => null });
-
-        const { child, sessionDir } = await startChild(manager, {
-          cwd: work,
-          setupFrom: caller,
-          claudishFlags: [],
-        });
-
-        expectNoInheritedPlugins(child, sessionDir);
-        expect(spawnRecord(sessionDir).pluginProbe).toBe("caller_argv_unreadable");
-        // the MCP hand-over does not depend on the caller's argv
-        expect(readInheritedMcp(child, sessionDir).mcpServers).toBeDefined();
-        expect(fake.runs()).toEqual([]);
-        await manager.shutdownAll();
-      },
-      T_PANE
-    );
-
-    test(
-      "starts no probe and hands no --plugin-dir and no --mcp-config under a managed preference plist disableSideloadFlags",
-      async () => {
-        const caller = join(t.tmp, "caller");
-        const work = join(t.tmp, "work");
-        scriptProbes(caller, work);
-        writeCallerMcp(caller);
-        put(join(t.tmp, "managed", "prefs", "com.anthropic.claudecode.plist"), {
-          disableSideloadFlags: true,
-        });
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { numStartups: 7, projects: { "/elsewhere": { allowedTools: ["Read"] } } });
         const manager = makeManager();
 
-        const { child, sessionDir } = await startChild(manager, {
-          cwd: work,
-          setupFrom: caller,
-          claudishFlags: [],
-        });
+        const { sessionDir } = await startChild(manager, { cwd: work, claudishFlags: [] });
 
-        expectNoInheritedPlugins(child, sessionDir);
-        expectNoInheritedMcp(child, sessionDir);
-        expect(spawnRecord(sessionDir).pluginProbe).toBe("managed_policy_present");
-        expect(fake.runs()).toEqual([]);
+        expect(spawnRecord(sessionDir).workDirTrust).toBe("written");
+        const after = JSON.parse(readFileSync(config, "utf-8")) as {
+          numStartups: number;
+          projects: Record<string, Record<string, unknown>>;
+        };
+        expect(after.numStartups).toBe(7);
+        expect(after.projects["/elsewhere"]).toEqual({ allowedTools: ["Read"] });
+        expect(after.projects[realpathSync(work)]?.hasTrustDialogAccepted).toBe(true);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "records folder trust for the pane root before the child starts, keyed by its real path",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const manager = makeManager();
+
+        const { child, sessionDir } = await startChild(manager, { cwd: work, claudishFlags: [] });
+
+        expect(spawnRecord(sessionDir).paneRootTrust).toBe("written");
+        const root = realpathSync(t.sockRoot);
+        const seen = JSON.parse(child.claudeJson ?? "{}") as {
+          projects?: Record<string, { hasTrustDialogAccepted?: boolean }>;
+        };
+        expect(seen.projects?.[root]?.hasTrustDialogAccepted).toBe(true);
+        // the turn directory passed as --add-dir lies under that root and gets no key of its own
+        const addDir = child.argv[child.argv.indexOf("--add-dir") + 1] as string;
+        expect(realpathSync(addDir).startsWith(`${root}/`)).toBe(true);
+        expect(Object.keys(seen.projects ?? {}).sort()).toEqual([root, realpathSync(work)].sort());
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "a session refused at the pane limit writes no folder trust",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const before = readFileSync(config, "utf-8");
+        const manager = makeManager();
+        const root = sockRootFor({ ...t.env, FAKE_PROBE_FILE: probe });
+        const fill = MAX_LIVE_PANES - livePaneCount(root);
+        reservePanes(fill, root);
+        try {
+          await expect(
+            manager.createSession({ model: "fake-env_probe", cwd: work, claudishFlags: [] })
+          ).rejects.toThrow("pane_limit");
+        } finally {
+          releasePaneReservations(fill);
+        }
+        expect(readFileSync(config, "utf-8")).toBe(before);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "a child passed --ignore-persisted-trust gets no folder trust record",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: {} });
+        const before = readFileSync(config, "utf-8");
+        const manager = makeManager();
+        const { sessionDir } = await startChild(manager, {
+          cwd: work,
+          claudishFlags: ["--ignore-persisted-trust"],
+        });
+        expect(spawnRecord(sessionDir).workDirTrust).toBe("ignored_trust");
+        expect(readFileSync(config, "utf-8")).toBe(before);
+        await manager.shutdownAll();
+      },
+      T_PANE
+    );
+
+    test(
+      "leaves a work_dir already trusted as it is, and starts the session when the config cannot be read",
+      async () => {
+        const work = join(t.tmp, "work");
+        mkdirSync(work);
+        const config = join(t.env.CLAUDE_CONFIG_DIR as string, ".claude.json");
+        put(config, { projects: { [realpathSync(work)]: { hasTrustDialogAccepted: true } } });
+        const manager = makeManager();
+        const trusted = await startChild(manager, { cwd: work, claudishFlags: [] });
+        expect(spawnRecord(trusted.sessionDir).workDirTrust).toBe("already_trusted");
+
+        put(config, "{not json");
+        const unreadable = await startChild(manager, { cwd: work, claudishFlags: [] });
+        expect(spawnRecord(unreadable.sessionDir).workDirTrust).toBe("config_unreadable");
+        expect(readFileSync(config, "utf-8")).toBe("{not json");
         await manager.shutdownAll();
       },
       T_PANE

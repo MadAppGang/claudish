@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { statPathKind } from "./claude-runner.js";
+import { localSettingsFiles, settingsClaudeLoginToken, statPathKind } from "./claude-runner.js";
+import type { ClaudishConfig } from "./types.js";
 
 let tmp: string;
 
@@ -20,25 +21,34 @@ function mkfifo(path: string): void {
   expect(made.exitCode).toBe(0);
 }
 
-/** Runs `body` against the real claude-runner module in a child Bun, killed after 4 s. */
-function runRunnerIsolated(body: string): { exitCode: number | null; stdout: string } {
-  const modPath = join(import.meta.dir, "claude-runner.ts");
-  const script = `const runner = await import(${JSON.stringify(modPath)});\n${body}\n`;
-  const result = Bun.spawnSync({
-    cmd: [process.execPath, "-e", script],
-    cwd: tmp,
-    env: { PATH: process.env.PATH ?? "", HOME: join(tmp, "home") },
-    timeout: 4000,
-  });
-  return { exitCode: result.exitCode, stdout: result.stdout.toString() };
+/**
+ * A reader that records every path it is asked for. It opens regular files under
+ * `tmp` only. The pipe is never opened: asked for it, the reader answers the
+ * relative path a real `commondir` holds, so a wrong read changes the result
+ * instead of blocking.
+ */
+function recordingReader(pipe: string): { reads: string[]; readFile: (path: string) => string } {
+  const reads: string[] = [];
+  return {
+    reads,
+    readFile: (path) => {
+      reads.push(path);
+      if (path === pipe) return "../..\n";
+      if (!path.startsWith(`${tmp}/`)) {
+        throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+      }
+      return readFileSync(path, "utf-8");
+    },
+  };
 }
 
 /** A main checkout at tmp/main and a linked worktree at tmp/wt whose Git directory's `commondir` is a named pipe. */
-function worktreeWithFifoCommondir(): { main: string; worktree: string } {
+function worktreeWithFifoCommondir(): { pipe: string; worktree: string } {
   const main = join(tmp, "main");
   const gitDir = join(main, ".git", "worktrees", "wt");
   mkdirSync(gitDir, { recursive: true });
-  mkfifo(join(gitDir, "commondir"));
+  const pipe = join(gitDir, "commondir");
+  mkfifo(pipe);
   mkdirSync(join(main, ".claude"), { recursive: true });
   writeFileSync(
     join(main, ".claude", "settings.local.json"),
@@ -47,7 +57,7 @@ function worktreeWithFifoCommondir(): { main: string; worktree: string } {
   const worktree = join(tmp, "wt");
   mkdirSync(worktree);
   writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
-  return { main, worktree };
+  return { pipe, worktree };
 }
 
 describe("statPathKind", () => {
@@ -72,32 +82,29 @@ describe("statPathKind", () => {
 
 describe("the default settings path and a named-pipe commondir", () => {
   test("localSettingsFiles with the real statPathKind returns without reading the pipe", () => {
-    const { worktree } = worktreeWithFifoCommondir();
+    const { pipe, worktree } = worktreeWithFifoCommondir();
+    const { reads, readFile } = recordingReader(pipe);
 
-    const run = runRunnerIsolated(
-      [
-        `const fs = await import("node:fs");`,
-        `const files = runner.localSettingsFiles(${JSON.stringify(worktree)}, (p) => fs.readFileSync(p, "utf-8"), runner.statPathKind);`,
-        "console.log(JSON.stringify(files));",
-      ].join("\n")
-    );
-
-    expect(run.exitCode).toBe(0);
-    expect(JSON.parse(run.stdout)).toEqual([
+    expect(localSettingsFiles(worktree, readFile, statPathKind)).toEqual([
       [join(worktree, ".claude", "settings.local.json"), "local"],
     ]);
+    expect(reads).toEqual([join(worktree, ".git")]);
   });
 
   test("settingsClaudeLoginToken with no injected pathKind treats the worktree as its own root", () => {
-    const { worktree } = worktreeWithFifoCommondir();
+    const { pipe, worktree } = worktreeWithFifoCommondir();
+    const { reads, readFile } = recordingReader(pipe);
     const home = join(tmp, "home");
     mkdirSync(home);
 
-    const run = runRunnerIsolated(
-      `console.log(JSON.stringify(runner.settingsClaudeLoginToken({ claudeArgs: [] }, { HOME: ${JSON.stringify(home)} }, { cwd: ${JSON.stringify(worktree)}, home: ${JSON.stringify(home)} })));`
+    const token = settingsClaudeLoginToken(
+      { claudeArgs: [] } as unknown as ClaudishConfig,
+      { HOME: home },
+      { cwd: worktree, home, readFile }
     );
 
-    expect(run.exitCode).toBe(0);
-    expect(JSON.parse(run.stdout)).toBe("absent");
+    expect(token).toBe("absent");
+    expect(reads).toContain(join(worktree, ".git"));
+    expect(reads).not.toContain(pipe);
   });
 });

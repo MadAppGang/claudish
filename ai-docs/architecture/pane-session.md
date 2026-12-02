@@ -277,7 +277,7 @@ What blocks boot is decided by **the gate not being ready on a screen static for
 | gate (static 5 s, not ready) | outcome |
 |---|---|
 | `dialog:trust`, `dialog:bypass`, `dialog:api_key`, `dialog:onboarding` | FAILED `first_run_dialog`, the dialog's words from the screen (`dialogText`) in `detail` |
-| any reason, with a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`) | FAILED `first_run_dialog`; magmux files a reworded boot dialog under `select` |
+| any reason, with a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `Is this a directory you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`) | FAILED `first_run_dialog`; magmux files a reworded boot dialog under `select`. The `--add-dir` trust dialog ("Adding a new directory:", 2.1.333) arrives as `dialog:select` (fixture `dialog-trust-add-dir`, measured live) and was `boot_blocked` until its marker was listed |
 | `vim_mode` | FAILED `boot_blocked`, `vim editing mode is on (-- INSERT -- under the box)` |
 | `dialog:select` or another `dialog:*` | FAILED `boot_blocked`, screen text in `detail` |
 | `starting`, `terminal_not_ready`, `no_input_box` with choice markers on screen (`Press Enter to continue`, numbered Yes/No rows, a selection footer — e.g. `New MCP server found in this project`, which magmux has no kind for) | FAILED `boot_blocked`, screen text in `detail` |
@@ -289,8 +289,25 @@ until 10.4.2 claudish's own box test refused that one label and every slot given
 `registry_idle_gate_starting` comparison is the canary for the same class of miss on magmux's side.
 
 **Nothing is ever auto-accepted.** Every 2.1.290 boot dialog has `❯ No, exit` as its default, and
-accepting one on the user's behalf (trusting a folder, enabling a project's MCP servers) is a
-decision claudish has no standing to make. The bypass-permissions dialog is the one that `-y`
+pressing one on the user's behalf (enabling a project's MCP servers, accepting an API key) is a
+decision claudish has no standing to make. Folder trust is the one decision the MCP caller makes
+itself, by naming `work_dir`: before a `create_session` pane starts, claudish WRITES that folder's
+trust into Claude Code's `.claude.json` (`projects[<real path>].hasTrustDialogAccepted`, under
+Claude Code's own lock, only when the folder is not trusted yet), so the trust dialog never
+draws. It never presses the dialog: a folder it could not record (an unreadable config, a held
+lock, the home folder) still stops at `dialog:trust` and ends `first_run_dialog`
+(`mcp-sessions.md` § A work_dir child's folder trust). claudish also records trust for its own
+pane root (`sockRootFor(env)`), once per root per process, before a `team` slot or a
+`create_session` pane starts (`ensurePaneRootTrust`). Every pane passes a fresh, random
+`launch-XXXXXX` folder under that root as `--add-dir`, and Claude Code 2.1.333 asks about an
+untrusted `--add-dir` folder ("Adding a new directory: … Is this a directory you created or one
+you trust?") before the REPL. A record for the root covers every folder below it; a record per
+launch folder would add one key to `.claude.json` for every pane ever started. The root is
+claudish's own: created and checked first (`ensureSockRoot`: a real folder, uid-owned, mode
+0700), so the record never names a shared folder such as `/tmp`, and nothing is written for any
+folder above the root. A user config that trusts `/tmp` or `/private/tmp` already covers the
+root (`already_trusted`), which is why the dialog shows only under a fresh config.
+The bypass-permissions dialog is the one that `-y`
 itself would cause, so it is suppressed instead: a pane child's `--settings` overlay carries
 `skipDangerousModePermissionPrompt: true`, gated on `isPaneChild()` (`CLAUDISH_PANE_CHILD=1` AND
 `CLAUDISH_PANE_CWD`) so no other launch gets it (D5). The same overlay, on the same gate, carries

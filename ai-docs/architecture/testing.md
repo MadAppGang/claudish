@@ -15,23 +15,46 @@
 
 ## Which files make a local run slow
 
-`packages/cli`'s `test` script is `scripts/ci-tests.ts --local junit-local.xml`: a plain
-`bun test` (Bun's own discovery and file order) that also writes a junit report to
-`packages/cli/junit-local.xml` (gitignored) and prints the 25 slowest files with their seconds
-after the run. `bun run test` and `bun run test:safe` both go through it, so a slow run names its
-slow files in its own log. The exit code is `bun test`'s. A file given as `bun run test <file>`
-still runs alone. CI does not use this script; its jobs write their own junit through
-`ci-tests.ts --run`.
+`packages/cli`'s `test` script is `scripts/ci-tests.ts --local junit-local.xml`: a `bun test`
+of the essential tier (every group, this platform; `--tier full` or another tier name picks that
+tier) that also writes a junit report to `packages/cli/junit-local.xml` (gitignored) and prints
+the 25 slowest files with their seconds after the run. `bun run test` and `bun run test:safe`
+both go through it, so a slow run names its slow files in its own log. The exit code is
+`bun test`'s. A file given as `bun run test <file>` still runs alone. CI does not use this
+script; its jobs write their own junit through `ci-tests.ts --run`.
+
+## Test slots: at most two runs at once on the machine
+
+Many sessions share one Mac, each in its own worktree, and each starts test runs on its own.
+Five concurrent `bun test` runs took the load average to 74-134 and failed pane tests on time
+alone. So `ci-tests.ts --local`, `ci-tests.ts --run` and `bun run test:macos` each take one
+machine-wide test slot before they start any `bun test`, and a run that finds every slot taken
+waits for one. It prints who holds the slots (pid, working directory), then a line a minute, then
+the slot it took. It never fails for lack of a slot.
+
+- `CLAUDISH_TEST_SLOTS` sets the number (default 2); anything but a whole number of 1 or more
+  stops the run.
+- The slots are `flock(2)` locks on `~/.claudish/test-slots/slot-<i>.lock`, from the passwd
+  home, so a run under a throwaway `HOME` (`test:safe`, the gate's steps) shares them.
+  `CLAUDISH_TEST_SLOT_DIR` moves them; tests always point it at a temp directory. The kernel
+  frees a slot when its process exits, however it exits: a crashed run leaves no slot taken,
+  and nothing is ever killed.
+- A run that holds a slot sets `CLAUDISH_TEST_SLOT_HELD=1` for everything it starts. A run that
+  sees it takes no slot, so the gate's one slot covers its `ci-tests.ts` children, and a test
+  that starts `ci-tests.ts` cannot wait on its own parent.
+- `--list`, `--plan`, `--update-times` and `test:macos --dry-run` take no slot.
+- Code: `packages/cli/scripts/test-slots.ts`; tests: `test-slots.test.ts` beside it.
 
 ## Test tiers: essential on every run, everything once a week
 
 Every pull request and the pre-tag gate (`bun run test:macos`) run the **essential** tier. The
 **full** tier (every file) runs in `bun run test:macos --full`. The **weekly** tier (full minus
-essential) runs on the owner's Mac, one of 7 parts a night. The **github** tier runs on Linux
+essential) runs on the owner's second Mac, m1, one of 7 parts a night. The **github** tier runs on Linux
 every Sunday (`weekly-tests.yml`) and on a manual dispatch of `test.yml`: the essential files
 plus every weekly file measured under `githubMaxSeconds` (10 s) in `test-tiers.json`, or not
 measured yet (a file `ci-test-times.json` lacks weighs 1 s and is kept). `bun run
-test` and `test:safe` stay a plain `bun test` of every file.
+test` and `test:safe` run the essential tier too; `bun run --cwd packages/cli test --tier full`
+runs every file of the package.
 
 **Why the github tier exists: the target is every Linux GitHub job well under 50 s.** The guard
 in `scripts/test-tier-workflows.test.ts` checks planned slice weights (22 s of recorded test
@@ -162,16 +185,31 @@ file above the budget is made faster or divided instead.
 Both local gates run the idle group too, although `test.yml` runs it on Linux: without it a weekly
 `src/recovery-contract/` file would run in no gate a release owner starts. The gate cuts each
 group into slices, one concurrent `bun test` process each (`GATE_SLICES` in
-`scripts/test-macos.ts`): idle in 3 (test.yml's idle shards), pane in 6 and rest in 8, 17 processes on an 18-core Mac. In the local run above, `rest` as one
+`scripts/test-macos.ts`): idle in 3 (test.yml's idle shards), pane in 6 and rest in 8, 17 slices. In the local run above, `rest` as one
 process was the whole 432 s of the hermetic step, against at most 76 s for a pane slice; in 8
 slices each is near 54 s.
-Each slice gets `--max-concurrency=max(1, floor(cores * 2 / slices))` (`sliceConcurrency`, cores
-from `os.availableParallelism()`), so the 17 slices together run about twice the core count of
-tests at once: 2 per slice on an 18-core Mac. With a fixed 8 per slice (up to 136 concurrent tests
-on 18 cores) an essential run failed five time-bound tests (two 5000 ms timeouts, a 10 s timeout,
-a timing-ratio test and a sandbox resource limit) that all passed with 7 processes of 8.
+The hermetic step runs about half the core count of tests at once (`gateTestBudget`): at most
+`gateJobs` slice processes at a time (a quarter of the cores, ci-tests.ts `--jobs`), each at
+`--max-concurrency` = the budget divided by the jobs (`sliceConcurrency`), cores from
+`os.availableParallelism()`. On an 18-core Mac that is 4 slices of 2 tests; on a 10-core Mac, 2
+of 2. `GATE_RUNS` interleaves the groups (`idle@1/3,pane@1/6,rest@1/8,idle@2/3,...`), so the
+slices that run together mix pane with lighter ones. `bun run test:macos --jobs <n>` lowers the
+number of slices at once further; the per-slice concurrency stays.
 
-The macOS weekly run works in a clone of its own, `~/Library/Caches/claudish-weekly-tests/repo`:
+Why half, not twice: a pane test also runs magmux and a Claude Code child, so one test keeps more
+than one core busy. With all 17 slices at once and twice the core count of tests, all 4 full runs
+of commit 9e5f088c were red on an 18-core Mac, at a 1-minute load of 89 to 168, and every one of
+the 29 failed tests passed in another run. The same commit's idle, pane and rest groups, run one
+group at a time with 4 tests at once on a 10-core Mac (2026-11-30), passed every test at a peak
+load of 29.9; summed CPU went over 900% in 4 of 103 samples of the pane group, and free memory
+stayed at 87% or more. The pane group took 52 minutes that way: a lower budget buys a longer run.
+Earlier, a fixed 8 per slice (up to 136 concurrent tests on 18 cores) failed five time-bound tests
+(two 5000 ms timeouts, a 10 s timeout, a timing-ratio test and a sandbox resource limit).
+
+The weekly run is installed on m1, not on the Mac sessions work on: a nightly part that hangs
+holds about 8 cores until it is stopped (part 6 on 2026-12-01 hung for 14 hours in a pane test
+at 800% CPU), and that load fails the sessions' own `test:macos` runs. Its results, RED markers
+and `--check` are read on m1 over `ssh m1`. The macOS weekly run works in a clone of its own, `~/Library/Caches/claudish-weekly-tests/repo`:
 cloned once, then fetched and hard-reset to `origin/main` inside that clone only, so no checkout
 or worktree is touched. `bun scripts/install-weekly-macos-tests.ts` writes and loads the agent
 (`~/Library/LaunchAgents/com.madappgang.claudish.weekly-macos-tests.plist`), and `--uninstall`
@@ -186,8 +224,8 @@ a Mac that slept through 03:00 and woke after 11:00 ran the next day's part, and
 03:00 run, still on that UTC day, ran it again. With `nextPart`, any 7 runs run every part once,
 and a night the Mac was off only delays the rotation by one run. The parts come from ci-tests.ts's
 time-balanced `slices`, so a change to `ci-test-times.json` or to the file list can move a file
-between parts; the part that took it then runs it within the next 7 runs. Each part runs its three groups as three concurrent processes at
-`sliceConcurrency(cores, 3)`, much lighter than the gate's 17. The measured weekly tier
+between parts; the part that took it then runs it within the next 7 runs. Each part runs its three groups under the same budget: `gateJobs(cores, 3)` processes at
+once (3 on an 18-core Mac), each at `sliceConcurrency(cores, gateJobs(cores, 3))` (3 there). The measured weekly tier
 (2026-11-17) is about 226-301 s of pane, 41-63 s of rest and up to 67 s of idle per part.
 Bootstrapping the gate (no part results yet) means running the 7 parts by hand, one after
 another: about 35-45 minutes. Never run two parts, or a part and the gate, at once.

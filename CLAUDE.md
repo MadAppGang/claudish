@@ -203,7 +203,12 @@ negative case: if you are about to type one of those words, stop and use the lef
 ## Commands
 
 - `bun run build` — CLI and macOS bridge bundles. `bun run dev` — development mode.
-- `bun run test` — full suite. `bun run test:safe` — same, guarded against touching the real config.
+- `bun run test` — the essential tier of `packages/cli`, then macos-bridge and
+  `scripts/*.test.ts`. `bun run --cwd packages/cli test --tier full` runs every file of the
+  package; `bun run --cwd packages/cli test src/x.test.ts` runs just that file. `bun run test:safe` — same,
+  guarded against touching the real config. A run waits for a free machine-wide test slot
+  (`CLAUDISH_TEST_SLOTS`, default 2; `testing.md` § Test slots), as do `ci-tests.ts --run` and
+  `test:macos`.
 - `bun run test:macos` — the macOS gate (`scripts/test-macos.ts`), on the ESSENTIAL tier: idle,
   pane and rest through `ci-tests.ts --tier essential` (sliced: idle 3, pane 6, rest 8),
   macos-bridge, `scripts/*.test.ts`, the Claude Code boot canary (`scripts/boot-canary.ts` on
@@ -224,10 +229,10 @@ negative case: if you are about to type one of those words, stop and use the lef
   other file of those is weekly, and any other file measured at `heavySeconds` (2 s) or more is
   weekly unless `pinned` lists it (the silent-invariant guards). Pull requests run the essential
   tier of `idle` and `rest` on Linux (`macOnly` files are skipped there); `pane` runs on a PR
-  nowhere. The weekly tier (every file the essential tier leaves out) runs on the owner's Mac in
-  7 nightly parts, one a night at 03:00: `scripts/weekly-macos-tests.ts` (`test:macos --part
-  <k>/7`) under launchd, installed with `bun scripts/install-weekly-macos-tests.ts`
-  (`--uninstall`). Each part writes `~/Library/Logs/claudish-weekly-tests/part<k>.json`; a red
+  nowhere. The weekly tier (every file the essential tier leaves out) runs on the owner's second
+  Mac, m1 (`ssh m1`), in 7 nightly parts, one a night at 03:00, never on the Mac you work on: `scripts/weekly-macos-tests.ts` (`test:macos --part
+  <k>/7`) under launchd, installed on m1 with `bun scripts/install-weekly-macos-tests.ts`
+  (`--uninstall`). Each part writes m1's `~/Library/Logs/claudish-weekly-tests/part<k>.json`; a red
   part also writes `RED-<date>-part<k>.json` (date, part, commit, failing tests, log) for triage
   and a notification. `weekly-tests.yml` runs the `idle` and `rest` groups of the github tier on
   Linux on Sunday 11:00 UTC, without their `macOnly` files. The github tier is the essential
@@ -286,12 +291,13 @@ generates `CHANGELOG.md` with `git cliff`, and publishes over OIDC. It runs NO t
 the tag is the gate: everything must be green before it leaves the machine.
 
 **The release gate has three parts, all green before the tag:** `bun run test:macos` (the
-essential tier) on the release commit; `bun scripts/weekly-macos-tests.ts --check`: every
+essential tier) on the release commit; `ssh m1 '~/.bun/bin/bun
+~/Library/Caches/claudish-weekly-tests/repo/scripts/weekly-macos-tests.ts --check'`: every
 one of the 7 nightly parts green within the last 7 days; and `bun run review:routing` on the
 release commit, a PASS verdict. No GitHub workflow installs, downloads or runs Claude Code
 (`scripts/no-claude-code-in-ci.test.ts`); it runs only on this Mac. No GitHub workflow runs the macOS
 suites (`scripts/test-tier-workflows.test.ts` fails on a macOS runner). A part
-missing, red or older than 7 days is run by hand (`bun scripts/weekly-macos-tests.ts --part
+missing, red or older than 7 days is run by hand on m1 (the same script with `--part
 <k>`), one part at a time and never beside another heavy run: two concurrent runs on this Mac
 fail pane tests on 5 s timeouts. A red run stops the tag even when the cause is machine load:
 rerun once the Mac is quiet.

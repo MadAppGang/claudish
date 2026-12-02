@@ -22,18 +22,20 @@ import type { ClaudishConfig } from "./types.js";
 export const CLASSIFIER_SYSTEM_MARKER =
   "You are a security monitor for autonomous AI coding agents.";
 
-/**
- * Default native Claude model the classifier is rewritten onto when the passthrough is
- * enabled without an explicit model. Must be a currently-valid Anthropic API model id.
- * Sonnet is fast, cheap, and correct for the classifier.
- */
-export const DEFAULT_CLASSIFIER_MODEL = "claude-sonnet-5";
+/** The client message when no model is named and the catalog holds no Sonnet to use. */
+export const NO_CLASSIFIER_MODEL_MESSAGE =
+  "claudish cannot choose a model for the auto-mode permission classifier: the cloud models " +
+  "catalog is not loaded or lists no Sonnet. Name one with --classifier-model <model> or " +
+  "CLAUDISH_CLASSIFIER_MODEL.";
 
 export interface ClassifierConfig {
   /** Whether classifier passthrough is active for this session. */
   enabled: boolean;
-  /** Native Claude model id the classifier request is rewritten onto. */
-  model: string;
+  /**
+   * The native Claude model id the user named. Undefined: the proxy uses the newest
+   * Sonnet in the cloud models catalog, read for each classifier request.
+   */
+  model?: string;
 }
 
 type ClassifierConfigInput = Pick<ClaudishConfig, "classifierModel" | "classifierProvider">;
@@ -109,7 +111,8 @@ export function rewriteClassifierForNative(body: Record<string, unknown>, model:
  *   - `--classifier-provider anthropic` flag (config.classifierProvider)
  *   - `CLAUDISH_CLASSIFIER_PROVIDER=anthropic` env
  *   - `CLAUDISH_CLASSIFIER_MODEL=<m>` env
- * Model precedence when enabled: flag model → env model → DEFAULT_CLASSIFIER_MODEL.
+ * Model precedence when enabled: flag model → env model → none named. A default is not
+ * resolved here: this runs at startup, possibly before the catalog has loaded.
  */
 export function resolveClassifierConfig(
   config: ClassifierConfigInput,
@@ -123,9 +126,7 @@ export function resolveClassifierConfig(
   const enabled =
     !!flagModel || flagProvider === "anthropic" || envProvider === "anthropic" || !!envModel;
 
-  // When disabled, both flagModel and envModel are necessarily empty, so `model`
-  // resolves to the default — one return covers both cases.
-  return { enabled, model: flagModel || envModel || DEFAULT_CLASSIFIER_MODEL };
+  return { enabled, model: flagModel || envModel || undefined };
 }
 
 /** Convenience wrapper: whether classifier passthrough is enabled for this session. */

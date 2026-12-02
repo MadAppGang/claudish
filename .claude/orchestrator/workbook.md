@@ -33,7 +33,8 @@ for the user. The user still decides product scope, money and anything destructi
 All three on the release commit (`CLAUDE.md`, "Releasing"):
 
 - `bun run test:macos`
-- `bun scripts/weekly-macos-tests.ts --check`: every nightly part green within 7 days
+- `ssh m1 '~/.bun/bin/bun ~/Library/Caches/claudish-weekly-tests/repo/scripts/weekly-macos-tests.ts --check'`:
+  every nightly part green within 7 days. The nightly parts run on m1, not on this Mac.
 - `bun run review:routing`: a PASS verdict
 
 The boot canary inside `test:macos` runs the PINNED Claude Code (`.github/claude-code.version`), not the Mac's own. A canary run by hand on the installed Claude Code can pass while `test:macos` fails.
@@ -50,8 +51,11 @@ The boot canary inside `test:macos` runs the PINNED Claude Code (`.github/claude
 
 ## Shared environments
 
-- This Mac: the pane suites and the nightly parts. Two heavy test runs at once fail pane
+- This Mac: the pane suites (`test:macos`). Two heavy test runs at once fail pane
   tests on 5 s timeouts (`CLAUDE.md`, "Releasing").
+- m1 (`ssh m1`): the nightly parts, every day at 03:00, with their results, RED markers and
+  `--check` under its `~/Library/Logs/claudish-weekly-tests/`. A part run by hand goes there
+  too, never beside another heavy run on m1.
 - The real config under `~/.claudish/` and the macOS Keychain. Use `bun run test:safe`.
 - Git tags and the stash stack are shared by every worktree. Never `git stash`
   (`CLAUDE.md`, "Workflow").

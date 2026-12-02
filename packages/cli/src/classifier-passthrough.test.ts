@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   CLASSIFIER_SYSTEM_MARKER,
-  DEFAULT_CLASSIFIER_MODEL,
   classifierPassthroughEnabled,
   isAutoModeClassifierRequest,
   resolveClassifierConfig,
@@ -90,12 +89,12 @@ describe("resolveClassifierConfig", () => {
   test("default OFF when nothing is set", () => {
     const r = resolveClassifierConfig({}, emptyEnv);
     expect(r.enabled).toBe(false);
-    expect(r.model).toBe(DEFAULT_CLASSIFIER_MODEL);
+    expect(r.model).toBeUndefined();
   });
 
-  test("--classifier-provider anthropic enables with the default model", () => {
+  test("--classifier-provider anthropic enables and names no model", () => {
     const r = resolveClassifierConfig({ classifierProvider: "anthropic" }, emptyEnv);
-    expect(r).toEqual({ enabled: true, model: DEFAULT_CLASSIFIER_MODEL });
+    expect(r).toEqual({ enabled: true, model: undefined });
   });
 
   test("--classifier-model enables and sets the model", () => {
@@ -105,7 +104,7 @@ describe("resolveClassifierConfig", () => {
 
   test("CLAUDISH_CLASSIFIER_PROVIDER=anthropic enables via env", () => {
     const r = resolveClassifierConfig({}, { CLAUDISH_CLASSIFIER_PROVIDER: "anthropic" });
-    expect(r).toEqual({ enabled: true, model: DEFAULT_CLASSIFIER_MODEL });
+    expect(r).toEqual({ enabled: true, model: undefined });
   });
 
   test("CLAUDISH_CLASSIFIER_MODEL enables via env and sets the model", () => {
@@ -119,6 +118,14 @@ describe("resolveClassifierConfig", () => {
       { CLAUDISH_CLASSIFIER_MODEL: "env-model", CLAUDISH_CLASSIFIER_PROVIDER: "anthropic" }
     );
     expect(r).toEqual({ enabled: true, model: "flag-model" });
+  });
+
+  test("a blank model names no model and does not enable", () => {
+    const r = resolveClassifierConfig(
+      { classifierModel: "  " },
+      { CLAUDISH_CLASSIFIER_MODEL: " " }
+    );
+    expect(r).toEqual({ enabled: false, model: undefined });
   });
 
   test("a non-anthropic provider value does not enable on its own", () => {

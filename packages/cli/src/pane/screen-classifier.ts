@@ -30,6 +30,9 @@ export type BootReading =
 export const NAMED_DIALOGS: ReadonlyArray<{ name: NamedDialog; marker: string }> = [
   { name: "onboarding", marker: "Choose the text style" },
   { name: "trust", marker: "Is this a project you created or one you trust" },
+  // 2.1.333 asks this of an `--add-dir` directory not yet trusted ("Adding a new directory:");
+  // magmux files it under `select`.
+  { name: "trust", marker: "Is this a directory you created or one you trust" },
   { name: "bypass", marker: "running in Bypass Permissions mode" },
   // Not recaptured on 2.1.290 (needs a foreign route with ANTHROPIC_API_KEY set);
   // verbatim 2.1.287 text from research-scratch/run-empty-config5-claudish-foreign.txt.

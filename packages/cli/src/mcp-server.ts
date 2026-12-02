@@ -34,7 +34,6 @@ import { initLogger, log } from "./logger.js";
 import { ReplayManager, SessionManager } from "./mcp-session/index.js";
 import { resolveSetupFrom } from "./mcp-session/inherited-settings.js";
 import { parentSessionForCall } from "./mcp-session/parent-session.js";
-import { sweepStaleProbeDirs } from "./mcp-session/plugin-probe.js";
 import { NESTED_INSTRUCTIONS, NESTED_MCP_TOOL_NAMES } from "./mcp/nested-mode.js";
 import {
   type HeartbeatHandle,
@@ -580,7 +579,9 @@ export const NEXT_STEP: Record<FailureReason, string> = {
     "interactively in that directory",
   first_run_dialog:
     "run claude (or claudish --model X) once interactively in that directory and answer the " +
-    "dialog named in `what`; claudish never accepts it for you",
+    "dialog named in `what`; claudish never accepts it for you. For an `Adding a new " +
+    "directory` dialog, trust the pane root above its `launch-…` folder " +
+    "(`/tmp/claudish-mux-<uid>` unless CLAUDISH_PANE_ROOT is set), never the launch folder",
   agent_rejected: "fix the agent name; the available agents are listed in `what`",
   prompt_not_accepted: "the REPL never took the prompt — read the evidence screen; retry",
   prompt_not_read:
@@ -663,6 +664,38 @@ const TASK_TYPE_DESCRIPTION =
   `implement, test, … (${TASK_TYPE_PATTERN.source}). Shown beside the agent on every row, ` +
   "live and from the records, so a person can tell runs apart. Omit it when there is none; " +
   "anything else is refused as invalid_args before anything starts.";
+
+/** Appended to the `team` tool description: where every slot runs. */
+export const TEAM_CHECKOUT_NOTE =
+  "EVERY SLOT RUNS IN YOUR OWN CHECKOUT: the directory this server was started in, one " +
+  "working tree and one git branch shared by all slots and by you. team never creates a " +
+  "git worktree. Slots that edit files or commit (an 'implement' or 'test' run) write " +
+  "over each other and over your uncommitted work, and a slot can report another slot's " +
+  "commit as its own. For separate checkouts, make them yourself: one " +
+  "`git worktree add --detach <dir>` per model, then one create_session per model with " +
+  "that directory as work_dir. create_session is in the session tool group, which the " +
+  "default (CLAUDISH_MCP_TOOLS unset or `all`) includes.";
+
+/** Appended to `task_type` on `team` only: `create_session` has no slots. */
+export const TEAM_TASK_TYPE_CHECKOUT_NOTE =
+  "It is a label only and changes nothing about where a slot runs: an 'implement' or " +
+  "'test' run still puts every slot in your own checkout (see the tool description).";
+
+/**
+ * A `require_pattern` that accepts `**Verdict**:` and `**Verdict:**`, with or without
+ * emphasis around the verdict word. Group 1 is the verdict; `\b` refuses `FAILURE`.
+ */
+export const REQUIRE_PATTERN_EMPHASIS_EXAMPLE =
+  "\\*\\*Verdict(?:\\*\\*:|:\\*\\*)\\s*\\*{0,2}(PASS|CONDITIONAL|FAIL)\\b";
+
+/** Appended to the `require_pattern` description. */
+export const REQUIRE_PATTERN_EMPHASIS_NOTE =
+  "Models often put Markdown emphasis around a mandated word: " +
+  "`\\*\\*Verdict\\*\\*: (PASS|CONDITIONAL|FAIL)` does NOT match the answer " +
+  "`**Verdict**: **FAIL**`, and a valid answer ends SHAPE_MISMATCH. Some models also " +
+  "put the colon inside the bold: `**Verdict:** FAIL`. Allow both forms, and end the " +
+  "word with \\b so FAILURE does not match: " +
+  `\`${REQUIRE_PATTERN_EMPHASIS_EXAMPLE}\`.`;
 
 /** The `effort` value that keeps Claude Code's own level, answering the clarification. */
 export const KEEP_EFFORT = "default";
@@ -2263,7 +2296,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "idle_seconds_by_slot and activity_by_slot (or each row's idle_seconds and " +
       "activity). Do NOT use 'outputSize' — it is the size of the final answer, written " +
       "only when a slot finishes, so it is 0 for every working slot no matter how much " +
-      "that slot has produced.",
+      "that slot has produced. " +
+      TEAM_CHECKOUT_NOTE,
     inputSchema: {
       type: "object",
       properties: {
@@ -2442,7 +2476,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "assistant text, read from the transcript; for a prompt delivered as a file it " +
             "starts after the child read that file, so `^` anchors to the answer's start. " +
             "Strongly recommended whenever your prompt mandates an output shape — e.g. " +
-            "'```vote' for a voting panel.",
+            "'```vote' for a voting panel. " +
+            REQUIRE_PATTERN_EMPHASIS_NOTE,
         },
         min_output_bytes: {
           type: "number",
@@ -2464,7 +2499,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         task_type: {
           type: "string",
           pattern: TASK_TYPE_PATTERN.source,
-          description: `For 'run', 'judge' and 'run-and-judge': ${TASK_TYPE_DESCRIPTION} Every slot of the run carries it as \`task_type\`, the judge slots too.`,
+          description: `For 'run', 'judge' and 'run-and-judge': ${TASK_TYPE_DESCRIPTION} Every slot of the run carries it as \`task_type\`, the judge slots too. ${TEAM_TASK_TYPE_CHECKOUT_NOTE}`,
         },
         claude_flags: {
           type: "string",
@@ -3070,7 +3105,11 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         },
         work_dir: {
           type: "string",
-          description: "Working directory for the session (default: current directory)",
+          description:
+            "Working directory for the session (default: current directory). A folder Claude " +
+            "Code has not trusted yet is marked trusted in your Claude Code config " +
+            "(.claude.json) before the session starts, so the session does not stop at the " +
+            "trust dialog.",
         },
         setup_from: {
           type: ["string", "null"],
@@ -3656,7 +3695,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
 
 // ─── Tool Group Resolution ───────────────────────────────────────────────────
 
-function resolveToolGroups(mode: string): Set<ToolGroup> {
+export function resolveToolGroups(mode: string): Set<ToolGroup> {
   switch (mode) {
     case "low-level":
       return new Set(["low-level"]);
@@ -3671,6 +3710,29 @@ function resolveToolGroups(mode: string): Set<ToolGroup> {
       // everything. `channel` gets no alias: a rename removes the old name.
       return new Set(["low-level", "agentic", "session", "debug"]);
   }
+}
+
+/**
+ * The tools this server registers: every tool of an enabled group, and inside a
+ * nested session only the one-shot tools of NESTED_MCP_TOOL_NAMES. Building the
+ * definitions touches no session; `sessionManager` is used only when a tool runs.
+ */
+export function enabledToolDefinitions(
+  sessionManager: SessionManager,
+  nested: boolean,
+  enabledGroups: Set<ToolGroup>
+): ToolDefinition[] {
+  const nestedNames: readonly string[] = NESTED_MCP_TOOL_NAMES;
+  return defineTools(sessionManager, nested).filter(
+    (t) => enabledGroups.has(t.group) && (!nested || nestedNames.includes(t.name))
+  );
+}
+
+/** One `tools/list` entry: the fields a host sees for a tool. */
+export function listedTool(
+  t: ToolDefinition
+): Pick<ToolDefinition, "name" | "description" | "inputSchema"> {
+  return { name: t.name, description: t.description, inputSchema: t.inputSchema };
 }
 
 /** Every value `CLAUDISH_MCP_TOOLS` recognises, in the order the docs list them. */
@@ -3778,9 +3840,6 @@ async function main() {
   const viewFeed = new ViewFeed();
   const viewClaims = new ViewClaims({ notify: (target) => viewFeed.changed(target, true) });
   const sessionManager = new SessionManager({ feed: viewFeed, claims: viewClaims });
-  // A server killed mid-probe leaves its plugin probe's settings files; remove those now
-  // rather than at the next probe, which may never come.
-  sweepStaleProbeDirs();
   replays.setViewServices({ feed: viewFeed, claims: viewClaims });
   setViewServices({ feed: viewFeed, claims: viewClaims });
 
@@ -3789,11 +3848,7 @@ async function main() {
   const progressIntervalMs = resolveProgressIntervalMs();
 
   // Build tool registry
-  const allTools = defineTools(sessionManager, nested);
-  const nestedNames: readonly string[] = NESTED_MCP_TOOL_NAMES;
-  const enabledTools = allTools.filter(
-    (t) => enabledGroups.has(t.group) && (!nested || nestedNames.includes(t.name))
-  );
+  const enabledTools = enabledToolDefinitions(sessionManager, nested, enabledGroups);
   const toolMap = new Map(enabledTools.map((t) => [t.name, t]));
 
   console.error(
@@ -3802,11 +3857,7 @@ async function main() {
 
   // Register ListTools handler
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: enabledTools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-    })),
+    tools: enabledTools.map(listedTool),
   }));
 
   // Register CallTool handler

@@ -6,8 +6,8 @@
  * through the full `OpenRouterCatalogResolver` resolution chain. The resolver
  * is concerned with vendor-prefix translation for outbound API calls; this
  * module is concerned with answering "what does the catalog say about model
- * X / alias Y?" for cleanup-side consumers (vision proxy, advisor tier
- * resolution, pricing lookup).
+ * X / alias Y?" for cleanup-side consumers (advisor tier resolution, pricing
+ * lookup).
  *
  * Architecture reference: §6.B in
  * `ai-docs/sessions/dev-feature-catalog-warm-hardcoded-cleanup-20260508-202624-9f3f45b8/architecture.md`.
@@ -37,13 +37,12 @@ import {
   type SlimModelEntry,
   readAllModelsCache,
 } from "./all-models-cache.js";
-import { isOptInWireId } from "./content-use.js";
 
 /**
  * Minimal projection of a slim catalog entry for query consumers.
  *
  * Intentionally narrower than `SlimModelEntry` — only fields current callers
- * (advisor tier resolution, vision proxy, pricing cache) need. New callers
+ * (advisor tier resolution, pricing cache) need. New callers
  * should add fields here explicitly with a doc comment rather than reach into
  * the raw `SlimModelEntry` shape.
  */
@@ -191,39 +190,6 @@ export function findEntryByModelId(modelId: string): CatalogEntryQueryResult | n
 
   for (const entry of entries) {
     if (entry.modelId === modelId) {
-      return project(entry);
-    }
-  }
-  return null;
-}
-
-/**
- * Find an entry whose `aliases[]` includes `alias` AND whose
- * `supportsVision === true`.
- *
- * The catalog may have multiple entries that share a common alias (e.g., two
- * models tagged "sonnet"); only ones with `supportsVision === true` qualify.
- * The first match wins — entries are searched in the order they appear in the
- * cache, which matches the order Firebase returns them. A content-use opt-in
- * model id never qualifies: the vision model is chosen for the user.
- *
- * Returns `null` when:
- *   - the disk cache is missing or unparseable, OR
- *   - the cache has no entries, OR
- *   - no entry both contains the alias and has `supportsVision === true`.
- *
- * Never throws.
- */
-export function findVisionAlias(alias: string): CatalogEntryQueryResult | null {
-  const entries = getCachedEntries();
-  if (!entries || entries.length === 0) return null;
-
-  for (const entry of entries) {
-    if (
-      entry.supportsVision === true &&
-      entry.aliases.includes(alias) &&
-      !isOptInWireId(entry.modelId)
-    ) {
       return project(entry);
     }
   }

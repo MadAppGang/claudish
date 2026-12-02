@@ -53,10 +53,14 @@
  * finds it. The Mac's own magmux is never used or changed. Anything it cannot read or verify
  * stops the gate.
  *
- * Expect a long `--full` run: the hermetic slices run as 17 concurrent processes, each with a
- * `--max-concurrency` scaled to the core count (`sliceConcurrency`), so the whole step runs about
- * twice the core count of tests at once. A red run on a loaded machine is still red: rerun once
- * the Mac is quiet.
+ * A run (not `--dry-run`) takes one machine-wide test slot (packages/cli/scripts/test-slots.ts)
+ * before it fetches or builds anything, and holds it to the end; its steps carry the held-slot
+ * marker, so the ci-tests.ts runs below it take none. A run that finds no free slot waits.
+ *
+ * Expect a long `--full` run: the hermetic step runs about half the core count of tests at once
+ * (`gateTestBudget`), as a few slice processes at a time (`gateJobs`, `--jobs` to lower it), the
+ * groups interleaved so the pane slices do not all run together. A red run on a loaded machine is
+ * still red: rerun once the Mac is quiet.
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -75,6 +79,7 @@ import {
 } from "node:fs";
 import { availableParallelism, constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { TEST_SLOT_HELD_ENV, takeTestSlot } from "../packages/cli/scripts/test-slots.ts";
 import { findMagmuxCandidates } from "../packages/cli/src/launcher/magmux-binary.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -112,19 +117,42 @@ export const GATE_SLICES = { idle: 3, pane: 6, rest: 8 } as const;
 export const GATE_SLICE_COUNT = Object.values(GATE_SLICES).reduce((a, b) => a + b, 0);
 
 /**
- * The `--max-concurrency` each slice gets: `max(1, floor(cores * 2 / slices))`, so all slices
- * together run about twice the core count of tests at once (18 cores, 17 slices: 2 each).
- * A fixed 8 per slice let 17 slices run up to 136 tests at once on an 18-core Mac, and
- * time-bound tests failed: two 5000 ms timeouts, a 10 s timeout, a timing-ratio test and a
- * sandbox resource limit, all of which passed with 7 slices of 8.
+ * How many tests the hermetic step runs at once: half the core count. A pane test also starts
+ * magmux and a Claude Code child, so one test is more than one busy core. Twice the core count
+ * (17 slices at once) left all 4 full runs of one commit red at a 1-minute load of 89 to 168 on
+ * an 18-core Mac; one group at a time with 4 tests at once passed every hermetic test on a
+ * 10-core Mac, at a peak load of 29.9.
  */
-export function sliceConcurrency(cores: number, slices: number = GATE_SLICE_COUNT): number {
-  return Math.max(1, Math.floor((cores * 2) / slices));
+export function gateTestBudget(cores: number): number {
+  return Math.max(1, Math.floor(cores / 2));
 }
 
-/** The gate's `--run` list in both tiers: every slice of every group. */
-export const GATE_RUNS = Object.entries(GATE_SLICES)
-  .flatMap(([group, n]) => Array.from({ length: n }, (_, i) => `${group}@${i + 1}/${n}`))
+/** How many slice processes run at once (ci-tests.ts `--jobs`): a quarter of the cores. */
+export function gateJobs(cores: number, slices: number = GATE_SLICE_COUNT): number {
+  return Math.max(1, Math.min(slices, Math.floor(cores / 4)));
+}
+
+/**
+ * The `--max-concurrency` each slice gets: the test budget shared by the processes that run
+ * at once. A fixed 8 per slice let 17 slices run up to 136 tests at once on an 18-core Mac, and
+ * time-bound tests failed: two 5000 ms timeouts, a 10 s timeout, a timing-ratio test and a
+ * sandbox resource limit.
+ */
+export function sliceConcurrency(cores: number, jobs: number = gateJobs(cores)): number {
+  return Math.max(1, Math.floor(gateTestBudget(cores) / jobs));
+}
+
+/**
+ * The gate's `--run` list in both tiers: every slice of every group, interleaved (`idle@1/3`,
+ * `pane@1/6`, `rest@1/8`, `idle@2/3`, ...), so the slices running at once mix the heavy pane
+ * slices with lighter ones.
+ */
+export const GATE_RUNS = Array.from({ length: Math.max(...Object.values(GATE_SLICES)) }, (_, i) =>
+  Object.entries(GATE_SLICES)
+    .filter(([, n]) => i < n)
+    .map(([group, n]) => `${group}@${i + 1}/${n}`)
+)
+  .flat()
   .join(",");
 
 /** ci-tests.ts's tiers: `essential` by default, `full` with `--full`, `weekly` for a part. */
@@ -142,13 +170,23 @@ export interface GateArgs {
   part?: Part;
   /** Where the advisory steps' results go as JSON (`advisoryResults`); the nightly part reads it. */
   advisoryOut?: string;
+  /** Slice processes at once, instead of `gateJobs`. */
+  jobs?: number;
 }
 
 const GATE_USAGE =
-  "usage: test:macos [--full | --part <k>/<n>] [--dry-run] [--advisory-out <file>]";
+  "usage: test:macos [--full | --part <k>/<n>] [--dry-run] [--jobs <n>] [--advisory-out <file>]";
 
 /** The gate's own flags. Anything else is refused, so a misspelt `--full` never runs less. */
 export function parseGateArgs(argv: string[]): GateArgs {
+  const jobsAt = argv.indexOf("--jobs");
+  if (jobsAt !== -1) {
+    const value = argv[jobsAt + 1] ?? "";
+    if (!/^[1-9]\d*$/.test(value))
+      throw new Error(`--jobs needs a whole number of 1 or more; ${GATE_USAGE}`);
+    const args = parseGateArgs([...argv.slice(0, jobsAt), ...argv.slice(jobsAt + 2)]);
+    return { ...args, jobs: Number(value) };
+  }
   const outAt = argv.indexOf("--advisory-out");
   if (outAt === -1) return parseTierArgs(argv);
   const advisoryOut = argv[outAt + 1];
@@ -293,10 +331,14 @@ export function planSteps(p: {
   part?: Part;
   /** The machine's core count; `os.availableParallelism()` unless given. */
   cores?: number;
+  /** Slice processes at once; `gateJobs` unless given. */
+  jobs?: number;
 }): StepGroup[] {
   if (p.part) return partSteps({ ...p, part: p.part });
   const cli = join(p.root, "packages", "cli");
-  const maxConcurrency = sliceConcurrency(p.cores ?? availableParallelism());
+  const cores = p.cores ?? availableParallelism();
+  const maxConcurrency = sliceConcurrency(cores);
+  const jobs = p.jobs ?? gateJobs(cores);
   const full = p.tier === "full";
   const groups: StepGroup[] = [
     {
@@ -322,6 +364,8 @@ export function planSteps(p: {
             GATE_RUNS,
             "--tier",
             p.tier,
+            "--jobs",
+            String(jobs),
             "--",
             NO_ENV_FILE,
             `--max-concurrency=${maxConcurrency}`,
@@ -412,11 +456,14 @@ function partSteps(p: {
   canary: { out: string };
   part: Part;
   cores?: number;
+  jobs?: number;
 }): StepGroup[] {
   const cli = join(p.root, "packages", "cli");
   const runs = partRuns(p.part);
-  const groupCount = Object.keys(GATE_SLICES).length;
-  const maxConcurrency = sliceConcurrency(p.cores ?? availableParallelism(), groupCount);
+  const cores = p.cores ?? availableParallelism();
+  const groupJobs = gateJobs(cores, Object.keys(GATE_SLICES).length);
+  const maxConcurrency = sliceConcurrency(cores, groupJobs);
+  const jobs = p.jobs ?? groupJobs;
   const last = p.part.k === p.part.n;
   const groups: StepGroup[] = [
     {
@@ -439,6 +486,8 @@ function partSteps(p: {
             runs,
             "--tier",
             "weekly",
+            "--jobs",
+            String(jobs),
             "--",
             NO_ENV_FILE,
             `--max-concurrency=${maxConcurrency}`,
@@ -861,6 +910,8 @@ export function stepEnv(
     TERM: process.env.TERM ?? "xterm-256color",
     CLAUDISH_SKIP_LIVE_E2E: "1",
     CLAUDISH_DISABLE_CATALOG_WARM: "1",
+    // The gate holds one machine-wide test slot for its whole run; its ci-tests.ts take none.
+    [TEST_SLOT_HELD_ENV]: "1",
   };
   if (runsPackageScript(step)) env.BUN_OPTIONS = NO_ENV_FILE;
   return env;
@@ -966,7 +1017,7 @@ if (import.meta.main) {
   } catch (err) {
     fail((err as Error).message);
   }
-  const { dryRun, tier, part } = args;
+  const { dryRun, tier, part, jobs } = args;
   if (process.platform !== "darwin") fail(`runs on macOS only, not ${process.platform}`);
 
   const workflow = readFileSync(WORKFLOW, "utf8");
@@ -989,6 +1040,7 @@ if (import.meta.main) {
       canary: { claude, out: canaryOut },
       tier,
       part,
+      jobs,
     });
   // Only the Buns this tier runs a step under are fetched, and Claude Code only for the canary.
   const unfetched = planFor(() => "");
@@ -1020,6 +1072,14 @@ if (import.meta.main) {
         console.log(`[test:macos] would run (${s.cwd}): ${env}${s.args.join(" ")}`);
       }
     process.exit(0);
+  }
+
+  // One machine-wide test slot for the whole gate, taken before anything builds or tests; a run
+  // that finds none free waits for one. Every step inherits the held-slot marker (`stepEnv`).
+  try {
+    await takeTestSlot();
+  } catch (err) {
+    fail((err as Error).message);
   }
 
   // Everything this run fetches lives under one directory of its own, removed when it exits.
