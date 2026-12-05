@@ -152,6 +152,7 @@ describe("the download directory", () => {
         const file = join(dir, "child.ts");
         writeFileSync(file, script);
         const child = Bun.spawn([process.execPath, "--no-env-file", file], {
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, TMPDIR: dir },
           stdio: ["ignore", "ignore", "inherit"],
         });
         const deadline = Date.now() + 10_000;

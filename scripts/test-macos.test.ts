@@ -24,6 +24,7 @@ import {
   LATEST_FACTS_STEP,
   NO_ENV_FILE,
   advisoryResults,
+  assertUniqueStepNames,
   binaryKindOf,
   bunPinOf,
   bunVersionOf,
@@ -307,6 +308,27 @@ describe("a nightly part", () => {
     }
   });
 
+  test("every tier and every nightly part names each step once", () => {
+    const plans = [
+      ...(["essential", "full"] as const).map((tier) => planSteps({ ...PLAN_INPUT, tier })),
+      ...[1, 2, 3, 4, 5, 6, 7].map((k) =>
+        planSteps({ ...PLAN_INPUT, tier: "weekly", part: { k, n: 7 } })
+      ),
+    ];
+    for (const plan of plans) {
+      const names = plan.flatMap((g) => g.steps.map((s) => s.name));
+      expect(new Set(names).size).toBe(names.length);
+    }
+  });
+
+  test("a plan that names two steps alike throws", () => {
+    const step = { name: "script tests" };
+    expect(() => assertUniqueStepNames([{ steps: [step] }, { steps: [step] }])).toThrow(
+      /script tests/
+    );
+    expect(() => assertUniqueStepNames([{ steps: [step, { name: "b" }] }])).not.toThrow();
+  });
+
   test("no tier outside a nightly part runs the facts check", () => {
     for (const tier of ["essential", "full"] as const) {
       const names = planSteps({ ...PLAN_INPUT, tier }).flatMap((g) => g.steps.map((s) => s.name));
@@ -390,6 +412,64 @@ describe("a nightly part", () => {
       return { code: null, signal: "SIGTERM" };
     });
     expect(ran).toEqual(["tests"]);
+  });
+
+  test("a signal that ends an advisory step's own process is recorded, and the run goes on", async () => {
+    const ran: string[] = [];
+    const steps = partSteps(7);
+    const factsAt = steps.findIndex((s) => s.name === LATEST_FACTS_STEP);
+    const after = steps.slice(factsAt + 1).map((s) => s.name);
+    expect(after).toEqual(["blind hook tests", "S1 hook loading"]);
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === LATEST_FACTS_STEP
+        ? { code: null, signal: "SIGKILL" as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(steps.map((s) => s.name));
+    expect(results.find((r) => r.name === LATEST_FACTS_STEP)).toEqual({
+      name: LATEST_FACTS_STEP,
+      code: 137,
+      signal: "SIGKILL",
+    });
+    expect(gateRed(steps, results)).toBe(false);
+    expect(advisoryResults(steps, results, () => undefined)).toEqual([
+      {
+        name: LATEST_FACTS_STEP,
+        pass: false,
+        code: 137,
+        signal: "SIGKILL",
+        reportUnreadable: true,
+      },
+    ]);
+  });
+
+  test("a signal to the gate during an advisory step ends the run", async () => {
+    const ran: string[] = [];
+    const steps = [{ name: "facts", advisory: true as const }, { name: "blind" }];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: null, signal: "SIGTERM" as const, interrupted: true as const };
+    });
+    expect(ran).toEqual(["facts"]);
+    expect(gateRed(steps, results)).toBe(true);
+  });
+
+  test("a signal that ends a required step still ends the run", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "tests" },
+      { name: "facts", advisory: true as const },
+      { name: "blind" },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === "tests"
+        ? { code: null, signal: "SIGKILL" as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(["tests"]);
+    expect(gateRed(steps, results)).toBe(true);
   });
 
   test("a step that timed out is recorded as exit 2 and timed out, and the run goes on", async () => {
@@ -1212,7 +1292,10 @@ describe("fetching Claude Code has time limits", () => {
         mode: 0o755,
       });
       const tgz = join(pkgDir, "claude.tgz");
-      expect(Bun.spawnSync(["tar", "czf", tgz, "-C", pkgDir, "package"]).exitCode).toBe(0);
+      const tar = Bun.spawnSync(["tar", "czf", tgz, "-C", pkgDir, "package"], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: pkgDir },
+      });
+      expect(tar.exitCode).toBe(0);
       const started = Date.now();
       const message = withFakeNpm(`cp '${tgz}' . && echo claude.tgz`, () =>
         installPinnedClaudeCode(pin, runDir, thrower, { packMs: 10_000, versionMs: 300 })

@@ -231,6 +231,23 @@ marker and is recorded only in the part's `advisory` results. Claude Code 2.1.33
 both broke `switch claude` before anyone saw it; this step reports such a release the morning
 after it is published.
 
+The step's accepted limits:
+
+- It runs under a 15 min deadline (`FACTS_DEADLINE_MS`). A stalled scan delays the part's result,
+  and `--check`'s view of it, by at most that deadline; it never turns the part red.
+- A signal that ends the step's own process (exit 128 + n, the `signal` field of its advisory
+  result) is recorded and the run goes on to the steps after it, the two hook suites of part 7
+  among them. Only a signal to the gate itself stops the run.
+- A report with `"code": 1` is the evidence. It alerts even when the wrapper then times out or is
+  killed after writing it.
+- An exit 1 always comes with a report when the scan is given `--out`, which the nightly run
+  always passes. Run by hand without `--out`, it prints the mismatches and writes nothing.
+- When the deadline escalates to SIGKILL, neither the scan nor the guard runs its cleanup: the
+  scan's temporary download directory in `$TMPDIR` (the npm tarball and the extracted binary)
+  and the guard's restore and run home can be left behind.
+- Results are matched to steps by name, so `planSteps` throws on a plan that names two steps
+  alike.
+
 The part a run takes is `nextPart`: the lowest part with no result, else the part whose result is
 oldest. It reads the `part<k>.json` files, never the clock. An earlier rule took the UTC day
 number modulo 7, and launchd fires at 03:00 LOCAL time: at UTC+11, UTC midnight is 11:00 local, so

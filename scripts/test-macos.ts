@@ -345,6 +345,21 @@ export function canaryOutputDir(root: string, dryRun: boolean): string {
 }
 
 /**
+ * Throws when two steps of a plan share a name. `gateRed` and `advisoryResults` match results to
+ * steps by name, so a second step of the same name could stand in for a failed one.
+ */
+export function assertUniqueStepNames(
+  groups: readonly { steps: readonly { name: string }[] }[]
+): void {
+  const seen = new Set<string>();
+  for (const { steps } of groups)
+    for (const { name } of steps) {
+      if (seen.has(name)) throw new Error(`two steps of the plan are named "${name}"`);
+      seen.add(name);
+    }
+}
+
+/**
  * Every step of one tier, grouped by the Bun it runs under; a Bun with no step in the tier is
  * left out, so it is never fetched. Pure, so `--dry-run` prints the steps a run runs, with
  * placeholders for the executables it has not fetched.
@@ -367,7 +382,7 @@ export function planSteps(p: {
   /** Slice processes at once; `gateJobs` unless given. */
   jobs?: number;
 }): StepGroup[] {
-  if (p.part) return partSteps({ ...p, part: p.part });
+  if (p.part) return checked(partSteps({ ...p, part: p.part }));
   const cli = join(p.root, "packages", "cli");
   const cores = p.cores ?? availableParallelism();
   const maxConcurrency = sliceConcurrency(cores);
@@ -470,7 +485,12 @@ export function planSteps(p: {
         : [],
     },
   ];
-  return groups.filter((g) => g.steps.length > 0);
+  return checked(groups.filter((g) => g.steps.length > 0));
+}
+
+function checked(groups: StepGroup[]): StepGroup[] {
+  assertUniqueStepNames(groups);
+  return groups;
 }
 
 /**
@@ -1002,6 +1022,8 @@ export interface StepResult {
   code: number | null;
   signal: NodeJS.Signals | null;
   timedOut?: true;
+  /** A signal reached the gate itself while the step ran; the run ends after it. */
+  interrupted?: true;
 }
 
 export interface RunningStep {
@@ -1079,15 +1101,17 @@ function codeOf(result: StepResult): number {
   return result.code ?? 1;
 }
 
-type Ran = { name: string; code: number; timedOut?: true };
+type Ran = { name: string; code: number; timedOut?: true; signal?: NodeJS.Signals };
 
 /**
- * Runs the steps in order. A step ended by a signal ends the run: the gate was interrupted, or a
- * child was killed, and every later step would be red for the same reason or tell nothing. A
- * failed `stopOnFailure` step skips every later step but an `independent` one.
+ * Runs the steps in order. A signal to the gate (`interrupted`) ends the run, and so does a
+ * signal that ends a required step's process: every later step would be red for the same reason
+ * or tell nothing. A signal that ends an advisory step's own process is recorded in its result,
+ * and the run goes on, so the required steps after it still decide the gate. A failed
+ * `stopOnFailure` step skips every later step but an `independent` one.
  */
 export async function runSteps<
-  S extends { name: string; stopOnFailure?: boolean; independent?: true },
+  S extends { name: string; stopOnFailure?: boolean; independent?: true; advisory?: true },
 >(steps: readonly S[], run: (step: S) => Promise<StepResult>): Promise<Ran[]> {
   const results: Ran[] = [];
   let stopped = false;
@@ -1095,10 +1119,11 @@ export async function runSteps<
     if (stopped && !step.independent) continue;
     const result = await run(step);
     const code = codeOf(result);
-    results.push(
-      result.timedOut ? { name: step.name, code, timedOut: true } : { name: step.name, code }
-    );
-    if (result.signal) break;
+    const ran: Ran = { name: step.name, code };
+    if (result.timedOut) ran.timedOut = true;
+    if (result.signal) ran.signal = result.signal;
+    results.push(ran);
+    if (result.interrupted || (result.signal && !step.advisory)) break;
     if (code !== 0 && step.stopOnFailure) stopped = true;
   }
   return results;
@@ -1131,6 +1156,8 @@ export interface AdvisoryResult {
   code: number;
   /** Killed at its deadline (`waitWithDeadline`). */
   timedOut?: true;
+  /** The signal that ended the step's own process; `code` is 128 + its number. */
+  signal?: NodeJS.Signals;
   report?: unknown;
   /** The step names a report and it is missing or does not parse. */
   reportUnreadable?: true;
@@ -1150,6 +1177,7 @@ export function advisoryResults(
     if (!step?.advisory) return [];
     const result: AdvisoryResult = { name: r.name, pass: r.code === 0, code: r.code };
     if (r.timedOut) result.timedOut = true;
+    if (r.signal) result.signal = r.signal;
     if (!step.report) return [result];
     const report = readReport(step.report);
     if (report === undefined) result.reportUnreadable = true;
@@ -1313,7 +1341,9 @@ if (import.meta.main) {
         ? `signal ${result.signal}`
         : `exit ${result.code}`;
     console.log(`[test:macos] ◀ ${step.name}: ${how}, ${secs} s`);
-    return interrupted ? { code: result.code, signal: result.signal ?? interrupted } : result;
+    return interrupted
+      ? { code: result.code, signal: result.signal ?? interrupted, interrupted: true }
+      : result;
   });
 
   console.log("\n[test:macos] summary");
