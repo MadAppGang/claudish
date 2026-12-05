@@ -33,6 +33,7 @@ import {
   canaryOutputDir,
   compareVersions,
   fetchPinnedBun,
+  finishStep,
   gateJobs,
   gateRed,
   gateTestBudget,
@@ -853,6 +854,194 @@ describe("signals", () => {
     });
     expect(ran).toEqual(["a", "b"]);
     expect(results.map((r) => r.code)).toEqual([0, 130]);
+  });
+});
+
+describe("an advisory step that ends by a signal or its deadline", () => {
+  const env = (dir: string) => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir });
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const killQuietly = (pid: number | undefined) => {
+    if (pid === undefined) return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  };
+  /** A wrapper that starts a `sleep` in its own group, writes its pid, then runs `then`. */
+  const wrapper = (pidFile: string, then: string) =>
+    `const g = require("child_process").spawn("sleep", ["30"], { stdio: "ignore" });\n` +
+    `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));\n` +
+    `${then}\n`;
+  const waitForPid = async (pidFile: string) => {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(pidFile) && Date.now() < deadline) await Bun.sleep(25);
+    return Number(readFileSync(pidFile, "utf8"));
+  };
+
+  test("a killed wrapper's surviving child is stopped before the next step starts, and the run goes on", async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, "scan.pid");
+    let scan: number | undefined;
+    try {
+      const steps = [
+        { name: "facts", advisory: true as const, independent: true as const },
+        { name: "hook suites" },
+      ];
+      let scanAliveWhenNextStarted: boolean | undefined;
+      const results = await runSteps(steps, async (step) => {
+        if (step.name === "hook suites") {
+          scanAliveWhenNextStarted = scan !== undefined && isAlive(scan);
+          return { code: 0, signal: null };
+        }
+        // The wrapper kills itself once its child runs: the child is left in the group.
+        const running = startStep(
+          [
+            process.execPath,
+            "-e",
+            wrapper(pidFile, 'setTimeout(() => process.kill(process.pid, "SIGKILL"), 50);'),
+          ],
+          { cwd: dir, env: env(dir) }
+        );
+        const settled = finishStep(step, running, { interrupted: () => null, cleanupGraceMs: 500 });
+        scan = await waitForPid(pidFile);
+        return settled;
+      });
+      expect(results.map((r) => r.name)).toEqual(["facts", "hook suites"]);
+      expect(results[0]).toEqual({ name: "facts", code: 137, signal: "SIGKILL" });
+      expect(scanAliveWhenNextStarted).toBe(false);
+      expect(gateRed(steps, results)).toBe(false);
+    } finally {
+      killQuietly(scan);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a surviving child that ignores SIGTERM is killed after the cleanup grace", async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, "scan.pid");
+    let scan: number | undefined;
+    try {
+      const script =
+        `const g = require("child_process").spawn("sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore" });\n` +
+        `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));\n` +
+        'setTimeout(() => process.kill(process.pid, "SIGKILL"), 100);\n';
+      const running = startStep([process.execPath, "-e", script], { cwd: dir, env: env(dir) });
+      const started = Date.now();
+      const settled = finishStep({ advisory: true }, running, {
+        interrupted: () => null,
+        cleanupGraceMs: 300,
+      });
+      scan = await waitForPid(pidFile);
+      const result = await settled;
+      expect(result.signal).toBe("SIGKILL");
+      expect(isAlive(scan)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      killQuietly(scan);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an advisory step past its deadline leaves no process of its group behind", async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, "scan.pid");
+    let scan: number | undefined;
+    try {
+      const running = startStep(
+        [process.execPath, "-e", wrapper(pidFile, "setInterval(() => {}, 1000);")],
+        { cwd: dir, env: env(dir) }
+      );
+      const settled = finishStep({ advisory: true, deadlineMs: 300 }, running, {
+        interrupted: () => null,
+        deadlineGraceMs: 300,
+        cleanupGraceMs: 300,
+      });
+      scan = await waitForPid(pidFile);
+      expect(await settled).toEqual({ code: 2, signal: null, timedOut: true });
+      expect(isAlive(scan)).toBe(false);
+    } finally {
+      killQuietly(scan);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a signal to the gate during the last advisory step keeps the wrapper's own result, marked interrupted", async () => {
+    const dir = tempDir();
+    const readyFile = join(dir, "ready");
+    try {
+      // The wrapper handles SIGTERM the way the guard does: it restores, then exits 1.
+      const script =
+        'process.on("SIGTERM", () => process.exit(1));\n' +
+        `require("fs").writeFileSync(${JSON.stringify(readyFile)}, "1");\n` +
+        "setInterval(() => {}, 1000);\n";
+      const steps = [
+        { name: "hook suites" },
+        { name: "facts", advisory: true as const, independent: true as const },
+      ];
+      let gateSignal: NodeJS.Signals | null = null;
+      const results = await runSteps(steps, async (step) => {
+        if (step.name !== "facts") return { code: 0, signal: null };
+        const running = startStep([process.execPath, "-e", script], { cwd: dir, env: env(dir) });
+        const settled = finishStep(step, running, {
+          interrupted: () => gateSignal,
+          cleanupGraceMs: 300,
+        });
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(25);
+        // What the gate's own handler does: note the signal, forward it to the step's group.
+        gateSignal = "SIGTERM";
+        running.signal("SIGTERM");
+        return settled;
+      });
+      expect(results.at(-1)).toEqual({ name: "facts", code: 1, interrupted: true });
+      expect(advisoryResults(steps, results)).toEqual([
+        { name: "facts", pass: false, code: 1, interrupted: true },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a signal to the gate after the deadline fired keeps timedOut", async () => {
+    const dir = tempDir();
+    try {
+      const running = startStep(
+        [process.execPath, "-e", 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'],
+        { cwd: dir, env: env(dir) }
+      );
+      const result = await finishStep({ advisory: true, deadlineMs: 200 }, running, {
+        interrupted: () => "SIGTERM",
+        deadlineGraceMs: 200,
+        cleanupGraceMs: 200,
+      });
+      expect(result).toEqual({ code: 2, signal: null, timedOut: true, interrupted: true });
+      const steps = [{ name: "facts", advisory: true as const }];
+      const results = await runSteps(steps, async () => result);
+      expect(advisoryResults(steps, results)).toEqual([
+        { name: "facts", pass: false, code: 2, timedOut: true, interrupted: true },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an interrupted required step still ends the run", async () => {
+    const ran: string[] = [];
+    const steps = [{ name: "tests" }, { name: "facts", advisory: true as const }];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: 1, signal: null, interrupted: true as const };
+    });
+    expect(ran).toEqual(["tests"]);
+    expect(gateRed(steps, results)).toBe(true);
   });
 });
 
