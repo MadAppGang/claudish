@@ -603,6 +603,113 @@ export function reportFactsAlert(p: {
   );
 }
 
+/** Nightly runs in a row whose facts check exited 2 before one facts marker is written. */
+export const FACTS_UNREADABLE_STREAK = 2;
+
+/** The file in the log directory that counts the facts check's exit 2 runs in a row. */
+export function factsStreakPathFor(logDir: string): string {
+  return join(logDir, "facts-unreadable-streak.json");
+}
+
+interface FactsStreak {
+  /** The run time of each exit 2 run of the streak, oldest first. */
+  dates: string[];
+  /** The streak's marker has been written (or tried); no further run of it writes another. */
+  alerted: boolean;
+}
+
+/** The streak on disk; a missing, torn or unreadable file is no streak. Never throws. */
+function readFactsStreak(path: string): FactsStreak {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const r = raw as { dates?: unknown; alerted?: unknown };
+    if (
+      typeof raw === "object" &&
+      raw !== null &&
+      Array.isArray(r.dates) &&
+      r.dates.every((d) => typeof d === "string")
+    )
+      return { dates: r.dates as string[], alerted: r.alerted === true };
+  } catch {
+    // no streak
+  }
+  return { dates: [], alerted: false };
+}
+
+/** The scan's own lines (`[claude-facts-latest] …`) in the part's log, the last `max`. */
+function factsOutputTail(logPath: string, max = 10): string[] {
+  try {
+    return readFileSync(logPath, "utf8")
+      .split("\n")
+      .filter((l) => l.startsWith("[claude-facts-latest]"))
+      .slice(-max);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Counts the facts check's exit 2 runs (a fetch or read failure, a timed-out step included) in a
+ * row, across parts, in `factsStreakPathFor(logDir)`. An exit 0, or an exit 1 with a report,
+ * ends the streak; any other outcome (no facts entry, a signal, exit 1 with no report) leaves it
+ * as it is. The `FACTS_UNREADABLE_STREAK`th run in a row writes one RED marker of kind
+ * `claude-code-facts-unreadable` and sends one notification; later runs of the same streak write
+ * none. A state file that cannot be read counts as no streak, and one that cannot be written is
+ * logged through `warn`. Nothing here changes the part's result or its exit code.
+ */
+export function reportFactsUnreadable(p: {
+  logDir: string;
+  now: Date;
+  part: number;
+  commit: string | null;
+  logPath: string;
+  advisory: unknown;
+  notify: (argv: string[]) => void;
+  warn: (line: string) => void;
+}): void {
+  const entry = factsEntryOf(p.advisory);
+  if (!entry) return;
+  const statePath = factsStreakPathFor(p.logDir);
+  const hasReport = typeof entry.report === "object" && entry.report !== null;
+  let next: FactsStreak;
+  if (entry.code === 0 || (entry.code === 1 && hasReport)) next = { dates: [], alerted: false };
+  else if (entry.code === 2) {
+    const streak = readFactsStreak(statePath);
+    next = { dates: [...streak.dates, p.now.toISOString()], alerted: streak.alerted };
+  } else return;
+  const alertNow = next.dates.length >= FACTS_UNREADABLE_STREAK && !next.alerted;
+  if (alertNow) next.alerted = true;
+  try {
+    writeFileSync(statePath, `${JSON.stringify(next, null, 2)}\n`);
+  } catch (e) {
+    p.warn(`could not write the facts streak file ${statePath}: ${errorText(e)}`);
+    // Unrecorded, the next run cannot tell a streak from its first night: no alert from here.
+    return;
+  }
+  if (!alertNow) return;
+  const body = {
+    kind: "claude-code-facts-unreadable",
+    consecutive: next.dates.length,
+    dates: next.dates,
+    part: `${p.part}/${NIGHTLY_PARTS}`,
+    commit: p.commit,
+    lastOutput: factsOutputTail(p.logPath),
+    report: p.logPath,
+  };
+  let where: string;
+  try {
+    where = `Marker: ${writeRedMarker(p.logDir, p.now, p.part, `${JSON.stringify(body, null, 2)}\n`)}`;
+  } catch (e) {
+    p.warn(`could not write the facts RED marker in ${p.logDir}: ${errorText(e)}`);
+    where = `The RED marker could not be written; see ${p.logPath}`;
+  }
+  deliver(
+    p.notify,
+    `${LATEST_FACTS_STEP} could not fetch or read Claude Code on ${next.dates.length} nightly runs in a row. ${where}`,
+    p.warn
+  );
+}
+
 /** A warning of the nightly run: to stderr and, when it can be, appended to the part's log. */
 function warnTo(logPath: string): (line: string) => void {
   return (line) => {
@@ -673,10 +780,11 @@ export async function runWeekly(opts: {
   const resultError = writePartResult(paths.logDir, result);
   const warn = warnTo(logPath);
   // A Claude Code release that breaks the account commands' facts is reported the same night,
-  // after the part's own marker, which keeps the base name, and changes neither the part's
+  // and a facts check that cannot fetch or read Claude Code on consecutive runs is reported too,
+  // both after the part's own marker, which keeps the base name; neither changes the part's
   // result nor its exit code.
-  const reportFacts = () =>
-    reportFactsAlert({
+  const reportFacts = () => {
+    const input = {
       logDir: paths.logDir,
       now: opts.now,
       part,
@@ -685,7 +793,10 @@ export async function runWeekly(opts: {
       advisory,
       notify,
       warn,
-    });
+    };
+    reportFactsAlert(input);
+    reportFactsUnreadable(input);
+  };
   if (pass && resultError === undefined) {
     reportFacts();
     return 0;

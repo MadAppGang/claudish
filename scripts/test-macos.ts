@@ -1022,7 +1022,10 @@ export interface StepResult {
   code: number | null;
   signal: NodeJS.Signals | null;
   timedOut?: true;
-  /** A signal reached the gate itself while the step ran; the run ends after it. */
+  /**
+   * A signal reached the gate itself while the step ran; the run ends after it. `code`, `signal`
+   * and `timedOut` stay the step's own.
+   */
   interrupted?: true;
 }
 
@@ -1030,6 +1033,8 @@ export interface RunningStep {
   exited: Promise<StepResult>;
   /** Sends `sig` to the step's whole process group: the guard, every Bun under it, their children. */
   signal(sig: NodeJS.Signals): void;
+  /** Some process of the step's group is still there, the leader's children after it exited too. */
+  groupAlive(): boolean;
 }
 
 /**
@@ -1066,6 +1071,16 @@ export function startStep(
         /* the group has already exited */
       }
     },
+    groupAlive() {
+      if (child.pid === undefined) return false;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        // EPERM: a member is there, owned by someone else; ESRCH: the group is gone.
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    },
   };
 }
 
@@ -1095,13 +1110,82 @@ export async function waitWithDeadline(
   return { code: TIMED_OUT_CODE, signal: null, timedOut: true };
 }
 
+/** How long a step's surviving processes get between SIGTERM and SIGKILL (`stopSurvivors`). */
+export const SURVIVOR_GRACE_MS = 2_000;
+
+/**
+ * Stops what is left of a step's process group after its leader exited: SIGTERM, then SIGKILL
+ * once `graceMs` has passed with the group still there, then up to `graceMs` more for it to go.
+ * Returns whether the group is gone. Bounded: it never waits longer than twice `graceMs`.
+ */
+export async function stopSurvivors(
+  step: RunningStep,
+  graceMs = SURVIVOR_GRACE_MS,
+  pollMs = 25
+): Promise<boolean> {
+  const goneWithin = async (ms: number) => {
+    const until = Date.now() + ms;
+    while (step.groupAlive()) {
+      if (Date.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+    return true;
+  };
+  if (!step.groupAlive()) return true;
+  step.signal("SIGTERM");
+  if (await goneWithin(graceMs)) return true;
+  step.signal("SIGKILL");
+  return goneWithin(graceMs);
+}
+
+/**
+ * Waits for a started step, under its deadline when it has one. An advisory step that ended by a
+ * signal or at its deadline can leave processes of its group running (a killed guard's scan, an
+ * `npm pack`), and the run goes on past it: they are stopped (`stopSurvivors`) before this
+ * returns, so the next step never starts beside them. When the gate itself was signalled
+ * (`interrupted()`), the step's own result is kept and marked `interrupted`.
+ */
+export async function finishStep(
+  step: { advisory?: true; deadlineMs?: number },
+  running: RunningStep,
+  opts: {
+    interrupted: () => NodeJS.Signals | null;
+    deadlineGraceMs?: number;
+    cleanupGraceMs?: number;
+  }
+): Promise<StepResult> {
+  const result = step.deadlineMs
+    ? await waitWithDeadline(running, step.deadlineMs, opts.deadlineGraceMs)
+    : await running.exited;
+  if (step.advisory && (result.signal || result.timedOut)) {
+    if (!(await stopSurvivors(running, opts.cleanupGraceMs)))
+      console.error("[test:macos] processes of the advisory step outlived SIGKILL");
+  }
+  return opts.interrupted() ? { ...result, interrupted: true } : result;
+}
+
 /** The exit code a step counts as: its own, or 128 + the number of the signal that ended it. */
 function codeOf(result: StepResult): number {
   if (result.signal) return 128 + (osConstants.signals[result.signal] ?? 0);
   return result.code ?? 1;
 }
 
-type Ran = { name: string; code: number; timedOut?: true; signal?: NodeJS.Signals };
+type Ran = {
+  name: string;
+  code: number;
+  timedOut?: true;
+  signal?: NodeJS.Signals;
+  interrupted?: true;
+};
+
+/** A step's record: its counted exit code, and only the marks its result carries. */
+function ranOf(name: string, result: StepResult): Ran {
+  const ran: Ran = { name, code: codeOf(result) };
+  if (result.timedOut) ran.timedOut = true;
+  if (result.signal) ran.signal = result.signal;
+  if (result.interrupted) ran.interrupted = true;
+  return ran;
+}
 
 /**
  * Runs the steps in order. A signal to the gate (`interrupted`) ends the run, and so does a
@@ -1118,10 +1202,8 @@ export async function runSteps<
   for (const step of steps) {
     if (stopped && !step.independent) continue;
     const result = await run(step);
-    const code = codeOf(result);
-    const ran: Ran = { name: step.name, code };
-    if (result.timedOut) ran.timedOut = true;
-    if (result.signal) ran.signal = result.signal;
+    const ran = ranOf(step.name, result);
+    const code = ran.code;
     results.push(ran);
     if (result.interrupted || (result.signal && !step.advisory)) break;
     if (code !== 0 && step.stopOnFailure) stopped = true;
@@ -1158,6 +1240,8 @@ export interface AdvisoryResult {
   timedOut?: true;
   /** The signal that ended the step's own process; `code` is 128 + its number. */
   signal?: NodeJS.Signals;
+  /** A signal reached the gate while the step ran; `code` and `signal` are still the step's. */
+  interrupted?: true;
   report?: unknown;
   /** The step names a report and it is missing or does not parse. */
   reportUnreadable?: true;
@@ -1178,6 +1262,7 @@ export function advisoryResults(
     const result: AdvisoryResult = { name: r.name, pass: r.code === 0, code: r.code };
     if (r.timedOut) result.timedOut = true;
     if (r.signal) result.signal = r.signal;
+    if (r.interrupted) result.interrupted = true;
     if (!step.report) return [result];
     const report = readReport(step.report);
     if (report === undefined) result.reportUnreadable = true;
@@ -1330,9 +1415,7 @@ if (import.meta.main) {
       cwd: step.cwd,
       env: stepEnv(step, binDirOf.get(step.bun.version) ?? "", magmuxDir),
     });
-    const result = step.deadlineMs
-      ? await waitWithDeadline(running, step.deadlineMs)
-      : await running.exited;
+    const result = await finishStep(step, running, { interrupted: () => interrupted });
     running = null;
     const secs = ((performance.now() - started) / 1000).toFixed(0);
     const how = result.timedOut
@@ -1341,9 +1424,7 @@ if (import.meta.main) {
         ? `signal ${result.signal}`
         : `exit ${result.code}`;
     console.log(`[test:macos] ◀ ${step.name}: ${how}, ${secs} s`);
-    return interrupted
-      ? { code: result.code, signal: result.signal ?? interrupted, interrupted: true }
-      : result;
+    return result;
   });
 
   console.log("\n[test:macos] summary");

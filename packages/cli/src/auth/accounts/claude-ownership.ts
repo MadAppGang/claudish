@@ -53,6 +53,12 @@ export interface HandoffJournal {
    * T's login writes it there too.
    */
   configFile?: string;
+  /**
+   * The generation of H's stored record that step 8 saved from the item. When
+   * the switch completes, that record is H's current login: H's
+   * `storedLoginVerified`. Absent in a journal an older claudish wrote.
+   */
+  fromGeneration?: number;
 }
 
 export interface OwnershipSnapshot {

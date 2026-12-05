@@ -133,7 +133,11 @@ function createTokenExchange(vendor: VendorExchange, opts: TokenExchangeOptions)
   const now = opts.now ?? (() => Date.now());
 
   return {
-    async refresh(record: StoredTokenRecord, ref: AccountRef): Promise<TokenExchangeResult> {
+    async refresh(
+      record: StoredTokenRecord,
+      ref: AccountRef,
+      sendOpts?: { beforeSend?: () => Promise<void> }
+    ): Promise<TokenExchangeResult> {
       // `resolveUpstreamUrl` is a no-op unless CLAUDISH_TEST_UPSTREAM names a
       // LOOPBACK target. The e2e counts exchanges at its own token endpoint,
       // which is the only way "exactly one exchange across N processes" is
@@ -142,6 +146,8 @@ function createTokenExchange(vendor: VendorExchange, opts: TokenExchangeOptions)
       // Bounds the WHOLE exchange: every send, and the body reads below.
       const signal = AbortSignal.timeout(timeoutMs);
       const send = async (requestBody: Record<string, string>): Promise<Response> => {
+        // Outside the try: a refusal here is the caller's, never a transport fault.
+        await sendOpts?.beforeSend?.();
         try {
           signal.throwIfAborted();
           return await doFetch(tokenUrl, {
