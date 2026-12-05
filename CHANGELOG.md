@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.5] - 2026-12-05
+
+### Documentation
+
+- update CHANGELOG.md for v14.32.4([`a0d99b1`](https://github.com/MadAppGang/claudish/commit/a0d99b1ec39378bcb3f324d8114a3ebd33bc5789))
+
+### New Features
+
+- record refused Claude switches and report switchBlocked *(accounts)* ([`8596e61`](https://github.com/MadAppGang/claudish/commit/8596e61557726949f9918d5d690ad5a7980349a5))
+- write approvedAccountMoves before an automatic Claude switch *(accounts)* ([`a170709`](https://github.com/MadAppGang/claudish/commit/a170709cd9e2a45f0f26258c557d19a81df517e6))
+
 ## [14.32.4] - 2026-12-05
 
 ### Bug Fixes
