@@ -2,6 +2,27 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.4] - 2026-12-05
+
+### Bug Fixes
+
+- keep an unresolved rotation journal when a renewal send is refused *(accounts)* ([`870fa52`](https://github.com/MadAppGang/claudish/commit/870fa52e47b70e7f834da368c31425d76d55bc9f))
+- check Claude Code's item and the target before each renewal request *(accounts)* ([`fd29707`](https://github.com/MadAppGang/claudish/commit/fd29707e6c31bd64f0ffa8e07ea94b9498fb1122))
+- verify every saved Claude login not proven current before a switch *(accounts)* ([`a59c8ea`](https://github.com/MadAppGang/claudish/commit/a59c8eaca80b27790a687a1e219d0e6921a41aac))
+- refresh a displaced row's saved login before switch claude writes it *(accounts)* ([`b187c32`](https://github.com/MadAppGang/claudish/commit/b187c32e36685801fc8ea62a13326fdd388a134a))
+- stop a killed advisory step's processes before the next step *(release)* ([`3a19b28`](https://github.com/MadAppGang/claudish/commit/3a19b28d4c9243ffb4882b7cb78b2febf589baba))
+- continue the nightly run when an advisory step is killed *(release)* ([`513d02e`](https://github.com/MadAppGang/claudish/commit/513d02e170e94ffd4fa5ec5b6e97ec72ecd37a5c))
+- alert on the nightly facts check only from its own report *(release)* ([`ee04c58`](https://github.com/MadAppGang/claudish/commit/ee04c58a61c01e0a36bf0395ac4d06b1aae93f4d))
+
+### Documentation
+
+- update CHANGELOG.md for v14.32.3([`bda746d`](https://github.com/MadAppGang/claudish/commit/bda746df985b4707ef7c8ff2191ae6b2bf834157))
+
+### New Features
+
+- write a RED marker when the facts check fails two nights running *(release)* ([`0ce3bd4`](https://github.com/MadAppGang/claudish/commit/0ce3bd4accd894dbb5442911fd5d45d54309006b))
+- check npm's latest Claude Code facts in every nightly part *(release)* ([`51761b4`](https://github.com/MadAppGang/claudish/commit/51761b4a2317382b72ac66c1225e8c7fed6f3e75))
+
 ## [14.32.3] - 2026-12-05
 
 ### Bug Fixes
