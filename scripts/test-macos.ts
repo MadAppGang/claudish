@@ -12,6 +12,8 @@
  * them, and so does the last nightly part, `--part 7/7` (scripts/weekly-macos-tests.ts). Nightly part
  * `ADVISORY_PART` also boots npm's `latest` Claude Code (`LATEST_CANARY_STEP`), an advisory step:
  * a red result is reported and written to `--advisory-out <file>`, and never makes the run red.
+ * Every nightly part also checks npm's `latest` Claude Code against the facts the account commands
+ * rely on (`LATEST_FACTS_STEP`), advisory the same way.
  * `--full` runs every test file, the slow and macOS-only ones no pull request runs included:
  *
  *  0. `bun run build:cli`, so the tests that start packages/cli/dist test this commit (a failed
@@ -274,6 +276,8 @@ export interface Step {
   stopOnFailure?: boolean;
   /** Its result is reported (`advisoryResults`) and never makes the gate red (`gateRed`). */
   advisory?: true;
+  /** A JSON file the step writes, carried into its advisory result (`advisoryResults`). */
+  report?: string;
 }
 
 /** One Bun the gate runs steps under: the version asked of bunx, and its executable. */
@@ -296,6 +300,15 @@ export const CANARY_STEP = "Claude Code boot canary";
  */
 export const LATEST_CANARY_STEP = "Claude Code boot canary, npm latest";
 export const ADVISORY_PART = 1;
+
+/**
+ * The Claude Code facts check on npm's `latest` (scripts/claude-facts-latest.ts), an advisory
+ * step of every nightly part: it reads the newest published Claude Code as data against the facts
+ * the account commands rely on. Its exit 1 makes scripts/weekly-macos-tests.ts write a RED marker
+ * for triage; it never makes the part red, so it never holds back the release gate's `--check`.
+ */
+export const LATEST_FACTS_STEP = "Claude Code facts check, npm latest";
+const FACTS_REPORT = "claude-facts-latest.json";
 
 /** True when the plan has a step that writes boot canary output (`CANARY_STEP`, `LATEST_CANARY_STEP`). */
 export function runsCanary(groups: readonly StepGroup[]): boolean {
@@ -326,6 +339,8 @@ export function planSteps(p: {
   scriptTests: string[];
   /** The pinned Claude Code binary the boot canary boots, and where it writes what it read. */
   canary: { claude: string; out: string };
+  /** Where a nightly part's `LATEST_FACTS_STEP` writes its report. */
+  factsReport: string;
   tier: GateTier;
   /** A nightly part of the weekly tier; see `partSteps`. */
   part?: Part;
@@ -446,7 +461,7 @@ export function planSteps(p: {
  * release commit runs the rest of the full tier: the essential files, macos-bridge, the script
  * tests and the Antigravity HTTP client tests. The last part also runs the two suites only
  * `--full` runs otherwise: the blind hook tests and S1 hook loading. Part `ADVISORY_PART` also
- * runs the advisory `LATEST_CANARY_STEP`.
+ * runs the advisory `LATEST_CANARY_STEP`, and every part the advisory `LATEST_FACTS_STEP`.
  */
 function partSteps(p: {
   root: string;
@@ -454,6 +469,7 @@ function partSteps(p: {
   blind: PlannedBun;
   release: PlannedBun;
   canary: { out: string };
+  factsReport: string;
   part: Part;
   cores?: number;
   jobs?: number;
@@ -510,6 +526,19 @@ function partSteps(p: {
               },
             ]
           : []),
+        {
+          name: LATEST_FACTS_STEP,
+          cwd: p.root,
+          args: [
+            p.hermetic.exe,
+            NO_ENV_FILE,
+            "scripts/claude-facts-latest.ts",
+            "--out",
+            p.factsReport,
+          ],
+          advisory: true as const,
+          report: p.factsReport,
+        },
       ],
     },
     {
@@ -846,9 +875,15 @@ export function reportedClaudeCodeVersion(stdout: string): string {
  * Fetches the pinned Claude Code into `claude-code/` under this run's directory: `npm pack` of
  * the per-platform package (the binary alone, never the installer, never signed in), untar, and
  * `--version` must print the pinned version.
- * The Mac's own Claude Code is never used or changed. Returns the binary's path.
+ * The Mac's own Claude Code is never used or changed. Returns the binary's path. A failure goes
+ * to `onFail`, which exits 1 unless the caller gives its own.
  */
-export function installPinnedClaudeCode(pin: ClaudeCodePin, runDir: string): string {
+export function installPinnedClaudeCode(
+  pin: ClaudeCodePin,
+  runDir: string,
+  onFail: (message: string) => never = fail
+): string {
+  const fail = onFail;
   const dir = join(runDir, "claude-code");
   mkdirSync(dir);
   const spec = `${pin.pkg}@${pin.version}`;
@@ -991,7 +1026,7 @@ export async function runSteps<S extends { name: string; stopOnFailure?: boolean
   return results;
 }
 
-type Planned = { name: string; advisory?: true };
+type Planned = { name: string; advisory?: true; report?: string };
 type Ran = { name: string; code: number };
 
 /** Red when a step did not run, or a step that is not advisory ended non-zero. */
@@ -1000,14 +1035,31 @@ export function gateRed(steps: readonly Planned[], results: readonly Ran[]): boo
   return results.some((r, i) => r.code !== 0 && !steps[i]?.advisory);
 }
 
-/** The result of every advisory step that ran, as `--advisory-out` writes it. */
+/** A step's JSON report, or undefined when it wrote none or it does not parse. */
+function readJsonReport(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The result of every advisory step that ran, as `--advisory-out` writes it, with the step's
+ * `report` when it has one that reads.
+ */
 export function advisoryResults(
   steps: readonly Planned[],
-  results: readonly Ran[]
-): { name: string; pass: boolean; code: number }[] {
-  return results
-    .filter((_, i) => steps[i]?.advisory)
-    .map((r) => ({ name: r.name, pass: r.code === 0, code: r.code }));
+  results: readonly Ran[],
+  readReport: (path: string) => unknown = readJsonReport
+): { name: string; pass: boolean; code: number; report?: unknown }[] {
+  return results.flatMap((r, i) => {
+    const step = steps[i];
+    if (!step?.advisory) return [];
+    const report = step.report ? readReport(step.report) : undefined;
+    const result = { name: r.name, pass: r.code === 0, code: r.code };
+    return [report === undefined ? result : { ...result, report }];
+  });
 }
 
 if (import.meta.main) {
@@ -1030,7 +1082,12 @@ if (import.meta.main) {
   const scriptTests = [...new Bun.Glob("scripts/*.test.ts").scanSync({ cwd: ROOT })]
     .sort()
     .map((f) => `./${f}`);
-  const planFor = (exeOf: (version: string) => string, claude = "", canaryOut = "") =>
+  const planFor = (
+    exeOf: (version: string) => string,
+    claude = "",
+    canaryOut = "",
+    factsReport = ""
+  ) =>
     planSteps({
       root: ROOT,
       hermetic: { version: hermeticPin, exe: exeOf(hermeticPin) },
@@ -1038,6 +1095,7 @@ if (import.meta.main) {
       release: { version: releaseBunVersion, exe: exeOf(releaseBunVersion) },
       scriptTests,
       canary: { claude, out: canaryOut },
+      factsReport,
       tier,
       part,
       jobs,
@@ -1064,12 +1122,14 @@ if (import.meta.main) {
     const plan = planFor(
       (version) => `<bun@${version}>`,
       claudePin ? `<claude@${claudePin.version}>` : "",
-      canaryOutputDir(tmpdir(), true)
+      canaryOutputDir(tmpdir(), true),
+      join(tmpdir(), "claudish-test-macos-<run>", FACTS_REPORT)
     );
     for (const { steps } of plan)
       for (const s of steps) {
         const env = runsPackageScript(s) ? `BUN_OPTIONS=${NO_ENV_FILE} ` : "";
-        console.log(`[test:macos] would run (${s.cwd}): ${env}${s.args.join(" ")}`);
+        const how = s.advisory ? "would run advisory" : "would run";
+        console.log(`[test:macos] ${how} (${s.cwd}): ${env}${s.args.join(" ")}`);
       }
     process.exit(0);
   }
@@ -1106,7 +1166,13 @@ if (import.meta.main) {
   // this run's own, made only when the plan has a canary step. It outlives the run directory, so
   // a red canary can be read after the gate exits; old ones are left to macOS's $TMPDIR purge.
   const canaryOut = runsCanary(unfetched) ? canaryOutputDir(tmpdir(), false) : "";
-  const groups = planFor((version) => buns.get(version)?.exe ?? "", claude, canaryOut);
+  // Read back into the advisory results before the run directory is removed at exit.
+  const groups = planFor(
+    (version) => buns.get(version)?.exe ?? "",
+    claude,
+    canaryOut,
+    join(runDir, FACTS_REPORT)
+  );
   const binDirOf = new Map([...buns].map(([v, bun]) => [v, bun.dir] as const));
 
   console.log(`[test:macos] tier ${tier}`);

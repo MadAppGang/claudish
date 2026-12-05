@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABEL, install, plistPathFor, plistXml, uninstall } from "./install-weekly-macos-tests.ts";
+import { LATEST_FACTS_STEP } from "./test-macos.ts";
 import {
   type Command,
   NIGHTLY_PARTS,
@@ -395,6 +396,127 @@ describe("runWeekly", () => {
     expect(await run(home, recorder())).toBe(0);
     const result = JSON.parse(readFileSync(join(logs(home), "part3.json"), "utf8"));
     expect(result.advisory).toBeUndefined();
+  });
+
+  describe("the Claude Code facts check on npm's latest", () => {
+    const alerting = ["MISMATCH locks: lock window (expected 60000)"];
+    const factsEntry = (code: number) => ({
+      name: LATEST_FACTS_STEP,
+      pass: code === 0,
+      code,
+      ...(code === 2
+        ? {}
+        : {
+            report: {
+              version: "2.1.400",
+              code,
+              mismatches: [],
+              alerting: code === 1 ? alerting : [],
+            },
+          }),
+    });
+    const withAdvisory = (r: ReturnType<typeof recorder>, advisory: unknown[]) => ({
+      ...r,
+      exec: (cmd: Command, logFd: number) => {
+        const code = r.exec(cmd, logFd);
+        if (cmd.name === testStep) {
+          const file = cmd.argv[cmd.argv.indexOf("--advisory-out") + 1] as string;
+          writeFileSync(file, JSON.stringify(advisory));
+        }
+        return code;
+      },
+    });
+    const markers = (home: string) =>
+      readdirSync(logs(home))
+        .filter((f) => f.startsWith("RED-"))
+        .sort();
+
+    test("an alerting mismatch writes a facts RED marker and a notification; the part stays green and --check passes", async () => {
+      const home = tempHome();
+      const r = recorder();
+      expect(await run(home, withAdvisory(r, [factsEntry(1)]))).toBe(0);
+      const result = JSON.parse(readFileSync(join(logs(home), "part3.json"), "utf8"));
+      expect(result.pass).toBe(true);
+      expect(markers(home)).toEqual(["RED-2026-11-22-part3.json"]);
+      const marker = JSON.parse(
+        readFileSync(join(logs(home), "RED-2026-11-22-part3.json"), "utf8")
+      );
+      expect(marker).toEqual({
+        kind: "claude-code-facts",
+        date: now.toISOString(),
+        part: "3/7",
+        commit: "0123abc",
+        claudeCode: "2.1.400",
+        mismatches: alerting,
+        report: join(logs(home), "2026-11-22-part3.log"),
+      });
+      expect(r.notified).toHaveLength(1);
+      expect(r.notified[0]?.at(-2)).toContain("2.1.400");
+      expect(r.notified[0]?.at(-2)).toContain(join(logs(home), "RED-2026-11-22-part3.json"));
+
+      // every other part green and fresh: the facts marker does not touch the release gate
+      for (const k of [1, 2, 4, 5, 6, 7]) {
+        writeFileSync(
+          join(logs(home), `part${k}.json`),
+          JSON.stringify({
+            part: k,
+            n: 7,
+            date: now.toISOString(),
+            commit: "c",
+            pass: true,
+            log: "/l",
+          })
+        );
+      }
+      expect(checkGate(readPartResults(logs(home)), now).ok).toBe(true);
+    });
+
+    test("a facts alert on a red part writes its own marker beside the part's", async () => {
+      const home = tempHome();
+      const r = recorder(testStep);
+      expect(await run(home, withAdvisory(r, [factsEntry(1)]))).toBe(1);
+      expect(markers(home)).toEqual(["RED-2026-11-22-part3-2.json", "RED-2026-11-22-part3.json"]);
+      const kinds = markers(home).map(
+        (f) => JSON.parse(readFileSync(join(logs(home), f), "utf8")).kind
+      );
+      expect(kinds.sort()).toEqual(["claude-code-facts", undefined].sort());
+      expect(r.notified).toHaveLength(2);
+    });
+
+    test("an alert whose report is missing still writes the marker, with no version", async () => {
+      const home = tempHome();
+      const r = recorder();
+      const entry = { name: LATEST_FACTS_STEP, pass: false, code: 1 };
+      expect(await run(home, withAdvisory(r, [entry]))).toBe(0);
+      const marker = JSON.parse(
+        readFileSync(join(logs(home), "RED-2026-11-22-part3.json"), "utf8")
+      );
+      expect(marker.kind).toBe("claude-code-facts");
+      expect(marker.claudeCode).toBeNull();
+      expect(marker.mismatches).toEqual([]);
+    });
+
+    for (const code of [0, 2]) {
+      test(`exit ${code} writes no marker and is recorded in the part result`, async () => {
+        const home = tempHome();
+        const r = recorder();
+        const advisory = [factsEntry(code)];
+        expect(await run(home, withAdvisory(r, advisory))).toBe(0);
+        expect(markers(home)).toEqual([]);
+        expect(r.notified).toEqual([]);
+        const result = JSON.parse(readFileSync(join(logs(home), "part3.json"), "utf8"));
+        expect(result.pass).toBe(true);
+        expect(result.advisory).toEqual(advisory);
+      });
+    }
+
+    test("a red boot canary on npm's latest still writes no marker", async () => {
+      const home = tempHome();
+      const r = recorder();
+      const advisory = [{ name: "Claude Code boot canary, npm latest", pass: false, code: 1 }];
+      expect(await run(home, withAdvisory(r, advisory))).toBe(0);
+      expect(markers(home)).toEqual([]);
+    });
   });
 
   test("a clone directory with no .git, left by a killed clone, is moved aside and cloned again", async () => {

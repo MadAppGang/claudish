@@ -18,36 +18,48 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeCanaryOutput } from "./boot-canary.output.ts";
-import { NO_ENV_FILE, installPinnedClaudeCode, parseClaudeCodePin } from "./test-macos.ts";
+import {
+  type ClaudeCodePin,
+  NO_ENV_FILE,
+  installPinnedClaudeCode,
+  parseClaudeCodePin,
+} from "./test-macos.ts";
 
 function fail(message: string): never {
   console.error(`[boot-canary-latest] ${message}`);
   process.exit(1);
 }
 
-if (import.meta.main) {
-  const at = process.argv.indexOf("--out");
-  const out = at === -1 ? undefined : process.argv[at + 1];
-  if (!out || process.argv.length !== 4) fail("usage: boot-canary-latest.ts --out <dir>");
+/**
+ * The darwin package of the version npm's `latest` tag names for `@anthropic-ai/claude-code`,
+ * for this Mac's arch. A failure goes to `onFail`.
+ */
+export function npmLatestClaudeCodePin(onFail: (message: string) => never): ClaudeCodePin {
   if (process.arch !== "arm64" && process.arch !== "x64")
-    fail(`no Claude Code darwin package for arch ${process.arch}`);
-  // A run that fails before the boot must not leave an earlier run's screens at `--out`.
-  removeCanaryOutput(resolve(out));
-
+    onFail(`no Claude Code darwin package for arch ${process.arch}`);
   const view = spawnSync("npm", ["view", "@anthropic-ai/claude-code@latest", "version"], {
     encoding: "utf8",
     env: { ...process.env },
   });
   if (view.status !== 0)
-    fail(
+    onFail(
       `npm view @anthropic-ai/claude-code@latest failed:\n${view.error?.message ?? view.stderr ?? ""}`
     );
-  let pin: ReturnType<typeof parseClaudeCodePin>;
   try {
-    pin = parseClaudeCodePin(view.stdout ?? "", process.arch);
+    return parseClaudeCodePin(view.stdout ?? "", process.arch);
   } catch {
-    fail(`npm's latest is not one x.y.z version: ${JSON.stringify(view.stdout ?? "")}`);
+    onFail(`npm's latest is not one x.y.z version: ${JSON.stringify(view.stdout ?? "")}`);
   }
+}
+
+if (import.meta.main) {
+  const at = process.argv.indexOf("--out");
+  const out = at === -1 ? undefined : process.argv[at + 1];
+  if (!out || process.argv.length !== 4) fail("usage: boot-canary-latest.ts --out <dir>");
+  // A run that fails before the boot must not leave an earlier run's screens at `--out`.
+  removeCanaryOutput(resolve(out));
+
+  const pin = npmLatestClaudeCodePin(fail);
 
   const runDir = mkdtempSync(join(tmpdir(), "claudish-boot-canary-latest-"));
   process.on("exit", () => rmSync(runDir, { recursive: true, force: true }));

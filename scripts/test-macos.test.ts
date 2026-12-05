@@ -21,6 +21,7 @@ import {
   GATE_RUNS,
   GATE_SLICE_COUNT,
   LATEST_CANARY_STEP,
+  LATEST_FACTS_STEP,
   NO_ENV_FILE,
   advisoryResults,
   binaryKindOf,
@@ -65,6 +66,7 @@ const PLAN_INPUT = {
   release: { version: "latest", exe: "/b/latest/bun" },
   scriptTests: ["./scripts/a.test.ts"],
   canary: { claude: "/cc/claude", out: "/out/canary" },
+  factsReport: "/run/claude-facts-latest.json",
 };
 const STEPS = planSteps({ ...PLAN_INPUT, tier: "full" }).flatMap((g) => g.steps);
 const ESSENTIAL = planSteps({ ...PLAN_INPUT, tier: "essential" });
@@ -255,7 +257,11 @@ describe("a nightly part", () => {
 
   test("runs the k-th of n slices of every group on the weekly tier, after the build", () => {
     const steps = partSteps(3);
-    expect(steps.map((s) => s.name)).toEqual(["build:cli", "hermetic idle@3/7,pane@3/7,rest@3/7"]);
+    expect(steps.map((s) => s.name)).toEqual([
+      "build:cli",
+      "hermetic idle@3/7,pane@3/7,rest@3/7",
+      LATEST_FACTS_STEP,
+    ]);
     const args = steps[1]?.args ?? [];
     expect(args[args.indexOf("--run") + 1]).toBe("idle@3/7,pane@3/7,rest@3/7");
     expect(args[args.indexOf("--tier") + 1]).toBe("weekly");
@@ -279,6 +285,53 @@ describe("a nightly part", () => {
       "scripts/boot-canary-latest.ts",
       "--out",
       join(PLAN_INPUT.canary.out, "latest"),
+    ]);
+  });
+
+  test("every part runs the advisory Claude Code facts check on npm's latest", () => {
+    for (let k = 1; k <= 7; k++) {
+      const facts = partSteps(k).filter((s) => s.name === LATEST_FACTS_STEP);
+      expect(facts).toHaveLength(1);
+      expect(facts[0]?.advisory).toBe(true);
+      expect(facts[0]?.args).toEqual([
+        PLAN_INPUT.hermetic.exe,
+        NO_ENV_FILE,
+        "scripts/claude-facts-latest.ts",
+        "--out",
+        PLAN_INPUT.factsReport,
+      ]);
+      expect(facts[0]?.report).toBe(PLAN_INPUT.factsReport);
+    }
+  });
+
+  test("no tier outside a nightly part runs the facts check", () => {
+    for (const tier of ["essential", "full"] as const) {
+      const names = planSteps({ ...PLAN_INPUT, tier }).flatMap((g) => g.steps.map((s) => s.name));
+      expect(names).not.toContain(LATEST_FACTS_STEP);
+    }
+  });
+
+  test("an advisory step's report is carried into its result; one that cannot be read is left out", () => {
+    const steps = [
+      { name: "a", advisory: true as const, report: "/r/a.json" },
+      { name: "b", advisory: true as const, report: "/r/missing.json" },
+      { name: "c", advisory: true as const },
+    ];
+    const read = (path: string) => (path === "/r/a.json" ? { version: "2.1.400" } : undefined);
+    expect(
+      advisoryResults(
+        steps,
+        [
+          { name: "a", code: 1 },
+          { name: "b", code: 2 },
+          { name: "c", code: 0 },
+        ],
+        read
+      )
+    ).toEqual([
+      { name: "a", pass: false, code: 1, report: { version: "2.1.400" } },
+      { name: "b", pass: false, code: 2 },
+      { name: "c", pass: true, code: 0 },
     ]);
   });
 
@@ -327,6 +380,7 @@ describe("a nightly part", () => {
     expect(partSteps(7).map((s) => s.name)).toEqual([
       "build:cli",
       "hermetic idle@7/7,pane@7/7,rest@7/7",
+      LATEST_FACTS_STEP,
       "blind hook tests",
       "S1 hook loading",
     ]);
@@ -710,6 +764,28 @@ describe("--dry-run", () => {
         expect(full.exitCode).toBe(0);
         expect(full.stdout.toString()).toContain("--tier full");
         expect(full.stdout.toString()).toContain("src/hooks/blind");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "names a nightly part's facts check as advisory",
+    () => {
+      const dir = tempDir();
+      try {
+        const r = Bun.spawnSync(
+          [process.execPath, join(import.meta.dir, "test-macos.ts"), "--part", "4/7", "--dry-run"],
+          { cwd: dir, env: { PATH: "/nonexistent", HOME: dir, TMPDIR: dir } }
+        );
+        expect(r.exitCode).toBe(0);
+        const line = r.stdout
+          .toString()
+          .split("\n")
+          .find((l) => l.includes("scripts/claude-facts-latest.ts"));
+        expect(line).toMatch(/would run advisory \(/);
+        expect(line).toMatch(/--out \S+claude-facts-latest\.json$/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

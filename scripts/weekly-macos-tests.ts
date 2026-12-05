@@ -28,6 +28,9 @@
  * - `RED-<UTC date>-part<k>.json`: written by a red run, with the date, the part, the commit,
  *   the failing tests and the log path. A later green run never deletes it: triage deletes it
  *   once the failures are filed. A red run also shows a macOS notification naming the marker.
+ *   A run whose Claude Code facts check on npm's latest exits 1 (`factsAlertOf`) writes one too,
+ *   with `"kind": "claude-code-facts"`, the version and the alerting mismatch lines, green part
+ *   or red; the part's result and `--check` do not change.
  *
  * `--check` is the release gate's half that the nightly runs feed: it exits 0 only when every
  * part has a green result dated within the last 7 days (`checkGate`), and lists each part.
@@ -53,6 +56,7 @@ import {
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
+import { LATEST_FACTS_STEP } from "./test-macos.ts";
 
 export const REPO_URL = "https://github.com/MadAppGang/claudish.git";
 const TITLE = "claudish nightly tests";
@@ -498,6 +502,70 @@ function writeRedMarker(logDir: string, now: Date, part: number, body: string): 
   }
 }
 
+/**
+ * The alert of the Claude Code facts check on npm's latest (`LATEST_FACTS_STEP`), when its
+ * advisory result is exit 1: the version and the alerting mismatch lines from its report, null
+ * and none when the report is missing. Exit 0 and exit 2 (a fetch or read failure) are no alert.
+ */
+export function factsAlertOf(
+  advisory: unknown
+): { claudeCode: string | null; mismatches: string[] } | undefined {
+  if (!Array.isArray(advisory)) return undefined;
+  const entry: unknown = advisory.find(
+    (a) =>
+      typeof a === "object" && a !== null && (a as { name?: unknown }).name === LATEST_FACTS_STEP
+  );
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const { code, report } = entry as { code?: unknown; report?: unknown };
+  if (code !== 1) return undefined;
+  const r = (typeof report === "object" && report !== null ? report : {}) as {
+    version?: unknown;
+    alerting?: unknown;
+  };
+  return {
+    claudeCode: typeof r.version === "string" ? r.version : null,
+    mismatches: Array.isArray(r.alerting)
+      ? r.alerting.filter((l): l is string => typeof l === "string")
+      : [],
+  };
+}
+
+/**
+ * Writes the facts RED marker and its notification when the advisory results hold a facts alert.
+ * A failure to write it is swallowed: the part's own result is already written, and its log still
+ * holds the mismatch lines.
+ */
+function reportFactsAlert(p: {
+  logDir: string;
+  now: Date;
+  part: number;
+  commit: string | null;
+  logPath: string;
+  advisory: unknown;
+  notify: (argv: string[]) => void;
+}): void {
+  const facts = factsAlertOf(p.advisory);
+  if (!facts) return;
+  const body = {
+    kind: "claude-code-facts",
+    date: p.now.toISOString(),
+    part: `${p.part}/${NIGHTLY_PARTS}`,
+    commit: p.commit,
+    ...facts,
+    report: p.logPath,
+  };
+  try {
+    const marker = writeRedMarker(p.logDir, p.now, p.part, `${JSON.stringify(body, null, 2)}\n`);
+    p.notify(
+      notificationArgv(
+        `Claude Code ${facts.claudeCode ?? "(unknown version)"} on npm latest breaks facts claudish relies on. Marker: ${marker}`
+      )
+    );
+  } catch {
+    // See above: nothing else to record it in.
+  }
+}
+
 /** One nightly part. Returns the exit code: 0 when every step passed. */
 export async function runWeekly(opts: {
   home: string;
@@ -554,6 +622,17 @@ export async function runWeekly(opts: {
   const result =
     advisory === undefined ? resultOf(pass, commit) : { ...resultOf(pass, commit), advisory };
   const resultError = writePartResult(paths.logDir, result);
+  // A Claude Code release that breaks the account commands' facts is reported the same night,
+  // and changes neither the part's result nor its exit code.
+  reportFactsAlert({
+    logDir: paths.logDir,
+    now: opts.now,
+    part,
+    commit,
+    logPath,
+    advisory,
+    notify,
+  });
   if (pass && resultError === undefined) return 0;
   // A green run whose result could not be written is reported too: the gate still reads the
   // unfinished record written before the commands, and only the marker says why.
