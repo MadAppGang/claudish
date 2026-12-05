@@ -40,10 +40,17 @@ test("a test run whose environment points at the real home gets no file", async 
 });
 
 test("a scratch environment handed in names its own file", async () => {
-  const scratch = "/private/tmp/claudish-config-path-test";
-  expect(
-    await claudeCodeConfigFileFor({ env: { HOME: scratch, CLAUDE_CONFIG_DIR: `${scratch}/cfg` } })
-  ).toBe(`${scratch}/cfg/.claude.json`);
+  const scratch = mkdtempSync(join(tmpdir(), "claudish-config-path-"));
+  try {
+    mkdirSync(join(scratch, "cfg"));
+    expect(
+      await claudeCodeConfigFileFor({
+        env: { HOME: join(scratch, "home"), CLAUDE_CONFIG_DIR: join(scratch, "cfg") },
+      })
+    ).toBe(join(scratch, "cfg", ".claude.json"));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("a scratch settings file that is a link to the real home's file gets no file", async () => {
