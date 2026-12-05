@@ -222,29 +222,48 @@ Every nightly part also runs the advisory step `Claude Code facts check, npm lat
 the boot canary on npm's latest does, and reads that binary as data with `checkClaudeCodeFacts`.
 Exit 1 means a mismatch in `login`, `item`, `locks` or `account`, the facts `switch claude` and
 the account commands refuse on; `usage` mismatches alone exit 0, because every current version
-already mismatches them; a fetch or read failure exits 2. On exit 1 the run writes a RED marker
-with `"kind": "claude-code-facts"`, the Claude Code version and the alerting mismatch lines, and
-shows a notification, the same night, whether the part is green or red. The part's result and
+already mismatches them; a fetch or read failure exits 2. When the step's report says `"code": 1` the run writes a RED
+marker with `"kind": "claude-code-facts"`, the Claude Code version and the alerting mismatch
+lines, and shows a notification, the same night, whether the part is green or red. The report is
+the evidence, never the exit code: the step's exit 1 alone is also the guard's (a signal, a
+tripwire) or Bun's, and with no report it alerts nothing; a report with `"code": 1` alerts even
+when the wrapper then times out or is killed after writing it. The part's result and
 `--check` stay as they were: a red part would hold back every release until that part is rerun
-by hand, and what a new Claude Code release needs is triage, not a blocked tag. Exit 2 writes no
-marker and is recorded only in the part's `advisory` results. Claude Code 2.1.336 and 2.1.337
+by hand, and what a new Claude Code release needs is triage, not a blocked tag. One exit 2 (a timed-out step
+included) writes no marker and is recorded only in the part's `advisory` results; exit 2 on
+`FACTS_UNREADABLE_STREAK` (2) nightly runs in a row, of any parts, writes one RED marker of
+`"kind": "claude-code-facts-unreadable"` (the count, the dates, part, commit, the scan's last
+log lines, the log path) and one notification, once per streak, so a changed npm package layout
+cannot fail the check silently every night; an exit 0, or an exit 1 with a report, ends the
+streak (`facts-unreadable-streak.json` in the log directory; unreadable, it counts as none). Claude Code 2.1.336 and 2.1.337
 both broke `switch claude` before anyone saw it; this step reports such a release the morning
 after it is published.
 
 The step's accepted limits:
 
-- It runs under a 15 min deadline (`FACTS_DEADLINE_MS`). A stalled scan delays the part's result,
-  and `--check`'s view of it, by at most that deadline; it never turns the part red.
+- It runs under a 15 min deadline (`FACTS_DEADLINE_MS`), plus the 10 s grace between SIGTERM and
+  SIGKILL. While a stalled scan runs, `--check` shows the part red and unfinished (the record
+  written before the first command) until the deadline ends the step, even when every required
+  step has passed; the step's own result never turns the part red.
 - A signal that ends the step's own process (exit 128 + n, the `signal` field of its advisory
   result) is recorded and the run goes on to the steps after it, the two hook suites of part 7
-  among them. Only a signal to the gate itself stops the run.
-- A report with `"code": 1` is the evidence. It alerts even when the wrapper then times out or is
-  killed after writing it.
+  among them. Before the next step starts, whatever is left of the step's process group (the
+  scan under a killed guard, an `npm pack`) gets SIGTERM, then SIGKILL after
+  `SURVIVOR_GRACE_MS` (2 s) (`finishStep`); a timed-out step is stopped the same way.
+- Only a signal to the gate itself, or one that ends a required step, stops the run. When the
+  gate is signalled during the step, its advisory result keeps the step's own `code`, `signal`
+  and `timedOut` and adds `"interrupted": true`; the gate still exits 128 + n.
 - An exit 1 always comes with a report when the scan is given `--out`, which the nightly run
   always passes. Run by hand without `--out`, it prints the mismatches and writes nothing.
 - When the deadline escalates to SIGKILL, neither the scan nor the guard runs its cleanup: the
   scan's temporary download directory in `$TMPDIR` (the npm tarball and the extracted binary)
   and the guard's restore and run home can be left behind.
+- A signal that arrives during one of the scan's synchronous child calls (`npm view`,
+  `npm pack`, `claude --version`), or an error in its cleanup, can change the exit status the
+  scan reports, so a run ended that way may read as exit 2 or exit 1 with no report.
+- An advisory output path that cannot be written (`part<k>.advisory.json` being a directory)
+  stops the nightly runner before any command runs (`rmSync` in `runWeekly` throws). This
+  predates the facts step.
 - Results are matched to steps by name, so `planSteps` throws on a plan that names two steps
   alike.
 
