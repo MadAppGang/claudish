@@ -88,6 +88,23 @@ test("a stopped switch says how to finish it; the cause only under --verbose", (
   expect(verbose.join("\n")).toContain("the item was created");
 });
 
+test("a refused switch says switching is blocked, with the newest refusal's reason", () => {
+  const refusal = (at: number, reason: string) => ({
+    at,
+    from: H,
+    to: T,
+    kind: "relogin-required" as const,
+    reason,
+  });
+  const state = {
+    followRefusals: [refusal(AT - 1, "older"), refusal(AT, "side needs a new login.")],
+  };
+  expect(stripped(followLines(state, { labels, setting: undefined, accounts: 2 }))).toEqual([
+    "Claude switching is blocked: side needs a new login.",
+  ]);
+  expect(followLines({}, { labels, setting: undefined, accounts: 2 })).toEqual([]);
+});
+
 test("follow off is said; nothing at all with one account and no history", () => {
   expect(followLines({}, { labels, setting: "off", accounts: 2 }).join("\n")).toContain("off");
   expect(followLines({}, { labels, setting: undefined, accounts: 1 })).toEqual([]);
@@ -164,4 +181,15 @@ test("usage claude prints the last follow and the suspension", async () => {
   );
   const json = JSON.parse((await cli(["usage", "claude", "--json"])).stdout.join("\n"));
   expect(json.follow.followSuspended.reason).toBe("item created");
+});
+
+test("a refusal's reason is printed without control characters, whatever state.json holds", () => {
+  const state = {
+    followRefusals: [
+      { at: AT, from: H, to: T, kind: "other" as const, reason: "a\u0007b\u009bc\nd" },
+    ],
+  };
+  const [line] = followLines(state, { labels, setting: undefined, accounts: 2 });
+  for (const c of ["\u0007", "\u009b", "\n"]) expect(line).not.toContain(c);
+  expect(stripped([line])).toEqual(["Claude switching is blocked: abc d"]);
 });

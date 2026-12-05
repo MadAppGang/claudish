@@ -260,8 +260,17 @@ describe("allowance_status contract", () => {
       reason: "no account pool is configured for openai-codex",
     });
   });
+  test("14b' provider claude with no Claude pool answers null with its reason", async () => {
+    const result = await server.callTool("allowance_status", { provider: "claude" });
+    expect(result.isError).toBe(false);
+    const answer = allowanceStatusAnswerSchema.parse(JSON.parse(result.text));
+    expect(answer).toMatchObject({
+      allowance: null,
+      reason: "no account pool is configured for native-anthropic",
+    });
+  });
   for (const args of [
-    { provider: "claude" },
+    { provider: "gemini" },
     { horizon_hours: 0 },
     { horizon_hours: 169 },
     { horizon_hours: "36" },

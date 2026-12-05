@@ -325,9 +325,11 @@ async function switchOrLogin(
   signIn: { fromHarness: false; runLogin?: LoginRunner } = { fromHarness: false }
 ): Promise<string[]> {
   const ref = { id: target.id };
-  // An account whose login was rejected cannot be switched to: log it in,
+  // An automatic switch (`--if-exhausted`, a detached child) always runs the follow, which answers
+  // with its one JSON line; it never starts an interactive login.
+  // An account whose login was rejected cannot be switched to by hand: log it in,
   // and the login makes it the active one.
-  if (target.table.status === RELOGIN_REQUIRED) {
+  if (command.ifExhausted === undefined && target.table.status === RELOGIN_REQUIRED) {
     return backend.signIn({ ref }, signIn);
   }
   return need(backend.switchTo).call(backend, ref, {

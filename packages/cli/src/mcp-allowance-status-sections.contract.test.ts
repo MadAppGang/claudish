@@ -16,6 +16,8 @@ const H = 3_600_000;
 const T = Date.parse("2026-10-26T00:00:00Z");
 const A = "aaaaaaaaaaaa";
 const B = "bbbbbbbbbbbb";
+const C = "cccccccccccc";
+const D = "dddddddddddd";
 const HEADERS = [
   "schema",
   "generatedAt",
@@ -28,6 +30,7 @@ const HEADERS = [
   "horizonHours",
   "status",
   "blockedNow",
+  "switchBlocked",
 ];
 type Json = Record<string, unknown>;
 type Answer = { allowance: Json; sections?: string[] };
@@ -62,7 +65,19 @@ beforeEach(async () => {
       version: "1.0.0",
       defaultProfile: "default",
       profiles: {},
-      subscriptionAccounts: { "openai-codex": { generation: 1, strategy: "sticky", accounts } },
+      subscriptionAccounts: {
+        "openai-codex": { generation: 1, strategy: "sticky", accounts },
+        "native-anthropic": {
+          generation: 1,
+          accounts: [C, D].map((id, i) => ({
+            id,
+            label: i ? "side" : "main",
+            identity: { accountUuid: `${id}-uuid` },
+            store: "file",
+            addedAt: "2026-10-20T00:00:00Z",
+          })),
+        },
+      },
     })
   );
   mkdirSync(accountsDir, { recursive: true });
@@ -70,7 +85,21 @@ beforeEach(async () => {
     join(accountsDir, "state.json"),
     JSON.stringify({
       version: 1,
-      providers: { "openai-codex": { active: A, accounts: {} } },
+      providers: {
+        "openai-codex": { active: A, accounts: {} },
+        "native-anthropic": {
+          accounts: {},
+          followRefusals: [
+            {
+              at: T - H,
+              from: C,
+              to: D,
+              kind: "relogin-required",
+              reason: "side needs a new login.",
+            },
+          ],
+        },
+      },
     })
   );
   const days = new Map<string, unknown[]>();
@@ -208,5 +237,29 @@ describe("MTL-296 allowance_status sections over MCP", () => {
     const answer = json(await call({ sections: ["burn", "burn"] }));
     expect(answer.sections).toEqual(["burn"]);
     expect(answer.allowance).toHaveProperty("burn");
+  });
+  test("S7 provider claude reports the Claude pool, its refused switch in switchBlocked", async () => {
+    const answer = json(await call({ provider: "claude" }));
+    const report = allowanceReportSchema.parse(answer.allowance);
+    expect(Object.keys(answer.allowance).sort()).toEqual(
+      Object.keys(allowanceReportSchema.shape).sort()
+    );
+    expect(report.provider).toBe("native-anthropic");
+    expect(report.switchBlocked).toEqual({
+      at: new Date(T - H).toISOString(),
+      from: C,
+      to: D,
+      kind: "relogin-required",
+      reason: "side needs a new login.",
+    });
+    // The default stays the Codex pool, which has no refused switch.
+    const codex = allowanceReportSchema.parse(json(await call()).allowance);
+    expect(codex.provider).toBe("openai-codex");
+    expect(codex.switchBlocked).toBeNull();
+  });
+  test("S8 an unknown provider is invalid_args", async () => {
+    const result = await call({ provider: "gemini" });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.text).error.code).toBe("invalid_args");
   });
 });

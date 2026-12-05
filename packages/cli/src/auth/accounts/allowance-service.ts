@@ -114,7 +114,7 @@ import { appendUsageRow, setLedgerIdleProbe } from "./ledger/ledger-writer.js";
 import { allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths.js";
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
 import { getAccountRegistry } from "./registry.js";
-import { StateStore, getStateStore } from "./state-store.js";
+import { type FollowRefusal, StateStore, getStateStore } from "./state-store.js";
 import {
   type AccountProvider,
   type AccountRef,
@@ -722,7 +722,22 @@ export class AllowanceService {
       alerts: m.lastAlerts,
       labels,
       poolActive: this.activeNow(provider, s),
+      switchBlocked: provider === "native-anthropic" ? this.switchBlockedNow() : null,
+      ...(provider === "native-anthropic" ? { provider } : {}),
     });
+  }
+
+  /**
+   * The Claude pool's last refused switch, while none has gone through since; null: none
+   * or unreadable. Read from `statePath(this.env)`, as {@link activeNow} reads `active`.
+   */
+  private switchBlockedNow(): FollowRefusal | null {
+    try {
+      this.reportStateStore ??= new StateStore({ path: statePath(this.env) });
+      return this.reportStateStore.followSnapshot({ force: false }).followRefusals?.at(-1) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1453,6 +1468,8 @@ function usageView(
 
 /** The inputs of one report: the model's state and the last evaluation. */
 export interface ReportInput {
+  /** The pool reported (the Codex pool when absent). */
+  provider?: "openai-codex" | "native-anthropic";
   s: AllowanceState;
   now: number;
   horizonMs: number;
@@ -1468,6 +1485,8 @@ export interface ReportInput {
    * paths start.
    */
   poolActive?: string | null;
+  /** The Claude pool's last refused switch while none has gone through since; null: none. */
+  switchBlocked?: FollowRefusal | null;
 }
 
 /**
@@ -1498,7 +1517,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
     schema: ALLOWANCE_REPORT_SCHEMA,
     generatedAt: iso(now),
     forecastAt: fc && !none ? iso(fc.buckets[0]?.start ?? now) : null,
-    provider: "openai-codex",
+    provider: input.provider ?? "openai-codex",
     strategy: cfg.strategy,
     alertModel: alertStrategy(cfg.strategy),
     evidence,
@@ -1591,6 +1610,16 @@ export function buildReport(input: ReportInput): AllowanceReport {
           };
         }),
     blockedNow: none ? false : input.alerts.blockedNow,
+    // Every report carries the key, null while nothing is refused.
+    switchBlocked: input.switchBlocked
+      ? {
+          at: iso(input.switchBlocked.at),
+          from: input.switchBlocked.from,
+          to: input.switchBlocked.to,
+          kind: input.switchBlocked.kind,
+          reason: input.switchBlocked.reason.slice(0, 600),
+        }
+      : null,
     status,
     trajectory: {
       history: traj.history.map((h) => ({

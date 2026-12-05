@@ -1257,14 +1257,94 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 - **Which file** (`claudeCodeGlobalConfigPath`, `claude-code-facts.ts`): a non-empty legacy
   `<configDir>/.config.json` wins; else `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`;
   `CLAUDE_CODE_CUSTOM_OAUTH_URL` adds the `-custom-oauth` suffix. Facts group `account`.
-- **The writer** (`writeClaudeCodeOauthAccount`, `auth/claude-code-config-file.ts`) is the only
-  code that writes that file. It takes `<file>.lock` as a directory, the way proper-lockfile does
+- **The writer** (`writeClaudeCodeOauthAccount`, `auth/claude-code-config-file.ts`) is one of the
+  two pieces of code that write that file (the other is the second writer, below). It takes `<file>.lock` as a directory, the way proper-lockfile does
   (removed when older than 10 s, proper-lockfile's default stale time, which Claude Code's config
   writer does not override), replaces the byte span of the top-level `oauthAccount` value (or
   appends the key), and writes through a symlink's target with an atomic rename at mode 0600.
-  Every other byte stays as it was. A file that does not parse is copied to
-  `<file>.unreadable-<ms>` (0600) and replaced by `{oauthAccount}`, never overwritten unread; a
-  missing file is created the same way.
+  Every other byte stays as it was. The file is read ONCE under the lock, as bytes: the parse,
+  the copy aside and the compare before the rename all use that one read, so a valid config that
+  appears after the read is never mistaken for the base. A file that does not parse is copied
+  (those bytes) to `<file>.unreadable-<ms>` (0600) and replaced by `{oauthAccount}` only while it
+  still holds those bytes; a missing file is created the same way, only while it is still
+  missing. A file that exists but cannot be read (`EACCES`, say) is refused
+  (`ClaudeCodeConfigReadError`): a document holding only `oauthAccount` is never written over it.
+- **The lock folder.** A lock older than the stale time is removed only while it is still the
+  folder judged stale: device, inode and mtime are looked at again right before the `rmdir`, so a
+  live lock another writer made in between is left alone (what remains is the instant between
+  that look and the `rmdir`). A removal that fails (a folder that is not empty) is waited on, one
+  sleep a round, never spun on. Release removes the lock only while it is still the folder this
+  writer made (the same identity check workspace trust uses), so a lock another writer took after
+  ours was judged stale is never released by us.
+- **Claude Code's unlocked fallback, and the compare before the rename.** Claude Code's config
+  save (2.1.337) takes the same lock, but when the locked save throws it logs
+  `Failed to save config with lock: ${F}`, re-reads the file and writes it WITHOUT the lock
+  (`saveGlobalConfig fallback`, with its own guards: "re-read config is missing auth that cache
+  has; refusing to write" and "fallback under contention: proceeding on the base as-is"). Holding
+  `<file>.lock` therefore does not exclude every writer. Both claudish writers re-read the file
+  after the temporary file is written and immediately before the rename (`requireUnchanged`,
+  through `atomicWriteFileSync`'s `beforePublish`) and abort (`ClaudeCodeConfigChangedError`,
+  nothing written) when it differs by a single byte from what was read under the lock. The lock
+  is held only for read, splice, write and rename. What remains is the window between that
+  compare and the rename, microseconds: a fallback write landing inside it is lost, as it would
+  be against Claude Code's own locked writer. The lock wait checks its deadline (and the abort
+  signal, and the caller's `deadlineAt` by the clock) on every round, and a `<file>.lock` that is
+  not a directory is refused at once (`ClaudeCodeConfigLockInvalidError`), never removed. Every write loops `writeSync` until every
+  byte is written (`writeAllSync`).
+- **A third writer: workspace trust** (`ensureWorkDirTrust`, `mcp-session/work-dir-trust.ts`)
+  takes the same `<file>.lock`, sets `projects[<dir>].hasTrustDialogAccepted`, and rewrites the
+  whole JSON with two-space indentation. It is not an account writer and touches no account key,
+  but it reformats the file, so a claudish account write after it sees different bytes.
+- **The second writer: `approvedAccountMoves`** (`addClaudeCodeApprovedAccountMoves`, the same
+  file). Claude Code 2.1.337 asks "This session belongs to another account" when a session started
+  under one login continues under another, and keeps its "don't ask again" as
+  `approvedAccountMoves["login:<accountUuid>:<organizationUuid or empty>>login:<…>"] = true`.
+  While automatic switching is on (follow not `off`, two or more Claude accounts), every switch,
+  by hand or the follow's, first runs `syncApprovedAccountMoves`
+  (`auth/claude-code-account-moves-sync.ts`): every ordered pair of distinct identified accounts
+  whose key is not already `true` is added. A switch by hand first adopts the item's login
+  (`followItemLogin`), so the pairs include an account added by that adoption. The follow runs the
+  sync only once it holds the claim and will switch (`beforeSwitch` in `runClaudeFollow`): a follow
+  that skips before the claim or its decision never runs the sync and never reads the binary. A
+  follow that the switch itself skips later (the exhaustion expired while the sync ran, say) may
+  already have added approvals; they cover only moves between the pool's accounts while follow is
+  on, and have no other effect. The sync ends
+  before the switch starts (`approveBeforeSwitch`, at most 5 s): the facts check reads Claude
+  Code's binary synchronously, which would stall the switch's capped steps if it ran beside them.
+  At the deadline the switch goes on and the sync's signal is aborted. The binary read and the
+  facts check are synchronous, so the timer cannot interrupt them: the sync is also handed the
+  deadline as a time and reads the clock before the binary read (never started once it has
+  passed), at the lock, and after the last read before the rename (a read that crossed the
+  deadline publishes nothing); a sync that resumes later writes nothing once the switch has
+  started. The binary text the sync read is handed to the switch's own facts check with the path
+  it was read from, so one command reads the binary once and a facts refusal still names the
+  path. The pairs are decided under the config lock, from the
+  account list and the follow setting read there and the approvals the file holds, and decided
+  again right before the rename: follow turned off, an account removed or changed while the lock
+  was awaited withdraws the write (`ClaudeCodeApprovalsWithdrawnError`, nothing written). That
+  second decision runs first; the byte compare of the config file is the last read before the
+  rename, so a save Claude Code makes while the account list is read is never renamed over. An
+  unreadable list (or a failed registry read) skips the sync with a debug line. A disabled row
+  makes no pair; a key the file already holds, `false` included, is decided and never proposed
+  again. It writes only when its own facts check
+  (`accountMovesFact`, `auth/claude-code-account-moves.ts`) finds the installed Claude Code
+  looking the key up against `true` and building it from `via:accountUuid:organizationUuid`
+  joined with `>`, as one fact: the whole lookup function must match, nothing appended
+  (`&&policyAllowsMove()` fails), handing the builder its own two arguments in order, and the
+  function of the builder's name nearest the lookup must be that builder (minified names repeat
+  across the separate bundles a binary holds: 2.1.337 defines `UAi` twice, about 10 MB apart). A
+  lookup of `"v2:"+build(...)`, or one that calls another function, fails; the binary is read only when a key is missing.
+  An accepted limit: the check proves the builder nearest the lookup, not the reader Claude Code
+  actually runs; claudish does no scope resolution of the minified code. If the two differ,
+  claudish writes keys Claude Code ignores, and Claude Code shows its own question as before.
+  Nothing else follows from it. The writer takes only
+  `<file>.lock` (it holds no credential lock; waited for 250 ms), re-reads the file under it, adds
+  the missing keys after the object's last entry (in an empty object, right after `{`, its inner
+  whitespace kept; or adds the object last, an empty top-level `{ }` keeping its whitespace too), and re-parses the result: unless it equals the old document plus exactly those keys, nothing is written. A key
+  already present, `false` included, is never changed, and none is removed. A missing file is
+  refused, not created; one that does not parse is copied to `<file>.unreadable-<ms>` and left as
+  it was. Any refusal is one debug line and the switch goes on; Claude Code then shows its own
+  question, as before. There is no review screen.
 - **Kept blocks** (`claude-config-account.ts`): one file per account,
   `<accountsDir>/claude-config-account/<id>.json`, mode 0600. Saved at `add`/`login claude` and at
   adoption (from the config file when its block names the account, else from the profile read),
@@ -1464,6 +1544,47 @@ writer has started finishes. The claim is released and `lastFollow`
 (with the item key) is written in one compare-and-set. The child prints one JSON line
 `{outcome, from, to, reason?}` and exits 0 for `switched` or `skipped`, 1 for `refused`, and 3
 for `unknown`.
+
+**Refused switches.** A refused automatic switch is recorded in `state.json` as
+`followRefusals` (on the Claude provider node, written only by `commitFollow`), with its kind and
+reason; a switch by hand is recorded only when the facts check refused it
+(`ClaudeCodeFactsMismatchError`), since that blocks every switch, while a refusal about the target
+alone is that command's own answer. The kind is a closed set: `facts-mismatch` (the installed
+Claude Code does not match), `relogin-required` (T has no usable stored login: `needsReauth`, an
+incomplete record, step 5a's 400/401/403, or no kept block and an expired token), `locked`
+(Claude Code held its lock for the whole wait), `other` (anything else, step 5a's "couldn't check"
+and "login changed" included). A follow that ends `skipped` is not a refusal. The reason is the
+refusal's own text, passed through `redactSecrets`, with C0 and C1 control characters removed
+(again when printed). `from` and `to` are account ids only: a switch by hand records `to` as the
+id its selector resolves to (none or several: `""`) and `from` as the row Claude Code holds for
+this item, never claudish's `active`, a label or an email. An automatic child whose write grant
+is refused records kind `other`, its `--if-exhausted` source recorded only when it is a row id
+(else `""`). The debug line carries the stored text. A switch whose config write failed after
+the item already took T (`ClaudeConfigBehindItemError`, "Claude Code still shows …") is not
+recorded: switching is not blocked, and the next switch to T is the already-active repair.
+
+A refusal's time is taken at the decision, before any wait (the automatic child when the switch
+ends, before its claim is settled; a switch by hand before it reads anything), and the list is
+ordered by that time under `state.lock`, whatever order refusals reach the lock in. At most 5 are
+kept, newest last; the same refusal as the newest only moves its time forward (a delayed
+duplicate never moves it back), an older duplicate is dropped, and nothing new is logged.
+
+A verified completion and a refusal are one ordered transition under `state.lock`
+(`commitFollow`). A completion (`completeSwitch`: a switch that went through, automatic or by
+hand; `--resume` that finished one; the already-active repair that wrote `oauthAccount`) stores
+`switchCompletedAt` and clears only the refusals decided before it; a refusal decided at or
+before `switchCompletedAt` that reaches the lock later is dropped, and one decided after it
+stays. Settling the follow's claim clears nothing. `--resume` that finished a switch completes it
+only once both records name T: a config write that fails there keeps the list. A rollback
+(`--resume` that undid a switch) and the already-active no-op keep it too. A save of an account's
+login (`login claude`, `add claude`, at the time the item's login was read) is recorded as
+`loginSavedAt[<id>]` even when no refusal names it: its `relogin-required` refusals decided
+before it are cleared, a later-arriving one decided before it is dropped, and one decided after
+it (about the new login) stays. While the list is
+non-empty the newest is the allowance report's `switchBlocked` (`{at, from, to, kind, reason}`;
+the key is in every report, `null` when nothing is refused or on a Codex pool), and `usage
+claude` prints "Claude switching is blocked: <reason>". MCP `allowance_status` reports the Claude
+pool with `provider: "claude"` (default `codex`), so `switchBlocked` is visible there.
 
 Any exit 3 of a switch, by hand or automatic, sets `followSuspended`. Automatic follow then stays
 off until `claudish switch claude --resume` settles the switch and clears it. A later successful

@@ -246,3 +246,106 @@ test("a Claude Code whose account code differs is refused before any write", asy
   expect(s.fake.raw()).toBe(item);
   expect(fs.readFileSync(configPath(s), "utf8")).toBe(config);
 });
+
+// ---------------------------------------------------------------------------
+// Refused switches: cleared by every verified completion, kept otherwise
+// ---------------------------------------------------------------------------
+
+async function refusedBefore(s: Setup): Promise<void> {
+  const { recordFollowRefusalAt } = await import("./claude-follow.js");
+  await recordFollowRefusalAt(s.state, {
+    at: Date.now() - 1_000,
+    from: H,
+    to: T,
+    kind: "locked",
+    reason: "Claude Code is refreshing.",
+  });
+}
+
+test("--resume that finishes a switch clears the refused switches before it", async () => {
+  const s = await setup();
+  s.env.CLAUDISH_TEST_UPSTREAM = `http://127.0.0.1:${upstream.port}`;
+  s.env.CLAUDISH_ACCOUNTS_FAULT = "handoff-exit-after-item-write";
+  await expect(runSwitch(s)).rejects.toThrow(/crashed with/);
+  delete s.env.CLAUDISH_ACCOUNTS_FAULT;
+  await refusedBefore(s);
+  expect(await resumeClaudeHandoff({ grant: s.fake.grant("write"), deps: s.deps })).toEqual([
+    "The switch is finished.",
+  ]);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
+});
+
+test("--resume that undoes a switch keeps the refused switches", async () => {
+  const s = await setup();
+  s.env.CLAUDISH_TEST_UPSTREAM = `http://127.0.0.1:${upstream.port}`;
+  s.env.CLAUDISH_ACCOUNTS_FAULT = "handoff-exit-before-send";
+  await expect(runSwitch(s)).rejects.toThrow(/crashed with/);
+  delete s.env.CLAUDISH_ACCOUNTS_FAULT;
+  // The writer that never got its line has ended.
+  s.fake.endProcess(70_000);
+  await refusedBefore(s);
+  const lines = await resumeClaudeHandoff({ grant: s.fake.grant("write"), deps: s.deps });
+  expect(lines.join(" ")).toMatch(/undone/u);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+});
+
+test("the already-active repair that writes the config file clears the refused switches", async () => {
+  const s = await setup();
+  fs.mkdirSync(`${configPath(s)}.lock`);
+  await failure(runSwitch(s));
+  fs.rmdirSync(`${configPath(s)}.lock`);
+  await refusedBefore(s);
+  expect(await runSwitch(s)).toEqual(["Switched to target."]);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
+});
+
+test("--resume that finishes the item but cannot write the config file keeps the refused switches", async () => {
+  const s = await setup();
+  s.env.CLAUDISH_TEST_UPSTREAM = `http://127.0.0.1:${upstream.port}`;
+  s.env.CLAUDISH_ACCOUNTS_FAULT = "handoff-exit-after-item-write";
+  await expect(runSwitch(s)).rejects.toThrow(/crashed with/);
+  delete s.env.CLAUDISH_ACCOUNTS_FAULT;
+  await refusedBefore(s);
+  fs.mkdirSync(`${configPath(s)}.lock`);
+  try {
+    await resumeClaudeHandoff({ grant: s.fake.grant("write"), deps: s.deps });
+  } finally {
+    fs.rmdirSync(`${configPath(s)}.lock`);
+  }
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+});
+
+test("the already-active repair whose item now holds another account writes nothing and clears nothing", async () => {
+  const s = await setup();
+  fs.mkdirSync(`${configPath(s)}.lock`);
+  await failure(runSwitch(s));
+  fs.rmdirSync(`${configPath(s)}.lock`);
+  await refusedBefore(s);
+  // Another tool logged Claude Code in to U after the failed config write.
+  const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
+  s.fake.setItem(claudeCodeItemFor({ access: "sk-ant-oat-u", refresh: "sk-ant-ort-u" }));
+  s.deps.profile = async () => ({ accountUuid: "u-uuid", email: "u@example.invalid" });
+  const before = fs.readFileSync(configPath(s), "utf8");
+  await expect(runSwitch(s)).rejects.toThrow(/logged in to/u);
+  expect(fs.readFileSync(configPath(s), "utf8")).toBe(before);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+});
+
+test("the already-active repair whose item read under the locks passes its cap writes nothing and releases the locks", async () => {
+  const s = await setup();
+  fs.mkdirSync(`${configPath(s)}.lock`);
+  await failure(runSwitch(s));
+  fs.rmdirSync(`${configPath(s)}.lock`);
+  await refusedBefore(s);
+  const { claudeCodeLockPaths } = await import("../claude-code-facts.js");
+  const locks = claudeCodeLockPaths(s.fake.grant("read").binding.configDir);
+  // A read made while Claude Code's locks are held answers only after 1.5 s: past the locked cap.
+  s.fake.knobs.beforeRead = (_n, fake) => {
+    fake.knobs.delayMs = locks.some((path) => fs.existsSync(path)) ? 1_500 : 0;
+  };
+  const before = fs.readFileSync(configPath(s), "utf8");
+  await expect(runSwitch(s)).rejects.toThrow(/Nothing changed\./u);
+  expect(fs.readFileSync(configPath(s), "utf8")).toBe(before);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+  expect(locks.some((path) => fs.existsSync(path))).toBe(false);
+});

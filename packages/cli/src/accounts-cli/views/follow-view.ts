@@ -1,9 +1,10 @@
 /**
  * Automatic switching of Claude Code's account, as `usage claude` shows it:
- * the setting when off, the last switch and a stopped one, from `state.json`.
+ * the setting when off, the last switch, a stopped one and a refused one, from
+ * `state.json`.
  */
 
-import { followEnabled } from "../../auth/accounts/claude-follow.js";
+import { followEnabled, printableReason } from "../../auth/accounts/claude-follow.js";
 import type { FollowState } from "../../auth/accounts/state-store.js";
 import { dim, warn } from "./usage-view.js";
 
@@ -56,6 +57,9 @@ export function followLines(
     lines.push(warn(`The switch stopped halfway. Finish it: ${RESUME}`));
     if (o.verbose) lines.push(dim(`  ${clock(suspended.at)}: ${suspended.reason}`));
   }
+  // Refused switches since the last one that went through: the newest says why.
+  const blocked = state.followRefusals?.at(-1);
+  if (blocked) lines.push(warn(`Claude switching is blocked: ${printableReason(blocked.reason)}`));
   return o.accounts < 2 && lines.length === 0 ? [] : lines;
 }
 
