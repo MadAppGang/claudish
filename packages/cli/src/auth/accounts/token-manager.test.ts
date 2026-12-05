@@ -4,8 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AccountsFault } from "../../test-upstream.js";
+import { createClaudeTokenExchange, createCodexTokenExchange } from "./exchange.js";
 import { readHolder } from "./file-lock.js";
-import { InvalidGrantError, type TokenExchange, TokenManager } from "./token-manager.js";
+import {
+  ExchangeOutcomeUnknownError,
+  InvalidGrantError,
+  type TokenExchange,
+  TokenManager,
+} from "./token-manager.js";
 import {
   FileTokenStore,
   type ReadOptions,
@@ -660,6 +666,38 @@ describe("TokenManager refresh coordination", () => {
     // nonce. The final persist succeeds and returns access-new.
   });
 
+  test("steal-lock-mid-exchange changes the gate after the request is on the wire", async () => {
+    const store = new MemoryStore(stored());
+    const lockPath = join(dir, "steal-on-the-wire.lock");
+    const seenAtFetch: (string | undefined)[] = [];
+    const manager = new TokenManager({
+      store,
+      exchange: createCodexTokenExchange({
+        fetch: async () => {
+          seenAtFetch.push(readHolder(lockPath)?.nonce);
+          return new Response(
+            JSON.stringify({
+              access_token: "access-new",
+              refresh_token: "refresh-new",
+              expires_in: 3600,
+            }),
+            { status: 200 }
+          );
+        },
+        now: () => NOW,
+      }),
+      now: () => NOW,
+      lockPathFor: () => lockPath,
+      env: faultEnv("steal-lock-mid-exchange"),
+    });
+
+    await expect(manager.getAccessToken(ref)).rejects.toBeInstanceOf(RefreshUnavailableError);
+    expect(seenAtFetch).toHaveLength(1);
+    expect(seenAtFetch[0]).toBeDefined();
+    // The fetch saw the original holder's gate; the steal came after it.
+    expect(seenAtFetch[0]).not.toBe(readHolder(lockPath)?.nonce);
+  });
+
   test("steal-lock-after-fence changes the gate during the documented final-write window", async () => {
     const store = new MemoryStore(stored());
     const lockPath = join(dir, "steal-after-fence.lock");
@@ -853,4 +891,155 @@ describe("TokenManager refresh coordination", () => {
     // one child presents refresh-old; the rotating endpoint records extra
     // exchanges or returns invalid_grant.
   }, 15_000);
+});
+
+describe("TokenManager beforeSend refusals", () => {
+  const unknownJournal = (record: StoredTokenRecord): StoredTokenRecord => ({
+    ...record,
+    journal: {
+      state: "unknown",
+      from: record.fingerprint,
+      at: NOW - 60_000,
+      pid: 1,
+      host: "elsewhere",
+      nonce: "earlier-attempt",
+    },
+  });
+
+  test("a refused recovery keeps the earlier rotation's unknown journal", async () => {
+    const store = new MemoryStore(
+      unknownJournal(stored("access-old", "refresh-old", 0, NOW + 3_600_000))
+    );
+    let sends = 0;
+    const refused = new Error("switch no longer eligible");
+    const refusing = new TokenManager({
+      store,
+      exchange: {
+        refresh: async (_record, _ref, opts) => {
+          await opts?.beforeSend?.();
+          sends++;
+          return {
+            accessToken: "access-new",
+            refreshToken: "refresh-new",
+            expiresAt: NOW + 3_600_000,
+          };
+        },
+      },
+      now: () => NOW,
+      lockPathFor: () => join(dir, "refused-recovery.lock"),
+      beforeSend: async () => {
+        throw refused;
+      },
+    });
+
+    await expect(refusing.getAccessToken(ref)).rejects.toBe(refused);
+    expect(sends).toBe(0);
+    expect(store.value?.journal?.state).toBe("unknown");
+    expect(store.value?.journal?.nonce).toBe("earlier-attempt");
+
+    const ordinary = new TokenManager({
+      store,
+      exchange: {
+        refresh: async () => ({
+          accessToken: "access-new",
+          refreshToken: "refresh-new",
+          expiresAt: NOW + 3_600_000,
+        }),
+      },
+      now: () => NOW,
+      lockPathFor: () => join(dir, "refused-recovery.lock"),
+    });
+    const lease = await ordinary.getAccessToken(ref);
+    expect(lease.accessToken).toBe("access-new");
+    expect(store.value?.journal ?? null).toBeNull();
+  });
+
+  test("a refused fresh attempt clears only its own journal", async () => {
+    const store = new MemoryStore(stored());
+    const refused = new Error("switch no longer eligible");
+    const manager = new TokenManager({
+      store,
+      exchange: {
+        refresh: async (_record, _ref, opts) => {
+          await opts?.beforeSend?.();
+          throw new Error("sent");
+        },
+      },
+      now: () => NOW,
+      lockPathFor: () => join(dir, "refused-fresh.lock"),
+      beforeSend: async () => {
+        throw refused;
+      },
+    });
+
+    await expect(manager.getAccessToken(ref)).rejects.toBe(refused);
+    expect(store.value?.journal ?? null).toBeNull();
+    expect(store.value?.accessToken).toBe("access-old");
+  });
+
+  test("a slow beforeSend does not use up the network deadline", async () => {
+    const store = new MemoryStore(stored());
+    let fetches = 0;
+    const manager = new TokenManager({
+      store,
+      exchange: createClaudeTokenExchange({
+        timeoutMs: 40,
+        now: () => NOW,
+        fetch: async () => {
+          fetches++;
+          return new Response(
+            JSON.stringify({
+              access_token: "access-new",
+              refresh_token: "refresh-new",
+              expires_in: 3600,
+            }),
+            { status: 200 }
+          );
+        },
+      }),
+      now: () => NOW,
+      lockPathFor: () => join(dir, "slow-before-send.lock"),
+      beforeSend: async () => {
+        await Bun.sleep(120);
+      },
+    });
+
+    const lease = await manager.getAccessToken(ref);
+    expect(fetches).toBe(1);
+    expect(lease.accessToken).toBe("access-new");
+  });
+
+  test("a deadline that expires before the invalid_scope retry is sent is not an unknown outcome", async () => {
+    const record: StoredTokenRecord = { ...stored(), harness: { scopes: ["user:inference"] } };
+    const store = new MemoryStore(record);
+    let fetches = 0;
+    let hookCalls = 0;
+    const manager = new TokenManager({
+      store,
+      exchange: createClaudeTokenExchange({
+        timeoutMs: 40,
+        now: () => NOW,
+        fetch: async () => {
+          fetches++;
+          return new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400 });
+        },
+      }),
+      now: () => NOW,
+      lockPathFor: () => join(dir, "slow-retry.lock"),
+      beforeSend: async () => {
+        hookCalls++;
+        if (hookCalls === 2) await Bun.sleep(120);
+      },
+    });
+
+    const failure = await manager.getAccessToken(ref).then(
+      () => undefined,
+      (err: unknown) => err
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(ExchangeOutcomeUnknownError);
+    expect(fetches).toBe(1);
+    expect(store.value?.journal ?? null).toBeNull();
+    expect(store.value?.accessToken).toBe("access-old");
+  });
 });

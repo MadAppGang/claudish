@@ -235,6 +235,17 @@ export class ExchangeOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * The exchange stopped before sending a request: every earlier request of it was
+ * answered without a rotation. Settled like a `beforeSend` refusal.
+ */
+export class ExchangeNotSentError extends Error {
+  constructor(detail: string) {
+    super(`the token exchange was not sent: ${detail}`);
+    this.name = "ExchangeNotSentError";
+  }
+}
+
 export interface TokenManagerOptions {
   store: TokenStore;
   exchange: TokenExchange;
@@ -273,6 +284,8 @@ export interface TokenManagerOptions {
    * before each request the exchange sends (a retry included). A throw stops
    * the refresh: nothing more is sent, this holder's journal is cleared (the
    * vendor answered every request sent, or none was), and the error is thrown.
+   * A recovery's refusal puts the earlier attempt's journal back as unknown
+   * instead: this holder's refusal does not settle that attempt.
    */
   beforeSend?: (ref: AccountRef) => Promise<void>;
   /**
@@ -700,13 +713,41 @@ export class TokenManager {
     };
   }
 
-  /** The `beforeSend` hook handed to the exchange, and whether an error is its refusal. */
+  /**
+   * This attempt sent nothing that rotated: every request it sent was answered
+   * without a rotation, or none was sent. Its own journal is cleared. A
+   * recovery's record still carries the earlier attempt's journal, which this
+   * attempt did not settle: that journal is put back, as unknown, for the next
+   * holder to recover.
+   */
+  private async settleUnsent(
+    ref: AccountRef,
+    record: StoredTokenRecord,
+    handle: LockHandle
+  ): Promise<void> {
+    const earlier = record.journal;
+    if (!earlier) {
+      await this.persist(ref, { ...record, journal: null }, handle, "journal-clear");
+      return;
+    }
+    await this.persist(
+      ref,
+      { ...record, journal: { ...earlier, state: "unknown" } },
+      handle,
+      "journal"
+    );
+  }
+
+  /**
+   * The `beforeSend` hook handed to the exchange, and whether an error means
+   * nothing more was sent: the hook's refusal, or a deadline that ran out first.
+   */
   private sendGuard(ref: AccountRef): {
     opts?: { beforeSend: () => Promise<void> };
-    stoppedBy: (err: unknown) => boolean;
+    unsent: (err: unknown) => boolean;
   } {
     const hook = this.beforeSend;
-    if (!hook) return { stoppedBy: () => false };
+    if (!hook) return { unsent: (err) => err instanceof ExchangeNotSentError };
     let refusal: { err: unknown } | undefined;
     return {
       opts: {
@@ -719,7 +760,8 @@ export class TokenManager {
           }
         },
       },
-      stoppedBy: (err) => refusal !== undefined && refusal.err === err,
+      unsent: (err) =>
+        err instanceof ExchangeNotSentError || (refusal !== undefined && refusal.err === err),
     };
   }
 
@@ -753,10 +795,8 @@ export class TokenManager {
       }
       result = await inFlight;
     } catch (err) {
-      if (guard.stoppedBy(err)) {
-        // Every request sent was answered without a rotation (or none was
-        // sent): this holder's journal is settled as unsent.
-        await this.persist(ref, { ...record, journal: null }, handle, "journal-clear");
+      if (guard.unsent(err)) {
+        await this.settleUnsent(ref, record, handle);
         throw err;
       }
       if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {

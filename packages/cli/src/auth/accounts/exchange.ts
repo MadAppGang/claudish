@@ -52,6 +52,7 @@ import { credentialHttpError } from "../credentials/credential-error.js";
 import { RefreshUnavailableError } from "./errors.js";
 import { GATE_TIMEOUT_MS } from "./refresh-lock.js";
 import {
+  ExchangeNotSentError,
   ExchangeOutcomeUnknownError,
   InvalidGrantError,
   RefreshTokenRejectedError,
@@ -143,13 +144,21 @@ function createTokenExchange(vendor: VendorExchange, opts: TokenExchangeOptions)
       // which is the only way "exactly one exchange across N processes" is
       // observable.
       const tokenUrl = resolveUpstreamUrl(vendor.tokenUrl);
-      // Bounds the WHOLE exchange: every send, and the body reads below.
-      const signal = AbortSignal.timeout(timeoutMs);
+      // Bounds every send and the body reads below. It starts at the first
+      // dispatch, so a slow `beforeSend` does not spend the network budget.
+      let signal: AbortSignal | undefined;
       const send = async (requestBody: Record<string, string>): Promise<Response> => {
         // Outside the try: a refusal here is the caller's, never a transport fault.
-        await sendOpts?.beforeSend?.();
+        // Awaited only when present: without a hook the request is dispatched
+        // before `refresh` returns its promise.
+        const beforeSend = sendOpts?.beforeSend;
+        if (beforeSend) await beforeSend();
+        signal ??= AbortSignal.timeout(timeoutMs);
+        if (signal.aborted) {
+          // Expired before this request went out: nothing was sent by it.
+          throw new ExchangeNotSentError(`no time left within ${timeoutMs} ms`);
+        }
         try {
-          signal.throwIfAborted();
           return await doFetch(tokenUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },

@@ -567,7 +567,7 @@ test("the verified record cannot be saved: refused, the item unchanged, the stor
       { selector: "target" }
     )
   ).rejects.toThrow(
-    /Claude Code's login didn't change; target@example\.invalid's saved login in claudish was renewed\. Run this again\./
+    /state\.lock is held\. target@example\.invalid's saved login in claudish was renewed\. Run this again\./
   );
 
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
@@ -863,7 +863,7 @@ test("the question says the check renews T's saved login and other copies stop w
   expect(endpoint.presented).toEqual([]);
 });
 
-test("a failure after the renewal says Claude Code's login didn't change and T's saved login was renewed", async () => {
+test("a failure after the renewal says T's saved login was renewed", async () => {
   const s = await switchSetup({ targetVerified: false, savedTargetBlock: false });
   setups.push(s);
   const itemBefore = s.fake.raw();
@@ -878,10 +878,181 @@ test("a failure after the renewal says Claude Code's login didn't change and T's
   expect(err).toBeInstanceOf(Error);
   expect((err as Error).message).toBe(
     "claudish couldn't read target's account details: profile read timed out. " +
-      "Claude Code's login didn't change; target's saved login in claudish was renewed."
+      "target's saved login in claudish was renewed."
   );
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
   expect(s.fake.raw()).toBe(itemBefore);
+});
+
+/** What the profile endpoint answers for T's renewed login. */
+const TARGET_PROFILE = {
+  accountUuid: T_BLOCK.accountUuid,
+  organizationUuid: T_BLOCK.organizationUuid,
+  email: T_BLOCK.emailAddress,
+  configAccount: T_BLOCK,
+};
+
+/** H used up, so automatic follow would move Claude Code from H to T. */
+async function followReady(s: Setup): Promise<void> {
+  await s.state.commitOwnership(
+    (doc) => {
+      claudeAccountNode(doc, H).exhaustedUntil = Date.now() + 3_600_000;
+    },
+    { deadline: Date.now() + 5_000 }
+  );
+}
+
+function follow(s: Setup, change: Partial<Deps>) {
+  const grant = s.fake.grant("write");
+  return runClaudeFollow(
+    { grant, from: H, to: T, item: itemBindingKey(grant.binding) },
+    { ...s.deps, profile, ...change }
+  );
+}
+
+test("automatic follow turned off during the item read before the send: nothing is sent, skipped", async () => {
+  let turnOffOnRead = false;
+  const s = await switchSetup({
+    targetVerified: false,
+    beforeRead: () => {
+      if (!turnOffOnRead) return;
+      turnOffOnRead = false;
+      editConfig(s, (entry) => {
+        entry.follow = "off";
+      });
+    },
+  });
+  setups.push(s);
+  await followReady(s);
+  const itemBefore = s.fake.raw();
+  const endpoint = tokenEndpoint("refreshed");
+  // The refresh journal is written just before the send; the next item read
+  // is the one the send waits for.
+  const store = new Proxy(s.store, {
+    get(target, prop, receiver) {
+      if (prop === "write") {
+        return async (...args: Parameters<typeof target.write>) => {
+          await target.write(...args);
+          if (args[1].journal?.state === "refreshing") turnOffOnRead = true;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const result = await follow(s, { store: () => store, exchange: endpoint.exchange });
+
+  expect(result.outcome).toBe("skipped");
+  expect(endpoint.presented).toEqual([]);
+  expect(s.fake.raw()).toBe(itemBefore);
+  const after = await s.store.read(T_REF, { uncached: true });
+  expect(after?.refreshToken).toBe(T_TOKENS.refresh);
+  expect(after?.journal ?? null).toBeNull();
+});
+
+test("automatic follow turned off during the item read before the invalid_scope retry: no second send", async () => {
+  let turnOffOnRead = false;
+  const s = await switchSetup({
+    targetVerified: false,
+    beforeRead: () => {
+      if (!turnOffOnRead) return;
+      turnOffOnRead = false;
+      editConfig(s, (entry) => {
+        entry.follow = "off";
+      });
+    },
+  });
+  setups.push(s);
+  await followReady(s);
+  const presented: string[] = [];
+  const exchange = createClaudeTokenExchange({
+    fetch: async (_url, init) => {
+      presented.push(JSON.parse(String(init.body)).scope);
+      turnOffOnRead = true;
+      return new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400 });
+    },
+  });
+
+  const result = await follow(s, { exchange });
+
+  expect(result.outcome).toBe("skipped");
+  expect(presented).toHaveLength(1);
+  const after = await s.store.read(T_REF, { uncached: true });
+  expect(after?.refreshToken).toBe(T_TOKENS.refresh);
+  expect(after?.journal ?? null).toBeNull();
+});
+
+test("automatic follow: a target turned off before the send is skipped, not refused", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  await followReady(s);
+  const endpoint = tokenEndpoint("refreshed");
+  // T is turned off once the refresh journal is written, just before the send.
+  const store = new Proxy(s.store, {
+    get(target, prop, receiver) {
+      if (prop === "write") {
+        return async (...args: Parameters<typeof target.write>) => {
+          await target.write(...args);
+          if (args[1].journal?.state !== "refreshing") return;
+          editConfig(s, (entry) => {
+            const rows = entry.accounts as { id: string; enabled: boolean }[];
+            for (const row of rows) if (row.id === T) row.enabled = false;
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const result = await follow(s, { store: () => store, exchange: endpoint.exchange });
+
+  expect(result.outcome).toBe("skipped");
+  expect(endpoint.presented).toEqual([]);
+});
+
+test("automatic follow stopped after the renewal says T's saved login was renewed", async () => {
+  const s = await switchSetup({ targetVerified: false, savedTargetBlock: false });
+  setups.push(s);
+  await followReady(s);
+  const itemBefore = s.fake.raw();
+  const endpoint = tokenEndpoint("refreshed");
+  // The renewed login's profile read builds T's block; follow is turned off meanwhile.
+  const turningOff = async (access: string) => {
+    if (access === REFRESHED.access) {
+      editConfig(s, (entry) => {
+        entry.follow = "off";
+      });
+      return TARGET_PROFILE;
+    }
+    return profile(access);
+  };
+
+  const result = await follow(s, { profile: turningOff, exchange: endpoint.exchange });
+
+  expect(result.outcome).toBe("skipped");
+  expect(result.reason).toContain("target's saved login in claudish was renewed.");
+  expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
+  expect(s.fake.raw()).toBe(itemBefore);
+});
+
+test("logged out after the renewal: the message reports the renewal, not an unchanged login", async () => {
+  const s = await switchSetup({ targetVerified: false, savedTargetBlock: false });
+  setups.push(s);
+  const endpoint = tokenEndpoint("refreshed");
+  const loggingOut = async (access: string) => {
+    if (access === REFRESHED.access) s.fake.setItem(null);
+    return access === REFRESHED.access ? TARGET_PROFILE : profile(access);
+  };
+
+  const err = await switchTo(s, endpoint.exchange, { profile: loggingOut }).catch((e: Error) => e);
+
+  expect(err).toBeInstanceOf(Error);
+  const message = (err as Error).message;
+  expect(message).toContain("target's saved login in claudish was renewed.");
+  expect(message).not.toContain("Claude Code's login didn't change");
+  expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
 });
 
 test("a journal whose fromGeneration is not a positive integer is not read", () => {

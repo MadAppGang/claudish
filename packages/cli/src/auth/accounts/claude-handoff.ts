@@ -475,19 +475,21 @@ function requireVerifiedTarget(doc: StateDoc, pair: Pick<Pair, "t" | "targetGene
 }
 
 /**
- * A refusal after step 5a renewed T's saved login: Claude Code's login did not
- * change, but claudish's copy of T's login did, and the old copies stopped
- * working.
+ * A refusal or skip after step 5a renewed T's saved login: claudish's copy of
+ * T's login changed, and the old copies stopped working, so "Nothing changed"
+ * is no longer true. What claudish wrote is said; nothing is claimed about
+ * Claude Code's login beyond what the original message says.
  */
-function renewedRefusal(err: ClaudeHandoffError, t: AccountRecord): ClaudeHandoffError {
+function renewedStop(err: unknown, t: AccountRecord): unknown {
+  if (!(err instanceof ClaudeHandoffError || err instanceof ClaudeHandoffSkipped)) return err;
   const renewed = `${who(t)}'s saved login in claudish was renewed.`;
-  const note = `Claude Code's login didn't change; ${renewed}`;
-  const message = err.message.includes("Nothing changed.")
-    ? err.message.replace("Nothing changed.", note)
-    : err.message.includes("Claude Code's login didn't change.")
-      ? err.message.replace("Claude Code's login didn't change.", note)
-      : `${err.message} ${renewed}`;
-  return new ClaudeHandoffError(message, err.exitCode);
+  const text = err instanceof ClaudeHandoffSkipped ? err.reason : err.message;
+  const message = text.includes("Nothing changed.")
+    ? text.replace("Nothing changed.", renewed)
+    : `${text} ${renewed}`;
+  return err instanceof ClaudeHandoffSkipped
+    ? new ClaudeHandoffSkipped(message)
+    : new ClaudeHandoffError(message, err.exitCode);
 }
 
 /** T's kept `oauthAccount` block, when it names T. */
@@ -994,9 +996,13 @@ export class ClaudeHandoff {
         }
       },
       beforeSend: async () => {
-        this.revalidate(pair);
+        // The caller's decision first: under automatic follow a target that no
+        // longer qualifies is skipped, not refused.
         recheck();
+        this.revalidate(pair);
         await this.requireItemUnchanged(refreshBefore);
+        // Asked again: the item read waits, and the decision can change meanwhile.
+        recheck();
       },
       afterRefresh: async (_ref, record) => {
         renewal.renewed = true;
@@ -1368,8 +1374,7 @@ export class ClaudeHandoff {
         );
       });
     } catch (err) {
-      if (renewal.renewed && err instanceof ClaudeHandoffError) throw renewedRefusal(err, t);
-      throw err;
+      throw renewal.renewed ? renewedStop(err, t) : err;
     }
   }
 
