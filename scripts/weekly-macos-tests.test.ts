@@ -35,6 +35,7 @@ import {
   notificationArgv,
   parseWeeklyArgs,
   readPartResults,
+  reportFactsAlert,
   resolveHome,
   runWeekly,
   weeklyCommands,
@@ -471,29 +472,46 @@ describe("runWeekly", () => {
       expect(checkGate(readPartResults(logs(home)), now).ok).toBe(true);
     });
 
-    test("a facts alert on a red part writes its own marker beside the part's", async () => {
+    test("on a red part the part's own marker keeps the base name and the facts marker takes the suffix", async () => {
       const home = tempHome();
       const r = recorder(testStep);
       expect(await run(home, withAdvisory(r, [factsEntry(1)]))).toBe(1);
       expect(markers(home)).toEqual(["RED-2026-11-22-part3-2.json", "RED-2026-11-22-part3.json"]);
-      const kinds = markers(home).map(
-        (f) => JSON.parse(readFileSync(join(logs(home), f), "utf8")).kind
-      );
-      expect(kinds.sort()).toEqual(["claude-code-facts", undefined].sort());
+      const kindOf = (f: string) => JSON.parse(readFileSync(join(logs(home), f), "utf8")).kind;
+      expect(kindOf("RED-2026-11-22-part3.json")).toBeUndefined();
+      expect(kindOf("RED-2026-11-22-part3-2.json")).toBe("claude-code-facts");
       expect(r.notified).toHaveLength(2);
+      expect(r.notified[0]?.at(-2)).toContain("Nightly claudish tests part 3/7 failed");
+      expect(r.notified[1]?.at(-2)).toContain("2.1.400");
     });
 
-    test("an alert whose report is missing still writes the marker, with no version", async () => {
+    test("exit 1 with no report writes no marker and no notification, and is logged as unreadable", async () => {
       const home = tempHome();
       const r = recorder();
-      const entry = { name: LATEST_FACTS_STEP, pass: false, code: 1 };
+      const entry = { name: LATEST_FACTS_STEP, pass: false, code: 1, reportUnreadable: true };
       expect(await run(home, withAdvisory(r, [entry]))).toBe(0);
-      const marker = JSON.parse(
-        readFileSync(join(logs(home), "RED-2026-11-22-part3.json"), "utf8")
+      expect(markers(home)).toEqual([]);
+      expect(r.notified).toEqual([]);
+      const result = JSON.parse(readFileSync(join(logs(home), "part3.json"), "utf8"));
+      expect(result.pass).toBe(true);
+      expect(result.advisory).toEqual([entry]);
+      expect(readFileSync(join(logs(home), "2026-11-22-part3.log"), "utf8")).toContain(
+        "no readable report"
       );
-      expect(marker.kind).toBe("claude-code-facts");
-      expect(marker.claudeCode).toBeNull();
-      expect(marker.mismatches).toEqual([]);
+    });
+
+    test("exit 1 with a report that says 0 (the guard's own exit 1) writes no marker", async () => {
+      const home = tempHome();
+      const r = recorder();
+      const entry = {
+        name: LATEST_FACTS_STEP,
+        pass: false,
+        code: 1,
+        report: { version: "2.1.400", code: 0, mismatches: [], alerting: [] },
+      };
+      expect(await run(home, withAdvisory(r, [entry]))).toBe(0);
+      expect(markers(home)).toEqual([]);
+      expect(r.notified).toEqual([]);
     });
 
     for (const code of [0, 2]) {
@@ -516,6 +534,61 @@ describe("runWeekly", () => {
       const advisory = [{ name: "Claude Code boot canary, npm latest", pass: false, code: 1 }];
       expect(await run(home, withAdvisory(r, advisory))).toBe(0);
       expect(markers(home)).toEqual([]);
+    });
+
+    const alertInput = (
+      logDir: string,
+      notify: (argv: string[]) => void,
+      warn: (l: string) => void
+    ) => ({
+      logDir,
+      now,
+      part,
+      commit: "0123abc",
+      logPath: "/l/2026-11-22-part3.log",
+      advisory: [factsEntry(1)],
+      notify,
+      warn,
+    });
+
+    test("a facts marker that cannot be written still notifies, and says so", () => {
+      const home = tempHome();
+      // a file where the log directory should be: every marker write fails
+      const logDir = join(home, "not-a-dir");
+      writeFileSync(logDir, "x");
+      const notified: string[][] = [];
+      const warned: string[] = [];
+      reportFactsAlert(
+        alertInput(
+          logDir,
+          (a) => notified.push(a),
+          (l) => warned.push(l)
+        )
+      );
+      expect(notified).toHaveLength(1);
+      expect(notified[0]?.at(-2)).toContain("2.1.400");
+      expect(notified[0]?.at(-2)).toContain("marker could not be written");
+      expect(warned.join("\n")).toContain("ENOTDIR");
+    });
+
+    test("a notification that fails is logged, and the marker stays", () => {
+      const home = tempHome();
+      const logDir = join(home, "logs");
+      mkdirSync(logDir);
+      const warned: string[] = [];
+      expect(() =>
+        reportFactsAlert(
+          alertInput(
+            logDir,
+            () => {
+              throw new Error("osascript exited 1");
+            },
+            (l) => warned.push(l)
+          )
+        )
+      ).not.toThrow();
+      expect(warned.join("\n")).toContain("osascript exited 1");
+      expect(readdirSync(logDir)).toEqual(["RED-2026-11-22-part3.json"]);
     });
   });
 

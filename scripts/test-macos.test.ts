@@ -35,6 +35,7 @@ import {
   gateJobs,
   gateRed,
   gateTestBudget,
+  installPinnedClaudeCode,
   launchArgv,
   parseClaudeCodePin,
   parseGateArgs,
@@ -48,6 +49,8 @@ import {
   startStep,
   stepEnv,
   verifySha256,
+  waitWithDeadline,
+  writeAdvisoryOut,
 } from "./test-macos.ts";
 
 function tempDir(): string {
@@ -330,9 +333,101 @@ describe("a nightly part", () => {
       )
     ).toEqual([
       { name: "a", pass: false, code: 1, report: { version: "2.1.400" } },
-      { name: "b", pass: false, code: 2 },
+      { name: "b", pass: false, code: 2, reportUnreadable: true },
       { name: "c", pass: true, code: 0 },
     ]);
+  });
+
+  test("the facts check runs after a failed build, under a deadline", () => {
+    for (let k = 1; k <= 7; k++) {
+      const facts = partSteps(k).find((s) => s.name === LATEST_FACTS_STEP);
+      expect(facts?.independent).toBe(true);
+      // npm view, npm pack and --version each have their own limit inside it
+      expect(facts?.deadlineMs ?? 0).toBeGreaterThan(690_000);
+    }
+    expect(partSteps(1).find((s) => s.name === LATEST_CANARY_STEP)?.independent).toBeUndefined();
+  });
+
+  test("a failed build skips every step but an independent one, and the gate stays red", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "build", stopOnFailure: true },
+      { name: "tests" },
+      { name: "canary", advisory: true as const },
+      { name: "facts", advisory: true as const, independent: true as const },
+      { name: "blind" },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: step.name === "build" ? 1 : 0, signal: null };
+    });
+    expect(ran).toEqual(["build", "facts"]);
+    expect(results).toEqual([
+      { name: "build", code: 1 },
+      { name: "facts", code: 0 },
+    ]);
+    expect(gateRed(steps, results)).toBe(true);
+    expect(advisoryResults(steps, results)).toEqual([{ name: "facts", pass: true, code: 0 }]);
+  });
+
+  test("an independent advisory step after green required steps leaves the gate green", async () => {
+    const steps = [
+      { name: "build", stopOnFailure: true },
+      { name: "facts", advisory: true as const, independent: true as const },
+    ];
+    const results = await runSteps(steps, async (step) => ({
+      code: step.name === "facts" ? 2 : 0,
+      signal: null,
+    }));
+    expect(gateRed(steps, results)).toBe(false);
+  });
+
+  test("a signal still ends the run before an independent step", async () => {
+    const ran: string[] = [];
+    const steps = [{ name: "tests" }, { name: "facts", independent: true as const }];
+    await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: null, signal: "SIGTERM" };
+    });
+    expect(ran).toEqual(["tests"]);
+  });
+
+  test("a step that timed out is recorded as exit 2 and timed out, and the run goes on", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "facts", advisory: true as const },
+      { name: "after", advisory: true as const },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === "facts"
+        ? { code: 2, signal: null, timedOut: true as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(["facts", "after"]);
+    expect(results[0]).toEqual({ name: "facts", code: 2, timedOut: true });
+    expect(advisoryResults(steps, results)[0]).toEqual({
+      name: "facts",
+      pass: false,
+      code: 2,
+      timedOut: true,
+    });
+    expect(gateRed(steps, results)).toBe(false);
+  });
+
+  test("an --advisory-out file that cannot be written is logged and does not throw", () => {
+    const warned: string[] = [];
+    expect(() =>
+      writeAdvisoryOut("/nonexistent-dir-of-test-macos/a.json", [], (l) => warned.push(l))
+    ).not.toThrow();
+    expect(warned.join("\n")).toContain("/nonexistent-dir-of-test-macos/a.json");
+    const dir = tempDir();
+    try {
+      writeAdvisoryOut(join(dir, "a.json"), [{ name: "x" }], (l) => warned.push(l));
+      expect(JSON.parse(readFileSync(join(dir, "a.json"), "utf8"))).toEqual([{ name: "x" }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("the advisory canary writes inside the canary directory the gate reserved and prints", () => {
@@ -1026,5 +1121,115 @@ describe("the pinned Bun from bunx", () => {
     );
     expect(runs).toBe(1);
     expect(f.removed).toEqual([]);
+  });
+});
+
+describe("the step deadline", () => {
+  const start = (dir: string, script: string) =>
+    startStep([process.execPath, "-e", script], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
+    });
+
+  test("a step past its deadline is killed and recorded as exit 2, timed out", async () => {
+    const dir = tempDir();
+    try {
+      const started = Date.now();
+      const result = await waitWithDeadline(start(dir, "setInterval(() => {}, 1000);"), 300, 300);
+      expect(result).toEqual({ code: 2, signal: null, timedOut: true });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a step that ignores SIGTERM is killed after the grace period", async () => {
+    const dir = tempDir();
+    try {
+      const script = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
+      const result = await waitWithDeadline(start(dir, script), 300, 300);
+      expect(result).toEqual({ code: 2, signal: null, timedOut: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a step that ends in time keeps its own result", async () => {
+    const dir = tempDir();
+    try {
+      const result = await waitWithDeadline(start(dir, "process.exit(3)"), 10_000, 300);
+      expect(result).toEqual({ code: 3, signal: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fetching Claude Code has time limits", () => {
+  /** Runs `fn` with a fake `npm` first on PATH; returns the message `fn`'s onFail threw. */
+  function withFakeNpm(npmScript: string, fn: () => void): string {
+    const dir = tempDir();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmScript}\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? "/usr/bin:/bin"}`;
+    try {
+      fn();
+      return "";
+    } catch (err) {
+      return (err as Error).message;
+    } finally {
+      process.env.PATH = path;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const thrower = (message: string): never => {
+    throw new Error(message);
+  };
+  const pin = { version: "9.9.9", pkg: "@anthropic-ai/claude-code-darwin-arm64" };
+
+  test("an npm pack that hangs fails after its limit", () => {
+    const runDir = tempDir();
+    try {
+      const started = Date.now();
+      const message = withFakeNpm("exec sleep 30", () =>
+        installPinnedClaudeCode(pin, runDir, thrower, { packMs: 300, versionMs: 300 })
+      );
+      expect(message).toContain("npm pack");
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a --version that hangs fails after its limit", () => {
+    const runDir = tempDir();
+    const pkgDir = tempDir();
+    try {
+      mkdirSync(join(pkgDir, "package"));
+      writeFileSync(join(pkgDir, "package", "claude"), "#!/bin/sh\nexec sleep 30\n", {
+        mode: 0o755,
+      });
+      const tgz = join(pkgDir, "claude.tgz");
+      expect(Bun.spawnSync(["tar", "czf", tgz, "-C", pkgDir, "package"]).exitCode).toBe(0);
+      const started = Date.now();
+      const message = withFakeNpm(`cp '${tgz}' . && echo claude.tgz`, () =>
+        installPinnedClaudeCode(pin, runDir, thrower, { packMs: 10_000, versionMs: 300 })
+      );
+      expect(message).toContain("--version");
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an npm view that hangs fails after its limit", async () => {
+    const { npmLatestClaudeCodePin } = await import("./boot-canary-latest.ts");
+    const started = Date.now();
+    const message = withFakeNpm("exec sleep 30", () => npmLatestClaudeCodePin(thrower, 300));
+    expect(message).toContain("npm view");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 });

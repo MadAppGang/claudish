@@ -39,6 +39,7 @@
  */
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -358,8 +359,16 @@ export function execToLog(cmd: Command, logFd: number, home: string): number {
   return r.status ?? 1;
 }
 
+/** Shows a macOS notification; throws when `osascript` cannot start or exits non-zero. */
 function notifyMac(argv: string[]): void {
-  spawnSync(argv[0] as string, argv.slice(1), { stdio: "ignore" });
+  const r = spawnSync(argv[0] as string, argv.slice(1), {
+    stdio: ["ignore", "ignore", "pipe"],
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0)
+    throw new Error(`${argv[0]} exited ${r.status ?? r.signal}: ${r.stderr?.trim() ?? ""}`);
 }
 
 /** The clone's HEAD, or null when there is no clone or git fails. */
@@ -502,26 +511,30 @@ function writeRedMarker(logDir: string, now: Date, part: number, body: string): 
   }
 }
 
-/**
- * The alert of the Claude Code facts check on npm's latest (`LATEST_FACTS_STEP`), when its
- * advisory result is exit 1: the version and the alerting mismatch lines from its report, null
- * and none when the report is missing. Exit 0 and exit 2 (a fetch or read failure) are no alert.
- */
-export function factsAlertOf(
-  advisory: unknown
-): { claudeCode: string | null; mismatches: string[] } | undefined {
+/** The facts check's entry in the advisory results, or undefined when it has none. */
+function factsEntryOf(advisory: unknown): { code?: unknown; report?: unknown } | undefined {
   if (!Array.isArray(advisory)) return undefined;
   const entry: unknown = advisory.find(
     (a) =>
       typeof a === "object" && a !== null && (a as { name?: unknown }).name === LATEST_FACTS_STEP
   );
-  if (typeof entry !== "object" || entry === null) return undefined;
-  const { code, report } = entry as { code?: unknown; report?: unknown };
-  if (code !== 1) return undefined;
-  const r = (typeof report === "object" && report !== null ? report : {}) as {
-    version?: unknown;
-    alerting?: unknown;
-  };
+  return typeof entry === "object" && entry !== null ? entry : undefined;
+}
+
+/**
+ * The alert of the Claude Code facts check on npm's latest (`LATEST_FACTS_STEP`): the version and
+ * the alerting mismatch lines, only when the step's report exists and its own `code` is 1. The
+ * report is the evidence: the step's exit 1 alone is also the guard's (a signal, a tripwire) and
+ * Bun's (a module that fails to load), so with no report it is no alert. Exit 0 and exit 2 (a
+ * fetch or read failure) are no alert.
+ */
+export function factsAlertOf(
+  advisory: unknown
+): { claudeCode: string | null; mismatches: string[] } | undefined {
+  const report = factsEntryOf(advisory)?.report;
+  if (typeof report !== "object" || report === null) return undefined;
+  const r = report as { code?: unknown; version?: unknown; alerting?: unknown };
+  if (r.code !== 1) return undefined;
   return {
     claudeCode: typeof r.version === "string" ? r.version : null,
     mismatches: Array.isArray(r.alerting)
@@ -530,12 +543,26 @@ export function factsAlertOf(
   };
 }
 
+/** Sends one notification; a failure goes to `warn`, never up. */
+function deliver(
+  notify: (argv: string[]) => void,
+  text: string,
+  warn: (line: string) => void
+): void {
+  try {
+    notify(notificationArgv(text));
+  } catch (e) {
+    warn(`could not send the notification "${text}": ${errorText(e)}`);
+  }
+}
+
 /**
  * Writes the facts RED marker and its notification when the advisory results hold a facts alert.
- * A failure to write it is swallowed: the part's own result is already written, and its log still
- * holds the mismatch lines.
+ * The notification goes out even when the marker cannot be written, and says so; each failure
+ * goes to `warn`. Neither changes the part's result, already written. An exit 1 with no readable
+ * report is logged through `warn` and alerts nothing (`factsAlertOf`).
  */
-function reportFactsAlert(p: {
+export function reportFactsAlert(p: {
   logDir: string;
   now: Date;
   part: number;
@@ -543,9 +570,17 @@ function reportFactsAlert(p: {
   logPath: string;
   advisory: unknown;
   notify: (argv: string[]) => void;
+  warn: (line: string) => void;
 }): void {
   const facts = factsAlertOf(p.advisory);
-  if (!facts) return;
+  if (!facts) {
+    const entry = factsEntryOf(p.advisory);
+    if (entry?.code === 1 && (typeof entry.report !== "object" || entry.report === null))
+      p.warn(
+        `${LATEST_FACTS_STEP} exited 1 with no readable report: recorded as unreadable, no alert`
+      );
+    return;
+  }
   const body = {
     kind: "claude-code-facts",
     date: p.now.toISOString(),
@@ -554,16 +589,30 @@ function reportFactsAlert(p: {
     ...facts,
     report: p.logPath,
   };
+  let where: string;
   try {
-    const marker = writeRedMarker(p.logDir, p.now, p.part, `${JSON.stringify(body, null, 2)}\n`);
-    p.notify(
-      notificationArgv(
-        `Claude Code ${facts.claudeCode ?? "(unknown version)"} on npm latest breaks facts claudish relies on. Marker: ${marker}`
-      )
-    );
-  } catch {
-    // See above: nothing else to record it in.
+    where = `Marker: ${writeRedMarker(p.logDir, p.now, p.part, `${JSON.stringify(body, null, 2)}\n`)}`;
+  } catch (e) {
+    p.warn(`could not write the facts RED marker in ${p.logDir}: ${errorText(e)}`);
+    where = `The RED marker could not be written; see ${p.logPath}`;
   }
+  deliver(
+    p.notify,
+    `Claude Code ${facts.claudeCode ?? "(unknown version)"} on npm latest breaks facts claudish relies on. ${where}`,
+    p.warn
+  );
+}
+
+/** A warning of the nightly run: to stderr and, when it can be, appended to the part's log. */
+function warnTo(logPath: string): (line: string) => void {
+  return (line) => {
+    console.error(`[nightly] ${line}`);
+    try {
+      appendFileSync(logPath, `[nightly] ${line}\n`);
+    } catch {
+      // stderr already has it
+    }
+  };
 }
 
 /** One nightly part. Returns the exit code: 0 when every step passed. */
@@ -622,18 +671,25 @@ export async function runWeekly(opts: {
   const result =
     advisory === undefined ? resultOf(pass, commit) : { ...resultOf(pass, commit), advisory };
   const resultError = writePartResult(paths.logDir, result);
+  const warn = warnTo(logPath);
   // A Claude Code release that breaks the account commands' facts is reported the same night,
-  // and changes neither the part's result nor its exit code.
-  reportFactsAlert({
-    logDir: paths.logDir,
-    now: opts.now,
-    part,
-    commit,
-    logPath,
-    advisory,
-    notify,
-  });
-  if (pass && resultError === undefined) return 0;
+  // after the part's own marker, which keeps the base name, and changes neither the part's
+  // result nor its exit code.
+  const reportFacts = () =>
+    reportFactsAlert({
+      logDir: paths.logDir,
+      now: opts.now,
+      part,
+      commit,
+      logPath,
+      advisory,
+      notify,
+      warn,
+    });
+  if (pass && resultError === undefined) {
+    reportFacts();
+    return 0;
+  }
   // A green run whose result could not be written is reported too: the gate still reads the
   // unfinished record written before the commands, and only the marker says why.
   const red = {
@@ -644,12 +700,21 @@ export async function runWeekly(opts: {
     ...(resultError === undefined ? {} : { resultError }),
     report: logPath,
   };
-  const marker = writeRedMarker(paths.logDir, opts.now, part, `${JSON.stringify(red, null, 2)}\n`);
-  notify(
-    notificationArgv(
-      `Nightly claudish tests part ${part}/${NIGHTLY_PARTS} failed. Marker: ${marker}`
-    )
-  );
+  try {
+    const marker = writeRedMarker(
+      paths.logDir,
+      opts.now,
+      part,
+      `${JSON.stringify(red, null, 2)}\n`
+    );
+    deliver(
+      notify,
+      `Nightly claudish tests part ${part}/${NIGHTLY_PARTS} failed. Marker: ${marker}`,
+      warn
+    );
+  } finally {
+    reportFacts();
+  }
   return 1;
 }
 

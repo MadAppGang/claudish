@@ -12,12 +12,14 @@
  * Prints the version first, then each mismatch as `MISMATCH <group>: <name> (expected <text>)`.
  * Exit 1 when a mismatch is in an alerting group (`ALERTING_GROUPS`: the groups `switch claude`
  * and the account commands refuse on), 0 otherwise, `usage` mismatches alone included, and 2 when
- * the version, the package or the binary cannot be read. `--out` also writes the result as JSON
- * (`FactsReport`), the record a nightly part's RED marker is written from.
+ * the version, the package or the binary cannot be read, a fetch runs past its time limit, or the
+ * `--out` file cannot be removed before the scan or written after it. `--out` also writes the
+ * result as JSON (`FactsReport`), the record a nightly part's RED marker is written from; with
+ * `--out`, exit 1 always comes with a written report.
  *
  * It is an advisory step of every nightly part (`LATEST_FACTS_STEP` in scripts/test-macos.ts),
  * so a red run never fails the part. Everything it fetches goes into one `mkdtemp` directory,
- * removed when it exits.
+ * removed when it exits or a signal ends it.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +29,7 @@ import {
   checkClaudeCodeFacts,
 } from "../packages/cli/src/auth/claude-code-facts-check.js";
 import { npmLatestClaudeCodePin } from "./boot-canary-latest.ts";
+import { removeWhenDone } from "./run-dir.ts";
 import { installPinnedClaudeCode } from "./test-macos.ts";
 
 /**
@@ -75,6 +78,8 @@ export function factsReport(version: string, mismatches: ClaudeCodeFactMismatch[
 
 const PREFIX = "[claude-facts-latest]";
 
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 function unreadable(message: string): never {
   console.error(`${PREFIX} ${message}`);
   process.exit(2);
@@ -87,16 +92,45 @@ function readOut(argv: string[]): string | undefined {
   unreadable("usage: claude-facts-latest.ts [--out <file>]");
 }
 
+/**
+ * The exit code of a finished scan, after its report is written to `out`. A report that cannot be
+ * written is exit 2, never 1: the nightly part alerts only on a written report. Its alerting lines
+ * go to `say` first, so the log keeps them.
+ */
+export function concludeFacts(
+  report: FactsReport,
+  out: string | undefined,
+  deps: {
+    write: (path: string, text: string) => void;
+    say: (line: string) => void;
+    warn: (line: string) => void;
+  }
+): 0 | 1 | 2 {
+  if (!out) return report.code;
+  try {
+    deps.write(out, `${JSON.stringify(report, null, 2)}\n`);
+    return report.code;
+  } catch (error) {
+    for (const line of report.alerting) deps.say(`${PREFIX} not in a report: ${line}`);
+    deps.warn(`${PREFIX} could not write the report to ${out}: ${errorText(error)}`);
+    return 2;
+  }
+}
+
 if (import.meta.main) {
   const out = readOut(process.argv.slice(2));
-  // An earlier run's report must not be read as this run's.
-  if (out) rmSync(out, { force: true });
+  try {
+    // An earlier run's report must not be read as this run's; one that cannot be removed would be.
+    if (out) rmSync(out, { force: true });
+  } catch (error) {
+    unreadable(`could not remove the earlier report at ${out}: ${errorText(error)}`);
+  }
   try {
     const pin = npmLatestClaudeCodePin(unreadable);
     console.log(`${PREFIX} Claude Code ${pin.version} (npm latest)`);
 
     const runDir = mkdtempSync(join(tmpdir(), "claudish-claude-facts-latest-"));
-    process.on("exit", () => rmSync(runDir, { recursive: true, force: true }));
+    removeWhenDone(runDir);
     const claude = installPinnedClaudeCode(pin, runDir, unreadable);
     console.log(`${PREFIX} binary: ${claude}`);
 
@@ -108,9 +142,14 @@ if (import.meta.main) {
         ? `${PREFIX} every fact matches`
         : `${PREFIX} ${mismatches.length} mismatch(es), ${report.alerting.length} in ${ALERTING_GROUPS.join(", ")}`
     );
-    if (out) writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
-    process.exit(report.code);
+    process.exit(
+      concludeFacts(report, out, {
+        write: (path, text) => writeFileSync(path, text),
+        say: (line) => console.log(line),
+        warn: (line) => console.error(line),
+      })
+    );
   } catch (error) {
-    unreadable(error instanceof Error ? error.message : String(error));
+    unreadable(errorText(error));
   }
 }
