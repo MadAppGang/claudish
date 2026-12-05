@@ -83,6 +83,7 @@
   },
   "alerts": [],
   "blockedNow": false,
+  "switchBlocked": null,
   "status": "ok",
   "trajectory": {
     "history": [

@@ -237,7 +237,7 @@ function processStartReal(pid: number): string | null {
 }
 
 /** The account database's home: `/usr/bin/id -P` on macOS, `getent passwd` elsewhere. */
-function accountDatabaseHome(platform: NodeJS.Platform): string | null {
+export function accountDatabaseHome(platform: NodeJS.Platform = process.platform): string | null {
   try {
     const argv =
       platform === "darwin"

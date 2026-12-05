@@ -19,7 +19,7 @@
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
  * | `owner`, `heldItem`, `boundAccess`, `storedLoginVerified`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
- * | `follow`, `lastFollow`, `followSuspended` | only {@link StateStore.commitFollow}, never the overlay |
+ * | `follow`, `lastFollow`, `followSuspended`, `followRefusals`, `switchCompletedAt`, `loginSavedAt` | only {@link StateStore.commitFollow}, never the overlay |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
  *
  * ## The pending overlay: what this process knows that the document does not
@@ -251,10 +251,44 @@ export interface FollowSuspended {
   reason: string;
 }
 
+export { FOLLOW_REFUSAL_KINDS, type FollowRefusalKind } from "./follow-refusal-kinds.js";
+import { FOLLOW_REFUSAL_KINDS, type FollowRefusalKind } from "./follow-refusal-kinds.js";
+
+/** The refusals kept, newest last; the oldest goes first. */
+export const FOLLOW_REFUSALS_MAX = 5;
+
+/**
+ * One refused switch from `from` (the account in Claude Code's login) to `to`. `reason`
+ * is the refusal's own text: paths and fact names, never token material.
+ */
+export interface FollowRefusal {
+  at: number;
+  from: string;
+  to: string;
+  kind: FollowRefusalKind;
+  reason: string;
+}
+
 export interface FollowState {
   follow?: FollowClaim;
   lastFollow?: LastFollow;
   followSuspended?: FollowSuspended;
+  /**
+   * Refused switches (every automatic one, and one by hand the facts check refused) since the last
+   * switch that went through, oldest first; at most FOLLOW_REFUSALS_MAX.
+   */
+  followRefusals?: FollowRefusal[];
+  /**
+   * When the last verified switch completed (ms). A completion clears only refusals older than it,
+   * and a refusal decided at or before it is dropped when it reaches the lock later.
+   */
+  switchCompletedAt?: number;
+  /**
+   * When each account's login was last saved (`login claude`, `add claude`), by account id (ms).
+   * A `relogin-required` refusal about that account decided at or before it is cleared, and
+   * dropped when it reaches the lock later; one decided after it stays.
+   */
+  loginSavedAt?: Record<string, number>;
 }
 
 /** The follow fields as the file has them; `readable` false when it could not be read. */
@@ -325,17 +359,65 @@ function parseFollowSuspended(raw: unknown): FollowSuspended | undefined {
     : undefined;
 }
 
-/** The follow fields of a raw document; a malformed field reads as absent. */
+function parseFollowRefusal(raw: unknown): FollowRefusal[] {
+  if (!isRecord(raw)) return [];
+  const { at, from, to, kind, reason } = raw;
+  return typeof at === "number" &&
+    Number.isFinite(at) &&
+    typeof from === "string" &&
+    typeof to === "string" &&
+    typeof kind === "string" &&
+    (FOLLOW_REFUSAL_KINDS as readonly string[]).includes(kind) &&
+    typeof reason === "string"
+    ? [{ at, from, to, kind: kind as FollowRefusalKind, reason }]
+    : [];
+}
+
+/** The follow fields of a raw document; a malformed field (or refusal entry) reads as absent. */
 export function followOfDocument(raw: Record<string, unknown>): FollowState {
   const providers = isRecord(raw.providers) ? raw.providers : {};
   const node = isRecord(providers[CLAUDE_PROVIDER]) ? providers[CLAUDE_PROVIDER] : {};
   const follow = parseFollowClaim(node.follow);
   const lastFollow = parseLastFollow(node.lastFollow);
   const followSuspended = parseFollowSuspended(node.followSuspended);
+  const followRefusals = Array.isArray(node.followRefusals)
+    ? node.followRefusals.flatMap(parseFollowRefusal).slice(-FOLLOW_REFUSALS_MAX)
+    : [];
+  const loginSavedAt = parseLoginSavedAt(node.loginSavedAt);
   return {
     ...(follow ? { follow } : {}),
     ...(lastFollow ? { lastFollow } : {}),
     ...(followSuspended ? { followSuspended } : {}),
+    ...(followRefusals.length > 0 ? { followRefusals } : {}),
+    ...(typeof node.switchCompletedAt === "number" && Number.isFinite(node.switchCompletedAt)
+      ? { switchCompletedAt: node.switchCompletedAt }
+      : {}),
+    ...(loginSavedAt ? { loginSavedAt } : {}),
+  };
+}
+
+/** `loginSavedAt` as the file has it: finite times by account id; undefined when none. */
+function parseLoginSavedAt(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [id, at] of Object.entries(value)) {
+    if (typeof at === "number" && Number.isFinite(at)) out[id] = at;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * `current` after a verified switch completed at `at`: refusals decided after it stay, older ones
+ * go, and the completion time only moves forward. Applied under `state.lock` (`commitFollow`), so
+ * a completion and a refusal are one ordered transition whichever reaches the lock first.
+ */
+export function withSwitchCompleted(current: FollowState, at: number): FollowState {
+  const { followRefusals, switchCompletedAt, ...rest } = current;
+  const kept = (followRefusals ?? []).filter((r) => r.at > at);
+  return {
+    ...rest,
+    switchCompletedAt: Math.max(switchCompletedAt ?? at, at),
+    ...(kept.length > 0 ? { followRefusals: kept } : {}),
   };
 }
 
@@ -1095,6 +1177,13 @@ export class StateStore {
           if (written[key] === undefined) delete node[key];
           else node[key] = { ...written[key] };
         }
+        const refusals = (written.followRefusals ?? []).slice(-FOLLOW_REFUSALS_MAX);
+        if (refusals.length === 0) delete node.followRefusals;
+        else node.followRefusals = refusals.map((r) => ({ ...r }));
+        if (written.switchCompletedAt === undefined) delete node.switchCompletedAt;
+        else node.switchCompletedAt = written.switchCompletedAt;
+        if (written.loginSavedAt === undefined) delete node.loginSavedAt;
+        else node.loginSavedAt = { ...written.loginSavedAt };
       }, opts);
     } catch (err) {
       if (err instanceof FollowConflictError) throw err;

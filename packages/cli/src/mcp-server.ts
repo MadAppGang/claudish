@@ -1407,23 +1407,30 @@ export function formatTeamResult(status: TeamStatus, sessionPath: string): strin
 
 type ToolAnswer = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 
+/** `allowance_status`'s `provider` values and the account pool each names. */
+const ALLOWANCE_PROVIDERS = { codex: "openai-codex", claude: "native-anthropic" } as const;
+
 /**
- * `allowance_status`'s answer: `allowance: null` with a reason when no Codex
- * account is configured or the report cannot be built. An unreadable account
- * list is not "no pool": the report reads the ledger, so it is tried anyway.
+ * `allowance_status`'s answer: `allowance: null` with a reason when no account
+ * of the pool is configured or the report cannot be built. An unreadable
+ * account list is not "no pool": the report reads the ledger, so it is tried
+ * anyway.
  */
-async function allowanceStatus(horizonMs: number): Promise<AllowanceStatusAnswer> {
+async function allowanceStatus(
+  horizonMs: number,
+  provider: (typeof ALLOWANCE_PROVIDERS)[keyof typeof ALLOWANCE_PROVIDERS] = "openai-codex"
+): Promise<AllowanceStatusAnswer> {
   const meta = contractMeta();
   const { getAccountRegistry } = await import("./auth/accounts/registry.js");
   try {
-    if (!getAccountRegistry().hasConfiguredAccounts("openai-codex"))
-      return { ...meta, allowance: null, reason: "no account pool is configured for openai-codex" };
+    if (!getAccountRegistry().hasConfiguredAccounts(provider))
+      return { ...meta, allowance: null, reason: `no account pool is configured for ${provider}` };
   } catch {
     /* presence unknown: let the report decide */
   }
   try {
     const { getAllowanceService } = await import("./auth/accounts/allowance-service.js");
-    return { ...meta, allowance: await getAllowanceService().report("openai-codex", horizonMs) };
+    return { ...meta, allowance: await getAllowanceService().report(provider, horizonMs) };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { ...meta, allowance: null, reason: `the allowance report failed: ${message}` };
@@ -2998,7 +3005,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
   tools.push({
     name: "allowance_status",
     description:
-      "Report the local Codex account pool's allowance: {contract_version, capabilities, " +
+      "Report a local account pool's allowance (`provider`: codex, the default, or claude): " +
+      "{contract_version, capabilities, " +
       "allowance, reason?}. `allowance` is the claudish.allowance.v1 report of THIS machine's " +
       "claudish sessions (accounts, remaining capacity, burn rate, projected gaps with remedies, " +
       "trajectory, per-session shares, 14 days of hourly usage per account), or null with a " +
@@ -3006,14 +3014,15 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "`sections` limits the report to those parts (accounts, combined, burn, alerts, " +
       "trajectory, sessions, usage) beside its header, and the answer then lists them in `sections`; " +
       'a frequent poll should pass ["accounts","burn","alerts"]. ' +
+      "`switchBlocked` names the Claude pool's last refused switch of Claude Code's login, or null. " +
       "Read-only; it sends nothing to any vendor.",
     inputSchema: {
       type: "object",
       properties: {
         provider: {
           type: "string",
-          enum: ["codex"],
-          description: "The account pool to report (default and only value: codex)",
+          enum: Object.keys(ALLOWANCE_PROVIDERS),
+          description: "The account pool to report: codex (default) or claude",
         },
         horizon_hours: {
           type: "number",
@@ -3034,9 +3043,13 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
     group: "agentic",
     handler: async (args) => {
       try {
-        const provider = optionalString(args.provider, "provider");
-        if (provider !== undefined && provider !== "codex")
-          throw new ContractErrorException("invalid_args", "'provider' must be 'codex'");
+        const provider = optionalString(args.provider, "provider") ?? "codex";
+        if (!Object.hasOwn(ALLOWANCE_PROVIDERS, provider))
+          throw new ContractErrorException(
+            "invalid_args",
+            `'provider' must be one of ${Object.keys(ALLOWANCE_PROVIDERS).join(", ")}`
+          );
+        const pool = ALLOWANCE_PROVIDERS[provider as keyof typeof ALLOWANCE_PROVIDERS];
         const hours = args.horizon_hours ?? 168;
         if (typeof hours !== "number" || !Number.isFinite(hours) || hours < 1 || hours > 168)
           throw new ContractErrorException(
@@ -3045,7 +3058,9 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           );
         const sections = allowanceSectionsArg(args.sections);
         // The report is built in full either way; only the answer is cut.
-        return compactAnswer(allowanceSections(await allowanceStatus(hours * 3_600_000), sections));
+        return compactAnswer(
+          allowanceSections(await allowanceStatus(hours * 3_600_000, pool), sections)
+        );
       } catch (e) {
         return contractErrorAnswer(e);
       }

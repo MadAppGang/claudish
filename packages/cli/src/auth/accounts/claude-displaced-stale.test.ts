@@ -25,7 +25,7 @@ process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 
 const { afterAll, afterEach, expect, test } = await import("bun:test");
-const { readFileSync, writeFileSync } = await import("node:fs");
+const { mkdirSync, readFileSync, rmdirSync, writeFileSync } = await import("node:fs");
 const { H, H_BLOCK, H_TOKENS, T, T_BLOCK, T_TOKENS, runSwitch, switchSetup } = await import(
   "./claude-handoff.test-helper.js"
 );
@@ -1076,4 +1076,68 @@ test("a journal whose fromGeneration is not a positive integer is not read", () 
   expect(parseJournal({ ...journal, fromGeneration: 0 })).toBeNull();
   expect(parseJournal({ ...journal, fromGeneration: -2 })).toBeNull();
   expect(parseJournal(journal)?.fromGeneration).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------
+// Step 5a's refusals, by kind
+// ---------------------------------------------------------------------------
+
+test("step 5a's refusals carry their kind: a refused login needs a new login, no answer is other", async () => {
+  const { ClaudeHandoffError } = await import("./claude-handoff.js");
+  const { refusalKindOf } = await import("./claude-follow.js");
+  const refused = await displacedAfterOutsideLogin();
+  const grantErr = await switchTo(refused.s, tokenEndpoint("invalid_grant").exchange).catch(
+    (e: unknown) => e
+  );
+  expect(grantErr).toBeInstanceOf(ClaudeHandoffError);
+  expect(refusalKindOf(grantErr)).toBe("relogin-required");
+
+  const silent = await displacedAfterOutsideLogin();
+  const netErr = await switchTo(silent.s, tokenEndpoint("network").exchange).catch(
+    (e: unknown) => e
+  );
+  expect(netErr).toBeInstanceOf(ClaudeHandoffError);
+  expect(refusalKindOf(netErr)).toBe("other");
+  // Neither is the facts check, so a switch by hand records neither.
+  expect(silent.s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
+});
+
+test("automatic follow refused by step 5a's refused login is recorded as relogin-required", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  await followReady(s);
+  const result = await follow(s, { exchange: tokenEndpoint("invalid_grant").exchange });
+  expect(result).toMatchObject({ outcome: "refused", refusal: "relogin-required" });
+  const recorded = s.state.followSnapshot({ force: true }).followRefusals;
+  expect(recorded).toHaveLength(1);
+  expect(recorded?.[0]).toMatchObject({ from: H, to: T, kind: "relogin-required" });
+  expect(recorded?.[0]?.reason).toContain("needs a new login");
+});
+
+test("a follow that renewed T, whose config write then failed, is not recorded as switching blocked", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  await s.state.commitOwnership(
+    (doc) => {
+      claudeAccountNode(doc, H).exhaustedUntil = Date.now() + 3_600_000;
+    },
+    { deadline: Date.now() + 5_000 }
+  );
+  const endpoint = tokenEndpoint("refreshed");
+  const grant = s.fake.grant("write");
+  const lock = `${claudeCodeGlobalConfigPath(s.env)}.lock`;
+  mkdirSync(lock);
+  let result: Awaited<ReturnType<typeof runClaudeFollow>>;
+  try {
+    result = await runClaudeFollow(
+      { grant, from: H, to: T, item: itemBindingKey(grant.binding) },
+      { ...s.deps, profile, exchange: endpoint.exchange }
+    );
+  } finally {
+    rmdirSync(lock);
+  }
+  expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
+  expect(result.outcome).toBe("refused");
+  expect(result.reason).toMatch(/^Claude Code still shows .*was renewed/u);
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
 });

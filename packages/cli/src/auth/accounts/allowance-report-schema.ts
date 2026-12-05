@@ -22,6 +22,7 @@
  */
 
 import { z } from "zod";
+import { FOLLOW_REFUSAL_KINDS } from "./follow-refusal-kinds.js";
 
 export const ALLOWANCE_REPORT_SCHEMA = "claudish.allowance.v1";
 
@@ -283,7 +284,8 @@ export const allowanceReportSchema = z.object({
   generatedAt: iso,
   /** When the forecast behind the report was computed; null with no forecast yet. */
   forecastAt: iso.nullable(),
-  provider: z.literal("openai-codex"),
+  /** The pool reported: the Codex pool, or the Claude pool when asked for it. */
+  provider: z.enum(["openai-codex", "native-anthropic"]),
   strategy: strategyName,
   /**
    * The strategy the alerts and the trajectory simulate (`alertStrategy`):
@@ -323,6 +325,25 @@ export const allowanceReportSchema = z.object({
   }),
   alerts: z.array(alertSchema),
   blockedNow: z.boolean(),
+  /**
+   * The last refused switch of the Claude pool (every refused automatic switch, and a switch by
+   * hand refused by the facts check), while none has gone through since (`state.json`
+   * `followRefusals`, newest): when, from the account in Claude Code's login to the
+   * one it was to move to (`accounts[].id`), the closed reason, and the refusal's own text (paths
+   * and fact names, never token material). Absent (or null): not blocked, a Codex pool, or an
+   * older claudish.
+   */
+  switchBlocked: z
+    .object({
+      at: iso,
+      from: z.string(),
+      to: z.string(),
+      kind: z.enum(FOLLOW_REFUSAL_KINDS),
+      reason: z.string().max(600),
+    })
+    .strict()
+    .nullable()
+    .optional(),
   status: z.enum(["ok", "insufficient-evidence"]),
   trajectory: trajectorySchema,
   sessions: z.array(sessionSchema),

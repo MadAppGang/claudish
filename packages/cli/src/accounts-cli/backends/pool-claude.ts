@@ -242,10 +242,45 @@ async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<
 /** `switch claude --id <T> --if-exhausted <H> --item <key>`: one JSON line, exit 0, 1 or 3. */
 async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: string) {
   const { runClaudeFollow } = await import("../../auth/accounts/claude-follow.js");
-  const result = await runClaudeFollow(
-    { grant: await grantFor(deps, "write"), from, to, item },
-    await handoffDeps(deps)
-  );
+  const { approveBeforeSwitch } = await import("../../auth/claude-code-account-moves-sync.js");
+  const handoff = await handoffDeps(deps);
+  let result: Awaited<ReturnType<typeof runClaudeFollow>>;
+  let grant: Awaited<ReturnType<typeof grantFor>> | undefined;
+  let refusedAt = 0;
+  let grantError: unknown;
+  try {
+    grant = await grantFor(deps, "write");
+  } catch (err) {
+    // When the refusal was decided, before any wait below.
+    refusedAt = (handoff.now ?? Date.now)();
+    grantError = err;
+  }
+  if (grant === undefined) {
+    // Refused before the follow could start: recorded like any refused automatic switch.
+    const { refuseFollowBeforeStart } = await import("../../auth/accounts/claude-follow.js");
+    result = await refuseFollowBeforeStart({ from, to }, grantError, {
+      state: await stateOf(handoff),
+      configPath: handoff.configPath,
+      at: refusedAt,
+    });
+  } else {
+    result = await runClaudeFollow(
+      { grant, from, to, item },
+      {
+        ...handoff,
+        // The approvals run once the claim is taken: a follow that is skipped reads nothing.
+        beforeSwitch: async () =>
+          syncedDeps(
+            handoff,
+            await approveBeforeSwitch({
+              prepare: async () => undefined,
+              sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
+              run: async (_prepared, synced) => synced,
+            })
+          ),
+      }
+    );
+  }
   const line = JSON.stringify(result);
   if (result.outcome === "refused" || result.outcome === "unknown") {
     throw new AccountCommandError(
@@ -255,6 +290,156 @@ async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: s
     );
   }
   return [line];
+}
+
+/** Whether this process is a test run: `bun test` runs a `*.test.*` file, whatever NODE_ENV says. */
+function underTestRunner(): boolean {
+  const main = typeof Bun !== "undefined" ? Bun.main : "";
+  return process.env.NODE_ENV === "test" || /\.test\.[cm]?[jt]sx?$/u.test(main);
+}
+
+/**
+ * Claude Code's global config file for this backend's environment (the handoff's, when it has one).
+ * Under a test run: none without an environment handed in, and never a file in the real home
+ * (the account database's home, which HOME does not change), so a test never reads or writes the user's
+ * own config file.
+ */
+export async function claudeCodeConfigFileFor(
+  deps: ClaudeBackendDeps,
+  o: { realHome?: string | null } = {}
+): Promise<string | null> {
+  const env = deps.env ?? deps.handoff?.env;
+  const testRun = underTestRunner();
+  if (!env && testRun) return null;
+  const { claudeCodeGlobalConfigPath } = await import("../../auth/claude-code-facts.js");
+  const path = claudeCodeGlobalConfigPath(env ?? process.env);
+  if (testRun) {
+    const { accountDatabaseHome } = await import("../../auth/claude-code-credentials.js");
+    const { existsSync, realpathSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { basename, dirname } = await import("node:path");
+    const real = (p: string) => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return p;
+      }
+    };
+    const inside = (p: string, root: string) => p === root || p.startsWith(`${root}/`);
+    // The account database's home: HOME may already point at a scratch folder.
+    const realHome = o.realHome === undefined ? accountDatabaseHome() : o.realHome;
+    if (realHome === null) return null;
+    // The file a write lands in: a link's target when it exists, else the resolved folder's entry.
+    const target = existsSync(path) ? real(path) : `${real(dirname(path))}/${basename(path)}`;
+    if (inside(target, real(realHome))) return null;
+    // A test's file lives in a temporary folder, never anywhere else.
+    if (![real(tmpdir()), real("/tmp")].some((root) => inside(target, root))) return null;
+  }
+  return path;
+}
+
+/**
+ * The follow setting and the identified Claude accounts, read now (the registry invalidated
+ * first); null when the account list could not be read.
+ */
+async function accountMovesPool() {
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  const { moveAccountsOf } = await import("../../auth/claude-code-account-moves.js");
+  return () => {
+    const registry = getAccountRegistry();
+    registry.invalidate();
+    let snapshot: ReturnType<typeof registry.snapshot>;
+    try {
+      snapshot = registry.snapshot("native-anthropic");
+    } catch {
+      return null;
+    }
+    if (snapshot.config.state === "failed") return null;
+    const accounts = moveAccountsOf(snapshot.accounts["native-anthropic"]);
+    return { follow: snapshot.settings["native-anthropic"]?.follow, accounts };
+  };
+}
+
+/** What a sync read that the switch can use: the installed Claude Code's text, when it read it. */
+interface SyncedMoves {
+  text?: string;
+  /** Where that text was read, so a facts refusal names its path. */
+  path?: string;
+}
+
+/**
+ * While automatic switching is on, every ordered pair of the pool's identified accounts approved in
+ * Claude Code's config file (`syncApprovedAccountMoves`), so a session never stops at "This session
+ * belongs to another account". Never throws: a refusal is one debug line, and Claude Code then asks.
+ * Once `signal` aborts or `deadlineAt` passes (the switch is due), nothing more is read, locked or
+ * written. Returns the binary text it read, so the switch's own facts check does not read the
+ * binary a second time.
+ */
+async function syncAccountMoves(
+  deps: ClaudeBackendDeps,
+  signal: AbortSignal,
+  deadlineAt: number
+): Promise<SyncedMoves> {
+  const { log } = await import("../../logger.js");
+  const synced: SyncedMoves = {};
+  try {
+    const claudeConfig = await claudeCodeConfigFileFor(deps);
+    if (claudeConfig === null || signal.aborted) return synced;
+    const { syncApprovedAccountMoves } = await import(
+      "../../auth/claude-code-account-moves-sync.js"
+    );
+    await syncApprovedAccountMoves({
+      pool: await accountMovesPool(),
+      configPath: claudeConfig,
+      signal,
+      deadlineAt,
+      claudeCodeText: async (s) => {
+        if (deps.handoff?.claudeCodeBinary) {
+          const text = await deps.handoff.claudeCodeBinary();
+          if (text !== null) synced.text = text;
+          return text;
+        }
+        const { installedClaudeCode } = await import("../../auth/accounts/claude-import.js");
+        const found = await installedClaudeCode(deps.env ?? deps.handoff?.env ?? process.env, {
+          signal: s,
+        });
+        if (found.text !== null) {
+          synced.text = found.text;
+          if (found.path !== null) synced.path = found.path;
+        }
+        return found.text;
+      },
+      log: (line) => log(line),
+    });
+  } catch (err) {
+    log(`[account-moves] skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return synced;
+}
+
+/**
+ * What the switch's dependencies gain from the sync: its facts check handed the binary text the
+ * sync already read, with the path it was read from. Nothing when the sync read none, or when the
+ * dependencies already name a binary.
+ */
+function syncedDeps(
+  handoff: { claudeCodeBinary?: () => Promise<string | null> },
+  synced: SyncedMoves | undefined
+): { claudeCodeBinary?: () => Promise<string | null>; claudeCodePath?: string } {
+  const text = synced?.text;
+  if (text === undefined || handoff.claudeCodeBinary) return {};
+  return {
+    claudeCodeBinary: async () => text,
+    ...(synced?.path !== undefined ? { claudeCodePath: synced.path } : {}),
+  };
+}
+
+/** The switch's dependencies with {@link syncedDeps} added. */
+function withSyncedBinary<D extends { claudeCodeBinary?: () => Promise<string | null> }>(
+  handoff: D,
+  synced: SyncedMoves | undefined
+): D {
+  return { ...handoff, ...syncedDeps(handoff, synced) };
 }
 
 async function grantFor(deps: ClaudeBackendDeps, mode: "read" | "write") {
@@ -503,17 +688,26 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         if (o.ifExhausted !== undefined) {
           return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
-        const added = await followItemLogin(deps);
-        const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
-        const handoff = await handoffDeps(deps);
-        const grant = await grantFor(deps, "write");
-        const lines = await suspendOnUnknown(
-          handoff,
-          () => runClaudeHandoff({ to: { id: ref.id, yes: o.yes }, grant, deps: handoff }),
-          { plain: true }
+        const { approveBeforeSwitch } = await import(
+          "../../auth/claude-code-account-moves-sync.js"
         );
-        await confirmAfterChange(deps, grant, importDepsOf(handoff));
-        return [...added, ...lines];
+        return approveBeforeSwitch({
+          // Claude Code's current login adopted first, so its pairs are written at this switch.
+          prepare: () => followItemLogin(deps),
+          sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
+          run: async (added, synced) => {
+            const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
+            const handoff = withSyncedBinary(await handoffDeps(deps), synced);
+            const grant = await grantFor(deps, "write");
+            const lines = await suspendOnUnknown(
+              handoff,
+              () => runClaudeHandoff({ to: { id: ref.id, yes: o.yes }, grant, deps: handoff }),
+              { plain: true }
+            );
+            await confirmAfterChange(deps, grant, importDepsOf(handoff));
+            return [...added, ...lines];
+          },
+        });
       }),
     setFollow: (value) => setFollow(deps, value),
     resume: () =>

@@ -168,6 +168,28 @@ describe("pooled providers", () => {
     ]);
   });
 
+  test("an automatic switch to a relogin required account still runs the follow, never a login", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => [
+        { ...WORK, table: { account: WORK.email as string, windows: [] } },
+        {
+          ...SIDE,
+          table: { account: SIDE.email as string, windows: [], status: "relogin required" },
+        },
+      ],
+    });
+    await run(
+      ["switch", "claude", "--id", SIDE.id, "--yes", "--if-exhausted", WORK.id, "--item", "k"],
+      f.backend
+    );
+    expect(f.calls).toEqual([
+      {
+        method: "switchTo",
+        args: [{ id: SIDE.id }, { yes: true, ifExhausted: WORK.id, item: "k" }],
+      },
+    ]);
+  });
+
   test("--id names the row without a label", async () => {
     const f = fakeBackend([WORK, SIDE]);
     await run(

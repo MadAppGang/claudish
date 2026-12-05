@@ -260,17 +260,26 @@ Report a claudish error to developers. Always ask the user for consent before ca
 
 ### `allowance_status`
 
-Read-only. Reports the Codex account pool of this machine: each account's remaining capacity, the
-burn rate, any projected gap with its remedy, the trajectory, and each Claude Code session's share.
-It is the same report `claudish usage codex --forecast --json` prints (`claudish.allowance.v1`), wrapped
-as `{contract_version, capabilities, allowance, reason?}`. With no Codex account pool, `allowance`
-is `null` and `reason` says why. It sends nothing to any vendor.
+Read-only. Reports one account pool of this machine (Codex by default, or Claude): each account's
+remaining capacity, the burn rate, any projected gap with its remedy, the trajectory, and each
+Claude Code session's share. It is the same report `claudish usage <provider> --forecast --json`
+prints (`claudish.allowance.v1`), wrapped as `{contract_version, capabilities, allowance, reason?}`.
+With no account pool for that provider, `allowance` is `null` and `reason` says why. It sends
+nothing to any vendor.
+
+The report's `provider` field names the pool. `switchBlocked` is the newest retained refusal of a
+Claude switch (an automatic one, or one by hand that the facts check refused), or `null` when none
+remains: a switch that goes through clears them, and a refusal because an account needs a new
+login is also cleared once that account's login is saved (`claudish add claude --from-claude-code`
+or `claudish login claude`). It holds `at`, `from` and `to` (account ids), the refusal's `kind`
+and its `reason` text, and is the refusal `usage claude` shows as "Claude switching is blocked".
+The Codex report always has `switchBlocked: null`.
 
 The `usage` section is 14 days of claudish usage per account, one whole-cu value per
 UTC hour, plus the hours the whole pool was blocked (`censored`).
 
 **Parameters:**
-- `provider` (optional) - `codex`, the only pool reported today
+- `provider` (optional) - `codex` (default) or `claude`
 - `horizon_hours` (optional) - Forecast horizon, 1–168 hours (default 168)
 - `sections` (optional) - Report only these parts beside the header: any of `accounts`, `alerts`,
   `burn`, `combined`, `sessions`, `trajectory`, `usage` (default: all). The trajectory, sessions
