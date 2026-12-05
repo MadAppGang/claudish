@@ -2212,7 +2212,7 @@ secret was never read. Re-checked statically against 2.1.332, with D2 measured a
 | Client id | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` (prod); the second id `22422756-…` is the local-dev OAuth config (`OAUTH_FILE_SUFFIX: "-local-oauth"`, localhost URLs) | Phase 3 |
 | Scopes (2.1.332) | login: `org:create_api_key`, `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`, `user:plugins`, `user:privacy_consents:write`. Refresh: `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`, `user:plugins`, plus `user:projects:read`, `user:projects:write`, `user:privacy_consents:write` when granted | the login's list is not used; `CLAUDE_REFRESH_SCOPES`, `CLAUDE_REFRESH_SCOPES_IF_GRANTED` |
 | `claudeAiOauth` fields | 12: `accessToken`, `refreshToken`, `expiresAt`, `refreshTokenExpiresAt`, `scopes`, `subscriptionType`, `subscriptionTypeSource`, `subscriptionTypeVerifiedAt`, `rateLimitTier`, `clientId`, `accountUuid`, `organizationUuid` (the last five optional) | `CLAUDE_CODE_OAUTH_FIELDS` |
-| Account-bound item keys | 11 (static; the list differs between versions), the keys Claude Code removes with `claudeAiOauth`; `switch` leaves them out of the item it writes: `organizationUuid`, `trustedDeviceToken`, `trustedDeviceEnrolledAfterRefusalAtMs`, `enterpriseGateway`, `designOauth`, `chatHistoryOauth`, `cloudSessionsOauth`, `cloudSessionsSignInEnded`, `hybridOauth`, `hybridGatewayAuth`, `hybridGatewayIdp` | `CLAUDE_ACCOUNT_BOUND_KEYS` |
+| Account-bound item keys | 13 (static; every version's keys together), the keys Claude Code removes with `claudeAiOauth`; `switch` leaves them out of the item it writes: `organizationUuid`, `trustedDeviceToken`, `trustedDeviceEnrolledAfterRefusalAtMs`, `trustedDeviceByAccount` (2.1.336), `enterpriseGateway`, `designOauth`, `chatHistoryOauth`, `cloudSessionsOauth`, `cloudSessionsSignInEnded`, `hybridOauth`, `removedHybridSignIn` (2.1.336), `hybridGatewayAuth`, `hybridGatewayIdp`. The facts check passes a version whose one sign-out removal deletes only keys from this list; a key outside it refuses. It reads only what a version removes, so it assumes a key a version stops removing is a key it stops writing | `CLAUDE_ACCOUNT_BOUND_KEYS` |
 
 The facts check (`claude-code-facts-check.ts`, `checkClaudeCodeFacts`) hashes windows of the
 installed binary in groups. `item` covers what `import`, `add` and `login claude` rely on (claudish
@@ -2245,6 +2245,29 @@ on 2026-12-01 and replace the earlier, helper-blind ones (old → new: refresh l
 `2cbebe4a`, write lock caller `10f44f19` → `85142557`, write lines `38a94500` → `d974e8d4`).
 2.1.331 and 2.1.333 read the same five digests. Tests: `claude-code-facts-check.test.ts`, over
 synthetic binary text.
+
+**A window's hash also includes the value of every literal constant it reads.** A free
+identifier the window reads without calling it is resolved the same way; when its one
+declaration is a single literal (string, number, or a template with no `${}`), `windowText`
+appends `constant #n: #0 = <literal>`. A read name with no declaration, or more than one,
+leaves the window uncut, like a helper. Names bound by the function around a bare template
+(`writeLinesOf`, `scopeAround`: the innermost `name(…){` or `function(…){` head, keyword heads
+skipped) count as the template's own. Why: 2.1.337 moved the refresh lock path out of the
+window into `uac=".oauth_refresh.lock"`, so the window read `#3 ( #1 , #4 )`, and a binary that
+pointed `uac` at another file kept the same hash. Measured 2026-12-05: a copy of 2.1.337 with
+`uac=".oauth_refresh.lokk"` passed before this rule and fails `locks: refresh lock options`
+after it. The rule changed one shared digest: write lines `d974e8d4` → `a5068f4b` (its first
+template reads `be="Claude Code-write-check"`), the same on 2.1.332, 2.1.335, 2.1.336 and
+2.1.337.
+
+**A window accepts a list of reviewed hashes**, one per version whose change was read and found
+harmless; a hash in no list is a `locks` mismatch whose `expected` names every accepted hash.
+2.1.337 (read 2026-12-05) changed two windows: refresh lock options `28651da9` → `ecf2a7fc`
+(the path through the constant above; still `stale : 60000`, `update : 5000`), refresh lock
+taker `bf3982f3` → `b85dfe3b` (the owner record gains `parentPid : process . ppid`, a field
+claudish never reads; it only takes the lock directories, `claudeCodeLockPaths`). Each window
+is checked on its own list, so a binary mixing two reviewed versions' windows passes; that
+needs code outside every window to change.
 
 Reported by outside sources, unverified here: Anthropic's `GET /api/oauth/usage` needs
 `user:profile` (a setup-token with only `user:inference` gets 403).
