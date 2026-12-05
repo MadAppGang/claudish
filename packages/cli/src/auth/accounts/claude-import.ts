@@ -106,6 +106,17 @@ export class ClaudeImportError extends Error {
   }
 }
 
+/**
+ * The installed Claude Code does not match the facts claudish relies on (its item, locks or
+ * account code): no Claude account changes until claudish is updated for it.
+ */
+export class ClaudeCodeFactsMismatchError extends ClaudeImportError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClaudeCodeFactsMismatchError";
+  }
+}
+
 export interface ClaudeImportDeps {
   grant: ClaudeCodeItemGrant;
   env?: NodeJS.ProcessEnv;
@@ -158,11 +169,14 @@ export interface AdoptResult {
  * run. Only this one binary is checked, so a refusal names its path.
  */
 export async function installedClaudeCode(
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  o: { signal?: AbortSignal } = {}
 ): Promise<{ path: string | null; text: string | null }> {
   const { findClaudeBinary } = await import("../../claude-runner.js");
   const found = await findClaudeBinary(env);
   if (found === null) return { path: null, text: null };
+  // The read below is synchronous and long (the whole binary): an aborted caller skips it.
+  if (o.signal?.aborted) return { path: found, text: null };
   try {
     const path = realpathSync(found);
     return { path, text: readFileSync(path).toString("latin1") };
@@ -180,11 +194,13 @@ export async function requireClaudeCodeFacts(
   deps: {
     env: NodeJS.ProcessEnv;
     claudeCodeBinary?: () => Promise<string | null>;
+    /** Where the text `claudeCodeBinary` gives was read, for the refusal to name. */
+    claudeCodePath?: string;
     checkFacts?: typeof checkClaudeCodeFacts;
   }
 ): Promise<void> {
   const { path, text } = deps.claudeCodeBinary
-    ? { path: null, text: await deps.claudeCodeBinary() }
+    ? { path: deps.claudeCodePath ?? null, text: await deps.claudeCodeBinary() }
     : await installedClaudeCode(deps.env);
   const which = path === null ? "The installed Claude Code" : `Claude Code at ${printable(path)}`;
   if (text === null) {
@@ -198,7 +214,7 @@ export async function requireClaudeCodeFacts(
     groups.includes(m.group)
   );
   if (mismatches.length > 0) {
-    throw new ClaudeImportError(
+    throw new ClaudeCodeFactsMismatchError(
       `${which} does not match what claudish relies on: ` +
         `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing changed. ` +
         "Switching Claude accounts is off until claudish is updated for this Claude Code version. " +
@@ -817,6 +833,9 @@ export class ClaudeAccountImport {
     const kept = before.handoff ? await this.recover() : undefined;
 
     const login = await this.readLogin(binding);
+    // When the login now in Claude Code's item was read: a refusal about this account decided
+    // before it is about the login it replaced.
+    const savedAt = this.now();
     const { row: r, added } = await this.register(login, opts.label, opts.askLabel);
     const release = opts.release && opts.release.id !== r.id ? opts.release : undefined;
     const fingerprints = itemFingerprints(login.item);
@@ -910,6 +929,10 @@ export class ClaudeAccountImport {
     // One line: the account Claude Code uses now. A displaced account is not
     // mentioned: claudish keeps its login and can switch to it.
     const lines = [added ? `Added ${shown}.` : `${shown} is already added.`];
+    // `r`'s login is Claude Code's current one, saved at `savedAt`: a refusal that asked for its
+    // new login, decided before then, is settled.
+    const { clearReloginRefusals } = await import("./claude-follow.js");
+    await clearReloginRefusals(this.state, r.id, savedAt);
     return { row: r, added, displaced, lines };
   }
 

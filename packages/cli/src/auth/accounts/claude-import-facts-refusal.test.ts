@@ -63,3 +63,15 @@ test("a mismatch only in a group not requested is not refused", async () => {
     })
   ).resolves.toBeUndefined();
 });
+
+test("a binary text handed in with its path: the refusal names that path", async () => {
+  const message = await refusalOf(
+    requireClaudeCodeFacts(["item"], {
+      env: {},
+      claudeCodeBinary: async () => "x",
+      claudeCodePath: "/opt/claude/versions/9.9.9",
+      checkFacts: () => [{ group: "item", name: "account-bound keys", expected: "a" }],
+    })
+  );
+  expect(message).toContain("Claude Code at /opt/claude/versions/9.9.9");
+});

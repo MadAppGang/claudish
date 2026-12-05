@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { atomicWriteFileSync } from "./atomic-write.js";
+import { atomicWriteFileSync, writeAllSync } from "./atomic-write.js";
 
 function withTempDir(run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "claudish-atomic-write-"));
@@ -102,5 +102,24 @@ describe("CodexOAuth credential persistence", () => {
       // That old ordering truncates the file before the injected fault throws.
       expect(readFileSync(target, "utf8")).toBe("old credential bytes");
     });
+  });
+});
+
+describe("writeAllSync", () => {
+  test("a short write is continued until every byte is written, in order", () => {
+    const written: number[] = [];
+    const data = Buffer.from("0123456789abcdef");
+    // Writes at most 3 bytes per call, as a full disk or a signal can make writeSync do.
+    writeAllSync(7, data, (fd, buf, offset, length) => {
+      expect(fd).toBe(7);
+      const n = Math.min(3, length);
+      for (let i = 0; i < n; i++) written.push(buf[offset + i] as number);
+      return n;
+    });
+    expect(Buffer.from(written).toString()).toBe("0123456789abcdef");
+  });
+
+  test("a write that makes no progress throws instead of publishing a truncated file", () => {
+    expect(() => writeAllSync(7, Buffer.from("abc"), () => 0)).toThrow(/wrote 0 of 3 bytes/u);
   });
 });
