@@ -2,6 +2,19 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.3] - 2026-12-05
+
+### Bug Fixes
+
+- say how to recover in the Claude Code facts refusal *(accounts)* ([`d0c3d5c`](https://github.com/MadAppGang/claudish/commit/d0c3d5c1627f1efc4a088cc58e1231292bfa79d4))
+- check Claude Code facts before login claude runs its login *(accounts)* ([`1915131`](https://github.com/MadAppGang/claudish/commit/1915131dfda88a2fdf3913a93d262ff896ec3202))
+- accept Claude Code 2.1.336 and 2.1.337 in the facts check *(accounts)* ([`2fb3e47`](https://github.com/MadAppGang/claudish/commit/2fb3e47ee47cf5be1befc9384bceaae844e289ec))
+
+### Documentation
+
+- record the 2.1.336 keys and 2.1.337 lock window facts *(accounts)* ([`ef278c1`](https://github.com/MadAppGang/claudish/commit/ef278c194dd70c089729e8f51b873c601b07f08b))
+- update CHANGELOG.md for v14.32.2([`8d07323`](https://github.com/MadAppGang/claudish/commit/8d07323de4f108ff1449d9b7318c84abd5b99c4c))
+
 ## [14.32.2] - 2026-12-02
 
 ### Bug Fixes
