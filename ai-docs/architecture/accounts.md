@@ -1021,7 +1021,7 @@ organization's uuid is never shown in its place. `identity` is kept whole by `lo
 
 | Verb | What it does |
 |---|---|
-| `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched: Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints one line: ``Added <email>.``, or ``<email> is already added.`` for a registered account. A displaced account is not mentioned |
+| `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched and its `storedLoginVerified` record dropped, as the adopted row's is (below, *Switching Claude Code's login*, step 5a): Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints one line: ``Added <email>.``, or ``<email> is already added.`` for a registered account. A displaced account is not mentioned |
 | `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). Nothing is printed before Claude Code's own output. A non-zero exit: exit 1, ``Login didn't finish. Nothing changed.``, H still held. (c) Re-reads the item: no tokens is the same exit 1 and line. A dropped `mcpOAuth` is said on stderr as ``Your MCP logins are gone after this login. Log in to them again in Claude Code.`` (any other dropped top-level key by name), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints one line, naming N by its email (its name when it has none): ``Added <email>.`` for a new N, ``Logged in again as <email>.`` for a registered one; nothing about H, and nothing when H is saved first |
 | `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
 
@@ -1068,13 +1068,90 @@ The steps:
    step 10 then proves unchanged and step 8 saves as H's login.
 5. Confirm: "This changes the login of every Claude Code on this Mac that uses <configDir>: H -> T.
    Continue?"
-6. T's stored login is used as it is: no refresh, whatever its expiry. A refresh rotates T's
-   refresh token, and every other saved copy of that login (another account switcher's, such as
+5a. **T's stored login, verified.** A switch writes T's stored record into the item with no
+   refresh only when `state.json` records that record as T's current login:
+   `storedLoginVerified: {generation}` on T's node, equal to the generation of T's stored record.
+   It is set only where that is proven: when a switch that itself wrote the item completes, for
+   H, at the generation step 8 saved from the item (carried in the journal as `fromGeneration`, a
+   positive integer; step 10 proved the item still held that login under Claude Code's locks, and
+   the read-back proved the write); and by a successful refresh in this step, for T. Recovery's
+   `completed` does not set it: an item that now holds T's login proves nothing about H's saved
+   copy (Claude Code may have refreshed H after the switch stopped), so H is refreshed once at its
+   next switch. Nothing else sets it: `adoptItem` drops it from every
+   row it touches (the adopted row and every displaced row, the journal rows of `other-item-state`
+   included), `finishHandoff` drops T's, and the `release` row of `login claude` gets none (its
+   copy was saved before an interactive browser login, during which Claude Code may refresh it).
+   The pool's own refreshes do not set it. Absent (every row an older claudish displaced or
+   released) or at another generation, the switch refreshes T's stored login once, here,
+   **after** the step-5 answer: a declined switch never refreshes T. The question then adds
+   "claudish first checks T's saved login with Anthropic; this renews it, and other saved copies
+   of it stop working."
+
+   The refresh (`verifyStoredLogin`) re-reads ownership with a forced read (H still Claude Code's
+   for this item, T `claudish`'s, no journal), then runs through T's own `TokenManager` under T's
+   refresh gate, the lock every ownership writer of T also takes. Its `before-exchange` check
+   refuses unless T is still `claudish`-held. Then, after the refresh journal is persisted and
+   immediately before EACH request the exchange sends (the `invalid_scope` retry and the retry
+   after an out-of-band rotation included; the `TokenManager` option `beforeSend`, which every
+   `TokenExchange` calls before each send): the live rows and owners are re-read (`revalidate`:
+   T still configured as it was and enabled, H still Claude Code's, T `claudish`'s, no journal),
+   automatic follow's decision is asked first (`recheck`; a follow that no longer allows the
+   switch, a disabled T included, ends `skipped`, not `refused`), then the live rows and owners
+   are re-read, then the item is read once more (`requireItemUnchanged`), refusing with
+   "Claude Code's login changed. Nothing changed. Run this again." unless the item still holds the
+   very login step 4 proved to be H's (same refresh fingerprint): T restored into the item by
+   another tool, a new `/login`, or a refresh of H by Claude Code all stop there. The follow
+   decision is asked once more after that item read, the last thing before the request goes out:
+   the read can wait on the Keychain, and `switch claude --follow off` during it must stop the
+   send. The order of the checks is the recheck, `revalidate`, the item read, the recheck again.
+   A check that refuses sends nothing more. This holder's refresh journal is then cleared
+   (settled as unsent: the vendor answered every request already sent, without a rotation),
+   unless the refresh was itself a journal recovery: the record then still carries the earlier
+   attempt's journal, which this refusal does not settle, and it is put back in state `unknown`
+   for the next refresh to recover (clearing it would let the next lease hand out an access token
+   the vendor may already have rotated away). The exchange's 10 s network deadline starts at the
+   first send, after `beforeSend` returned, so a slow item read never spends it; a deadline that
+   runs out before a request goes out (the `invalid_scope` retry included) is
+   `ExchangeNotSentError`, settled like a refusal, never an `unknown` outcome. Without a
+   `beforeSend` (the Codex pool), the request is dispatched before `refresh` returns its promise,
+   as before. After the refreshed
+   record is persisted, still under T's gate, one `commitOwnership` sets `storedLoginVerified` to
+   the generation just written, refusing unless T is still `claudish`'s. From the moment T's
+   store holds the renewed login, every refusal or skip of the switch says so: "Nothing changed."
+   becomes "T's saved login in claudish was renewed.", and a message without it gets that
+   sentence appended (a failed commit of the record, a profile read that fails while building T's
+   block, a follow decision that turns to `skipped`, any later step). It says what claudish wrote
+   and claims nothing about Claude Code's login that the message itself did not observe: "Claude
+   Code isn't logged in anymore. T's saved login in claudish was renewed." A forced refresh that returns another process's rotation instead of its own refuses
+   with "T's login changed. Nothing changed. Run this again." Outcomes:
+
+   | Vendor answer | The switch says | State after |
+   |---|---|---|
+   | refreshed | goes on; the item gets the refreshed login | T's store refreshed and verified |
+   | `invalid_grant` or another 400/401/403 | "T needs a new login. Nothing changed. Log in again: claudish login claude T" | `needsReauth` on T |
+   | no answer (timeout, connection) | "claudish couldn't check T's saved login: … Nothing changed." | T's record keeps its refresh journal in state `unknown`, for the next refresh to recover; nothing else |
+
+   Step 7 refuses a T whose record is no longer the verified one, and step 11's journal commit
+   re-checks it on the document read under `state.lock` (T `claudish`-held, `storedLoginVerified`
+   equal to the generation step 7 read), so a record that lost its verification after this step
+   is never written. Automatic follow runs this same switch, with no question, so it never writes
+   an unverified login either.
+
+   After upgrading from a claudish without this record, every `claudish`-held row has none, so
+   each is refreshed once at its next switch; from then on a row a switch saved switches back with
+   no refresh. The cost of the refresh: it rotates T's refresh token, which step 6 otherwise
+   avoids, so a copy another switcher keeps of T's login (claude-swap's) stops working. That is
+   the price of not writing a login that may already be dead, which would log the user out at
+   Claude Code's next refresh.
+6. T's stored login is used as it is (once step 5a verified it): no further refresh, whatever its
+   expiry. A refresh rotates T's refresh token, and every other saved copy of that login (another account switcher's, such as
    claude-swap's) stops working. Claude Code refreshes it once the item holds it. A T marked as
    needing a login is refused at step 3. T's `oauthAccount` block (`targetBlock`) is the one
    claudish kept for T; with none kept, one profile read of T's stored access token builds it
    (`profileFetchedAt` = now) and it is kept. With none kept and T's access token expired (or
-   absent): "claudish can't switch to T yet. Run: claudish login claude T", exit 1. A profile
+   absent): "claudish can't switch to T yet. Run: claudish login claude T", exit 1. For a T
+   step 5a refreshes, a block that is not kept is built after the refresh, from the refreshed
+   access token, so this refusal does not need a refresh before the user's answer. A profile
    read that fails, or names another account, refuses with "Nothing changed."
 7. Under the account gates of H and T: revalidate; read T's record uncached.
 8. Read the item; tokens gone refuses; a refresh fingerprint different from step 4's goes to
@@ -1282,10 +1359,39 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
   over two events would not match.
 - **H's saved login after `other-item-state`.** Step 8 saved H's live login to H's store before
   the journal opened. When recovery answers `other-item-state` and adoption takes the
-  login now in the item, `adoptItem` removes the owner of both journal rows, H included, so H
-  needs a browser login (`claudish login claude <H>`) although its saved login may still be
-  valid. Keeping H `claudish`-owned would need proof that the item no longer holds H's tokens,
-  which `other-item-state` does not give.
+  login now in the item, `adoptItem` sets both journal rows, H included, to `owner: "claudish"`
+  and drops their `storedLoginVerified`: Claude Code may have refreshed either login after the
+  journal opened. A switch to H then refreshes H's saved login once (step 5a); a login still
+  valid switches with no browser login, and one Anthropic refuses asks for
+  `claudish login claude <H>`.
+- **Step 5a's refresh window, accepted.** The verifying refresh runs under T's refresh gate,
+  not under Claude Code's credential locks: one exchange may take up to `EXCHANGE_TIMEOUT_MS`
+  (10 s), which does not fit the lock caps above (all three locks taken by 1.0 s, the final
+  commit by 7.0 s, the write lock replaced as stale by Claude Code at 15 s). The item is read
+  immediately before the exchange instead, and the refresh refuses unless it still holds H's
+  login, before every request sent. What is left is the time from that read to the vendor's
+  answer, at most one exchange: a tool that restores T's login into the item in that interval
+  leaves Claude Code with T's refresh token from before the rotation, and its next refresh fails
+  (one browser login). The switch itself still refuses afterwards: step 10 finds the item changed.
+- **An older claudish running alongside, accepted.** `storedLoginVerified` is read and dropped
+  only by this version. An older claudish process still running beside it (an MCP server or a
+  proxy started before the upgrade) adopts and displaces rows without knowing the field, so a row
+  it displaces can keep a record that matches its stored generation although Claude Code has
+  rotated that login since. Restarting every older process ends new stale records; it does not
+  repair the ones already written. A stale record stops counting only when one of these happens
+  to its row:
+  - an adoption by this version touches the row (`adoptItem` drops the record from the adopted
+    row and every displaced row);
+  - a switch by this version completes with the row as T (`finishHandoff` drops T's record) or as
+    H (H's record is set afresh from the login step 8 read from the item);
+  - any refresh of the row's stored login, by any version, advances its store generation, so the
+    record no longer matches;
+  - `login claude` releases or replaces the row's login.
+
+  A row none of these touches keeps the stale record, and the next switch to it by this version
+  trusts it and writes the revoked login with no refresh; Claude Code then logs out at its next
+  refresh, and `claudish login claude <label>` repairs the row. Rows an older claudish displaced
+  before any newer one ran have no record and are refreshed as usual.
 - **An item deleted after the locked read (H-E), accepted.** The write is `add-generic-password
   -U`, which creates the item when it is gone. Detection stays: a creation date that is not the
   journal's `itemCreated` makes the switch exit 3, and any exit 3 suspends automatic follow (below).

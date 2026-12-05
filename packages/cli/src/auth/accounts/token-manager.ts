@@ -167,7 +167,16 @@ export interface TokenExchangeResult {
 
 /** The OAuth port. One implementation per vendor; injected, never imported. */
 export interface TokenExchange {
-  refresh(record: StoredTokenRecord, ref: AccountRef): Promise<TokenExchangeResult>;
+  /**
+   * `beforeSend`, when given, is awaited immediately before EVERY request the
+   * exchange sends (a retry included); a throw stops the exchange with that
+   * error, unchanged, and nothing more is sent.
+   */
+  refresh(
+    record: StoredTokenRecord,
+    ref: AccountRef,
+    opts?: { beforeSend?: () => Promise<void> }
+  ): Promise<TokenExchangeResult>;
 }
 
 /**
@@ -226,6 +235,17 @@ export class ExchangeOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * The exchange stopped before sending a request: every earlier request of it was
+ * answered without a rotation. Settled like a `beforeSend` refusal.
+ */
+export class ExchangeNotSentError extends Error {
+  constructor(detail: string) {
+    super(`the token exchange was not sent: ${detail}`);
+    this.name = "ExchangeNotSentError";
+  }
+}
+
 export interface TokenManagerOptions {
   store: TokenStore;
   exchange: TokenExchange;
@@ -259,6 +279,20 @@ export interface TokenManagerOptions {
   env?: NodeJS.ProcessEnv;
   /** Seam: mint the per-persist write id (random by default). */
   newWriteId?: () => string;
+  /**
+   * Runs under the gate after the rotation journal is persisted, immediately
+   * before each request the exchange sends (a retry included). A throw stops
+   * the refresh: nothing more is sent, this holder's journal is cleared (the
+   * vendor answered every request sent, or none was), and the error is thrown.
+   * A recovery's refusal puts the earlier attempt's journal back as unknown
+   * instead: this holder's refusal does not settle that attempt.
+   */
+  beforeSend?: (ref: AccountRef) => Promise<void>;
+  /**
+   * Runs under the gate after a refresh this manager made was persisted, with
+   * the record as written. Throwing makes the call fail; the record stays.
+   */
+  afterRefresh?: (ref: AccountRef, record: StoredTokenRecord) => Promise<void>;
   /**
    * Seam: how a `lock-hold-forever` holder waits. The default never resolves and
    * keeps the process alive, so the gate's heartbeat keeps running.
@@ -371,6 +405,8 @@ export class TokenManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly newWriteId: () => string;
   private readonly holdForever: () => Promise<void>;
+  private readonly beforeSend: TokenManagerOptions["beforeSend"];
+  private readonly afterRefresh: TokenManagerOptions["afterRefresh"];
 
   /**
    * In-process single flight. Non-forced requests share `provider:id`; a forced
@@ -390,6 +426,8 @@ export class TokenManager {
     this.lockPathFor =
       opts.lockPathFor ?? ((ref) => accountLockPath(ref.provider, ref.id, this.env));
     this.newWriteId = opts.newWriteId ?? (() => randomBytes(8).toString("hex"));
+    this.beforeSend = opts.beforeSend;
+    this.afterRefresh = opts.afterRefresh;
     this.holdForever =
       opts.holdForever ??
       (() =>
@@ -675,6 +713,58 @@ export class TokenManager {
     };
   }
 
+  /**
+   * This attempt sent nothing that rotated: every request it sent was answered
+   * without a rotation, or none was sent. Its own journal is cleared. A
+   * recovery's record still carries the earlier attempt's journal, which this
+   * attempt did not settle: that journal is put back, as unknown, for the next
+   * holder to recover.
+   */
+  private async settleUnsent(
+    ref: AccountRef,
+    record: StoredTokenRecord,
+    handle: LockHandle
+  ): Promise<void> {
+    const earlier = record.journal;
+    if (!earlier) {
+      await this.persist(ref, { ...record, journal: null }, handle, "journal-clear");
+      return;
+    }
+    await this.persist(
+      ref,
+      { ...record, journal: { ...earlier, state: "unknown" } },
+      handle,
+      "journal"
+    );
+  }
+
+  /**
+   * The `beforeSend` hook handed to the exchange, and whether an error means
+   * nothing more was sent: the hook's refusal, or a deadline that ran out first.
+   */
+  private sendGuard(ref: AccountRef): {
+    opts?: { beforeSend: () => Promise<void> };
+    unsent: (err: unknown) => boolean;
+  } {
+    const hook = this.beforeSend;
+    if (!hook) return { unsent: (err) => err instanceof ExchangeNotSentError };
+    let refusal: { err: unknown } | undefined;
+    return {
+      opts: {
+        beforeSend: async () => {
+          try {
+            await hook(ref);
+          } catch (err) {
+            refusal = { err };
+            throw err;
+          }
+        },
+      },
+      unsent: (err) =>
+        err instanceof ExchangeNotSentError || (refusal !== undefined && refusal.err === err),
+    };
+  }
+
   private async exchangeAndPersist(
     ref: AccountRef,
     record: StoredTokenRecord,
@@ -695,8 +785,9 @@ export class TokenManager {
     const journalled = await this.persist(ref, { ...record, journal }, handle, "journal");
 
     let result: TokenExchangeResult;
+    const guard = this.sendGuard(ref);
     try {
-      const inFlight = this.exchange.refresh(record, ref);
+      const inFlight = this.exchange.refresh(record, ref, guard.opts);
       if (accountsFaultArmed("steal-lock-mid-exchange", this.env)) {
         // V2f / V10b (ai-docs/architecture/accounts-validation.md): ownership
         // changes while the exchange is on the wire.
@@ -704,6 +795,10 @@ export class TokenManager {
       }
       result = await inFlight;
     } catch (err) {
+      if (guard.unsent(err)) {
+        await this.settleUnsent(ref, record, handle);
+        throw err;
+      }
       if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {
         return this.handleInvalidGrant(ref, record, handle, recovering, outOfBandRetried, err);
       }
@@ -784,6 +879,7 @@ export class TokenManager {
       // Only a failure recorded against an OLDER generation is healed by this one.
       await this.state.clearNeedsReauth(ref, { belowGeneration: written.generation });
     }
+    await this.afterRefresh?.(ref, written);
     return { accessToken: written.accessToken, record: written, refreshed: true };
   }
 

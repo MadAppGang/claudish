@@ -1,5 +1,6 @@
 /**
- * A switch writes T's stored login into Claude Code's item as it is. A refresh
+ * A switch writes T's stored login into Claude Code's item as it is, when
+ * that record is recorded as T's current login (`storedLoginVerified`). A refresh
  * would rotate T's refresh token, and every other saved copy of that login
  * (another account switcher's included) would stop working. Claude Code
  * refreshes the login itself once it holds it.
@@ -29,6 +30,7 @@ const scratch = mkdtempSync(join(tmpdir(), "claudish-no-refresh-"));
 process.env.CLAUDISH_ACCOUNTS_DIR = scratch;
 
 const { T, runSwitch, switchSetup } = await import("./claude-handoff.test-helper.js");
+const { claudeAccountNode } = await import("./state-store.js");
 
 const setups: Awaited<ReturnType<typeof switchSetup>>[] = [];
 afterEach(() => {
@@ -58,6 +60,13 @@ async function setup(expiresAt: number) {
     generation: record.generation + 1,
     writeId: "stored",
   });
+  // That record is T's current login, as a switch's save or verifying refresh records it.
+  await s.state.commitOwnership(
+    (doc) => {
+      claudeAccountNode(doc, T).storedLoginVerified = { generation: record.generation + 1 };
+    },
+    { deadline: Date.now() + 5_000 }
+  );
   return s;
 }
 

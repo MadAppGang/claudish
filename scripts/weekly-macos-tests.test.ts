@@ -528,6 +528,135 @@ describe("runWeekly", () => {
       });
     }
 
+    describe("exit 2 on consecutive nights", () => {
+      const night = (day: number) => new Date(`2026-11-${String(day).padStart(2, "0")}T03:00:00Z`);
+      const runOn = (home: string, r: ReturnType<typeof recorder>, day: number, code: number) =>
+        runWeekly({
+          home,
+          now: night(day),
+          repoUrl: REPO_URL,
+          bun: "/bin/bun",
+          part: (day % 7) + 1,
+          ...r,
+          exec: (cmd: Command, logFd: number) => {
+            const exit = r.exec(cmd, logFd);
+            if (cmd.name.startsWith("test:macos")) {
+              const file = cmd.argv[cmd.argv.indexOf("--advisory-out") + 1] as string;
+              writeFileSync(file, JSON.stringify([factsEntry(code)]));
+            }
+            return exit;
+          },
+        });
+      const unreadableMarkers = (home: string) =>
+        markers(home).filter(
+          (f) =>
+            JSON.parse(readFileSync(join(logs(home), f), "utf8")).kind ===
+            "claude-code-facts-unreadable"
+        );
+
+      test("one night of exit 2 writes no marker", async () => {
+        const home = tempHome();
+        const r = recorder();
+        expect(await runOn(home, r, 20, 2)).toBe(0);
+        expect(markers(home)).toEqual([]);
+        expect(r.notified).toEqual([]);
+      });
+
+      test("two nights in a row write one marker and one notification; the part stays green", async () => {
+        const home = tempHome();
+        const r = recorder();
+        const scanLine = "[claude-facts-latest] could not fetch @anthropic-ai/claude-code: E404";
+        const exec = (cmd: Command, logFd: number) => {
+          if (cmd.name.startsWith("test:macos")) writeFileSync(logFd, `${scanLine}\n`);
+          return r.exec(cmd, logFd);
+        };
+        expect(await runOn(home, { ...r, exec }, 20, 2)).toBe(0);
+        expect(await runOn(home, { ...r, exec }, 21, 2)).toBe(0);
+        const found = unreadableMarkers(home);
+        expect(found).toEqual(["RED-2026-11-21-part1.json"]);
+        const marker = JSON.parse(readFileSync(join(logs(home), found[0] as string), "utf8"));
+        expect(marker).toEqual({
+          kind: "claude-code-facts-unreadable",
+          consecutive: 2,
+          dates: [night(20).toISOString(), night(21).toISOString()],
+          part: "1/7",
+          commit: "0123abc",
+          lastOutput: [scanLine],
+          report: join(logs(home), "2026-11-21-part1.log"),
+        });
+        expect(r.notified).toHaveLength(1);
+        expect(r.notified[0]?.at(-2)).toContain("2 nightly runs in a row");
+        expect(r.notified[0]?.at(-2)).toContain(join(logs(home), found[0] as string));
+        const result = JSON.parse(readFileSync(join(logs(home), "part1.json"), "utf8"));
+        expect(result.pass).toBe(true);
+      });
+
+      test("a third night of the same streak writes no second marker", async () => {
+        const home = tempHome();
+        const r = recorder();
+        for (const day of [20, 21, 22]) expect(await runOn(home, r, day, 2)).toBe(0);
+        expect(unreadableMarkers(home)).toHaveLength(1);
+        expect(r.notified).toHaveLength(1);
+      });
+
+      test("an exit 0 between two exit 2 nights resets the streak", async () => {
+        const home = tempHome();
+        const r = recorder();
+        expect(await runOn(home, r, 20, 2)).toBe(0);
+        expect(await runOn(home, r, 21, 0)).toBe(0);
+        expect(await runOn(home, r, 22, 2)).toBe(0);
+        expect(markers(home)).toEqual([]);
+        expect(await runOn(home, r, 23, 2)).toBe(0);
+        expect(unreadableMarkers(home)).toHaveLength(1);
+      });
+
+      test("an exit 1 with a report resets the streak", async () => {
+        const home = tempHome();
+        const r = recorder();
+        expect(await runOn(home, r, 20, 2)).toBe(0);
+        expect(await runOn(home, r, 21, 1)).toBe(0);
+        expect(await runOn(home, r, 22, 2)).toBe(0);
+        expect(unreadableMarkers(home)).toEqual([]);
+      });
+
+      test("a new streak after a reset alerts again", async () => {
+        const home = tempHome();
+        const r = recorder();
+        for (const [day, code] of [
+          [20, 2],
+          [21, 2],
+          [22, 0],
+          [23, 2],
+          [24, 2],
+        ] as const)
+          expect(await runOn(home, r, day, code)).toBe(0);
+        expect(unreadableMarkers(home)).toHaveLength(2);
+      });
+
+      test("an unreadable streak file counts as no streak and never throws", async () => {
+        const home = tempHome();
+        mkdirSync(logs(home), { recursive: true });
+        writeFileSync(join(logs(home), "facts-unreadable-streak.json"), "{ torn");
+        const r = recorder();
+        expect(await runOn(home, r, 20, 2)).toBe(0);
+        expect(markers(home)).toEqual([]);
+        expect(await runOn(home, r, 21, 2)).toBe(0);
+        expect(unreadableMarkers(home)).toHaveLength(1);
+      });
+
+      test("a streak file that cannot be read at all (a directory) never throws or alerts", async () => {
+        const home = tempHome();
+        mkdirSync(join(logs(home), "facts-unreadable-streak.json"), { recursive: true });
+        const r = recorder();
+        expect(await runOn(home, r, 20, 2)).toBe(0);
+        expect(await runOn(home, r, 21, 2)).toBe(0);
+        expect(unreadableMarkers(home)).toEqual([]);
+        expect(readFileSync(join(logs(home), "2026-11-21-part1.log"), "utf8")).toContain(
+          "could not write"
+        );
+      });
+    });
+
     test("a red boot canary on npm's latest still writes no marker", async () => {
       const home = tempHome();
       const r = recorder();
