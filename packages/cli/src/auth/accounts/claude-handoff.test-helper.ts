@@ -50,6 +50,8 @@ export interface SwitchSetupOptions extends FakeClaudeCodeItemOptions {
   targetExpiresAt?: number;
   /** Write Claude Code's config file showing H (the default), as a login leaves it. */
   configShowsHeld?: boolean;
+  /** Record T's stored login as verified at its generation (the default), as a switch's save leaves it. */
+  targetVerified?: boolean;
 }
 
 /** The harness fields a login writes, as a stored record keeps them. */
@@ -73,7 +75,13 @@ export interface SwitchSetup {
 
 /** A switch from H to T, ready to run; the item holds H's login. */
 export async function switchSetup(options: SwitchSetupOptions = {}): Promise<SwitchSetup> {
-  const { savedTargetBlock = true, targetExpiresAt, configShowsHeld = true, ...opts } = options;
+  const {
+    savedTargetBlock = true,
+    targetExpiresAt,
+    configShowsHeld = true,
+    targetVerified = true,
+    ...opts
+  } = options;
   const fake = new FakeClaudeCodeItem({
     backend: "keychain-file",
     item: claudeCodeItemFor(H_TOKENS),
@@ -139,7 +147,9 @@ export async function switchSetup(options: SwitchSetupOptions = {}): Promise<Swi
       h.owner = "claude-code";
       h.heldItem = { ...binding };
       h.boundAccess = fingerprintOf(H_TOKENS.access);
-      claudeAccountNode(doc, T).owner = "claudish";
+      const t = claudeAccountNode(doc, T);
+      t.owner = "claudish";
+      if (targetVerified) t.storedLoginVerified = { generation: tRecord.generation };
     },
     { deadline: Date.now() + 5_000 }
   );

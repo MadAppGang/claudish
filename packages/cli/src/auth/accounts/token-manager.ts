@@ -260,6 +260,16 @@ export interface TokenManagerOptions {
   /** Seam: mint the per-persist write id (random by default). */
   newWriteId?: () => string;
   /**
+   * Runs under the gate immediately before each exchange, before the rotation
+   * journal is written. Throwing stops the refresh with nothing changed.
+   */
+  beforeExchange?: (ref: AccountRef) => Promise<void>;
+  /**
+   * Runs under the gate after a refresh this manager made was persisted, with
+   * the record as written. Throwing makes the call fail; the record stays.
+   */
+  afterRefresh?: (ref: AccountRef, record: StoredTokenRecord) => Promise<void>;
+  /**
    * Seam: how a `lock-hold-forever` holder waits. The default never resolves and
    * keeps the process alive, so the gate's heartbeat keeps running.
    */
@@ -371,6 +381,8 @@ export class TokenManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly newWriteId: () => string;
   private readonly holdForever: () => Promise<void>;
+  private readonly beforeExchange: TokenManagerOptions["beforeExchange"];
+  private readonly afterRefresh: TokenManagerOptions["afterRefresh"];
 
   /**
    * In-process single flight. Non-forced requests share `provider:id`; a forced
@@ -390,6 +402,8 @@ export class TokenManager {
     this.lockPathFor =
       opts.lockPathFor ?? ((ref) => accountLockPath(ref.provider, ref.id, this.env));
     this.newWriteId = opts.newWriteId ?? (() => randomBytes(8).toString("hex"));
+    this.beforeExchange = opts.beforeExchange;
+    this.afterRefresh = opts.afterRefresh;
     this.holdForever =
       opts.holdForever ??
       (() =>
@@ -682,6 +696,7 @@ export class TokenManager {
     recovering: boolean,
     outOfBandRetried: boolean
   ): Promise<AccessTokenResult> {
+    await this.beforeExchange?.(ref);
     // 3. Journal FIRST, durably. Without it a crash in the next few hundred
     //    milliseconds is indistinguishable from "nothing happened".
     const journal: TokenJournal = {
@@ -784,6 +799,7 @@ export class TokenManager {
       // Only a failure recorded against an OLDER generation is healed by this one.
       await this.state.clearNeedsReauth(ref, { belowGeneration: written.generation });
     }
+    await this.afterRefresh?.(ref, written);
     return { accessToken: written.accessToken, record: written, refreshed: true };
   }
 

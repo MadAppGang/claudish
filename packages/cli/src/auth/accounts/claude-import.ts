@@ -391,7 +391,7 @@ export interface KeptJournal {
 /**
  * The import's commit: `rId` held for `binding`, every other row held for it
  * displaced to `claudish`, and so are the rows of the `kept` journal, which is
- * deleted. Every displaced row is marked `storedLoginUnverified`.
+ * deleted. No displaced row, and not `rId`, keeps a `storedLoginVerified`.
  * Compare-and-set: the open journal is `kept` (or none, without one), and every
  * displaced row is in `gateSet`. Returns the displaced ids.
  */
@@ -427,18 +427,18 @@ export function adoptItem(
     node.owner = "claudish";
     delete node.heldItem;
     // The stored login is whatever claudish saved before Claude Code (or the
-    // switch) took the account; a refresh in Claude Code since has rotated it
-    // away. A caller that saved a current copy in this operation removes it.
-    node.storedLoginUnverified = true;
+    // switch) took the account; a refresh in Claude Code since may have
+    // rotated it away. A switch to the row refreshes it first.
+    delete node.storedLoginVerified;
   }
   const node = claudeAccountNode(doc, rId);
   node.owner = "claude-code";
   node.heldItem = { ...binding };
   node.boundAccess = boundAccess;
-  // Claude Code refreshes the account from here on; a later displacement marks
-  // the stored copy again.
+  // Claude Code refreshes the account from here on, so the stored copy stops
+  // being current.
   delete node.needsReauth;
-  delete node.storedLoginUnverified;
+  delete node.storedLoginVerified;
   return displaced;
 }
 
@@ -879,8 +879,9 @@ export class ClaudeAccountImport {
                   node.owner = "claudish";
                   delete node.heldItem;
                   node.boundAccess = release.access;
-                  // Its store was saved from the item before the login.
-                  delete node.storedLoginUnverified;
+                  // Saved from the item before an interactive login, during
+                  // which Claude Code may have refreshed it: not verified.
+                  delete node.storedLoginVerified;
                 }
                 displaced.splice(0, displaced.length, ...gone.filter((id) => id !== release?.id));
               },
