@@ -86,6 +86,8 @@ import {
   sameItemBinding,
 } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
+import { NeedsReauthError } from "./errors.js";
+import { claudeTokenExchange } from "./exchange.js";
 import { accountRefreshLockPath } from "./paths.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { getAccountRegistry } from "./registry.js";
@@ -96,6 +98,7 @@ import {
   claudeAccountNode,
   getStateStore,
 } from "./state-store.js";
+import { type TokenExchange, TokenManager } from "./token-manager.js";
 import {
   type StoredTokenRecord,
   type TokenStore,
@@ -195,6 +198,8 @@ export interface ClaudeHandoffDeps {
   checkFacts?: typeof checkClaudeCodeFacts;
   /** An armed fault ends the process here. Default: `process.exit`, no cleanup. */
   crash?: (code: number) => Promise<never>;
+  /** The token exchange that verifies a stored login not known to be current. */
+  exchange?: TokenExchange;
 }
 
 // ---------------------------------------------------------------------------
@@ -465,10 +470,13 @@ async function finishHandoff(
       to.heldItem = { ...journal.target };
       to.boundAccess = journal.toAfter.access;
       delete to.needsReauth;
+      delete to.storedLoginUnverified;
       const from = claudeAccountNode(doc, journal.from);
       from.owner = "claudish";
       delete from.heldItem;
       from.boundAccess = journal.itemBefore.access;
+      // Step 8 saved the item's login to H's store.
+      delete from.storedLoginUnverified;
       providerNode(doc).active = journal.to;
       delete doc.handoff;
     },
@@ -889,6 +897,66 @@ export class ClaudeHandoff {
     return this.state.read(true).state.providers[PROVIDER]?.accounts[id]?.needsReauth !== undefined;
   }
 
+  private storedLoginUnverified(id: string): boolean {
+    return (
+      this.state.read(true).state.providers[PROVIDER]?.accounts[id]?.storedLoginUnverified === true
+    );
+  }
+
+  /**
+   * Step 4a, for a T marked `storedLoginUnverified`: its stored login is not
+   * known to be current (an adoption took T from Claude Code, which may have
+   * rotated it since), so it is refreshed once through T's own refresh path
+   * before anything is written. claudish owns T, so the refresh is its to make.
+   * A refused refresh marks T for a new login; a failure with no answer changes
+   * nothing. Either way the switch stops.
+   */
+  private async verifyStoredLogin(t: AccountRecord): Promise<void> {
+    if (!this.storedLoginUnverified(t.id)) return;
+    const login = `Log in again: claudish login claude ${shellWord(t.label)}`;
+    const manager = new TokenManager({
+      store: this.store(t.store),
+      exchange: this.deps.exchange ?? claudeTokenExchange,
+      state: this.state,
+      now: this.now,
+      env: this.env,
+      lockPathFor: () => accountRefreshLockPath(t, this.env),
+      validateAccount: (_ref, phase) => {
+        // After the vendor answered, the new login is persisted whatever changed.
+        if (phase === "before-persist") return;
+        const holder = claudeOwnership(this.state.ownershipSnapshot({ force: true }), t);
+        if (holder.kind !== "claudish") {
+          throw new ClaudeHandoffError(
+            `${who(t)} changed while switching. Nothing changed. Run this again.`
+          );
+        }
+      },
+    });
+    try {
+      await manager.getAccessToken(t, { forceRefresh: true });
+    } catch (err) {
+      if (err instanceof ClaudeHandoffError) throw err;
+      if (err instanceof NeedsReauthError) {
+        throw new ClaudeHandoffError(`${who(t)} needs a new login. Nothing changed. ${login}`);
+      }
+      throw new ClaudeHandoffError(
+        `claudish couldn't check ${who(t)}'s saved login: ${errorText(err)}. Nothing changed.`
+      );
+    }
+    try {
+      await this.state.commitOwnership(
+        (doc) => {
+          const node = claudeAccountNode(doc, t.id);
+          if (node.owner === "claudish") delete node.storedLoginUnverified;
+        },
+        { deadline: this.now() + HOLD_DEADLINE_MS }
+      );
+    } catch (err) {
+      // The store is current; the next switch to T refreshes it once more.
+      throw new ClaudeHandoffError(`${errorText(err)}. Nothing changed. Run this again.`);
+    }
+  }
+
   /** The one row held for this binding; refused when there is none or several. */
   private heldRow(rows: readonly AccountRecord[], snapshot: OwnershipSnapshot): AccountRecord {
     const held = rows.filter((row) => {
@@ -1078,6 +1146,10 @@ export class ClaudeHandoff {
     if (!record || record.journal || this.needsReauth(t.id)) {
       throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
     }
+    // Step 4a cleared the mark; one set again since names a login not verified.
+    if (this.storedLoginUnverified(t.id)) {
+      throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
+    }
     if (!completeHarness(record.harness)) {
       throw new ClaudeHandoffError(`${who(t)}'s login changed while switching. Nothing changed.`);
     }
@@ -1184,6 +1256,7 @@ export class ClaudeHandoff {
 
     // Step 4.
     const refreshBefore = await this.proveHeld(h, rows);
+    await this.verifyStoredLogin(t);
     const record = await this.store(t.store).read(t, { uncached: true });
     const block = await this.targetBlock(t, record?.accessToken, record?.expiresAt);
 

@@ -159,6 +159,11 @@ export async function switchSetup(options: SwitchSetupOptions = {}): Promise<Swi
       crashes.push(code);
       throw new Error(`crashed with ${code}`);
     },
+    exchange: {
+      refresh: async () => {
+        throw new Error("the test reached the token exchange");
+      },
+    },
   };
   return { fake, state, store, env, config, deps, crashes };
 }

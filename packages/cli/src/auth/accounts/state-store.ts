@@ -18,7 +18,7 @@
  * | `exhaustedUntil` | `max(existing, incoming)` — a later reset is never walked back; a clear removes only marks it had SEEN |
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
- * | `owner`, `heldItem`, `boundAccess`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
+ * | `owner`, `heldItem`, `boundAccess`, `storedLoginUnverified`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
  * | `follow`, `lastFollow`, `followSuspended` | only {@link StateStore.commitFollow}, never the overlay |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
  *
@@ -125,6 +125,16 @@ export interface AccountState {
   owner?: OwnershipFields["owner"];
   heldItem?: OwnershipFields["heldItem"];
   boundAccess?: OwnershipFields["boundAccess"];
+  /**
+   * A Claude account's stored login is not known to be its current one: an
+   * adoption made claudish its owner after Claude Code held it, and nothing
+   * saved the item's login for it in that operation. Claude Code may have
+   * rotated the stored refresh token since. A switch to the account refreshes
+   * the stored login once before writing it into Claude Code's item. Removed
+   * whenever the store gets a current login (a switch's save, a release, a
+   * refresh that verified it) and while Claude Code holds the account.
+   */
+  storedLoginUnverified?: true;
   /** Epoch ms of the last outcome report, for `usage`'s "last seen". */
   lastSeenAt?: number;
   /**
