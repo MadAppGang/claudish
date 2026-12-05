@@ -200,7 +200,11 @@ export async function requireClaudeCodeFacts(
   if (mismatches.length > 0) {
     throw new ClaudeImportError(
       `${which} does not match what claudish relies on: ` +
-        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing changed.`
+        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing changed. ` +
+        "Switching Claude accounts is off until claudish is updated for this Claude Code version. " +
+        "Claude Code's /login replaces the login of the account claudish holds; " +
+        "once claudish accepts this version, run `claudish add claude --from-claude-code` " +
+        "for that account (not `claudish login claude`, which runs Claude Code's login again)."
     );
   }
 }

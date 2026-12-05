@@ -42,6 +42,7 @@ const NAMES = {
   releaseLog: "rl",
   options: "rW",
   lockPath: "bp",
+  lockFile: "uac",
   taker: "F9",
   writeLine: "W",
   hex: "hx",
@@ -61,6 +62,10 @@ interface Bodies {
   configCall?: (n: Names) => string;
   /** Drop the config-directory helper's definition. */
   noConfigDir?: boolean;
+  /** The refresh lock's file name, read from a module constant instead of written inline. */
+  lockFileConstant?: string;
+  /** How many times the module declares that constant; 1 when not given. */
+  lockFileDeclarations?: number;
 }
 
 const BODIES: Bodies = {
@@ -88,11 +93,19 @@ function binary(n: Names = NAMES, b: Bodies = BODIES): string {
     `function ${n.hex}(e){return Buffer.from(e).toString("hex")}`,
     `export{${n.writeCaller},${n.writeLine}};`,
   ].join("");
+  const lockFile = b.lockFileConstant === undefined ? '".oauth_refresh.lock"' : n.lockFile;
+  const lockFileDeclarations =
+    b.lockFileConstant === undefined
+      ? ""
+      : `var zq=1,${n.lockFile}=${JSON.stringify(b.lockFileConstant)};`.repeat(
+          b.lockFileDeclarations ?? 1
+        );
   const refreshModule = [
     "// @bun\n",
     `import{${n.log},${n.logError},${n.logEvent},${n.releaseLog}}from"/$bunfs/root/${n.logChunk}.js";`,
     `import{${n.lock}}from"/$bunfs/root/${n.lockChunk}.js";`,
-    `function ${n.options}(e,n){return{lockfilePath:${n.lockPath}(e,".oauth_refresh.lock"),stale:60000,`,
+    lockFileDeclarations,
+    `function ${n.options}(e,n){return{lockfilePath:${n.lockPath}(e,${lockFile}),stale:60000,`,
     `onCompromised:(r)=>{${n.log}(\`OAuth refresh lock compromised: \${r.message}\`,{level:"error"}),n?.(r)}}}`,
     `function ${n.lockPath}(e,r){return e+"/"+r}`,
     `async function ${n.taker}(e){let n=!1,g=()=>{n=!0},h=${n.options}(e,g),y=await ${n.lock}(e,{...h});`,
@@ -182,5 +195,62 @@ describe("the locks windows hash the helpers they call", () => {
     expect(texts["write lock"]).toContain('import join from "path"');
     expect(texts["write lock"]).toContain("function #0 ( #1 , #2 ) { return #1 + #2 . stale }");
     expect(texts["write lines"]).toContain('"hex"');
+  });
+});
+
+describe("a locks window hashes the constants it reads", () => {
+  const OPTIONS = "refresh lock options";
+  const withConstant = (value: string, extra: Partial<Bodies> = {}, n: Names = NAMES) =>
+    binary(n, { ...BODIES, lockFileConstant: value, ...extra });
+
+  test("a constant with another value changes the hash of the window that reads it", () => {
+    const own = readClaudeCodeLocks(withConstant(".oauth_refresh.lock")).windows[OPTIONS];
+    const other = readClaudeCodeLocks(withConstant(".other_refresh.lock")).windows[OPTIONS];
+    expect(own).toMatch(/^[0-9a-f]{64}$/);
+    expect(other).toMatch(/^[0-9a-f]{64}$/);
+    expect(other).not.toBe(own);
+    expect(claudeCodeLockWindowTexts(withConstant(".oauth_refresh.lock"))[OPTIONS]).toContain(
+      '".oauth_refresh.lock"'
+    );
+  });
+
+  test("the same constant under another minified name hashes the same", () => {
+    const own = readClaudeCodeLocks(withConstant(".oauth_refresh.lock")).windows[OPTIONS];
+    const moved = readClaudeCodeLocks(withConstant(".oauth_refresh.lock", {}, renamed()));
+    expect(moved.windows[OPTIONS]).toBe(own);
+  });
+
+  test("a read constant declared nowhere or twice cuts no window", () => {
+    const absent = withConstant(".oauth_refresh.lock", { lockFileDeclarations: 0 });
+    const twice = withConstant(".oauth_refresh.lock", { lockFileDeclarations: 2 });
+    expect(readClaudeCodeLocks(absent).windows[OPTIONS]).toBeNull();
+    expect(readClaudeCodeLocks(twice).windows[OPTIONS]).toBeNull();
+  });
+});
+
+describe("a locks window accepts every reviewed version's hash", () => {
+  const text = binary();
+  const own = factsOf(text);
+  const hash = own.windows["refresh lock options"] as string;
+  const withOptions = (accepted: string | readonly string[]): ClaudeCodeLockFacts => ({
+    ...own,
+    windows: { ...own.windows, "refresh lock options": accepted },
+  });
+
+  test("a list holding the binary's hash passes, wherever it sits in the list", () => {
+    expect(lockMismatches(text, withOptions(["0".repeat(64), hash]))).toEqual([]);
+    expect(lockMismatches(text, withOptions([hash, "1".repeat(64)]))).toEqual([]);
+  });
+
+  test("a single hash passes as before", () => {
+    expect(lockMismatches(text, withOptions(hash))).toEqual([]);
+  });
+
+  test("a list without the binary's hash refuses and names every accepted hash", () => {
+    const found = checkClaudeCodeFacts(text, withOptions(["0".repeat(64), "1".repeat(64)])).filter(
+      (m) => m.name === "refresh lock options"
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0].expected).toBe(`${"0".repeat(64)} or ${"1".repeat(64)}`);
   });
 });
