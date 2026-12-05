@@ -167,7 +167,16 @@ export interface TokenExchangeResult {
 
 /** The OAuth port. One implementation per vendor; injected, never imported. */
 export interface TokenExchange {
-  refresh(record: StoredTokenRecord, ref: AccountRef): Promise<TokenExchangeResult>;
+  /**
+   * `beforeSend`, when given, is awaited immediately before EVERY request the
+   * exchange sends (a retry included); a throw stops the exchange with that
+   * error, unchanged, and nothing more is sent.
+   */
+  refresh(
+    record: StoredTokenRecord,
+    ref: AccountRef,
+    opts?: { beforeSend?: () => Promise<void> }
+  ): Promise<TokenExchangeResult>;
 }
 
 /**
@@ -260,10 +269,12 @@ export interface TokenManagerOptions {
   /** Seam: mint the per-persist write id (random by default). */
   newWriteId?: () => string;
   /**
-   * Runs under the gate immediately before each exchange, before the rotation
-   * journal is written. Throwing stops the refresh with nothing changed.
+   * Runs under the gate after the rotation journal is persisted, immediately
+   * before each request the exchange sends (a retry included). A throw stops
+   * the refresh: nothing more is sent, this holder's journal is cleared (the
+   * vendor answered every request sent, or none was), and the error is thrown.
    */
-  beforeExchange?: (ref: AccountRef) => Promise<void>;
+  beforeSend?: (ref: AccountRef) => Promise<void>;
   /**
    * Runs under the gate after a refresh this manager made was persisted, with
    * the record as written. Throwing makes the call fail; the record stays.
@@ -381,7 +392,7 @@ export class TokenManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly newWriteId: () => string;
   private readonly holdForever: () => Promise<void>;
-  private readonly beforeExchange: TokenManagerOptions["beforeExchange"];
+  private readonly beforeSend: TokenManagerOptions["beforeSend"];
   private readonly afterRefresh: TokenManagerOptions["afterRefresh"];
 
   /**
@@ -402,7 +413,7 @@ export class TokenManager {
     this.lockPathFor =
       opts.lockPathFor ?? ((ref) => accountLockPath(ref.provider, ref.id, this.env));
     this.newWriteId = opts.newWriteId ?? (() => randomBytes(8).toString("hex"));
-    this.beforeExchange = opts.beforeExchange;
+    this.beforeSend = opts.beforeSend;
     this.afterRefresh = opts.afterRefresh;
     this.holdForever =
       opts.holdForever ??
@@ -689,6 +700,29 @@ export class TokenManager {
     };
   }
 
+  /** The `beforeSend` hook handed to the exchange, and whether an error is its refusal. */
+  private sendGuard(ref: AccountRef): {
+    opts?: { beforeSend: () => Promise<void> };
+    stoppedBy: (err: unknown) => boolean;
+  } {
+    const hook = this.beforeSend;
+    if (!hook) return { stoppedBy: () => false };
+    let refusal: { err: unknown } | undefined;
+    return {
+      opts: {
+        beforeSend: async () => {
+          try {
+            await hook(ref);
+          } catch (err) {
+            refusal = { err };
+            throw err;
+          }
+        },
+      },
+      stoppedBy: (err) => refusal !== undefined && refusal.err === err,
+    };
+  }
+
   private async exchangeAndPersist(
     ref: AccountRef,
     record: StoredTokenRecord,
@@ -696,7 +730,6 @@ export class TokenManager {
     recovering: boolean,
     outOfBandRetried: boolean
   ): Promise<AccessTokenResult> {
-    await this.beforeExchange?.(ref);
     // 3. Journal FIRST, durably. Without it a crash in the next few hundred
     //    milliseconds is indistinguishable from "nothing happened".
     const journal: TokenJournal = {
@@ -710,8 +743,9 @@ export class TokenManager {
     const journalled = await this.persist(ref, { ...record, journal }, handle, "journal");
 
     let result: TokenExchangeResult;
+    const guard = this.sendGuard(ref);
     try {
-      const inFlight = this.exchange.refresh(record, ref);
+      const inFlight = this.exchange.refresh(record, ref, guard.opts);
       if (accountsFaultArmed("steal-lock-mid-exchange", this.env)) {
         // V2f / V10b (ai-docs/architecture/accounts-validation.md): ownership
         // changes while the exchange is on the wire.
@@ -719,6 +753,12 @@ export class TokenManager {
       }
       result = await inFlight;
     } catch (err) {
+      if (guard.stoppedBy(err)) {
+        // Every request sent was answered without a rotation (or none was
+        // sent): this holder's journal is settled as unsent.
+        await this.persist(ref, { ...record, journal: null }, handle, "journal-clear");
+        throw err;
+      }
       if (err instanceof InvalidGrantError || err instanceof RefreshTokenRejectedError) {
         return this.handleInvalidGrant(ref, record, handle, recovering, outOfBandRetried, err);
       }

@@ -35,7 +35,7 @@ const { claudeCodeGlobalConfigPath, CLAUDE_CODE_OAUTH_ITEM_KEY } = await import(
 );
 const { ClaudeAccountImport, adoptItem } = await import("./claude-import.js");
 const { ClaudeHarnessLogin } = await import("./claude-harness-login.js");
-const { runClaudeHandoff } = await import("./claude-handoff.js");
+const { parseJournal, resumeClaudeHandoff, runClaudeHandoff } = await import("./claude-handoff.js");
 const { itemBindingKey, runClaudeFollow } = await import("./claude-follow.js");
 const { CLAUDE_NOTICE_DECLINED } = await import("./claude-management.js");
 const { createClaudeTokenExchange } = await import("./exchange.js");
@@ -415,9 +415,9 @@ test("a successful verifying refresh records the refreshed generation as verifie
   );
 
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
-  // The first ask is before the refresh; the second, under the account gates, after it.
+  // The first ask is before the refresh; the last, under Claude Code's locks, after it.
   expect(seen[0]).toBeUndefined();
-  expect(seen[1]).toEqual({ generation: 2 });
+  expect(seen.at(-1)).toEqual({ generation: 2 });
 });
 
 // ---------------------------------------------------------------------------
@@ -461,7 +461,10 @@ test("another tool restores T into the item while the user is asked: no refresh,
   ).rejects.toThrow(/Claude Code's login changed\. Nothing changed\. Run this again\./);
 
   expect(endpoint.presented).toEqual([]);
-  expect(await s.store.read(T_REF, { uncached: true })).toEqual(stored);
+  const after = await s.store.read(T_REF, { uncached: true });
+  expect(after?.refreshToken).toBe(stored?.refreshToken);
+  expect(after?.generation).toBe(stored?.generation);
+  expect(after?.journal ?? null).toBeNull();
   expect(itemTokensOf(s).accessToken).toBe(T_CC.access);
 });
 
@@ -563,7 +566,9 @@ test("the verified record cannot be saved: refused, the item unchanged, the stor
       },
       { selector: "target" }
     )
-  ).rejects.toThrow(/Nothing changed\. Run this again\./);
+  ).rejects.toThrow(
+    /Claude Code's login didn't change; target@example\.invalid's saved login in claudish was renewed\. Run this again\./
+  );
 
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
   expect(s.fake.raw()).toBe(itemBefore);
@@ -654,4 +659,250 @@ test("automatic follow refreshes a target with no verified record, and stops on 
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
   expect(s.fake.raw()).toBe(itemBefore);
   expect(accountState(s, T).needsReauth).toBeDefined();
+});
+
+// ---------------------------------------------------------------------------
+// Recovery, the checks before each send, and what the user is told
+// ---------------------------------------------------------------------------
+
+/** A store whose first read after `arm()` runs `act` first. */
+function storeActingOnRead(s: Setup, act: () => Promise<void> | void) {
+  let armed = false;
+  const store = new Proxy(s.store, {
+    get(target, prop, receiver) {
+      if (prop === "read") {
+        return async (...args: Parameters<typeof target.read>) => {
+          if (armed) {
+            armed = false;
+            await act();
+          }
+          return target.read(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return {
+    store,
+    arm: () => {
+      armed = true;
+    },
+  };
+}
+
+/** Change the live account list, as another `claudish` command would. */
+function editConfig(s: Setup, edit: (entry: Record<string, unknown>) => void): void {
+  const doc = JSON.parse(readFileSync(s.config, "utf8"));
+  edit(doc.subscriptionAccounts["native-anthropic"]);
+  writeFileSync(s.config, JSON.stringify(doc));
+}
+
+test("recovery that finishes a switch does not record H's saved login as verified", async () => {
+  const s = await switchSetup();
+  setups.push(s);
+  s.env.CLAUDISH_TEST_UPSTREAM = "http://127.0.0.1:9";
+  s.env.CLAUDISH_ACCOUNTS_FAULT = "handoff-exit-after-item-write";
+  await expect(runSwitch(s)).rejects.toThrow(/crashed with/);
+  delete s.env.CLAUDISH_ACCOUNTS_FAULT;
+  delete s.env.CLAUDISH_TEST_UPSTREAM;
+  expect(await resumeClaudeHandoff({ grant: s.fake.grant("write"), deps: s.deps })).toEqual([
+    "The switch is finished.",
+  ]);
+  expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claudish");
+  expect(accountState(s, H).storedLoginVerified).toBeUndefined();
+  const endpoint = tokenEndpoint("refreshed");
+
+  await switchTo(s, endpoint.exchange, {}, { selector: "held", yes: true });
+
+  expect(endpoint.presented).toEqual([H_TOKENS.refresh]);
+});
+
+test("the item changes while the refresh journal is written: nothing is sent, the journal is settled", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  const endpoint = tokenEndpoint("refreshed");
+  const store = new Proxy(s.store, {
+    get(target, prop, receiver) {
+      if (prop === "write") {
+        return async (...args: Parameters<typeof target.write>) => {
+          if (args[1].journal?.state === "refreshing") s.fake.setItem(claudeCodeItemFor(T_CC));
+          return target.write(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  await expect(switchTo(s, endpoint.exchange, { store: () => store })).rejects.toThrow(
+    /^Claude Code's login changed\. Nothing changed\. Run this again\.$/
+  );
+
+  expect(endpoint.presented).toEqual([]);
+  const after = await s.store.read(T_REF, { uncached: true });
+  expect(after?.journal ?? null).toBeNull();
+  expect(after?.refreshToken).toBe(T_TOKENS.refresh);
+  expect(after?.generation).toBe(1);
+});
+
+test("the item changes before the invalid_scope retry: no second send", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  const presented: string[] = [];
+  const exchange = createClaudeTokenExchange({
+    fetch: async (_url, init) => {
+      presented.push(JSON.parse(String(init.body)).scope);
+      if (presented.length === 1) {
+        s.fake.setItem(claudeCodeItemFor(T_CC));
+        return new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: REFRESHED.access,
+          refresh_token: REFRESHED.refresh,
+          expires_in: 28_800,
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  await expect(switchTo(s, exchange)).rejects.toThrow(
+    /Claude Code's login changed\. Nothing changed\. Run this again\./
+  );
+
+  expect(presented).toHaveLength(1);
+  const after = await s.store.read(T_REF, { uncached: true });
+  expect(after?.journal ?? null).toBeNull();
+  expect(after?.refreshToken).toBe(T_TOKENS.refresh);
+});
+
+test("T is turned off while the switch waits for T's refresh gate: nothing is sent", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  const endpoint = tokenEndpoint("refreshed");
+  const itemBefore = s.fake.raw();
+  const acting = storeActingOnRead(s, () =>
+    editConfig(s, (entry) => {
+      const rows = entry.accounts as { id: string; enabled: boolean }[];
+      for (const row of rows) if (row.id === T) row.enabled = false;
+    })
+  );
+
+  await expect(
+    switchTo(
+      s,
+      endpoint.exchange,
+      {
+        store: () => acting.store,
+        confirm: async () => {
+          acting.arm();
+          return true;
+        },
+      },
+      { selector: "target" }
+    )
+  ).rejects.toThrow(/changed while switching\. Nothing changed\./);
+
+  expect(endpoint.presented).toEqual([]);
+  expect(s.fake.raw()).toBe(itemBefore);
+});
+
+test("automatic follow turned off while the switch waits: nothing is sent, the outcome is skipped", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  await s.state.commitOwnership(
+    (doc) => {
+      claudeAccountNode(doc, H).exhaustedUntil = Date.now() + 3_600_000;
+    },
+    { deadline: Date.now() + 5_000 }
+  );
+  const itemBefore = s.fake.raw();
+  const endpoint = tokenEndpoint("refreshed");
+  const acting = storeActingOnRead(s, () =>
+    editConfig(s, (entry) => {
+      entry.follow = "off";
+    })
+  );
+  acting.arm();
+  const grant = s.fake.grant("write");
+
+  const result = await runClaudeFollow(
+    { grant, from: H, to: T, item: itemBindingKey(grant.binding) },
+    { ...s.deps, store: () => acting.store, profile, exchange: endpoint.exchange }
+  );
+
+  expect(result.outcome).toBe("skipped");
+  expect(endpoint.presented).toEqual([]);
+  expect(s.fake.raw()).toBe(itemBefore);
+});
+
+test("the question says the check renews T's saved login and other copies stop working", async () => {
+  const s = await switchSetup({ targetVerified: false });
+  setups.push(s);
+  const asked: string[] = [];
+  const endpoint = tokenEndpoint("refreshed");
+
+  await switchTo(
+    s,
+    endpoint.exchange,
+    {
+      confirm: async (message) => {
+        asked.push(message);
+        return false;
+      },
+    },
+    { selector: "target" }
+  );
+
+  expect(asked).toEqual([
+    "Switch every Claude Code on this computer from held to target? claudish first checks " +
+      "target's saved login with Anthropic; this renews it, and other saved copies of it stop working.",
+  ]);
+  expect(endpoint.presented).toEqual([]);
+});
+
+test("a failure after the renewal says Claude Code's login didn't change and T's saved login was renewed", async () => {
+  const s = await switchSetup({ targetVerified: false, savedTargetBlock: false });
+  setups.push(s);
+  const itemBefore = s.fake.raw();
+  const endpoint = tokenEndpoint("refreshed");
+  const failing = async (access: string) => {
+    if (access === REFRESHED.access) throw new Error("profile read timed out");
+    return profile(access);
+  };
+
+  const err = await switchTo(s, endpoint.exchange, { profile: failing }).catch((e: Error) => e);
+
+  expect(err).toBeInstanceOf(Error);
+  expect((err as Error).message).toBe(
+    "claudish couldn't read target's account details: profile read timed out. " +
+      "Claude Code's login didn't change; target's saved login in claudish was renewed."
+  );
+  expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
+  expect(s.fake.raw()).toBe(itemBefore);
+});
+
+test("a journal whose fromGeneration is not a positive integer is not read", () => {
+  const journal = {
+    version: 1,
+    id: "0123456789abcdef",
+    provider: "native-anthropic",
+    from: H,
+    to: T,
+    writer: { pid: 1, started: "x" },
+    target: {
+      backend: "keychain-file",
+      service: "Claude Code-credentials",
+      keychainAccount: "u",
+      configDir: "/c",
+    },
+    itemBefore: { refresh: "r", access: "a", otherKeys: {} },
+    toAfter: { refresh: "r2", access: "a2" },
+  };
+  expect(parseJournal({ ...journal, fromGeneration: 3 })?.fromGeneration).toBe(3);
+  expect(parseJournal({ ...journal, fromGeneration: 0 })).toBeNull();
+  expect(parseJournal({ ...journal, fromGeneration: -2 })).toBeNull();
+  expect(parseJournal(journal)?.fromGeneration).toBeUndefined();
 });

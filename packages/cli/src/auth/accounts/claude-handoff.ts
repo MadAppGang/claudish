@@ -352,7 +352,8 @@ export function parseJournal(raw: unknown): HandoffJournal | null {
     typeof toAfter.access !== "string" ||
     (raw.itemCreated !== undefined && typeof raw.itemCreated !== "string") ||
     (raw.configFile !== undefined && typeof raw.configFile !== "string") ||
-    (raw.fromGeneration !== undefined && !Number.isSafeInteger(raw.fromGeneration))
+    (raw.fromGeneration !== undefined &&
+      !(Number.isSafeInteger(raw.fromGeneration) && (raw.fromGeneration as number) > 0))
   ) {
     return null;
   }
@@ -473,6 +474,22 @@ function requireVerifiedTarget(doc: StateDoc, pair: Pick<Pair, "t" | "targetGene
   }
 }
 
+/**
+ * A refusal after step 5a renewed T's saved login: Claude Code's login did not
+ * change, but claudish's copy of T's login did, and the old copies stopped
+ * working.
+ */
+function renewedRefusal(err: ClaudeHandoffError, t: AccountRecord): ClaudeHandoffError {
+  const renewed = `${who(t)}'s saved login in claudish was renewed.`;
+  const note = `Claude Code's login didn't change; ${renewed}`;
+  const message = err.message.includes("Nothing changed.")
+    ? err.message.replace("Nothing changed.", note)
+    : err.message.includes("Claude Code's login didn't change.")
+      ? err.message.replace("Claude Code's login didn't change.", note)
+      : `${err.message} ${renewed}`;
+  return new ClaudeHandoffError(message, err.exitCode);
+}
+
 /** T's kept `oauthAccount` block, when it names T. */
 function keptBlock(env: NodeJS.ProcessEnv, t: AccountRecord): ConfigAccountBlock | undefined {
   const saved = readSavedConfigAccount(env, t.id);
@@ -483,7 +500,8 @@ function keptBlock(env: NodeJS.ProcessEnv, t: AccountRecord): ConfigAccountBlock
 async function finishHandoff(
   state: StateStore,
   journal: HandoffJournal,
-  deadline: number
+  deadline: number,
+  wroteHere: boolean
 ): Promise<void> {
   await state.commitOwnership(
     (doc) => {
@@ -500,10 +518,15 @@ async function finishHandoff(
       from.owner = "claudish";
       delete from.heldItem;
       from.boundAccess = journal.itemBefore.access;
-      // Step 8 saved the item's login to H's store, and step 10 proved the item
-      // still held it when the write began: that record is H's current login.
-      if (journal.fromGeneration === undefined) delete from.storedLoginVerified;
-      else from.storedLoginVerified = { generation: journal.fromGeneration };
+      // The switch that wrote the item: step 8 saved H's login, step 10 proved
+      // the item still held it under Claude Code's locks, and the read-back
+      // proved the write. Recovery proves none of that about H's saved copy
+      // (Claude Code may have refreshed H after a crash), so it records nothing.
+      if (wroteHere && journal.fromGeneration !== undefined) {
+        from.storedLoginVerified = { generation: journal.fromGeneration };
+      } else {
+        delete from.storedLoginVerified;
+      }
       providerNode(doc).active = journal.to;
       delete doc.handoff;
     },
@@ -745,7 +768,7 @@ async function recoverOnce(input: {
           const answer = await itemAgainstJournal(grant, journal);
           if (answer === "other") return "other-item-state";
           try {
-            if (answer === "after") await finishHandoff(state, journal, deadline);
+            if (answer === "after") await finishHandoff(state, journal, deadline, false);
             else await clearHandoff(state, journal, deadline);
           } catch (err) {
             throw new ClaudeHandoffError(
@@ -936,14 +959,18 @@ export class ClaudeHandoff {
    * Step 5a, after the user agreed, for a T whose stored login is not recorded
    * as current: refresh it once through T's own refresh path, under T's refresh
    * gate. claudish owns T, so the refresh is its to make. Immediately before
-   * the exchange the item must still hold the login step 4 proved to be H's;
-   * after it, the refreshed generation is recorded as verified under the same
-   * gate. A refused refresh marks T for a new login; a failure with no answer
-   * changes nothing but the refresh journal. Either way the switch stops.
+   * each request sent, the live rows and owners must still allow the switch
+   * (`recheck`: automatic follow's decision) and the item must still hold the
+   * login step 4 proved to be H's; after the refresh, the refreshed generation
+   * is recorded as verified under the same gate (`renewal.renewed` from the
+   * moment T's store holds it). A refused refresh marks T for a new login; a
+   * failure with no answer changes nothing but the refresh journal.
    */
   private async verifyStoredLogin(
     pair: Pick<Pair, "h" | "t">,
-    refreshBefore: string
+    refreshBefore: string,
+    recheck: () => void,
+    renewal: { renewed: boolean }
   ): Promise<void> {
     const { t } = pair;
     this.revalidate(pair);
@@ -966,8 +993,13 @@ export class ClaudeHandoff {
           );
         }
       },
-      beforeExchange: () => this.requireItemUnchanged(refreshBefore),
+      beforeSend: async () => {
+        this.revalidate(pair);
+        recheck();
+        await this.requireItemUnchanged(refreshBefore);
+      },
       afterRefresh: async (_ref, record) => {
+        renewal.renewed = true;
         await this.recordVerified(t, record.generation);
         verified = true;
       },
@@ -975,7 +1007,7 @@ export class ClaudeHandoff {
     try {
       await manager.getAccessToken(t, { forceRefresh: true });
     } catch (err) {
-      if (err instanceof ClaudeHandoffError) throw err;
+      if (err instanceof ClaudeHandoffError || err instanceof ClaudeHandoffSkipped) throw err;
       if (err instanceof NeedsReauthError) {
         throw new ClaudeHandoffError(`${who(t)} needs a new login. Nothing changed. ${login}`);
       }
@@ -1321,18 +1353,24 @@ export class ClaudeHandoff {
     }
     await this.refuseTarget(t, snapshot);
 
-    // Steps 4, 5 and 5a.
-    const prepared = await this.consentAndVerify(target, h, t, rows);
-    if (prepared === null) return [CLAUDE_NOTICE_DECLINED];
-    const { refreshBefore, block } = prepared;
-
-    const pair: Pair = { h, t, block };
-    return underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
-      this.recheck(target, pair);
-      return this.underAccountGates(pair, refreshBefore, rows, holds, () =>
-        this.recheck(target, pair)
-      );
-    });
+    // Steps 4, 5 and 5a. Once step 5a renewed T's saved login, a refusal
+    // says so: "Nothing changed" would no longer be true.
+    const renewal = { renewed: false };
+    try {
+      const prepared = await this.consentAndVerify(target, h, t, rows, renewal);
+      if (prepared === null) return [CLAUDE_NOTICE_DECLINED];
+      const { refreshBefore, block } = prepared;
+      const pair: Pair = { h, t, block };
+      return await underGates([h.id, t.id], rows, this.env, this.deps.gateOptions, (holds) => {
+        this.recheck(target, pair);
+        return this.underAccountGates(pair, refreshBefore, rows, holds, () =>
+          this.recheck(target, pair)
+        );
+      });
+    } catch (err) {
+      if (renewal.renewed && err instanceof ClaudeHandoffError) throw renewedRefusal(err, t);
+      throw err;
+    }
   }
 
   /**
@@ -1345,7 +1383,8 @@ export class ClaudeHandoff {
     target: HandoffTarget,
     h: AccountRecord,
     t: AccountRecord,
-    rows: readonly AccountRecord[]
+    rows: readonly AccountRecord[],
+    renewal: { renewed: boolean }
   ): Promise<{ refreshBefore: string; block: ConfigAccountBlock } | null> {
     const refreshBefore = await this.proveHeld(h, rows);
     const record = await this.store(t.store).read(t, { uncached: true });
@@ -1355,10 +1394,18 @@ export class ClaudeHandoff {
       : keptBlock(this.env, t);
     const question =
       `Switch every Claude Code on this computer from ${who(h)} to ${who(t)}?` +
-      (verified ? "" : ` claudish first checks ${who(t)}'s saved login with Anthropic.`);
+      (verified
+        ? ""
+        : ` claudish first checks ${who(t)}'s saved login with Anthropic; this renews it, ` +
+          "and other saved copies of it stop working.");
     if (!target.yes && !(await this.ask(question))) return null;
     if (verified && kept) return { refreshBefore, block: kept };
-    await this.verifyStoredLogin({ h, t }, refreshBefore);
+    await this.verifyStoredLogin(
+      { h, t },
+      refreshBefore,
+      () => this.recheck(target, { h, t }),
+      renewal
+    );
     if (kept) return { refreshBefore, block: kept };
     const fresh = await this.store(t.store).read(t, { uncached: true });
     return {
@@ -1605,7 +1652,7 @@ export class ClaudeHandoff {
     // Step 14: the item holds T's login whatever the config write did, so
     // Claude Code owns T from here.
     try {
-      await finishHandoff(this.state, journal, deadline(HOLD_DEADLINE_MS));
+      await finishHandoff(this.state, journal, deadline(HOLD_DEADLINE_MS), true);
     } catch (err) {
       throw new ClaudeHandoffError(
         `Claude Code's login is ${pair.t.label}'s, but recording it failed: ${errorText(err)}. ` +
