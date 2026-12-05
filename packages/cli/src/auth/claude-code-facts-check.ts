@@ -59,8 +59,10 @@ export function checkClaudeCodeFacts(
   mismatches.push(...accountBoundKeyMismatches(source));
   const found = lockReadingOf(source);
   for (const [name, expected] of Object.entries(lockFacts.windows)) {
-    if (found.windows[name as ClaudeCodeLockWindow] !== expected) {
-      mismatches.push({ group: "locks", name, expected });
+    const accepted: readonly string[] = typeof expected === "string" ? [expected] : expected;
+    const hash = found.windows[name as ClaudeCodeLockWindow];
+    if (hash === null || !accepted.includes(hash)) {
+      mismatches.push({ group: "locks", name, expected: accepted.join(" or ") });
     }
   }
   for (const [literal, expected] of Object.entries(lockFacts.counts)) {
@@ -601,12 +603,24 @@ const REMOVAL = new RegExp(
   "g"
 );
 
-function accountBoundKeyMismatches(source: string): ClaudeCodeFactMismatch[] {
+/**
+ * A version passes when it has exactly one removal and every key it removes is
+ * one claudish strips at a switch: stripping a key a version does not write
+ * changes nothing, while a key claudish does not strip would carry the old
+ * account's value into the new login. The check reads only what a version
+ * removes at sign-out: it assumes a key a version no longer removes is a key it
+ * no longer writes.
+ */
+export function accountBoundKeyMismatches(source: string): ClaudeCodeFactMismatch[] {
   const removals = [...source.matchAll(REMOVAL)];
   const found = removals.length === 1 ? accountBoundKeysOf(removals[0][2]) : null;
-  if (found?.join(" ") === [...CLAUDE_ACCOUNT_BOUND_KEYS].sort().join(" ")) return [];
+  if (found?.every((key) => CLAUDE_ACCOUNT_BOUND_KEYS.includes(key))) return [];
   return [
-    { group: "item", name: "account-bound keys", expected: CLAUDE_ACCOUNT_BOUND_KEYS.join(", ") },
+    {
+      group: "item",
+      name: "account-bound keys",
+      expected: `a subset of: ${CLAUDE_ACCOUNT_BOUND_KEYS.join(", ")}`,
+    },
   ];
 }
 
@@ -681,6 +695,12 @@ function onlyFunctionAround(source: string, anchor: string): CutFunction | null 
   const offsets = offsetsOf(source, anchor);
   if (offsets.length !== 1) return null;
   const { text, offset, start } = moduleAt(source, offsets[0]);
+  const around = functionAround(text, offset);
+  return around && { ...around, module: text, moduleStart: start };
+}
+
+/** The innermost named function of `text` around `offset`; null when none is found. */
+function functionAround(text: string, offset: number): { name: string; text: string } | null {
   const heads = /(?:async )?function ([A-Za-z_$][\w$]*)\(/g;
   // Far enough back for any window, and bounded so a missing head is cheap.
   const from = Math.max(0, offset - 4000);
@@ -688,9 +708,31 @@ function onlyFunctionAround(source: string, anchor: string): CutFunction | null 
   for (const head of before) {
     const at = from + head.index;
     const end = functionEnd(text, at);
-    if (end !== null && end > offset) {
-      return { name: head[1], text: text.slice(at, end), module: text, moduleStart: start };
-    }
+    if (end !== null && end > offset) return { name: head[1], text: text.slice(at, end) };
+  }
+  return null;
+}
+
+/**
+ * The innermost function or method of `text` around `offset`, written as a
+ * `function` so its parameters read as bound: a head `name(…){` or
+ * `function(…){` whose body holds `offset`. Null when none is found.
+ */
+function scopeAround(text: string, offset: number): string | null {
+  const heads = /(?<![\w$.])([A-Za-z_$][\w$]*)\(/g;
+  const from = Math.max(0, offset - 4000);
+  const before = [...text.slice(from, offset).matchAll(heads)].reverse();
+  for (const head of before) {
+    const name = head[1];
+    // `if(…){`, `catch(…){` and the like open a block, not a scope with parameters.
+    if (name !== "function" && KEPT_IDENTIFIERS.has(name)) continue;
+    const at = from + head.index;
+    const tokens = [...tokensOf(text.slice(at, offset))];
+    if (tokens[closingOf(tokens, 1) + 1]?.text !== "{") continue;
+    const end = functionEnd(text, at);
+    if (end === null || end <= offset) continue;
+    const code = text.slice(at, end);
+    return name === "function" ? code : `function ${code}`;
   }
   return null;
 }
@@ -711,13 +753,18 @@ function functionEnd(text: string, start: number): number | null {
   return null;
 }
 
-/** Every `add-generic-password -U` template of the module, with its helpers, in order. */
+/**
+ * Every `add-generic-password -U` template of the module, with its helpers, in
+ * order. A name the template reads that its enclosing function binds is local.
+ */
 function writeLinesOf(module: string, helpers: HelperResolver): string | null {
   const lines: string[] = [];
   for (const at of offsetsOf(module, "`add-generic-password -U")) {
     const [first] = tokensOf(module.slice(at, at + 2000));
     if (!first || first.kind !== "template") return null;
-    const line = windowText(first.text, new Map(), module, helpers);
+    const scope = scopeAround(module, at);
+    const outerLocals = scope ? localNamesOf(flatTokensOf(scope)) : new Set<string>();
+    const line = windowText(first.text, new Map(), module, helpers, outerLocals);
     if (line === null) return null;
     lines.push(line);
   }
@@ -743,23 +790,71 @@ const CHUNK_PREFIX = "/$bunfs/";
 /**
  * The window's normalized text, then one line per helper it calls, in order of
  * first call: `helper #n: <the helper's normalized code>`, or for a function
- * the runtime provides, `helper #n: import <name> from "<module>"`. Null when a
- * helper's definition is absent or not unique.
+ * the runtime provides, `helper #n: import <name> from "<module>"`. Then one
+ * line per constant it reads, in order of first read: `constant #n: <the
+ * declaration>`, for a name bound to a single literal; a name it reads that is
+ * bound to anything else adds no line. Null when the definition of a helper, or
+ * of a name it reads, is absent or not unique.
  */
 function windowText(
   text: string,
   roles: Map<string, string>,
   module: string,
-  helpers: HelperResolver
+  helpers: HelperResolver,
+  outerLocals: ReadonlySet<string> = new Set()
 ): string | null {
   const numbers = new Map<string, string>();
   const lines = [normalize(text, roles, numbers)];
-  for (const name of calledHelpers(text, roles)) {
+  const called = calledHelpers(text, roles);
+  for (const name of called) {
     const definition = helpers.definitionOf(module, name);
     if (definition === null) return null;
     lines.push(`helper ${numbers.get(name) ?? name}: ${definition}`);
   }
+  for (const name of readNames(text, roles, called)) {
+    if (outerLocals.has(name)) continue;
+    const definition = helpers.definitionOf(module, name);
+    if (definition === null) return null;
+    if (isLiteralBinding(definition)) {
+      lines.push(`constant ${numbers.get(name) ?? name}: ${definition}`);
+    }
+  }
   return lines.join("\n");
+}
+
+/**
+ * The free identifiers `text` reads without calling them, in order of first
+ * read: not a member, not an object key, not a name it binds itself, not
+ * another window's role.
+ */
+function readNames(text: string, roles: Map<string, string>, called: string[]): string[] {
+  const tokens = flatTokensOf(text);
+  const locals = localNamesOf(tokens);
+  const read: string[] = [];
+  tokens.forEach((token, i) => {
+    const name = token.text;
+    if (token.kind !== "identifier" || read.includes(name) || called.includes(name)) return;
+    if (KEPT_IDENTIFIERS.has(name) || RUNTIME_FUNCTIONS.has(name)) return;
+    if (roles.has(name) || locals.has(name)) return;
+    const before = tokens[i - 1]?.text;
+    const after = tokens[i + 1]?.text;
+    if (before === "." || before === "?." || before === "function") return;
+    // A call, or a method being defined.
+    if (after === "(" || (after === "?." && tokens[i + 2]?.text === "(")) return;
+    if (after === ":" && (before === "{" || before === ",")) return;
+    read.push(name);
+  });
+  return read;
+}
+
+/** `#n = <literal>`: a string, a number, or a template with no substitution. */
+function isLiteralBinding(definition: string): boolean {
+  const tokens = [...tokensOf(definition)];
+  const numbered = tokens[0]?.text === "#" && tokens[1]?.kind === "number";
+  if (tokens.length !== 4 || !numbered || tokens[2].text !== "=") return false;
+  const value = tokens[3];
+  if (value.kind === "template") return substitutionsOf(value.text).length === 0;
+  return value.kind === "string" || value.kind === "number";
 }
 
 /** The free identifiers `text` calls (`f(`, `f?.(`, `new F(`), in order of first call. */

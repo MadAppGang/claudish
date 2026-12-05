@@ -295,18 +295,21 @@ export const CLAUDE_CODE_OAUTH_FIELDS: readonly ClaudeCodeOAuthField[] = [
 /**
  * The other keys of the item that belong to the account signed in: the ones
  * Claude Code removes together with {@link CLAUDE_CODE_OAUTH_ITEM_KEY}. The list
- * differs between versions. Static.
+ * differs between versions, so this holds every version's keys together: 2.1.336
+ * added `trustedDeviceByAccount` and `removedHybridSignIn`. Static.
  */
 export const CLAUDE_ACCOUNT_BOUND_KEYS: readonly string[] = [
   "organizationUuid",
   "trustedDeviceToken",
   "trustedDeviceEnrolledAfterRefusalAtMs",
+  "trustedDeviceByAccount",
   "enterpriseGateway",
   "designOauth",
   "chatHistoryOauth",
   "cloudSessionsOauth",
   "cloudSessionsSignInEnded",
   "hybridOauth",
+  "removedHybridSignIn",
   "hybridGatewayAuth",
   "hybridGatewayIdp",
 ];
@@ -420,24 +423,35 @@ export interface ClaudeCodeLockFacts {
   liveVersion: string;
   /** The version the hashes were read from. */
   hashedVersion: string;
-  windows: Record<ClaudeCodeLockWindow, string>;
+  /** Each window's accepted hashes: one per version whose change was read and found harmless. */
+  windows: Record<ClaudeCodeLockWindow, string | readonly string[]>;
   counts: Record<string, number>;
 }
 
 /**
  * SHA-256 of each window's normalized text with the normalized code of every
- * helper it calls, and how often each literal occurs in the binary's
- * JavaScript. Static, and of the version whose lock behaviour was observed.
+ * helper it calls and the declaration of every literal constant it reads, and
+ * how often each literal occurs in the binary's JavaScript. Static, and of the
+ * version whose lock behaviour was observed.
  */
 export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
   liveVersion: "2.1.332",
   hashedVersion: CLAUDE_CODE_STATIC_FACTS_VERSION,
   windows: {
-    "refresh lock options": "28651da91ca1d46111721a67db089ceeba02fef23fc9d1178dc5f448e8731181",
-    "refresh lock taker": "bf3982f3299d1fe0e3e702cb7e178adf33005c3a2d517e9313bfee9014b51bdf",
+    // 2.1.337 reads the lock file name from a constant, hashed with the window
+    // (still ".oauth_refresh.lock", stale 60000, update 5000), and adds
+    // `parentPid` to the owner record, which claudish never reads.
+    "refresh lock options": [
+      "28651da91ca1d46111721a67db089ceeba02fef23fc9d1178dc5f448e8731181",
+      "ecf2a7fcc6712dd224fd558318b1aa5a68656dff0fd1855e07e81718148f658d",
+    ],
+    "refresh lock taker": [
+      "bf3982f3299d1fe0e3e702cb7e178adf33005c3a2d517e9313bfee9014b51bdf",
+      "b85dfe3b0f0940b6838553ffbcbfb13d6762733a17e0b1f867bc714e0ab19eac",
+    ],
     "write lock": "2cbebe4ac067a26d5eaaccb6c6a7b7e0dd1dad272bf640afeef6339c41ce9fa6",
     "write lock caller": "85142557cab21c7adc9c2a3f7a2033c04cc2ff90b679eb36549b45cd70fb184a",
-    "write lines": "d974e8d4efad666a174012cb718bac7ba6863308623869571fe524b680d4b5e7",
+    "write lines": "a5068f4b87e4a06234f330d972fe177ff6f4a57ef9692cfc0a532e6ac808dbde",
   },
   counts: {
     "add-generic-password": 8,
