@@ -178,7 +178,7 @@ file above the budget is made faster or divided instead.
 | `bun run test:macos` | essential: `ci-tests.ts --tier essential` over every group (idle, pane, rest), sliced, plus macos-bridge, `scripts/*.test.ts`, the Claude Code boot canary (`scripts/boot-canary.ts` on the pinned Claude Code) and the Antigravity client tests | its summary |
 | `bun run test:macos --full` | full: `ci-tests.ts --tier full` over every group, sliced, and adds the blind hook tests and S1 hook loading | its summary |
 | `weekly-tests.yml`, Sunday 11:00 UTC (03:00 PST) | github: the scripts, the idle and rest slices (the same slices as test.yml's Linux jobs; a test keeps the two in step) and the Linux S1 rows | GitHub mails the owner on a failed scheduled run; the run opens (or comments on) one issue titled "Weekly full test run failed" with its URL |
-| `scripts/weekly-macos-tests.ts` under launchd, every day 03:00 local | `test:macos --part <k>/7` on origin's main: the k-th of 7 slices of every group on the weekly tier (full minus essential); part 7 adds the blind hook tests and S1 hook loading | `~/Library/Logs/claudish-weekly-tests/<UTC date>-part<k>.log` and `part<k>.json`; a red part writes `RED-<UTC date>-part<k>.json` and a notification naming it |
+| `scripts/weekly-macos-tests.ts` under launchd, every day 03:00 local | `test:macos --part <k>/7` on origin's main: the k-th of 7 slices of every group on the weekly tier (full minus essential); part 7 adds the blind hook tests and S1 hook loading | `~/Library/Logs/claudish-weekly-tests/<UTC date>-part<k>.log` and `part<k>.json`; a red part writes `RED-<UTC date>-part<k>.json` and a notification naming it; so does a facts check on npm's latest Claude Code that exits 1, with the part left green |
 | `bun scripts/weekly-macos-tests.ts --check` | none: reads the `part<k>.json` files | exit 0 only when all 7 parts are green within 7 days (the release gate's nightly half) |
 | `bun run review:routing` | none: the routing rulebook review of the release commit, a local `claude -p` on the user's own login over a `git archive` export | its exit code (0 only on PASS) and the `result.json` and `claude-output.json` paths it prints |
 
@@ -216,6 +216,37 @@ or worktree is touched. `bun scripts/install-weekly-macos-tests.ts` writes and l
 removes it. The agent runs the clone's copy of the script, so the installer refuses until main
 carries it; like the weekly run, it updates an existing clone to `origin/main` first, so an install
 refused before the merge succeeds when run again after it. A Mac asleep at 03:00 runs the job when it wakes. A clone directory with no `.git` (a clone killed partway) is renamed to `repo.broken-<ms>` beside it, kept for inspection and never deleted, and the repository is cloned again; remove old `repo.broken-*` directories by hand. A cache directory whose real path is outside the home (a symlink out of it) makes the run red and the install refuse, before anything is renamed or cloned. A second red run of one part on one day keeps the first RED marker and writes `RED-<UTC date>-part<k>-2.json`, then `-3`, and on. Before its first command a run writes `part<k>.json` as red with `"finished": false` and replaces it when it ends, so a run killed partway (SIGTERM, a reboot) leaves a red part that `--check` reports as "did not finish", never the previous green. The clone itself must also resolve inside the home: a `repo` symlink to a checkout elsewhere makes the run red before any `git reset` or `git clean`.
+
+Every nightly part also runs the advisory step `Claude Code facts check, npm latest`
+(`scripts/claude-facts-latest.ts`): it fetches the Claude Code npm's `latest` tag names, the way
+the boot canary on npm's latest does, and reads that binary as data with `checkClaudeCodeFacts`.
+Exit 1 means a mismatch in `login`, `item`, `locks` or `account`, the facts `switch claude` and
+the account commands refuse on; `usage` mismatches alone exit 0, because every current version
+already mismatches them; a fetch or read failure exits 2. On exit 1 the run writes a RED marker
+with `"kind": "claude-code-facts"`, the Claude Code version and the alerting mismatch lines, and
+shows a notification, the same night, whether the part is green or red. The part's result and
+`--check` stay as they were: a red part would hold back every release until that part is rerun
+by hand, and what a new Claude Code release needs is triage, not a blocked tag. Exit 2 writes no
+marker and is recorded only in the part's `advisory` results. Claude Code 2.1.336 and 2.1.337
+both broke `switch claude` before anyone saw it; this step reports such a release the morning
+after it is published.
+
+The step's accepted limits:
+
+- It runs under a 15 min deadline (`FACTS_DEADLINE_MS`). A stalled scan delays the part's result,
+  and `--check`'s view of it, by at most that deadline; it never turns the part red.
+- A signal that ends the step's own process (exit 128 + n, the `signal` field of its advisory
+  result) is recorded and the run goes on to the steps after it, the two hook suites of part 7
+  among them. Only a signal to the gate itself stops the run.
+- A report with `"code": 1` is the evidence. It alerts even when the wrapper then times out or is
+  killed after writing it.
+- An exit 1 always comes with a report when the scan is given `--out`, which the nightly run
+  always passes. Run by hand without `--out`, it prints the mismatches and writes nothing.
+- When the deadline escalates to SIGKILL, neither the scan nor the guard runs its cleanup: the
+  scan's temporary download directory in `$TMPDIR` (the npm tarball and the extracted binary)
+  and the guard's restore and run home can be left behind.
+- Results are matched to steps by name, so `planSteps` throws on a plan that names two steps
+  alike.
 
 The part a run takes is `nextPart`: the lowest part with no result, else the part whose result is
 oldest. It reads the `part<k>.json` files, never the clock. An earlier rule took the UTC day

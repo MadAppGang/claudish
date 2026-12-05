@@ -21,8 +21,10 @@ import {
   GATE_RUNS,
   GATE_SLICE_COUNT,
   LATEST_CANARY_STEP,
+  LATEST_FACTS_STEP,
   NO_ENV_FILE,
   advisoryResults,
+  assertUniqueStepNames,
   binaryKindOf,
   bunPinOf,
   bunVersionOf,
@@ -34,6 +36,7 @@ import {
   gateJobs,
   gateRed,
   gateTestBudget,
+  installPinnedClaudeCode,
   launchArgv,
   parseClaudeCodePin,
   parseGateArgs,
@@ -47,6 +50,8 @@ import {
   startStep,
   stepEnv,
   verifySha256,
+  waitWithDeadline,
+  writeAdvisoryOut,
 } from "./test-macos.ts";
 
 function tempDir(): string {
@@ -65,6 +70,7 @@ const PLAN_INPUT = {
   release: { version: "latest", exe: "/b/latest/bun" },
   scriptTests: ["./scripts/a.test.ts"],
   canary: { claude: "/cc/claude", out: "/out/canary" },
+  factsReport: "/run/claude-facts-latest.json",
 };
 const STEPS = planSteps({ ...PLAN_INPUT, tier: "full" }).flatMap((g) => g.steps);
 const ESSENTIAL = planSteps({ ...PLAN_INPUT, tier: "essential" });
@@ -255,7 +261,11 @@ describe("a nightly part", () => {
 
   test("runs the k-th of n slices of every group on the weekly tier, after the build", () => {
     const steps = partSteps(3);
-    expect(steps.map((s) => s.name)).toEqual(["build:cli", "hermetic idle@3/7,pane@3/7,rest@3/7"]);
+    expect(steps.map((s) => s.name)).toEqual([
+      "build:cli",
+      "hermetic idle@3/7,pane@3/7,rest@3/7",
+      LATEST_FACTS_STEP,
+    ]);
     const args = steps[1]?.args ?? [];
     expect(args[args.indexOf("--run") + 1]).toBe("idle@3/7,pane@3/7,rest@3/7");
     expect(args[args.indexOf("--tier") + 1]).toBe("weekly");
@@ -280,6 +290,224 @@ describe("a nightly part", () => {
       "--out",
       join(PLAN_INPUT.canary.out, "latest"),
     ]);
+  });
+
+  test("every part runs the advisory Claude Code facts check on npm's latest", () => {
+    for (let k = 1; k <= 7; k++) {
+      const facts = partSteps(k).filter((s) => s.name === LATEST_FACTS_STEP);
+      expect(facts).toHaveLength(1);
+      expect(facts[0]?.advisory).toBe(true);
+      expect(facts[0]?.args).toEqual([
+        PLAN_INPUT.hermetic.exe,
+        NO_ENV_FILE,
+        "scripts/claude-facts-latest.ts",
+        "--out",
+        PLAN_INPUT.factsReport,
+      ]);
+      expect(facts[0]?.report).toBe(PLAN_INPUT.factsReport);
+    }
+  });
+
+  test("every tier and every nightly part names each step once", () => {
+    const plans = [
+      ...(["essential", "full"] as const).map((tier) => planSteps({ ...PLAN_INPUT, tier })),
+      ...[1, 2, 3, 4, 5, 6, 7].map((k) =>
+        planSteps({ ...PLAN_INPUT, tier: "weekly", part: { k, n: 7 } })
+      ),
+    ];
+    for (const plan of plans) {
+      const names = plan.flatMap((g) => g.steps.map((s) => s.name));
+      expect(new Set(names).size).toBe(names.length);
+    }
+  });
+
+  test("a plan that names two steps alike throws", () => {
+    const step = { name: "script tests" };
+    expect(() => assertUniqueStepNames([{ steps: [step] }, { steps: [step] }])).toThrow(
+      /script tests/
+    );
+    expect(() => assertUniqueStepNames([{ steps: [step, { name: "b" }] }])).not.toThrow();
+  });
+
+  test("no tier outside a nightly part runs the facts check", () => {
+    for (const tier of ["essential", "full"] as const) {
+      const names = planSteps({ ...PLAN_INPUT, tier }).flatMap((g) => g.steps.map((s) => s.name));
+      expect(names).not.toContain(LATEST_FACTS_STEP);
+    }
+  });
+
+  test("an advisory step's report is carried into its result; one that cannot be read is left out", () => {
+    const steps = [
+      { name: "a", advisory: true as const, report: "/r/a.json" },
+      { name: "b", advisory: true as const, report: "/r/missing.json" },
+      { name: "c", advisory: true as const },
+    ];
+    const read = (path: string) => (path === "/r/a.json" ? { version: "2.1.400" } : undefined);
+    expect(
+      advisoryResults(
+        steps,
+        [
+          { name: "a", code: 1 },
+          { name: "b", code: 2 },
+          { name: "c", code: 0 },
+        ],
+        read
+      )
+    ).toEqual([
+      { name: "a", pass: false, code: 1, report: { version: "2.1.400" } },
+      { name: "b", pass: false, code: 2, reportUnreadable: true },
+      { name: "c", pass: true, code: 0 },
+    ]);
+  });
+
+  test("the facts check runs after a failed build, under a deadline", () => {
+    for (let k = 1; k <= 7; k++) {
+      const facts = partSteps(k).find((s) => s.name === LATEST_FACTS_STEP);
+      expect(facts?.independent).toBe(true);
+      // npm view, npm pack and --version each have their own limit inside it
+      expect(facts?.deadlineMs ?? 0).toBeGreaterThan(690_000);
+    }
+    expect(partSteps(1).find((s) => s.name === LATEST_CANARY_STEP)?.independent).toBeUndefined();
+  });
+
+  test("a failed build skips every step but an independent one, and the gate stays red", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "build", stopOnFailure: true },
+      { name: "tests" },
+      { name: "canary", advisory: true as const },
+      { name: "facts", advisory: true as const, independent: true as const },
+      { name: "blind" },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: step.name === "build" ? 1 : 0, signal: null };
+    });
+    expect(ran).toEqual(["build", "facts"]);
+    expect(results).toEqual([
+      { name: "build", code: 1 },
+      { name: "facts", code: 0 },
+    ]);
+    expect(gateRed(steps, results)).toBe(true);
+    expect(advisoryResults(steps, results)).toEqual([{ name: "facts", pass: true, code: 0 }]);
+  });
+
+  test("an independent advisory step after green required steps leaves the gate green", async () => {
+    const steps = [
+      { name: "build", stopOnFailure: true },
+      { name: "facts", advisory: true as const, independent: true as const },
+    ];
+    const results = await runSteps(steps, async (step) => ({
+      code: step.name === "facts" ? 2 : 0,
+      signal: null,
+    }));
+    expect(gateRed(steps, results)).toBe(false);
+  });
+
+  test("a signal still ends the run before an independent step", async () => {
+    const ran: string[] = [];
+    const steps = [{ name: "tests" }, { name: "facts", independent: true as const }];
+    await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: null, signal: "SIGTERM" };
+    });
+    expect(ran).toEqual(["tests"]);
+  });
+
+  test("a signal that ends an advisory step's own process is recorded, and the run goes on", async () => {
+    const ran: string[] = [];
+    const steps = partSteps(7);
+    const factsAt = steps.findIndex((s) => s.name === LATEST_FACTS_STEP);
+    const after = steps.slice(factsAt + 1).map((s) => s.name);
+    expect(after).toEqual(["blind hook tests", "S1 hook loading"]);
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === LATEST_FACTS_STEP
+        ? { code: null, signal: "SIGKILL" as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(steps.map((s) => s.name));
+    expect(results.find((r) => r.name === LATEST_FACTS_STEP)).toEqual({
+      name: LATEST_FACTS_STEP,
+      code: 137,
+      signal: "SIGKILL",
+    });
+    expect(gateRed(steps, results)).toBe(false);
+    expect(advisoryResults(steps, results, () => undefined)).toEqual([
+      {
+        name: LATEST_FACTS_STEP,
+        pass: false,
+        code: 137,
+        signal: "SIGKILL",
+        reportUnreadable: true,
+      },
+    ]);
+  });
+
+  test("a signal to the gate during an advisory step ends the run", async () => {
+    const ran: string[] = [];
+    const steps = [{ name: "facts", advisory: true as const }, { name: "blind" }];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return { code: null, signal: "SIGTERM" as const, interrupted: true as const };
+    });
+    expect(ran).toEqual(["facts"]);
+    expect(gateRed(steps, results)).toBe(true);
+  });
+
+  test("a signal that ends a required step still ends the run", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "tests" },
+      { name: "facts", advisory: true as const },
+      { name: "blind" },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === "tests"
+        ? { code: null, signal: "SIGKILL" as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(["tests"]);
+    expect(gateRed(steps, results)).toBe(true);
+  });
+
+  test("a step that timed out is recorded as exit 2 and timed out, and the run goes on", async () => {
+    const ran: string[] = [];
+    const steps = [
+      { name: "facts", advisory: true as const },
+      { name: "after", advisory: true as const },
+    ];
+    const results = await runSteps(steps, async (step) => {
+      ran.push(step.name);
+      return step.name === "facts"
+        ? { code: 2, signal: null, timedOut: true as const }
+        : { code: 0, signal: null };
+    });
+    expect(ran).toEqual(["facts", "after"]);
+    expect(results[0]).toEqual({ name: "facts", code: 2, timedOut: true });
+    expect(advisoryResults(steps, results)[0]).toEqual({
+      name: "facts",
+      pass: false,
+      code: 2,
+      timedOut: true,
+    });
+    expect(gateRed(steps, results)).toBe(false);
+  });
+
+  test("an --advisory-out file that cannot be written is logged and does not throw", () => {
+    const warned: string[] = [];
+    expect(() =>
+      writeAdvisoryOut("/nonexistent-dir-of-test-macos/a.json", [], (l) => warned.push(l))
+    ).not.toThrow();
+    expect(warned.join("\n")).toContain("/nonexistent-dir-of-test-macos/a.json");
+    const dir = tempDir();
+    try {
+      writeAdvisoryOut(join(dir, "a.json"), [{ name: "x" }], (l) => warned.push(l));
+      expect(JSON.parse(readFileSync(join(dir, "a.json"), "utf8"))).toEqual([{ name: "x" }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("the advisory canary writes inside the canary directory the gate reserved and prints", () => {
@@ -327,6 +555,7 @@ describe("a nightly part", () => {
     expect(partSteps(7).map((s) => s.name)).toEqual([
       "build:cli",
       "hermetic idle@7/7,pane@7/7,rest@7/7",
+      LATEST_FACTS_STEP,
       "blind hook tests",
       "S1 hook loading",
     ]);
@@ -715,6 +944,28 @@ describe("--dry-run", () => {
       }
     }
   );
+
+  test.skipIf(process.platform !== "darwin")(
+    "names a nightly part's facts check as advisory",
+    () => {
+      const dir = tempDir();
+      try {
+        const r = Bun.spawnSync(
+          [process.execPath, join(import.meta.dir, "test-macos.ts"), "--part", "4/7", "--dry-run"],
+          { cwd: dir, env: { PATH: "/nonexistent", HOME: dir, TMPDIR: dir } }
+        );
+        expect(r.exitCode).toBe(0);
+        const line = r.stdout
+          .toString()
+          .split("\n")
+          .find((l) => l.includes("scripts/claude-facts-latest.ts"));
+        expect(line).toMatch(/would run advisory \(/);
+        expect(line).toMatch(/--out \S+claude-facts-latest\.json$/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
 });
 
 describe("removeCanaryOutput", () => {
@@ -950,5 +1201,118 @@ describe("the pinned Bun from bunx", () => {
     );
     expect(runs).toBe(1);
     expect(f.removed).toEqual([]);
+  });
+});
+
+describe("the step deadline", () => {
+  const start = (dir: string, script: string) =>
+    startStep([process.execPath, "-e", script], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
+    });
+
+  test("a step past its deadline is killed and recorded as exit 2, timed out", async () => {
+    const dir = tempDir();
+    try {
+      const started = Date.now();
+      const result = await waitWithDeadline(start(dir, "setInterval(() => {}, 1000);"), 300, 300);
+      expect(result).toEqual({ code: 2, signal: null, timedOut: true });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a step that ignores SIGTERM is killed after the grace period", async () => {
+    const dir = tempDir();
+    try {
+      const script = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
+      const result = await waitWithDeadline(start(dir, script), 300, 300);
+      expect(result).toEqual({ code: 2, signal: null, timedOut: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a step that ends in time keeps its own result", async () => {
+    const dir = tempDir();
+    try {
+      const result = await waitWithDeadline(start(dir, "process.exit(3)"), 10_000, 300);
+      expect(result).toEqual({ code: 3, signal: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fetching Claude Code has time limits", () => {
+  /** Runs `fn` with a fake `npm` first on PATH; returns the message `fn`'s onFail threw. */
+  function withFakeNpm(npmScript: string, fn: () => void): string {
+    const dir = tempDir();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "npm"), `#!/bin/sh\n${npmScript}\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? "/usr/bin:/bin"}`;
+    try {
+      fn();
+      return "";
+    } catch (err) {
+      return (err as Error).message;
+    } finally {
+      process.env.PATH = path;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const thrower = (message: string): never => {
+    throw new Error(message);
+  };
+  const pin = { version: "9.9.9", pkg: "@anthropic-ai/claude-code-darwin-arm64" };
+
+  test("an npm pack that hangs fails after its limit", () => {
+    const runDir = tempDir();
+    try {
+      const started = Date.now();
+      const message = withFakeNpm("exec sleep 30", () =>
+        installPinnedClaudeCode(pin, runDir, thrower, { packMs: 300, versionMs: 300 })
+      );
+      expect(message).toContain("npm pack");
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a --version that hangs fails after its limit", () => {
+    const runDir = tempDir();
+    const pkgDir = tempDir();
+    try {
+      mkdirSync(join(pkgDir, "package"));
+      writeFileSync(join(pkgDir, "package", "claude"), "#!/bin/sh\nexec sleep 30\n", {
+        mode: 0o755,
+      });
+      const tgz = join(pkgDir, "claude.tgz");
+      const tar = Bun.spawnSync(["tar", "czf", tgz, "-C", pkgDir, "package"], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: pkgDir },
+      });
+      expect(tar.exitCode).toBe(0);
+      const started = Date.now();
+      const message = withFakeNpm(`cp '${tgz}' . && echo claude.tgz`, () =>
+        installPinnedClaudeCode(pin, runDir, thrower, { packMs: 10_000, versionMs: 300 })
+      );
+      expect(message).toContain("--version");
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an npm view that hangs fails after its limit", async () => {
+    const { npmLatestClaudeCodePin } = await import("./boot-canary-latest.ts");
+    const started = Date.now();
+    const message = withFakeNpm("exec sleep 30", () => npmLatestClaudeCodePin(thrower, 300));
+    expect(message).toContain("npm view");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 });

@@ -266,3 +266,25 @@ describe("boot-canary usage errors exit 2 before anything boots", () => {
     });
   }
 });
+
+describe("the boot canary on npm's latest", () => {
+  test("an unsupported arch is refused before an earlier run's output is removed", async () => {
+    const { prepareLatestCanaryOut } = await import("./boot-canary-latest.ts");
+    const out = mkdtempSync(join(tmpdir(), "boot-canary-latest-test-"));
+    try {
+      writeFileSync(join(out, "results.json"), "{}");
+      expect(() =>
+        prepareLatestCanaryOut(out, "ia32", (message) => {
+          throw new Error(message);
+        })
+      ).toThrow("arch ia32");
+      expect(existsSync(join(out, "results.json"))).toBe(true);
+      prepareLatestCanaryOut(out, "arm64", (message) => {
+        throw new Error(message);
+      });
+      expect(existsSync(join(out, "results.json"))).toBe(false);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});

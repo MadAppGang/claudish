@@ -12,6 +12,8 @@
  * them, and so does the last nightly part, `--part 7/7` (scripts/weekly-macos-tests.ts). Nightly part
  * `ADVISORY_PART` also boots npm's `latest` Claude Code (`LATEST_CANARY_STEP`), an advisory step:
  * a red result is reported and written to `--advisory-out <file>`, and never makes the run red.
+ * Every nightly part also checks npm's `latest` Claude Code against the facts the account commands
+ * rely on (`LATEST_FACTS_STEP`), advisory the same way.
  * `--full` runs every test file, the slow and macOS-only ones no pull request runs included:
  *
  *  0. `bun run build:cli`, so the tests that start packages/cli/dist test this commit (a failed
@@ -274,7 +276,22 @@ export interface Step {
   stopOnFailure?: boolean;
   /** Its result is reported (`advisoryResults`) and never makes the gate red (`gateRed`). */
   advisory?: true;
+  /** A JSON file the step writes, carried into its advisory result (`advisoryResults`). */
+  report?: string;
+  /**
+   * It depends on no earlier step, so it still runs after a `stopOnFailure` step failed
+   * (`runSteps`). The gate stays red for that failure.
+   */
+  independent?: true;
+  /**
+   * A wall-clock limit: past it the step's process group is killed and the step counts as exit
+   * `TIMED_OUT_CODE`, timed out (`waitWithDeadline`), and the run goes on.
+   */
+  deadlineMs?: number;
 }
+
+/** The exit code a step killed at its deadline counts as. */
+export const TIMED_OUT_CODE = 2;
 
 /** One Bun the gate runs steps under: the version asked of bunx, and its executable. */
 export interface PlannedBun {
@@ -297,6 +314,20 @@ export const CANARY_STEP = "Claude Code boot canary";
 export const LATEST_CANARY_STEP = "Claude Code boot canary, npm latest";
 export const ADVISORY_PART = 1;
 
+/**
+ * The Claude Code facts check on npm's `latest` (scripts/claude-facts-latest.ts), an advisory
+ * step of every nightly part: it reads the newest published Claude Code as data against the facts
+ * the account commands rely on. Its exit 1 makes scripts/weekly-macos-tests.ts write a RED marker
+ * for triage; it never makes the part red, so it never holds back the release gate's `--check`.
+ */
+export const LATEST_FACTS_STEP = "Claude Code facts check, npm latest";
+const FACTS_REPORT = "claude-facts-latest.json";
+/**
+ * The facts step's wall-clock limit: above the sum of its fetch limits (`npm view` 60 s,
+ * `CLAUDE_CODE_FETCH_TIMEOUTS`), so a fetch that times out still reports its own failure.
+ */
+export const FACTS_DEADLINE_MS = 15 * 60_000;
+
 /** True when the plan has a step that writes boot canary output (`CANARY_STEP`, `LATEST_CANARY_STEP`). */
 export function runsCanary(groups: readonly StepGroup[]): boolean {
   return groups.some((g) =>
@@ -314,6 +345,21 @@ export function canaryOutputDir(root: string, dryRun: boolean): string {
 }
 
 /**
+ * Throws when two steps of a plan share a name. `gateRed` and `advisoryResults` match results to
+ * steps by name, so a second step of the same name could stand in for a failed one.
+ */
+export function assertUniqueStepNames(
+  groups: readonly { steps: readonly { name: string }[] }[]
+): void {
+  const seen = new Set<string>();
+  for (const { steps } of groups)
+    for (const { name } of steps) {
+      if (seen.has(name)) throw new Error(`two steps of the plan are named "${name}"`);
+      seen.add(name);
+    }
+}
+
+/**
  * Every step of one tier, grouped by the Bun it runs under; a Bun with no step in the tier is
  * left out, so it is never fetched. Pure, so `--dry-run` prints the steps a run runs, with
  * placeholders for the executables it has not fetched.
@@ -326,6 +372,8 @@ export function planSteps(p: {
   scriptTests: string[];
   /** The pinned Claude Code binary the boot canary boots, and where it writes what it read. */
   canary: { claude: string; out: string };
+  /** Where a nightly part's `LATEST_FACTS_STEP` writes its report. */
+  factsReport: string;
   tier: GateTier;
   /** A nightly part of the weekly tier; see `partSteps`. */
   part?: Part;
@@ -334,7 +382,7 @@ export function planSteps(p: {
   /** Slice processes at once; `gateJobs` unless given. */
   jobs?: number;
 }): StepGroup[] {
-  if (p.part) return partSteps({ ...p, part: p.part });
+  if (p.part) return checked(partSteps({ ...p, part: p.part }));
   const cli = join(p.root, "packages", "cli");
   const cores = p.cores ?? availableParallelism();
   const maxConcurrency = sliceConcurrency(cores);
@@ -437,7 +485,12 @@ export function planSteps(p: {
         : [],
     },
   ];
-  return groups.filter((g) => g.steps.length > 0);
+  return checked(groups.filter((g) => g.steps.length > 0));
+}
+
+function checked(groups: StepGroup[]): StepGroup[] {
+  assertUniqueStepNames(groups);
+  return groups;
 }
 
 /**
@@ -446,7 +499,7 @@ export function planSteps(p: {
  * release commit runs the rest of the full tier: the essential files, macos-bridge, the script
  * tests and the Antigravity HTTP client tests. The last part also runs the two suites only
  * `--full` runs otherwise: the blind hook tests and S1 hook loading. Part `ADVISORY_PART` also
- * runs the advisory `LATEST_CANARY_STEP`.
+ * runs the advisory `LATEST_CANARY_STEP`, and every part the advisory `LATEST_FACTS_STEP`.
  */
 function partSteps(p: {
   root: string;
@@ -454,6 +507,7 @@ function partSteps(p: {
   blind: PlannedBun;
   release: PlannedBun;
   canary: { out: string };
+  factsReport: string;
   part: Part;
   cores?: number;
   jobs?: number;
@@ -510,6 +564,22 @@ function partSteps(p: {
               },
             ]
           : []),
+        {
+          name: LATEST_FACTS_STEP,
+          cwd: p.root,
+          args: [
+            p.hermetic.exe,
+            NO_ENV_FILE,
+            "scripts/claude-facts-latest.ts",
+            "--out",
+            p.factsReport,
+          ],
+          advisory: true as const,
+          report: p.factsReport,
+          // It fetches its own Claude Code and reads no build output.
+          independent: true as const,
+          deadlineMs: FACTS_DEADLINE_MS,
+        },
       ],
     },
     {
@@ -842,13 +912,32 @@ export function reportedClaudeCodeVersion(stdout: string): string {
   return stdout.trim().split(/\s+/)[0] ?? "";
 }
 
+/** How long `installPinnedClaudeCode` lets `npm pack` and the fetched binary's `--version` run. */
+export interface ClaudeCodeFetchTimeouts {
+  packMs: number;
+  versionMs: number;
+}
+
+export const CLAUDE_CODE_FETCH_TIMEOUTS: ClaudeCodeFetchTimeouts = {
+  packMs: 600_000,
+  versionMs: 30_000,
+};
+
 /**
  * Fetches the pinned Claude Code into `claude-code/` under this run's directory: `npm pack` of
  * the per-platform package (the binary alone, never the installer, never signed in), untar, and
  * `--version` must print the pinned version.
- * The Mac's own Claude Code is never used or changed. Returns the binary's path.
+ * The Mac's own Claude Code is never used or changed. Returns the binary's path. A failure,
+ * a fetch or `--version` past its limit in `timeouts` included, goes to `onFail`, which exits 1
+ * unless the caller gives its own.
  */
-export function installPinnedClaudeCode(pin: ClaudeCodePin, runDir: string): string {
+export function installPinnedClaudeCode(
+  pin: ClaudeCodePin,
+  runDir: string,
+  onFail: (message: string) => never = fail,
+  timeouts: ClaudeCodeFetchTimeouts = CLAUDE_CODE_FETCH_TIMEOUTS
+): string {
+  const fail = onFail;
   const dir = join(runDir, "claude-code");
   mkdirSync(dir);
   const spec = `${pin.pkg}@${pin.version}`;
@@ -856,10 +945,12 @@ export function installPinnedClaudeCode(pin: ClaudeCodePin, runDir: string): str
     cwd: dir,
     encoding: "utf8",
     env: { ...process.env },
+    timeout: timeouts.packMs,
+    killSignal: "SIGKILL",
   });
   const archive = pack.stdout?.trim().split("\n").pop() ?? "";
   if (pack.status !== 0 || !archive.endsWith(".tgz") || !existsSync(join(dir, archive))) {
-    fail(`npm pack ${spec} failed:\n${pack.stderr ?? pack.error?.message ?? ""}`);
+    fail(`npm pack ${spec} failed:\n${pack.error?.message ?? pack.stderr ?? ""}`);
   }
   const tar = spawnSync("tar", ["xzf", join(dir, archive), "-C", dir], {
     encoding: "utf8",
@@ -870,7 +961,13 @@ export function installPinnedClaudeCode(pin: ClaudeCodePin, runDir: string): str
     fail(`could not unpack ${exe} from ${spec}:\n${tar.stderr ?? ""}`);
   }
   chmodSync(exe, 0o755);
-  const version = spawnSync(exe, ["--version"], { encoding: "utf8", env: { ...process.env } });
+  const version = spawnSync(exe, ["--version"], {
+    encoding: "utf8",
+    env: { ...process.env },
+    timeout: timeouts.versionMs,
+    killSignal: "SIGKILL",
+  });
+  if (version.error) fail(`${exe} --version failed: ${version.error.message}`);
   if (version.status !== 0 || reportedClaudeCodeVersion(version.stdout ?? "") !== pin.version) {
     fail(
       `${exe} --version printed ${JSON.stringify(version.stdout?.trim() ?? "")}, not ${pin.version}`
@@ -917,10 +1014,16 @@ export function stepEnv(
   return env;
 }
 
-/** How a step's process ended: an exit code, or the signal that ended it. */
+/**
+ * How a step's process ended: an exit code, or the signal that ended it. `timedOut` marks a step
+ * killed at its deadline (`waitWithDeadline`), which counts as `TIMED_OUT_CODE` and no signal.
+ */
 export interface StepResult {
   code: number | null;
   signal: NodeJS.Signals | null;
+  timedOut?: true;
+  /** A signal reached the gate itself while the step ran; the run ends after it. */
+  interrupted?: true;
 }
 
 export interface RunningStep {
@@ -966,48 +1069,137 @@ export function startStep(
   };
 }
 
+/**
+ * Waits for a step, killing its process group at `deadlineMs`: SIGTERM, then SIGKILL after
+ * `graceMs`. A step killed that way counts as `TIMED_OUT_CODE`, timed out, with no signal, so
+ * `runSteps` goes on to the next step instead of ending the run.
+ */
+export async function waitWithDeadline(
+  step: RunningStep,
+  deadlineMs: number,
+  graceMs = 10_000
+): Promise<StepResult> {
+  let timedOut = false;
+  let kill: ReturnType<typeof setTimeout> | undefined;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    step.signal("SIGTERM");
+    kill = setTimeout(() => step.signal("SIGKILL"), graceMs);
+  }, deadlineMs);
+  const result = await step.exited;
+  clearTimeout(timer);
+  clearTimeout(kill);
+  if (!timedOut) return result;
+  // The leader has exited; whatever of its group is left goes too.
+  step.signal("SIGKILL");
+  return { code: TIMED_OUT_CODE, signal: null, timedOut: true };
+}
+
 /** The exit code a step counts as: its own, or 128 + the number of the signal that ended it. */
 function codeOf(result: StepResult): number {
   if (result.signal) return 128 + (osConstants.signals[result.signal] ?? 0);
   return result.code ?? 1;
 }
 
+type Ran = { name: string; code: number; timedOut?: true; signal?: NodeJS.Signals };
+
 /**
- * Runs the steps in order. A step ended by a signal ends the run: the gate was interrupted, or a
- * child was killed, and every later step would be red for the same reason or tell nothing.
+ * Runs the steps in order. A signal to the gate (`interrupted`) ends the run, and so does a
+ * signal that ends a required step's process: every later step would be red for the same reason
+ * or tell nothing. A signal that ends an advisory step's own process is recorded in its result,
+ * and the run goes on, so the required steps after it still decide the gate. A failed
+ * `stopOnFailure` step skips every later step but an `independent` one.
  */
-export async function runSteps<S extends { name: string; stopOnFailure?: boolean }>(
-  steps: readonly S[],
-  run: (step: S) => Promise<StepResult>
-): Promise<{ name: string; code: number }[]> {
-  const results: { name: string; code: number }[] = [];
+export async function runSteps<
+  S extends { name: string; stopOnFailure?: boolean; independent?: true; advisory?: true },
+>(steps: readonly S[], run: (step: S) => Promise<StepResult>): Promise<Ran[]> {
+  const results: Ran[] = [];
+  let stopped = false;
   for (const step of steps) {
+    if (stopped && !step.independent) continue;
     const result = await run(step);
     const code = codeOf(result);
-    results.push({ name: step.name, code });
-    if (result.signal) break;
-    if (code !== 0 && step.stopOnFailure) break;
+    const ran: Ran = { name: step.name, code };
+    if (result.timedOut) ran.timedOut = true;
+    if (result.signal) ran.signal = result.signal;
+    results.push(ran);
+    if (result.interrupted || (result.signal && !step.advisory)) break;
+    if (code !== 0 && step.stopOnFailure) stopped = true;
   }
   return results;
 }
 
-type Planned = { name: string; advisory?: true };
-type Ran = { name: string; code: number };
+type Planned = { name: string; advisory?: true; report?: string };
 
 /** Red when a step did not run, or a step that is not advisory ended non-zero. */
 export function gateRed(steps: readonly Planned[], results: readonly Ran[]): boolean {
-  if (results.length < steps.length) return true;
-  return results.some((r, i) => r.code !== 0 && !steps[i]?.advisory);
+  const codes = new Map(results.map((r) => [r.name, r.code] as const));
+  return steps.some((s) => {
+    const code = codes.get(s.name);
+    return code === undefined || (code !== 0 && !s.advisory);
+  });
 }
 
-/** The result of every advisory step that ran, as `--advisory-out` writes it. */
+/** A step's JSON report, or undefined when it wrote none or it does not parse. */
+function readJsonReport(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** One advisory step's result, as `--advisory-out` writes it. */
+export interface AdvisoryResult {
+  name: string;
+  pass: boolean;
+  code: number;
+  /** Killed at its deadline (`waitWithDeadline`). */
+  timedOut?: true;
+  /** The signal that ended the step's own process; `code` is 128 + its number. */
+  signal?: NodeJS.Signals;
+  report?: unknown;
+  /** The step names a report and it is missing or does not parse. */
+  reportUnreadable?: true;
+}
+
+/**
+ * The result of every advisory step that ran, as `--advisory-out` writes it, with the step's
+ * `report` when it has one that reads, and `reportUnreadable` when it names one that does not.
+ */
 export function advisoryResults(
   steps: readonly Planned[],
-  results: readonly Ran[]
-): { name: string; pass: boolean; code: number }[] {
-  return results
-    .filter((_, i) => steps[i]?.advisory)
-    .map((r) => ({ name: r.name, pass: r.code === 0, code: r.code }));
+  results: readonly Ran[],
+  readReport: (path: string) => unknown = readJsonReport
+): AdvisoryResult[] {
+  return results.flatMap((r) => {
+    const step = steps.find((s) => s.name === r.name);
+    if (!step?.advisory) return [];
+    const result: AdvisoryResult = { name: r.name, pass: r.code === 0, code: r.code };
+    if (r.timedOut) result.timedOut = true;
+    if (r.signal) result.signal = r.signal;
+    if (!step.report) return [result];
+    const report = readReport(step.report);
+    if (report === undefined) result.reportUnreadable = true;
+    else result.report = report;
+    return [result];
+  });
+}
+
+/**
+ * Writes the advisory results to `--advisory-out`. A failure is logged through `warn` and never
+ * thrown: the advisory results never change the gate's exit code.
+ */
+export function writeAdvisoryOut(
+  path: string,
+  results: unknown,
+  warn: (line: string) => void = (line) => console.error(line)
+): void {
+  try {
+    writeFileSync(path, `${JSON.stringify(results, null, 2)}\n`);
+  } catch (err) {
+    warn(`[test:macos] could not write the advisory results to ${path}: ${(err as Error).message}`);
+  }
 }
 
 if (import.meta.main) {
@@ -1030,7 +1222,12 @@ if (import.meta.main) {
   const scriptTests = [...new Bun.Glob("scripts/*.test.ts").scanSync({ cwd: ROOT })]
     .sort()
     .map((f) => `./${f}`);
-  const planFor = (exeOf: (version: string) => string, claude = "", canaryOut = "") =>
+  const planFor = (
+    exeOf: (version: string) => string,
+    claude = "",
+    canaryOut = "",
+    factsReport = ""
+  ) =>
     planSteps({
       root: ROOT,
       hermetic: { version: hermeticPin, exe: exeOf(hermeticPin) },
@@ -1038,6 +1235,7 @@ if (import.meta.main) {
       release: { version: releaseBunVersion, exe: exeOf(releaseBunVersion) },
       scriptTests,
       canary: { claude, out: canaryOut },
+      factsReport,
       tier,
       part,
       jobs,
@@ -1064,12 +1262,14 @@ if (import.meta.main) {
     const plan = planFor(
       (version) => `<bun@${version}>`,
       claudePin ? `<claude@${claudePin.version}>` : "",
-      canaryOutputDir(tmpdir(), true)
+      canaryOutputDir(tmpdir(), true),
+      join(tmpdir(), "claudish-test-macos-<run>", FACTS_REPORT)
     );
     for (const { steps } of plan)
       for (const s of steps) {
         const env = runsPackageScript(s) ? `BUN_OPTIONS=${NO_ENV_FILE} ` : "";
-        console.log(`[test:macos] would run (${s.cwd}): ${env}${s.args.join(" ")}`);
+        const how = s.advisory ? "would run advisory" : "would run";
+        console.log(`[test:macos] ${how} (${s.cwd}): ${env}${s.args.join(" ")}`);
       }
     process.exit(0);
   }
@@ -1106,7 +1306,13 @@ if (import.meta.main) {
   // this run's own, made only when the plan has a canary step. It outlives the run directory, so
   // a red canary can be read after the gate exits; old ones are left to macOS's $TMPDIR purge.
   const canaryOut = runsCanary(unfetched) ? canaryOutputDir(tmpdir(), false) : "";
-  const groups = planFor((version) => buns.get(version)?.exe ?? "", claude, canaryOut);
+  // Read back into the advisory results before the run directory is removed at exit.
+  const groups = planFor(
+    (version) => buns.get(version)?.exe ?? "",
+    claude,
+    canaryOut,
+    join(runDir, FACTS_REPORT)
+  );
   const binDirOf = new Map([...buns].map(([v, bun]) => [v, bun.dir] as const));
 
   console.log(`[test:macos] tier ${tier}`);
@@ -1124,27 +1330,33 @@ if (import.meta.main) {
       cwd: step.cwd,
       env: stepEnv(step, binDirOf.get(step.bun.version) ?? "", magmuxDir),
     });
-    const result = await running.exited;
+    const result = step.deadlineMs
+      ? await waitWithDeadline(running, step.deadlineMs)
+      : await running.exited;
     running = null;
     const secs = ((performance.now() - started) / 1000).toFixed(0);
-    const how = result.signal ? `signal ${result.signal}` : `exit ${result.code}`;
+    const how = result.timedOut
+      ? `timed out after ${(step.deadlineMs ?? 0) / 1000} s, killed, counted as exit ${result.code}`
+      : result.signal
+        ? `signal ${result.signal}`
+        : `exit ${result.code}`;
     console.log(`[test:macos] ◀ ${step.name}: ${how}, ${secs} s`);
-    return interrupted ? { code: result.code, signal: result.signal ?? interrupted } : result;
+    return interrupted
+      ? { code: result.code, signal: result.signal ?? interrupted, interrupted: true }
+      : result;
   });
 
   console.log("\n[test:macos] summary");
-  results.forEach((r, i) => {
-    const verdict = r.code === 0 ? "PASS" : "FAIL";
-    const label = steps[i]?.advisory ? `ADVISORY ${verdict}` : verdict;
-    console.log(`  ${label}  ${r.name}`);
-  });
-  for (const s of steps.slice(results.length)) console.log(`  SKIP  ${s.name}`);
-  if (args.advisoryOut) {
-    writeFileSync(
-      args.advisoryOut,
-      `${JSON.stringify(advisoryResults(steps, results), null, 2)}\n`
-    );
+  for (const s of steps) {
+    const r = results.find((x) => x.name === s.name);
+    if (!r) {
+      console.log(`  SKIP  ${s.name}`);
+      continue;
+    }
+    const verdict = r.code === 0 ? "PASS" : r.timedOut ? "TIMED OUT" : "FAIL";
+    console.log(`  ${s.advisory ? `ADVISORY ${verdict}` : verdict}  ${r.name}`);
   }
+  if (args.advisoryOut) writeAdvisoryOut(args.advisoryOut, advisoryResults(steps, results));
   if (interrupted) {
     console.log(`[test:macos] stopped by ${interrupted}: do not tag.`);
     process.exit(128 + (osConstants.signals[interrupted] ?? 0));
