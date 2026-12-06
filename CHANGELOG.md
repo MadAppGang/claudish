@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [14.32.6] - 2026-12-06
+
+### Bug Fixes
+
+- extend the prompt deadline while a slow slot draws typed text *(team)* ([`ee68650`](https://github.com/MadAppGang/claudish/commit/ee686503d0c834d825c4568c594b0ef17f447b54))
+
+### Documentation
+
+- update CHANGELOG.md for v14.32.5([`fce98c3`](https://github.com/MadAppGang/claudish/commit/fce98c354d5b6c4d9204cc18221386ad35498a24))
+
 ## [14.32.5] - 2026-12-05
 
 ### Documentation
