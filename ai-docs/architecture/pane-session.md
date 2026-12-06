@@ -727,7 +727,22 @@ whole 120 s. During the wait past 30 s nothing is sent: no text, no Enter, no pa
 queued behind it stay queued. A boot dialog or vim mode the gate reports ends it at once; so do the
 pane's exit, magmux's exit, `pane_lost`, cancel and the session's own timeout. The wait adds no timer:
 the evaluation ticker checks it. With Enter never pressed, with nothing typed, and after a lost reply
-or `maybeSubmitted`, the 30 s deadline is unchanged.
+or `maybeSubmitted`, the 30 s deadline is unchanged, except after a proven draw (below).
+
+**A proven draw moves the deadline, to the same cap.** A child that reads typed input slower than
+magmux's typing deadline makes no progress inside a fixed 30 s: each stopped send's written part is
+drawn, then cleared and the whole line typed again, each later send gets a smaller `readyTimeoutMs`
+and so a shorter typing deadline, and once less than about 14 s remain no send fits. A slot whose
+boot took 19.7 s failed this way, stopped twice, both written parts drawn. So once a settled draw
+proves the child read this admission's bytes (`box_drawn_written_part`,
+`box_drawn_other_after_mismatch` on the written part, `box_drawn_after_mismatch`: the points that
+call `noteReadWhole`), the deadline moves to leave room for one full send of the next step
+(`fullSendRoomMs`: its fixed part, the 2 s client slack and magmux's 10 s default ready wait, plus a
+command TYPE's Enter reserve), anomaly `admit_extended:drawn` (`extendOnDraw`). It never moves
+earlier, and never past the record wait's cap: 120 s after the session started for the created
+prompt, `UNPROVEN_RECORD_WAIT_MS` after the admission started for a later one. So `team` run's
+120 s STARTING bound holds. A box that draws nothing, a start of the line that is only waited on,
+and other text with no written part move nothing: a stalled child still fails at its 30 s.
 
 The failure's first line says only what was observed: magmux's answer, then what the last trusted
 frame shows, then the record (`magmux not_accepted still_in_box: Enter pressed, line then still in the
@@ -812,8 +827,12 @@ runs, on trusted frames, until the box settles for `DRAW_SETTLE_MS`; a box settl
 written part ends it (`partOnly`), anomaly `box_drawn_written_part`, and the admission clears the
 box and types the line again (`clearFirst`). That part was all that was sent, so once it is drawn
 nothing of the copy is unread (`noteReadWhole`): the unread-copy bookkeeping remembers nothing for
-it. The prefix wait (a settled start of the line is never acted on) is kept only for a reply that
-says the whole line was written (`writes == writesTotal`) or carries no counts. A `busy` reply
+it, and the deadline leaves room for the copy typed again (the proven draw above). The room check
+before the clear counts the clear's own longest wait (`roomAfterClear`: `CLEAR_WAIT_MS` and
+`GATE_POLL_MS` for a newer reading, then `CLEAR_WAIT_MS` for `ready`), so a clear with no send
+after it is never made, and when no send fits the pre-check still stops vim mode or a boot dialog
+at once. The prefix wait (a settled start of the line is never acted on) is kept only for a reply
+that says the whole line was written (`writes == writesTotal`) or carries no counts. A `busy` reply
 that typed carries the same counts and is read the same way. A stop for `dialog` keeps the
 written part too: a boot dialog is a stop row as before, and a runtime dialog (permission,
 question, plan, select) covers the box, which holds the wait, and once the box is located again
@@ -1173,7 +1192,9 @@ submit whose reply was lost; a stop row; a ctrl-u not sent; `/quit`; the copy's 
 while another prompt waits or while idle; a TYPE verified in the box, or a drawn line, before a
 lost Enter; a lost TYPE reply and a `busy` that typed; a `send_input` follow-up without Read; a
 send stopped after 2 of 7 writes, cleared and typed again with no wait to the deadline, and the
-same box with no counts, still waited on; and, with the real follower, a copy shown whole and
+same box with no counts, still waited on; a slow child stopped twice with each written part
+drawn, accepted on its third copy past 30 s, and one whose box never draws, ending at its own
+deadline with no clear; and, with the real follower, a copy shown whole and
 gone whose record is read at "gone", a held command accepting its own record, a copy released
 while `/exit` waits on it, a record read in the evaluate that starts the queued prompt, a
 written part ending in a space, a `busy` that stopped partway, a stop for a runtime dialog, and a
@@ -1247,7 +1268,9 @@ ADMITTING until its deadline expires it. For `submit` and `type` that means noth
 was sent; for `enter` the TYPE before it was already sent, and only the Enter is missing. That idle
 stretch records the anomaly `send_no_room:<step>` (`submit`, `type` or `enter`), so
 `get_diagnostics` says why the step's send was not made instead of showing an admission that
-simply stopped.
+simply stopped. The room is checked before the leftover is cleared (`beforeSend`): no box is
+cleared when no send fits after it, so a drawn written part stays in the box and the failure shows
+it, where the clear once ran first and left an empty box with nothing typed into it.
 
 **Why neither a lost prompt nor a doubled one can happen (D-A, D-B), by construction.** D-A was two
 10 s timers racing: claudish's ctrl-u nudge emptied the box, its screen-based acceptance then saw

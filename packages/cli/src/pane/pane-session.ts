@@ -2358,6 +2358,23 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       return "waited";
     }
     if (adm.step === "enter") return "send";
+    // no send fits once the clear has taken its time: nothing is cleared, so the box keeps what
+    // it shows. The pre-check still stops on vim mode or a boot dialog at once; otherwise a send
+    // that would fit only without the clear would type behind the leftover, so the loop waits
+    // until none fits at all, and `attemptOnce` says why nothing was sent and ends the loop
+    if (!this.roomAfterClear(adm)) {
+      const pre = await this.precheckGate(adm);
+      if (pre !== "send") return pre;
+      await this.waitFor(
+        () =>
+          !this.admitting(adm) ||
+          readyTimeoutFor(adm.step, adm.line, adm.deadline - Date.now()) === null,
+        Math.max(0, adm.deadline - Date.now())
+      );
+      if (!this.admitting(adm)) return "stopped";
+      // a dialog or vim mode that appeared during the wait stops on its own reason
+      return this.precheckGate(adm);
+    }
     // R1.5.2 / R1.5.3: clear leftover text BEFORE a send that types; a clear whose keys were
     // not sent types nothing behind it, and the loop clears again
     const cleared = await this.clearLeftover(adm);
@@ -2367,6 +2384,23 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       return "waited";
     }
     return this.precheckGate(adm);
+  }
+
+  /**
+   * Whether a send of the current step still fits after `clearLeftover` has taken its longest:
+   * a lost TYPE on another connection waited out, then for `clearFirst` the wait for a newer
+   * reading (`clearOwnLeftover`), then the wait for a fresh `ready` after the keys (`clearBox`),
+   * plus one `GATE_POLL_MS` for the ctrl-u reply's round trip and the waits' last poll.
+   */
+  private roomAfterClear(adm: Admission): boolean {
+    const lost = adm.lostType;
+    let cost =
+      lost && (lost.client !== this.client || lost.client.isClosed)
+        ? Math.max(0, lost.until - Date.now())
+        : 0;
+    if (adm.clearFirst) cost += CLEAR_WAIT_MS + GATE_POLL_MS + CLEAR_WAIT_MS + GATE_POLL_MS;
+    else if (this.gateNow()?.reason === "box_not_empty") cost += CLEAR_WAIT_MS + GATE_POLL_MS;
+    return readyTimeoutFor(adm.step, adm.line, adm.deadline - Date.now() - cost) !== null;
   }
 
   /** `not_accepted`: Enter withheld (`text_mismatch`, `empty_box`) or pressed (the other two). */
@@ -2589,6 +2623,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (seen?.match === "line") {
       this.anomaly("box_drawn_after_mismatch");
       this.noteReadWhole(adm);
+      this.extendOnDraw(adm, "enter");
       if (adm.plan.mode === "command" && !(await this.menuCheck(adm))) {
         await this.menuWait(adm);
         return;
@@ -2605,11 +2640,29 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       adm.writtenPart = null;
       markClearFirst(adm);
       adm.step = typingStep(adm.plan);
+      this.extendOnDraw(adm, adm.step);
       return;
     }
     this.anomaly("box_drawn_other_after_mismatch");
     markClearFirst(adm);
     adm.step = typingStep(adm.plan);
+  }
+
+  /**
+   * A settled draw proved the child read this admission's bytes: it is slow, not stalled. The
+   * deadline moves to leave room for one full send of `next`, never earlier, and no later than
+   * the cap of an unproven Enter's record wait (`recordWaitEnd`): boot and admission together
+   * after the session started for the created prompt, else `UNPROVEN_RECORD_WAIT_MS` after the
+   * admission started. A child that draws nothing never moves it.
+   */
+  private extendOnDraw(adm: Admission, next: SubmitStep): void {
+    const cap = adm.initial
+      ? this.startedAtMs + BOOT_TIMEOUT_MS + ADMIT_TIMEOUT_MS
+      : adm.startedAt + this.t("unprovenRecordWaitMs", UNPROVEN_RECORD_WAIT_MS);
+    const to = Math.min(Date.now() + fullSendRoomMs(next, adm.line), cap);
+    if (to <= adm.deadline) return;
+    adm.deadline = to;
+    this.anomaly("admit_extended:drawn");
   }
 
   /** The earlier copy `copy` showed whole and then left the box (`afterDraw`). */
@@ -5159,14 +5212,28 @@ function fixedSendMs(step: SubmitStep, line: string): number {
  * `MIN_READY_TIMEOUT_MS` (`ENTER_MIN_READY_TIMEOUT_MS` for an Enter-only send).
  */
 export function readyTimeoutFor(step: SubmitStep, line: string, leftMs: number): number | null {
-  const reserve =
-    step === "type" ? fixedSendMs("enter", line) + SEND_CLIENT_SLACK_MS + MIN_READY_TIMEOUT_MS : 0;
   const rt = Math.min(
     SEND_READY_WAIT_DEFAULT_MS,
-    leftMs - fixedSendMs(step, line) - SEND_CLIENT_SLACK_MS - reserve
+    leftMs - fixedSendMs(step, line) - SEND_CLIENT_SLACK_MS - enterReserveMs(step, line)
   );
   const floor = step === "enter" ? ENTER_MIN_READY_TIMEOUT_MS : MIN_READY_TIMEOUT_MS;
   return rt < floor ? null : Math.floor(rt);
+}
+
+/** What a command's TYPE leaves for its Enter SUBMIT (`readyTimeoutFor`); nothing for any other step. */
+function enterReserveMs(step: SubmitStep, line: string): number {
+  if (step !== "type") return 0;
+  return fixedSendMs("enter", line) + SEND_CLIENT_SLACK_MS + MIN_READY_TIMEOUT_MS;
+}
+
+/** The time left at which `readyTimeoutFor` gives `step` magmux's full default readiness wait. */
+function fullSendRoomMs(step: SubmitStep, line: string): number {
+  return (
+    fixedSendMs(step, line) +
+    SEND_CLIENT_SLACK_MS +
+    SEND_READY_WAIT_DEFAULT_MS +
+    enterReserveMs(step, line)
+  );
 }
 
 /** What the screen showed of an earlier prompt's copy that may be unread, at the deadline. */
