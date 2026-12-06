@@ -352,7 +352,7 @@ export const PREDEFINED_ENDPOINTS: readonly PredefinedEndpoint[] = [
     apiPath: "/v1/chat/completions",
     format: "openai",
     apiKeyEnvVar: "MARTLLM_API_KEY",
-    apiKeyUrl: "https://martllm.com/dashboard/keys",
+    apiKeyUrl: "https://martllm.com/signup",
     description: "MartLLM prepaid multi-vendor model marketplace API (martllm@)",
     evidence: {
       tier: "live",
