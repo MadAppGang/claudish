@@ -1681,6 +1681,166 @@ describe("a send magmux stopped partway", () => {
     expect(sent.filter(isClear)).toHaveLength(0);
     expect(sc.accepted).toBe(false);
   }, 30_000);
+
+  /**
+   * A child that reads typed input slower than magmux's typing deadline: each stopped send
+   * takes the whole `readyTimeoutMs` it was given (magmux waiting on the box for every chunk),
+   * and `drawn` is what the box shows once the reply is back (null: nothing is ever drawn).
+   */
+  function slowChild(s: PaneSessionImpl, sc: Scripted, drawn: string | null): void {
+    const client = (s as any).client;
+    const inner = client.request.bind(client) as (
+      m: Record<string, unknown>
+    ) => Promise<MagmuxReply>;
+    client.request = async (message: Record<string, unknown>): Promise<MagmuxReply> => {
+      const reply = await inner(message);
+      const stopped = (reply as { typingStopped?: unknown }).typingStopped !== undefined;
+      if (isTyped(message) && stopped) {
+        await Bun.sleep(Number(message.readyTimeoutMs));
+        if (drawn !== null) sc.box = drawn;
+      }
+      return reply;
+    };
+  }
+
+  // REGRESSION: a slow child's proven partial draws must not exhaust the admission bound
+  test("a slow child stopped twice at the deadline, each written part drawn: the third copy is typed and accepted, no box cleared without a send after it", async () => {
+    const s = session();
+    const stopped = mismatchStopped({ writes: 2, writesTotal: 7, typingStopped: "deadline" });
+    const sc = wire(s, [stopped, stopped, ACCEPTED]);
+    slowChild(s, sc, LONG.slice(0, 64));
+    const adm = admit(s, 30_000, LONG);
+    await (s as any).runAdmission(adm);
+    const sent = messagesOf(sc);
+    const anomalies = s.snapshot().anomalies;
+    // both stopped copies were drawn: the child read them, it is slow, not stalled
+    expect(anomalies).toContain("box_drawn_written_part ×2");
+    expect(anomalies).not.toContain("send_no_room:submit");
+    expect(anomalies.some((a) => a.startsWith("admit_extended:drawn"))).toBe(true);
+    // a clear is only ever followed by the copy it made room for
+    expect(sent.findLastIndex(isClear)).toBeLessThan(sent.findLastIndex(isTyped));
+    expect(sent.filter(isTyped)).toHaveLength(3);
+    expect(sc.accepted).toBe(true);
+  }, 60_000);
+
+  test("a slow child stopped at the deadline whose box never draws: no clear, no second copy, and it ends at its own deadline", async () => {
+    const s = session();
+    const sc = wire(s, [
+      mismatchStopped({ writes: 2, writesTotal: 7, typingStopped: "deadline" }),
+      ACCEPTED,
+    ]);
+    slowChild(s, sc, null);
+    const adm = admit(s, 16_000, LONG);
+    const deadline = adm.deadline;
+    await (s as any).runAdmission(adm);
+    const sent = messagesOf(sc);
+    expect(sent.filter(isTyped)).toHaveLength(1);
+    expect(sent.filter(isClear)).toHaveLength(0);
+    expect(sc.accepted).toBe(false);
+    expect(adm.deadline).toBe(deadline);
+    expect(Date.now()).toBeGreaterThanOrEqual(deadline);
+    expect(Date.now() - deadline).toBeLessThan(1_500);
+    expect(s.snapshot().anomalies).not.toContain("admit_extended:drawn");
+  }, 30_000);
+
+  /** The least time left at which `readyTimeoutFor` gives `step` of `line` a send. */
+  function firstFitMs(step: "submit" | "type" | "enter", line: string): number {
+    let left = 0;
+    while (readyTimeoutFor(step, line, left) === null) left++;
+    return left;
+  }
+
+  test("no send fits: a pending clear that would leave no room after it sends no ctrl-u, the box keeps its text, send_no_room", async () => {
+    const s = session();
+    const sc = wire(s, [ACCEPTED]);
+    // the gate keeps reading the box as full, so a clear would wait its whole bound for `ready`
+    sc.box = "draft left here";
+    sc.gateBox = "draft left here";
+    // room for a send now, by 100 ms, but not once a clear has taken its time
+    const adm = admit(s, firstFitMs("submit", LINE) + 100);
+    adm.clearFirst = true;
+    adm.clearAfter = Date.now() - 1_000;
+    await (s as any).runAdmission(adm);
+    const sent = messagesOf(sc);
+    expect(sent.filter(isClear)).toHaveLength(0);
+    expect(sent.filter(isTyped)).toHaveLength(0);
+    expect(sc.box).toBe("draft left here");
+    expect(s.snapshot().anomalies).toContain("send_no_room:submit");
+    expect(s.snapshot().anomalies).not.toContain("send_no_room:submit ×2");
+  }, 20_000);
+
+  test("no send fits and the gate reads vim mode: the admission stops on vim mode, not on send_no_room", async () => {
+    const s = session();
+    const sc = wire(s, [ACCEPTED]);
+    (s as any).gateNow = () => ({
+      ready: false,
+      reason: "vim_mode",
+      dialog: null,
+      detail: "vim editing mode is on",
+      receivedAt: Date.now(),
+    });
+    const adm = admit(s, firstFitMs("submit", LINE) - 100);
+    await (s as any).runAdmission(adm);
+    const anomalies = s.snapshot().anomalies;
+    expect(anomalies).toContain("gate_vim_mode");
+    expect(anomalies).not.toContain("send_no_room:submit");
+    expect(adm.stopped).toBe(true);
+    expect(messagesOf(sc)).toHaveLength(0);
+  }, 20_000);
+
+  test("no send fits once the clear's reply and the ready wait's last poll are counted: no ctrl-u, the box keeps its text", async () => {
+    const s = session();
+    const sc = wire(s, [ACCEPTED]);
+    // the gate keeps reading the box as full, so the clear waits its whole bound for `ready`
+    sc.box = "draft left here";
+    sc.gateBox = "draft left here";
+    const client = (s as any).client;
+    const inner = client.request.bind(client) as (
+      m: Record<string, unknown>
+    ) => Promise<MagmuxReply>;
+    client.request = async (message: Record<string, unknown>): Promise<MagmuxReply> => {
+      // the ctrl-u reply takes 50 ms to come back
+      if (isClear(message)) await Bun.sleep(50);
+      return inner(message);
+    };
+    // the next 100 ms refresh reads the full box
+    await Bun.sleep(150);
+    // room for a send after the ready wait alone, by 10 ms, but not after the reply's round trip
+    const adm = admit(s, firstFitMs("submit", LINE) + 1_000 + 10);
+    await (s as any).runAdmission(adm);
+    const sent = messagesOf(sc);
+    // a clear is only ever followed by the copy it made room for
+    expect(sent.filter(isClear)).toHaveLength(0);
+    expect(sent.filter(isTyped)).toHaveLength(0);
+    expect(sc.box).toBe("draft left here");
+    expect(s.snapshot().anomalies).toContain("send_no_room:submit");
+  }, 20_000);
+
+  test("no send fits and a trust dialog opens while the loop waits: the admission stops on first_run_dialog, not on send_no_room", async () => {
+    const s = session();
+    const sc = wire(s, [ACCEPTED]);
+    sc.box = "draft left here";
+    sc.gateBox = "draft left here";
+    // room for a send now, by 500 ms, but not once a clear has taken its time
+    const adm = admit(s, firstFitMs("submit", LINE) + 500);
+    adm.clearFirst = true;
+    adm.clearAfter = Date.now() - 1_000;
+    const done = (s as any).runAdmission(adm) as Promise<void>;
+    await Bun.sleep(200);
+    (s as any).gateNow = () => ({
+      ready: false,
+      reason: "dialog:trust",
+      dialog: "trust",
+      detail: "a trust dialog is open",
+      receivedAt: Date.now(),
+    });
+    await done;
+    const anomalies = s.snapshot().anomalies;
+    expect(anomalies).toContain("gate_boot_dialog:trust");
+    expect(anomalies).not.toContain("send_no_room:submit");
+    expect(adm.stopped).toBe(true);
+    expect(messagesOf(sc)).toHaveLength(0);
+  }, 20_000);
 });
 
 describe("the copy watch is set whenever a copy is remembered", () => {
