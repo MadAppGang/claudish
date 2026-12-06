@@ -53,7 +53,7 @@ lives in `ROADMAP.md`.
   strip. Read before editing `view/`, `herdr/`,
   `pane/view-contract.ts`, `pane/view-socket.ts`, the magmux argv or floor, or
   `isStrippedFromChildEnv`
-- `custom-endpoints.md`, `predefined-endpoints.md` — user config; the 25-vendor bundled catalog
+- `custom-endpoints.md`, `predefined-endpoints.md` — user config; the 26-vendor bundled catalog
 - `onepassword.md` — secret resolution, the four denial causes, the handshake lock, route pinning
 - `keychain.md` — the macOS Keychain backend: enumerate-for-presence vs read-for-value, read-at-use keys (`vaultKeyReadAtUse`, never written into `process.env`; the Claude API), the `security` traps, the Providers-tab write/delete
 - `credential-files.md` — a long-lived process follows its credential FILE: stat-and-reload on change, the four disk states and why "unreadable" never signs a user out, compare-and-set on the refresh-token lineage so a refresh cannot undo a login. Read before touching `credential-file.ts`, a file-backed OAuth login (`grok-oauth.ts`, `kimi-oauth.ts`, `devin-credentials.ts`) or adding one

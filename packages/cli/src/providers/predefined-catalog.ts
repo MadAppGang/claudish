@@ -345,4 +345,21 @@ export const PREDEFINED_ENDPOINTS: readonly PredefinedEndpoint[] = [
       "Tuning Engines enterprise LLM gateway (tuningengines@); self-hosted instances point TUNING_ENGINES_BASE_URL at their own host",
     evidence: { tier: "probe", verdict: "auth-realm", status: 401, measuredAt: "2026-08-14" },
   },
+  {
+    name: "martllm",
+    displayName: "MartLLM",
+    baseUrl: "https://api.martllm.com",
+    apiPath: "/v1/chat/completions",
+    format: "openai",
+    apiKeyEnvVar: "MARTLLM_API_KEY",
+    apiKeyUrl: "https://martllm.com/dashboard/keys",
+    description: "MartLLM prepaid multi-vendor model marketplace API (martllm@)",
+    evidence: {
+      tier: "live",
+      verdict: "auth-realm",
+      status: 401,
+      measuredAt: "2026-12-06",
+      note: "a real turn ran through claudish (`--probe martllm@deepseek/deepseek-v4.1-flash`, 6.82s). The invalid-key probe alone does not prove the route here: MartLLM checks the key before routing, so a bogus sibling path also answers 401",
+    },
+  },
 ];
