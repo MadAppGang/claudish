@@ -400,6 +400,7 @@ All 25 rows ship *probe*-verified — the configured path was confirmed to reach
 | `AIMLAPI_API_KEY` | AI/ML API (`aimlapi@`) | |
 | `REQUESTY_API_KEY` | Requesty (`requesty@`) | |
 | `NANOGPT_API_KEY` | NanoGPT (`nanogpt@`) | |
+| `MARTLLM_API_KEY` | MartLLM (`martllm@`) | |
 | `COHERE_API_KEY` | Cohere (`cohere@`) | OpenAI-compatibility layer |
 | `SCALEWAY_API_KEY` | Scaleway Generative APIs (`scaleway@`) | |
 | `UPSTAGE_API_KEY` | Upstage Solar (`upstage@`) | |

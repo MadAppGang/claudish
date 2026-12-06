@@ -1222,7 +1222,7 @@ Each valid custom endpoint calls `registerRuntimeProvider()` (injects into the p
 
 ### Predefined endpoints
 
-25 vendors ship inside the package as a bundled catalog (`providers/predefined-catalog.ts`). Each row compiles into exactly the complex `customEndpoints` entry documented above and travels the same registration path — there is no separate transport or provider table.
+26 vendors ship inside the package as a bundled catalog (`providers/predefined-catalog.ts`). Each row compiles into exactly the complex `customEndpoints` entry documented above and travels the same registration path — there is no separate transport or provider table.
 
 **A bundled row activates only when its key is already present locally** — the vendor's own env var (e.g. `GROQ_API_KEY`), one of its aliases, `CUSTOM_<NAME>_KEY`, `config.apiKeys`, or (on macOS, when the backend is enabled) the **Keychain**. The check is synchronous. The Keychain qualifies because presence for every vendor is answered by a single enumeration rather than a lookup per vendor; 1Password cannot be reached synchronously at all, so a key stored *only* behind an `op://` reference will not make its vendor appear — use `enable` below, export the variable, or copy it into the Keychain with `claudish keychain import`.
 
@@ -1253,7 +1253,7 @@ Other behaviours worth knowing:
 - **No model list ships with a row.** Catalog vendors get a free-text model prompt in the picker; model metadata comes from models-index or is absent.
 - **Nothing claudish ships puts a bundled row in a bare-name routing chain.** No row declares native model patterns or a legacy prefix, and none is bound to a route in the cloud models catalog, so a row is reachable only as `vendor@model` — an ambient key can add a picker row but cannot silently receive a request. Routing proposes a provider only when a catalog connection resolves to it, so an unbound row cannot be proposed for any model. (`together` and `fireworks` are bound on purpose: they are gateways the catalog maps, and activating one is you naming it.) The other exception is also your own doing: the fallback is appended to every bare chain, so setting `"defaultProvider": "groq"` does route bare names there.
 - An invalid `predefinedEndpoints` block warns once and is treated as absent, never as "off".
-- **Evidence:** every shipped row is *probe*-verified — its configured path was confirmed to reach the vendor's own auth layer, and a deliberately bogus sibling path was confirmed to answer differently. **No row is live-verified**; that establishes the route, not the vendor's streaming dialect on a successful turn.
+- **Evidence:** every shipped row except `martllm` is *probe*-verified — its configured path was confirmed to reach the vendor's own auth layer, and a deliberately bogus sibling path was confirmed to answer differently; that establishes the route, not the vendor's streaming dialect on a successful turn. `martllm` is *live*-verified: a real turn ran through claudish with a real key (its auth layer answers 401 on every path, so the invalid-key probe could not tell the route apart).
 
 ---
 
