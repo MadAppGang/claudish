@@ -135,3 +135,11 @@ gtd/sessions/
 
 # per-file test timing written by `bun run test` (scripts/ci-tests.ts --local)
 junit-*.xml
+
+# Added by magus
+# Personal Claude settings belong to each developer and should not be shared.
+.claude/settings.local.json
+# Runtime lock files are local process state and should be regenerated locally.
+.claude/scheduled_tasks.lock
+# Local claudemem indexes are generated from the repo and should not be committed.
+.claudemem/
