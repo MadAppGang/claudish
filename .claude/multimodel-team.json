@@ -3,15 +3,18 @@
   "lastUpdated": "2026-09-02T10:19:57Z",
   "defaultModels": [
     "internal",
-    "gpt-5.6-sol",
-    "gemini-3.7-flash",
-    "grok-4.6",
-    "kimi-k3",
-    "glm-5.3",
-    "qwen3.8-max"
+    "gpt-6.2-sol",
+    "gemini-4-neon",
+    "kimi-k3.1-pro",
+    "glm-5.3"
   ],
   "defaultThreshold": "majority",
   "contextPreferences": {
+    "research": [
+      "internal",
+      "gpt-6.2-sol",
+      "gemini-4-neon"
+    ],
     "review": [
       "internal",
       "gpt-5.6-sol",

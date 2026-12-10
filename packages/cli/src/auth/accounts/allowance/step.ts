@@ -26,12 +26,14 @@
  * (the demand is then read in that window's fractions).
  */
 
-import { finishView, usable, windowBlocks } from "./capacity.js";
+import { finishView, windowBlocks } from "./capacity.js";
+import { switchAtOf } from "./request.js";
 import type {
   AccountId,
   AccountView,
   AllowanceConfig,
   Ms,
+  SwitchThresholds,
   ViewWindow,
   WindowKey,
 } from "./types.js";
@@ -49,6 +51,8 @@ export interface SimWorld {
   waste: number;
   /** Each account's governing remaining (window fraction) just before its FIRST governing reset in the grid. */
   leftoverAtReset: Record<AccountId, number | null>;
+  /** The account that served last: the one in use, kept from bucket to bucket. */
+  current: AccountId | null;
 }
 
 export interface BucketOutcome {
@@ -95,7 +99,7 @@ export function createWorld(views: readonly AccountView[], now: Ms): SimWorld {
   const copies = views.map(copyView);
   const leftoverAtReset: Record<AccountId, number | null> = {};
   for (const v of copies) leftoverAtReset[v.account] = null;
-  return { start: hourStart(now), views: copies, waste: 0, leftoverAtReset };
+  return { start: hourStart(now), views: copies, waste: 0, leftoverAtReset, current: null };
 }
 
 /** An independent copy of a world: the search branches one per node. */
@@ -105,6 +109,7 @@ export function cloneWorld(world: SimWorld): SimWorld {
     views: world.views.map(copyView),
     waste: world.waste,
     leftoverAtReset: { ...world.leftoverAtReset },
+    current: world.current,
   };
 }
 
@@ -129,8 +134,32 @@ export function capacityCu(view: AccountView): number {
   return Number.isFinite(cap) ? Math.max(0, cap) : 0;
 }
 
-/** Apply the resets due by `at`; true when a window changed. */
-function applyResets(world: SimWorld, view: AccountView, at: Ms): boolean {
+/**
+ * cu the account can take before a window reaches its switch-at
+ * (`switchAtOf`): `min_w (r_w − (1 − s_w))/β_w`, never below 0. At the default
+ * switch-at of 100 % it is `capacityCu`.
+ */
+export function capacityUnderSwitchAt(view: AccountView, thresholds: SwitchThresholds): number {
+  let cap = Number.POSITIVE_INFINITY;
+  for (const w of view.windows) {
+    if (w.remaining === null) continue;
+    const headroom = w.remaining - (1 - switchAtOf(view, w.slot, thresholds));
+    cap = Math.min(cap, Math.max(0, headroom) / simBeta(view, w.key));
+  }
+  return Number.isFinite(cap) ? Math.max(0, cap) : 0;
+}
+
+/**
+ * Apply the resets due by `at`; true when a window changed. What a governing reset books as
+ * lost (`waste`, `leftoverAtReset`) is what was left below the window's switch-at mark: the
+ * account's full is its switch-at, so one stopped at 99 % of a 99 % switch-at loses nothing.
+ */
+function applyResets(
+  world: SimWorld,
+  view: AccountView,
+  at: Ms,
+  thresholds: SwitchThresholds
+): boolean {
   let changed = false;
   for (const w of view.windows) {
     if (w.remaining === null) continue;
@@ -148,9 +177,10 @@ function applyResets(world: SimWorld, view: AccountView, at: Ms): boolean {
     while (w.resetAt !== null && w.resetAt <= at) {
       changed = true;
       if (w.key === view.governing) {
-        world.waste += w.remaining / simBeta(view, w.key);
+        const lost = Math.max(0, w.remaining - (1 - switchAtOf(view, w.slot, thresholds)));
+        world.waste += lost / simBeta(view, w.key);
         if (world.leftoverAtReset[view.account] === null)
-          world.leftoverAtReset[view.account] = w.remaining;
+          world.leftoverAtReset[view.account] = lost;
       }
       w.remaining = 1;
       w.rejected = false;
@@ -180,6 +210,17 @@ function charge(view: AccountView, cu: number, at: Ms): void {
 function spend(w: ViewWindow, used: number, at: Ms): void {
   if (w.remaining === null) return;
   w.remaining = Math.max(0, w.remaining - used);
+  // A fixed window not open yet (no reset time: an unopened Claude 5-hour window)
+  // opens at its first use and resets one length later, as the vendor does.
+  if (
+    w.semantics !== "sliding" &&
+    w.resetAt === null &&
+    used > 0 &&
+    w.lengthMinutes !== null &&
+    w.lengthMinutes > 0
+  ) {
+    w.resetAt = at + w.lengthMinutes * MINUTE_MS;
+  }
   if (w.semantics === "sliding" && w.lengthMinutes !== null) {
     const releases = w.releases ?? [];
     releases.push({ at: at + w.lengthMinutes * MINUTE_MS, amount: used });
@@ -211,16 +252,26 @@ export function stepBucket(
   k: number,
   demand: number,
   decideFn: DecideFn,
-  cfg: Pick<AllowanceConfig, "SHORT_WINDOW_MAX_MIN">
+  cfg: Pick<AllowanceConfig, "SHORT_WINDOW_MAX_MIN"> &
+    Partial<Pick<AllowanceConfig, "thresholds" | "provider">>
 ): BucketOutcome {
   const at = world.start + k * HOUR_MS;
 
   // 1. Resets due by h_k, before the bucket is served. A view is re-finished only
   // when it changed: binding and governing depend on nothing else, and no
   // decision in a simulation reads `deliverable`.
-  world.views = world.views.map((v) => (applyResets(world, v, at) ? finishView(v, at) : v));
+  world.views = world.views.map((v) =>
+    applyResets(world, v, at, cfg.thresholds ?? {}) ? finishView(v, at) : v
+  );
   const remainingAtStart = remainingOf(world.views);
-  const usableAtStart = world.views.some(usable);
+  // Able to serve: no window empty or rejected, and not inside a quota rejection's
+  // exhaustedUntil (state.json). The simulated world is exact, so a window under one
+  // reading quantum still serves; when to move on is the switch-at's call
+  // (`capacityUnderSwitchAt`), as in the real rule.
+  const servable = (v: AccountView) =>
+    !v.windows.some((w) => w.rejected || (w.remaining !== null && w.remaining <= EPS)) &&
+    !(v.exhaustedUntil !== undefined && v.exhaustedUntil > at);
+  const usableAtStart = world.views.some(servable);
 
   // 2. External drift over the hour.
   let external = 0;
@@ -234,38 +285,58 @@ export function stepBucket(
     return finishView(v, at);
   });
 
-  // 3. Serve, one decision at a time.
+  // 3. Serve, one decision at a time, each account only up to its switch-at: the
+  // real rule moves on there, so the rest of the hour goes to the next decision.
   let left = Math.max(0, demand);
   // Relative: at Mcu scale the float residue of a window drained exactly is far above 1e-9 cu.
   const slack = EPS * Math.max(1, left);
+  const thresholds = cfg.thresholds ?? {};
   const tried = new Set<AccountId>();
   const servedBy: { account: AccountId; cu: number }[] = [];
+  let inUse: AccountId | null = null;
+  const serve = (index: number, x: number) => {
+    const view = world.views[index]!;
+    if (x > 0) {
+      charge(view, x, at);
+      left -= x;
+      world.current = view.account;
+    }
+    const entry = servedBy.find((s) => s.account === view.account);
+    if (entry) entry.cu += x;
+    else servedBy.push({ account: view.account, cu: x });
+    world.views[index] = finishView(view, at);
+  };
   while (left > slack) {
-    const candidates = world.views.filter((v) => usable(v) && !tried.has(v.account));
+    const candidates = world.views.filter((v) => servable(v) && !tried.has(v.account));
     if (candidates.length === 0) break;
     const id = decideFn(candidates, world, k);
     const index = id === null ? -1 : world.views.findIndex((v) => v.account === id);
     const view = world.views[index];
     if (!view || !candidates.includes(view)) break;
     tried.add(view.account);
-    const x = Math.min(left, capacityCu(view));
-    if (x > 0) {
-      charge(view, x, at);
-      left -= x;
-    }
-    servedBy.push({ account: view.account, cu: x });
-    world.views[index] = finishView(view, at);
+    const x = Math.min(left, capacityUnderSwitchAt(view, thresholds));
+    if (x > 0 || inUse === null) inUse = view.account;
+    serve(index, x);
+  }
+  // No account under its switch-at took the rest. Claude: the follow does not
+  // move, so the account in use (from an earlier bucket too) goes on to its limit,
+  // and none over its switch-at takes over. Codex: the pool's lowest-pressure pick does.
+  const goesOn = cfg.provider === "anthropic" ? (world.current ?? inUse) : inUse;
+  if (left > slack && goesOn !== null) {
+    const index = world.views.findIndex((v) => v.account === goesOn);
+    const view = world.views[index];
+    if (view && servable(view)) serve(index, Math.min(left, capacityCu(view)));
   }
   const served = Math.max(0, demand) - left;
   const unserved = left > slack ? left : 0;
 
   // 4. Blocked, and by which windows.
-  const blocked = unserved > 0 || !world.views.some(usable);
+  const blocked = unserved > 0 || !world.views.some(servable);
   let blocking: { account: AccountId; window: WindowKey }[] = [];
   let kind: "7d" | "5h" | null = null;
   if (blocked) {
     const servedOut = new Set(servedBy.filter((s) => s.cu > 0).map((s) => s.account));
-    const stuck = world.views.filter((v) => !usable(v) || !servedOut.has(v.account));
+    const stuck = world.views.filter((v) => !servable(v) || !servedOut.has(v.account));
     const windows = stuck.flatMap((v) => blockingWindows(v).map((w) => ({ v, w })));
     blocking = windows.map(({ v, w }) => ({ account: v.account, window: w.key }));
     const short =

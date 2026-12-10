@@ -10,6 +10,8 @@ export interface AnthropicUsage {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  /** The cache writes split by lifetime; `ephemeral_1h_input_tokens` is priced above a 5-minute write. */
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number };
 }
 
 /** One forwarded `/v1/messages` request, after its response ended. */
@@ -57,5 +59,9 @@ export function mergeSseUsage(line: string, usage: AnthropicUsage): void {
     usage.cache_read_input_tokens = u.cache_read_input_tokens || usage.cache_read_input_tokens;
     usage.cache_creation_input_tokens =
       u.cache_creation_input_tokens || usage.cache_creation_input_tokens;
+    const oneHour = u.cache_creation?.ephemeral_1h_input_tokens;
+    if (typeof oneHour === "number" && oneHour > 0) {
+      usage.cache_creation = { ...usage.cache_creation, ephemeral_1h_input_tokens: oneHour };
+    }
   }
 }

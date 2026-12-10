@@ -68,7 +68,7 @@ test.each(["late read", "late send", "live writer"])(
     }
   }
 );
-test("REQ-33: a hold past ten seconds leaves every acquired directory in place", async () => {
+test("REQ-33: a hold past ten seconds still removes every directory it made", async () => {
   const s = await setup();
   const g = s.fake.grant("write");
   const paths = claudeCodeLockPaths(g.binding.configDir);
@@ -76,7 +76,7 @@ test("REQ-33: a hold past ten seconds leaves every acquired directory in place",
     expect(paths.every((p) => existsSync(p))).toBe(true);
     s.fake.clock += 10001;
   });
-  expect(paths.every((p) => existsSync(p))).toBe(true);
+  expect(paths.some((p) => existsSync(p))).toBe(false);
 });
 async function openJournal(s: Setup) {
   const grant = s.fake.grant("write");

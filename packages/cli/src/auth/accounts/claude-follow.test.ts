@@ -7,6 +7,7 @@
  */
 
 import { setKeychainTestDeps } from "../../providers/keychain.js";
+import { realProcessIdentity } from "./switcher.js";
 
 const noSecurity = (): never => {
   throw new Error("test reached the real security");
@@ -31,6 +32,9 @@ const { afterAll, afterEach, describe, expect, test } = await import("bun:test")
 const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
+const { EXPECTED_NEXT_MAX_AGE_MS, writeExpectedNext } = await import("./forecast-expectation.js");
+const { readLedger } = await import("./ledger/ledger-reader.js");
+const { flushUsageLedger } = await import("./ledger/ledger-writer.js");
 const scratch = mkdtempSync(join(tmpdir(), "claudish-follow-"));
 process.env.HOME = join(scratch, "home");
 process.env.CLAUDE_CONFIG_DIR = join(scratch, "claude-config");
@@ -288,6 +292,107 @@ const itemAccess = (s: Setup) =>
   (s.fake.item()?.claudeAiOauth as Record<string, unknown> | undefined)?.accessToken;
 
 describe("switch claude --if-exhausted", () => {
+  test("a switch records what the latest forecast expected next", async () => {
+    const s = await setup();
+    await exhaust(s);
+    const env = s.deps.env ?? {};
+    // The forecast drawn a minute ago expected H then account C, not T.
+    const C = "cccccccccccc";
+    writeExpectedNext(env, { at: Date.now() - 60_000, from: H, next: C });
+    const result = await follow(s);
+    expect(result.json).toMatchObject({ outcome: "switched", to: T });
+    const read = s.state.followSnapshot({ force: true });
+    expect(read.lastFollow).toMatchObject({ to: T, outcome: "switched", expected: C });
+  });
+
+  test("a switch stamps the new active account's activeAt and logs its item login in this env's ledger", async () => {
+    const s = await setup();
+    await exhaust(s);
+    const before = Date.now();
+    await follow(s);
+    const provider = s.state.read().state.providers["native-anthropic"];
+    expect(provider?.active).toBe(T);
+    expect(provider?.activeAt).toBeGreaterThanOrEqual(before);
+    await flushUsageLedger();
+    const rows = await readLedger({ sinceMs: before - 1, source: "raw", env: s.deps.env ?? {} });
+    expect(rows.rows.some((r) => r.kind === "item-login" && r.cause === "switch")).toBe(true);
+  });
+
+  test("a manual switch records one outcome from the held account, and none when the target already holds", async () => {
+    const s = await setup();
+    const env = s.deps.env ?? {};
+    const manual = () =>
+      accountsCli(["switch", "claude", "--id", T, "--yes"], {
+        backendFor: async () =>
+          claudeBackend({ grantAccess: (_env, mode) => s.fake.grant(mode), handoff: s.deps }),
+        terminal: { stdinTTY: false, stdoutTTY: false },
+      });
+    const outcomes = async () => {
+      await flushUsageLedger();
+      return (await readLedger({ sinceMs: 0, source: "raw", env })).rows.filter(
+        (r) => r.kind === "outcome"
+      );
+    };
+    const first = await manual();
+    expect(first.exitCode).toBe(0);
+    expect(await outcomes()).toEqual([
+      expect.objectContaining({ kind: "outcome", from: H, to: T, switchKind: "manual" }),
+    ]);
+    await manual();
+    expect(await outcomes()).toHaveLength(1);
+  });
+
+  test("an expectation drawn from another account than the one switched off says nothing", async () => {
+    const s = await setup();
+    await exhaust(s);
+    const env = s.deps.env ?? {};
+    // The forecast started on T (not H, the account the follow moves off).
+    writeExpectedNext(env, { at: Date.now() - 60_000, from: T, next: "cccccccccccc" });
+    await follow(s);
+    expect(s.state.followSnapshot({ force: true }).lastFollow?.expected).toBeUndefined();
+    await flushUsageLedger();
+    const [out] = (await readLedger({ sinceMs: 0, source: "raw", env })).rows.filter(
+      (r) => r.kind === "outcome"
+    );
+    expect(out).toMatchObject({ kind: "outcome", expectedMatched: null });
+  });
+
+  test("a manual switch is refused while another live session owns the switching", async () => {
+    const s = await setup();
+    // A live lease held by another process (pid 1 always runs).
+    await s.state.commitSwitcher((current) => ({
+      ...current,
+      switcher: {
+        pid: 1,
+        lstart: realProcessIdentity.start(1) ?? "",
+        kind: "autoswitch",
+        session: "other screen",
+        since: Date.now(),
+        renewedAt: Date.now(),
+      },
+    }));
+    const result = await accountsCli(["switch", "claude", "--id", T, "--yes"], {
+      backendFor: async () =>
+        claudeBackend({ grantAccess: (_env, mode) => s.fake.grant(mode), handoff: s.deps }),
+      terminal: { stdinTTY: false, stdoutTTY: false },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.join("\n")).toContain("other screen switches Claude accounts");
+    expect(holder(s)).toBe("claudish");
+  });
+
+  test("with no fresh forecast the switch records no expectation", async () => {
+    const s = await setup();
+    await exhaust(s);
+    writeExpectedNext(s.deps.env ?? {}, {
+      at: Date.now() - EXPECTED_NEXT_MAX_AGE_MS - 60_000,
+      from: H,
+      next: T,
+    });
+    await follow(s);
+    expect(s.state.followSnapshot({ force: true }).lastFollow?.expected).toBeUndefined();
+  });
+
   test("H exhausted: switched, exit 0, T is Claude Code's, the claim is released", async () => {
     const s = await setup();
     await exhaust(s);
@@ -300,6 +405,78 @@ describe("switch claude --if-exhausted", () => {
     expect(read.follow).toBeUndefined();
     expect(read.lastFollow).toMatchObject({ from: H, to: T, outcome: "switched" });
     expect(read.followSuspended).toBeUndefined();
+  });
+
+  test("another session owns the switching: skipped, exit 0, nothing written", async () => {
+    const s = await setup();
+    await exhaust(s);
+    // A live process that is neither this one nor its parent holds the switcher lease.
+    const other = Bun.spawn(["sleep", "30"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      env: { PATH: process.env.PATH ?? "" },
+    });
+    try {
+      const lstart = realProcessIdentity.start(other.pid) ?? "";
+      await s.state.commitSwitcher((current) => ({
+        ...current,
+        switcher: {
+          pid: other.pid,
+          lstart,
+          kind: "autoswitch",
+          session: "main:claude",
+          since: Date.now(),
+          renewedAt: Date.now(),
+        },
+      }));
+      const before = s.fake.raw();
+      const result = await follow(s);
+      expect(result.exitCode).toBe(0);
+      expect(result.json).toMatchObject({
+        outcome: "skipped",
+        reason: "main:claude switches accounts",
+      });
+      expect(s.fake.raw()).toBe(before);
+      expect(holder(s)).toBe("claudish");
+      // Once it has gone, this process switches as before.
+      other.kill();
+      await other.exited;
+      expect((await follow(s)).json).toMatchObject({ outcome: "switched" });
+    } finally {
+      other.kill();
+    }
+  });
+
+  test("H climbing 0.97 → 0.98 → 0.99 of its week: the switch child moves Claude Code's login to T at 0.99", async () => {
+    const s = await setup();
+    const reading = async (used: number) =>
+      s.state.recordUsage(heldRef, {
+        observedAt: Date.now(),
+        windows: [
+          { slot: "7d", displayId: "7d", usedFraction: used, resetAt: Date.now() + 3_600_000 },
+        ],
+      });
+    const before = s.fake.raw();
+    for (const used of [0.97, 0.98]) {
+      await reading(used);
+      const result = await follow(s);
+      expect(result.exitCode).toBe(0);
+      expect(result.json).toMatchObject({ outcome: "skipped" });
+      expect(s.fake.raw()).toBe(before);
+    }
+    await reading(0.99);
+    const result = await follow(s);
+    expect(result.exitCode).toBe(0);
+    expect(result.json).toMatchObject({ outcome: "switched", from: H, to: T, why: "threshold" });
+    expect(holder(s)).toBe("claude-code");
+    expect(s.fake.raw()).not.toBe(before);
+    expect(s.state.followSnapshot({ force: true }).lastFollow).toMatchObject({
+      outcome: "switched",
+      from: H,
+      to: T,
+      why: "threshold",
+      window: "week",
+    });
   });
 
   test("H not exhausted: skipped, exit 0, nothing written", async () => {

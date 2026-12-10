@@ -192,10 +192,11 @@ test("the usage overview makes no read", async () => {
   expect(asked).toEqual([]);
 });
 
-test("the selector shows rows with the read; without a terminal nothing is read", async () => {
+test("a selector without a live view shows rows with the read; without a terminal nothing is read", async () => {
+  // `switch` opens the live selector, which reads usage itself once open; `remove` reads first.
   const { asked, readUsage } = reader(UNAVAILABLE);
   let shown: AccountRow[] = [];
-  const result = await accountsCli(["switch", "claude"], {
+  const result = await accountsCli(["remove", "claude"], {
     backendFor: async () => claudeBackend({ readUsage }),
     terminal: { stdinTTY: true, stdoutTTY: true },
     selectAccount: async (input) => {

@@ -77,20 +77,20 @@ if (scenario === "two-label") {
 } else if (scenario === "use") {
   await add("work", "work");
   await add("spare", "spare");
-  const preferred = () => JSON.parse(readFileSync(configPath, "utf8")).subscriptionAccounts["openai-codex"].preferred ?? null;
+  const pinned = () => JSON.parse(readFileSync(configPath, "utf8")).subscriptionAccounts["openai-codex"].priority ?? [];
   const ids = Object.fromEntries(rows().map(row => [row.label, row.id]));
   const lines = await manager.run({verb:"use", selector:"spare"});
-  const afterUse = preferred();
-  // The pool reads the preference from the account list's settings.
+  const afterUse = pinned()[0] ?? null;
+  // The pool reads the pinned order from the account list's settings.
   const { AccountRegistry } = await import(new URL("./registry.js", process.env.MANAGEMENT_URL).href);
   const { AccountPool } = await import(new URL("./pool.js", process.env.MANAGEMENT_URL).href);
-  const described = new AccountPool("openai-codex", { registry: new AccountRegistry({ configPath: () => configPath }), state: deps.state }).describe().preferred;
+  const described = new AccountPool("openai-codex", { registry: new AccountRegistry({ configPath: () => configPath }), state: deps.state }).describe().priority?.[0];
   const again = await manager.run({verb:"use", selector:"spare@example.com"});
   const unknown = await failure(() => manager.run({verb:"use", selector:"nope"}));
   await manager.run({verb:"disable", selector:"work"});
   const disabled = await failure(() => manager.run({verb:"use", selector:"work"}));
   await manager.run({verb:"remove", selector:"spare", yes:true});
-  result = {ids, lines, afterUse, described, again, unknown, disabled, afterRemove:preferred()};
+  result = {ids, lines, afterUse, described, again, unknown, disabled, afterRemove:pinned()};
 } else throw new Error("Unknown scenario " + scenario);
 console.log("RESULT " + JSON.stringify(result));
 `;
@@ -179,7 +179,7 @@ test("with no account, a label refuses and names the unlabelled login", async ()
   );
 }, 30_000);
 
-test("account use records the account tried first; unknown and disabled accounts refuse", async () => {
+test("account use pins the account at the head of the priority order; unknown and disabled accounts refuse", async () => {
   const result = await run("use");
   expect(result.afterUse).toBe(result.ids.spare);
   expect(result.lines[0]).toContain("is now used first");
@@ -188,6 +188,6 @@ test("account use records the account tried first; unknown and disabled accounts
   expect(result.unknown).toBe("No Codex account is named nope. The accounts are: work, spare.");
   expect(result.described).toBe(result.ids.spare);
   expect(result.disabled).toContain("is disabled; enable it first");
-  // Removing the preferred account clears the preference.
-  expect(result.afterRemove).toBeNull();
+  // Removing the account takes it out of the pinned order.
+  expect(result.afterRemove).not.toContain(result.ids.spare);
 }, 30_000);

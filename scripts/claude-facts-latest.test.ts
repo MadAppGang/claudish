@@ -1,77 +1,172 @@
 /**
- * The Claude Code facts check on npm's `latest`: which mismatches alert, the exit code they map
- * to, and the report the nightly part reads. No network, no Claude Code binary.
+ * The black-box probe of npm's `latest` Claude Code: its report, the `security` wrapper's
+ * forwarding and what it reads from the real binary's answers. No network, no Claude Code binary,
+ * no keychain.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ClaudeCodeFactMismatch } from "../packages/cli/src/auth/claude-code-facts-check.js";
 import {
-  ALERTING_GROUPS,
-  alertingMismatches,
+  type ProbeCheck,
+  authStatusAccount,
+  checkLine,
   concludeFacts,
-  factsExitCode,
-  factsReport,
-  mismatchLine,
+  forwardedArgv,
+  interactiveWords,
+  lockChecks,
+  probeReport,
+  servicesRead,
+  wrapperSource,
 } from "./claude-facts-latest.ts";
 
-const of = (group: ClaudeCodeFactMismatch["group"], name = `${group} fact`) => ({
-  group,
+const check = (name: string, ok: boolean, alerting = true): ProbeCheck => ({
   name,
-  expected: `${name} text`,
+  ok,
+  alerting,
+  detail: `${name} detail`,
+});
+const KEYCHAIN = "/run/claude-config/probe.keychain-db";
+
+describe("the report", () => {
+  test("exit 1 only for a failed alerting check, its line in alerting", () => {
+    const checks = [
+      check("switch", true),
+      check("write lock", false, false),
+      check("shows", false),
+    ];
+    expect(probeReport("2.1.400", checks)).toEqual({
+      version: "2.1.400",
+      code: 1,
+      checks,
+      alerting: ["FAIL shows: shows detail"],
+    });
+    expect(
+      probeReport("2.1.400", [check("switch", true), check("write lock", false, false)])
+    ).toMatchObject({ code: 0, alerting: [] });
+  });
+
+  test("each check's line says passed, failed or not seen", () => {
+    expect(checkLine(check("a", true))).toBe("OK a: a detail");
+    expect(checkLine(check("b", false))).toBe("FAIL b: b detail");
+    expect(checkLine(check("c", false, false))).toBe("NOT SEEN c: c detail");
+  });
 });
 
-describe("alertingMismatches", () => {
-  test("keeps login, item, locks and account; drops usage", () => {
-    const all = [of("login"), of("usage"), of("item"), of("locks"), of("account")];
-    expect(alertingMismatches(all).map((m) => m.group)).toEqual([
-      "login",
-      "item",
-      "locks",
-      "account",
+describe("the security wrapper", () => {
+  test("forwards the item commands with the throwaway keychain appended", () => {
+    const find = ["find-generic-password", "-a", "u", "-w", "-s", "Claude Code-credentials-ab"];
+    expect(forwardedArgv(find, KEYCHAIN)).toEqual([...find, KEYCHAIN]);
+    expect(forwardedArgv(["delete-generic-password", "-s", "x"], KEYCHAIN)).toEqual([
+      "delete-generic-password",
+      "-s",
+      "x",
+      KEYCHAIN,
     ]);
-    expect([...ALERTING_GROUPS].sort()).toEqual(["account", "item", "locks", "login"]);
   });
 
-  test("usage alone alerts on nothing", () => {
-    expect(alertingMismatches([of("usage"), of("usage", "another")])).toEqual([]);
-  });
-});
-
-describe("factsExitCode", () => {
-  test("0 with no mismatch", () => {
-    expect(factsExitCode([])).toBe(0);
-  });
-
-  test("0 when every mismatch is usage", () => {
-    expect(factsExitCode([of("usage"), of("usage", "b")])).toBe(0);
+  test("refuses any other command, and a call that names its own keychain", () => {
+    expect(forwardedArgv(["dump-keychain"], KEYCHAIN)).toBeNull();
+    expect(forwardedArgv(["list-keychains", "-d", "user"], KEYCHAIN)).toBeNull();
+    expect(forwardedArgv([], KEYCHAIN)).toBeNull();
+    expect(
+      forwardedArgv(["find-generic-password", "-s", "x", "/Users/u/login.keychain-db"], KEYCHAIN)
+    ).toBeNull();
   });
 
-  test("1 when any mismatch is in an alerting group", () => {
-    for (const group of ["login", "item", "locks", "account"] as const) {
-      expect(factsExitCode([of("usage"), of(group)])).toBe(1);
+  test("an interactive line splits as security -i reads it", () => {
+    expect(
+      interactiveWords(
+        'add-generic-password -U -a "jack" -s "Claude Code-credentials-ab" -X "7b7d"'
+      )
+    ).toEqual([
+      "add-generic-password",
+      "-U",
+      "-a",
+      "jack",
+      "-s",
+      "Claude Code-credentials-ab",
+      "-X",
+      "7b7d",
+    ]);
+    expect(interactiveWords(`a 'b c' d\\ e ""`)).toEqual(["a", "b c", "d e", ""]);
+    expect(interactiveWords("   ")).toEqual([]);
+  });
+
+  test("the generated wrapper runs, refuses a command it does not forward and logs it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-facts-latest-test-"));
+    try {
+      const wrapper = join(dir, "security");
+      const log = join(dir, "wrapper.log");
+      writeFileSync(
+        wrapper,
+        wrapperSource({
+          bun: process.execPath,
+          probe: join(import.meta.dir, "claude-facts-latest.ts"),
+          keychainFile: join(dir, "never.keychain-db"),
+          log,
+        })
+      );
+      chmodSync(wrapper, 0o755);
+      // Refused before any /usr/bin/security runs: no keychain is reached.
+      const r = spawnSync(wrapper, ["dump-keychain"], {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", HOME: dir },
+      });
+      expect(r.status).toBe(1);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toEqual({
+        argv: ["dump-keychain"],
+        outcome: "refused",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
 
-describe("the report", () => {
-  test("each mismatch line is the one recheck-claude-facts prints", () => {
-    expect(mismatchLine({ group: "item", name: "service name", expected: "Claude Code" })).toBe(
-      "MISMATCH item: service name (expected Claude Code)"
-    );
+describe("what the real Claude Code answered", () => {
+  test("auth status: the account it names, or null when it is not JSON", () => {
+    expect(
+      authStatusAccount('{"loggedIn":true,"email":"t@example.invalid","orgId":"target-org"}')
+    ).toEqual({ email: "t@example.invalid", orgId: "target-org", loggedIn: true });
+    expect(authStatusAccount('{"loggedIn":false}')).toEqual({
+      email: null,
+      orgId: null,
+      loggedIn: false,
+    });
+    expect(authStatusAccount("Not logged in")).toBeNull();
   });
 
-  test("names the version, the exit code and only the alerting lines", () => {
-    const mismatches = [of("usage"), of("locks")];
-    expect(factsReport("2.1.400", mismatches)).toEqual({
-      version: "2.1.400",
-      code: 1,
-      mismatches,
-      alerting: ["MISMATCH locks: locks fact (expected locks fact text)"],
-    });
-    expect(factsReport("2.1.337", [of("usage")])).toMatchObject({ code: 0, alerting: [] });
+  test("the services Claude Code read, from the wrapper's log, torn lines skipped", () => {
+    const log = [
+      JSON.stringify({ argv: ["find-generic-password", "-a", "u", "-w", "-s", "S1"], outcome: 0 }),
+      JSON.stringify({ argv: ["add-generic-password", "-s", "S2"], outcome: 0 }),
+      '{"argv":["find-generic',
+      JSON.stringify({ argv: ["find-generic-password", "-s", "S3"], outcome: 44 }),
+      "",
+    ].join("\n");
+    expect(servicesRead(log)).toEqual(["S1", "S3"]);
+  });
+
+  test("the locks: only the refresh lock alerts; the write lock unseen is not a failure", () => {
+    const paths = ["/c/.oauth_refresh.lock", "/c.lock", "/c/.storage-write.lock"];
+    const all = lockChecks(paths, new Set(paths));
+    expect(all.map((c) => c.ok)).toEqual([true, true, true]);
+    const none = lockChecks(paths, new Set());
+    expect(none.map((c) => c.alerting)).toEqual([true, false, false]);
+    expect(probeReport("2.1.400", none).alerting).toEqual([
+      "FAIL refresh lock: Claude Code did not create /c/.oauth_refresh.lock while it refreshed",
+    ]);
+    expect(probeReport("2.1.400", lockChecks(paths, new Set([paths[0] as string]))).code).toBe(0);
   });
 });
 
@@ -100,7 +195,7 @@ describe("the report file", () => {
   test("an alert whose report cannot be written exits 2 and prints the alerting lines first", () => {
     const said: string[] = [];
     const warned: string[] = [];
-    const report = factsReport("2.1.400", [of("usage"), of("locks")]);
+    const report = probeReport("2.1.400", [check("usage", false, false), check("locks", false)]);
     const code = concludeFacts(report, "/r/out.json", {
       write: () => {
         throw new Error("ENOSPC: no space left on device");
@@ -109,12 +204,12 @@ describe("the report file", () => {
       warn: (l) => warned.push(l),
     });
     expect(code).toBe(2);
-    expect(said.join("\n")).toContain("MISMATCH locks: locks fact (expected locks fact text)");
+    expect(said.join("\n")).toContain("FAIL locks: locks detail");
     expect(warned.join("\n")).toContain("ENOSPC");
     expect(warned.join("\n")).toContain("/r/out.json");
   });
 
-  test("a written report keeps the scan's exit code", () => {
+  test("a written report keeps the run's exit code", () => {
     const written: [string, string][] = [];
     const deps = {
       write: (path: string, text: string) => {
@@ -123,9 +218,11 @@ describe("the report file", () => {
       say: () => {},
       warn: () => {},
     };
-    expect(concludeFacts(factsReport("2.1.400", [of("item")]), "/r/o.json", deps)).toBe(1);
-    expect(concludeFacts(factsReport("2.1.337", [of("usage")]), "/r/o.json", deps)).toBe(0);
-    expect(concludeFacts(factsReport("2.1.400", [of("item")]), undefined, deps)).toBe(1);
+    const failed = probeReport("2.1.400", [check("item", false)]);
+    const passed = probeReport("2.1.337", [check("item", true)]);
+    expect(concludeFacts(failed, "/r/o.json", deps)).toBe(1);
+    expect(concludeFacts(passed, "/r/o.json", deps)).toBe(0);
+    expect(concludeFacts(failed, undefined, deps)).toBe(1);
     expect(written).toHaveLength(2);
     expect(JSON.parse(written[0]?.[1] ?? "")).toMatchObject({ version: "2.1.400", code: 1 });
   });

@@ -260,14 +260,14 @@ describe("hourly usage R2", () => {
   test("C13 full report contains a 336-hour nonnegative integer cu grid", async () => {
     seed([row(T - H, A, 123)]);
     const u = usage(await report(T + 17 * 60_000));
-    expect(u).toMatchObject({ start: iso(T - 335 * H), stepHours: 1, hours: 336, unit: "cu" });
+    expect(u).toMatchObject({ start: iso(T - 335 * H), stepHours: 1, hours: 336, unit: "tok" });
     expect(u.accounts).toHaveLength(1);
     for (const a of u.accounts) {
       expect(a.cu).toHaveLength(336);
       expect(a.cu.every((n) => Number.isInteger(n) && n >= 0)).toBe(true);
     }
   });
-  test("C14 raw token weighting, summation and hour boundaries are exact", async () => {
+  test("C14 plain token counts, summation and hour boundaries are exact", async () => {
     const start = T - 335 * H;
     seed([
       row(T - 3 * H + H / 12, A, 1e6),
@@ -280,12 +280,13 @@ describe("hourly usage R2", () => {
     const cells = usage(await report()).accounts[0]!.cu;
     expect(cells[332]).toBe(1234567);
     expect(cells[335]).toBe(99);
-    expect(cells[334]).toBe(41);
+    // Codex input already counts its cached tokens: 48 input + 5 output.
+    expect(cells[334]).toBe(53);
     expect(cells[0]).toBe(42);
-    expect(cells.reduce((a, b) => a + b, 0)).toBe(1234567 + 99 + 41 + 42);
+    expect(cells.reduce((a, b) => a + b, 0)).toBe(1234567 + 99 + 53 + 42);
   });
-  test("C15 tiny positive cu occupies a cell as one", async () => {
-    seed([{ ...row(T - H), cacheReadTok: 3 }]);
+  test("C15 a single token occupies a cell as one", async () => {
+    seed([{ ...row(T - H), outTok: 1 }]);
     expect(usage(await report()).accounts[0]!.cu[334]).toBe(1);
   });
   test("C16 hourly rollup cu lands in the declared hour", async () => {
@@ -638,7 +639,7 @@ describe("forecast rounding R3", () => {
       16000
     );
   }, 30000);
-  test("C26 historical exact sums and sustainable-burn identity retain full precision", async () => {
+  test("C26 historical exact sums retain full precision; safe stays below the week rate under an alert", async () => {
     scenario(T, [0.8, 0.8], [100, 120]);
     const r = await report(T, true);
     const series = r.trajectory.historyByAccount!;
@@ -659,12 +660,7 @@ describe("forecast rounding R3", () => {
     expect(historical.some((v) => v !== Number(v.toPrecision(4)))).toBe(true);
     expect(r.burn.long).toBeGreaterThan(0);
     expect(r.alerts.length).toBeGreaterThan(0);
-    const remedy = r.alerts[0]!.remedy;
-    if (remedy.kind === "cut") {
-      const expected = (remedy.cutToPercent! / 100) * r.burn.long!;
-      expect(Math.abs(r.burn.sustainable! - expected)).toBeLessThanOrEqual(
-        Math.abs(expected) * 1e-9
-      );
-    } else expect(r.burn.sustainable).toBe(0);
+    // The safe pace is the drawn path's own clean multiple of its demand × the week rate.
+    expect(r.burn.sustainable!).toBeLessThan(r.burn.week!);
   }, 30000);
 });

@@ -52,6 +52,7 @@ import {
   sameItemBinding,
 } from "./claude-ownership.js";
 import { exchangeFor } from "./exchange.js";
+import { recordItemLogin } from "./harness-usage/item-login.js";
 import { InboundBindings } from "./inbound-bindings.js";
 import { accountRefreshLockPath } from "./paths.js";
 import {
@@ -61,10 +62,11 @@ import {
   type SelectResult,
   blockerFor,
   isReauthRetryDue,
+  isUsageOverThreshold,
   pressure,
   selectAccount,
-  thresholdFor,
 } from "./policy.js";
+import { priorityFor } from "./priority.js";
 import { withRefreshGate } from "./refresh-lock.js";
 import { type AccountRegistry, codexSourceFailed, getAccountRegistry } from "./registry.js";
 import {
@@ -76,6 +78,7 @@ import {
   claudeAccountNode,
   getStateStore,
 } from "./state-store.js";
+import { stickyAccountOf } from "./sticky-account.js";
 import {
   type AccessTokenResult,
   type GetAccessTokenOptions,
@@ -93,7 +96,6 @@ import {
   type AccountsError,
   AllAccountsExhaustedError,
   type AllowanceSelectionHint,
-  DEFAULT_SWITCH_AT,
   NeedsReauthError,
   NoUsableAccountError,
   PersistOutcomeUnknownError,
@@ -101,6 +103,7 @@ import {
   type UsageSnapshot,
   buildExhaustedMessage,
   buildUnusableMessage,
+  defaultSwitchAtFor,
   isAccountsError,
   sameAccount,
 } from "./types.js";
@@ -417,8 +420,10 @@ export interface PoolDescription {
   switchAtByWindow: Record<string, number>;
   /** The selection strategy in config (`sticky` when unset), allowance §2.5. */
   strategy: StrategyName;
-  /** The id of the account selection tries first (`switch`), when one is set. */
-  preferred?: string;
+  /** The order selection fills accounts in (`priority.ts`: pinned, else measured); absent: config order. */
+  priority?: readonly string[];
+  /** The order is the user's pin. */
+  priorityPinned?: boolean;
   poolEnabled: boolean;
   /** Selection-relevant state updates this process could not persist. */
   dropped: readonly { field: string; account: string; reason: string }[];
@@ -627,7 +632,15 @@ export class AccountPool {
   attributeInbound(inboundFor: InboundFor): AccountRef | null {
     const native = this.nativePool(false);
     const row = native && this.servableRow(native.records, native.snapshot, inboundFor);
-    return row ? this.refOf(row) : null;
+    if (!row) return null;
+    // Which account the item held at this request, for the transcript feeder.
+    recordItemLogin({
+      binding: inboundFor.item,
+      accountId: row.id,
+      cause: "inbound",
+      env: this.env,
+    });
+    return this.refOf(row);
   }
 
   /**
@@ -661,14 +674,28 @@ export class AccountPool {
     heldUsage: UsageSnapshot | null;
     /** H's own maximum per window slot, when it has one. */
     heldMaxUsageByWindow: Record<string, number> | undefined;
+    /** The pool's switch-at values as configured (not defaulted): H is spent at them too. */
+    shared: { switchAt?: number; switchAtByWindow?: Record<string, number> };
     state: FollowState;
+    /** The order the rule fills: pinned, else measured, else config order. */
+    priority: readonly string[];
+    /** An account's latest usage reading: its weekly refill places it in the switching order. */
+    usageOf(id: string): UsageSnapshot | null;
   } | null {
     const native = this.nativePool(false);
     const state = this.followState();
     if (!native || !state) return null;
     let setting: "on" | "off" | undefined;
+    let shared: { switchAt?: number; switchAtByWindow?: Record<string, number> } = {};
+    let priority: readonly string[] | undefined;
     try {
-      setting = this.registry.snapshot(this.provider).settings[this.provider]?.follow;
+      const entry = this.registry.snapshot(this.provider).settings[this.provider];
+      setting = entry?.follow;
+      priority = priorityFor(this.provider, entry?.priority, this.env);
+      shared = {
+        ...(entry?.switchAt !== undefined ? { switchAt: entry.switchAt } : {}),
+        ...(entry?.switchAtByWindow ? { switchAtByWindow: entry.switchAtByWindow } : {}),
+      };
     } catch {
       return null;
     }
@@ -680,7 +707,11 @@ export class AccountPool {
       heldUsage: heldState.usage ?? null,
       heldMaxUsageByWindow: native.records.find((record) => record.id === held.id)
         ?.maxUsageByWindow,
+      shared,
       state,
+      priority: priority ?? native.records.map((record) => record.id),
+      usageOf: (id) =>
+        this.state.stateFor({ provider: this.provider, id, label: id }).state.usage ?? null,
     };
   }
 
@@ -792,12 +823,25 @@ export class AccountPool {
       const snapshot = this.registry.snapshot(this.provider);
       const records = snapshot.accounts[this.provider];
       const settings = snapshot.settings[this.provider];
+      const priority = priorityFor(this.provider, settings?.priority, this.env);
       const now = this.now();
       const read = this.state.read();
       const providerState = read.state.providers[this.provider];
       const ownership = this.provider === "native-anthropic" ? this.ownership(false) : null;
       const servable =
         ownership && opts.inboundFor ? this.servableRow(records, ownership, opts.inboundFor) : null;
+      // The sticky account (`stickyAccountOf`): the Claude pool's active one while it served
+      // recently, else the account this request's own login is spending. Codex: `active`.
+      const sticky =
+        this.provider === "native-anthropic"
+          ? stickyAccountOf({
+              active: providerState?.active ?? null,
+              activeAt: providerState?.activeAt ?? null,
+              spending: null,
+              held: servable?.id ?? null,
+              now,
+            })
+          : (providerState?.active ?? null);
       const candidates = records.map((record, order) => {
         const holder = ownership && claudeOwnership(ownership, this.refOf(record));
         const state = providerState?.accounts[record.id] ?? {};
@@ -813,7 +857,7 @@ export class AccountPool {
           enabled: record.enabled,
           usage: state.usage ?? null,
           usageFailed: read.kind === "failed",
-          isActive: providerState?.active === record.id,
+          isActive: sticky !== null && sticky === record.id,
           exhaustedUntil: state.exhaustedUntil,
           exhaustedEstimated: state.exhaustedEstimated,
           needsReauth: state.needsReauth && !retryDue ? state.needsReauth : null,
@@ -827,11 +871,12 @@ export class AccountPool {
       });
       const options: SelectOptions = {
         now,
-        switchAt: settings?.switchAt ?? DEFAULT_SWITCH_AT,
+        switchAt: settings?.switchAt ?? defaultSwitchAtFor(this.provider),
         switchAtByWindow: settings?.switchAtByWindow ?? {},
         exclude: [...(opts.exclude ?? []), ...Array.from(context.failed.values(), (b) => b.ref)],
         ...(opts.pin ? { pin: opts.pin } : {}),
-        ...(settings?.preferred && !opts.pin ? { preferred: settings.preferred } : {}),
+        ...(priority && !opts.pin ? { priority } : {}),
+        ...(this.provider === "native-anthropic" ? { stayWhenAllOver: true } : {}),
       };
       // The allowance model (§2.3). Absent `strategy` or `sticky` adds nothing,
       // so `selectAccount` runs the same code path as before the model existed.
@@ -947,8 +992,12 @@ export class AccountPool {
       // service's thread map instead, so two threads on different accounts do
       // not rewrite `active` on alternate requests (§2.3).
       const threadKey = evaluation.ranked ? (context.allowance?.threadKey ?? null) : null;
-      if (!candidate.isActive && !threadKey) {
-        await this.state.setActive(this.provider, record.id, this.state.activeId(this.provider));
+      if (!threadKey) {
+        const recorded = this.state.activeId(this.provider);
+        // A new sticky account is written (with its `activeAt`); the same one only stamps the
+        // time, carried by the next write.
+        if (recorded !== record.id) await this.state.setActive(this.provider, record.id, recorded);
+        else this.state.touchActive(this.provider, record.id, at);
       }
       if (evaluation.ranked) {
         if (selection.reverted !== undefined)
@@ -1309,6 +1358,13 @@ export class AccountPool {
       if (pin && !sameAccount(pin, blocker.ref)) continue;
       if (!candidates.some((c) => c.ref.id === id)) blockers.push(blocker);
     }
+    // The rule itself chose none (every account over its switch-at, none able to stay): its own
+    // blockers name the accounts it held back, each with the reset that frees it.
+    if (evaluation.selection.kind === "none") {
+      for (const b of evaluation.selection.blockers) {
+        if (!blockers.some((x) => x.ref.id === b.ref.id)) blockers.push(b);
+      }
+    }
     const vendor = vendorName(this.provider);
     const input = { vendor, total: records.length, blockers, now, loginCommand: loginCommandFor };
     const named = blockers.filter((b) => b.kind !== "excluded");
@@ -1471,6 +1527,11 @@ export class AccountPool {
               // Configuration failure must not discard a response observation.
             }
             await this.state.recordUsage(ref, outcome.usage, { selectionRelevant });
+            // A Claude usage read is the model's only reading of an account no
+            // request through claudish touched: it goes into the ledger too.
+            if (outcome.kind === "usage" && this.provider === "native-anthropic") {
+              getAllowanceService().recordSnapshot(this.provider, ref.id, outcome.usage);
+            }
           }
           break;
         case "quota":
@@ -1528,12 +1589,16 @@ export class AccountPool {
   private crossesThreshold(usage: UsageSnapshot, ref: AccountRef): boolean {
     const settings = this.settings();
     const own = this.accounts().find((record) => record.id === ref.id)?.maxUsageByWindow;
-    return usage.windows.some((w) => w.usedFraction >= thresholdFor(w.slot, settings, own));
+    return isUsageOverThreshold(usage, this.now(), {
+      ...settings,
+      ...(own ? { maxUsageByWindow: own } : {}),
+    });
   }
 
   /** Everything `usage` renders. Read-only. */
   describe(): PoolDescription {
     const settings = this.settings();
+    const describedPriority = priorityFor(this.provider, settings.priority, this.env);
     const evaluation = this.evaluate({}, this.createSelectionContext());
     const { candidates, records, options: selectOpts } = evaluation;
     const { now } = selectOpts;
@@ -1567,7 +1632,8 @@ export class AccountPool {
       switchAt: settings.switchAt,
       switchAtByWindow: settings.switchAtByWindow,
       strategy: settings.strategy,
-      ...(settings.preferred ? { preferred: settings.preferred } : {}),
+      ...(describedPriority ? { priority: describedPriority } : {}),
+      ...(settings.priority ? { priorityPinned: true } : {}),
       poolEnabled: settings.enabled,
       dropped: this.state.dropped(),
       sources: this.registry.sources(),

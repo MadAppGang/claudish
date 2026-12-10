@@ -163,8 +163,6 @@ export async function switchSetup(options: SwitchSetupOptions = {}): Promise<Swi
       throw new Error("the test reached the profile read");
     },
     confirm: async () => true,
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     crash: async (code) => {
       crashes.push(code);
       throw new Error(`crashed with ${code}`);

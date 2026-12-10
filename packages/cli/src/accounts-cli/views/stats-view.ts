@@ -8,7 +8,7 @@
  * their requests are counted as `summarized`.
  */
 
-import type { LedgerRow } from "../../auth/accounts/ledger/ledger-row.js";
+import { type LedgerRow, isTrafficRow } from "../../auth/accounts/ledger/ledger-row.js";
 import { resolveProvider } from "../capabilities.js";
 import { dim, strong, warn } from "./usage-view.js";
 
@@ -68,7 +68,8 @@ export function aggregateStats(
     return stats;
   };
   for (const row of rows) {
-    if (row.provider !== provider) continue;
+    // Readings, item logins and Claude Code's own usage are not traffic claudish served.
+    if (row.provider !== provider || !isTrafficRow(row)) continue;
     if (row.kind === "no-eligible") {
       noEligible.intervals++;
       noEligible.minutes += Math.max(0, ((row.until ?? o.now) - row.at) / 60_000);

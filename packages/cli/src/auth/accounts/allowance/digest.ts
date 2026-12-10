@@ -23,6 +23,7 @@ import type {
   Calendar,
   Ms,
   PlanInput,
+  SwitchThresholds,
 } from "./types.js";
 
 const MINUTE_MS = 60_000;
@@ -34,6 +35,15 @@ const EXACT_STEP = 0.001;
  * The views as a plan or a gap evaluation reads them: each window's remaining
  * to its quantum (0.001 when exact) and its reset to the minute.
  */
+/** A threshold set as text, keys sorted: `""` when nothing is set. */
+export function thresholdsDigest(t: SwitchThresholds): string {
+  const byWindow = Object.entries(t.switchAtByWindow ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(",");
+  return t.switchAt === undefined && byWindow === "" ? "" : `${t.switchAt ?? "-"}/${byWindow}`;
+}
+
 export function viewsDigest(views: readonly AccountView[]): string {
   const parts: string[] = [];
   for (const v of views) {
@@ -43,7 +53,13 @@ export function viewsDigest(views: readonly AccountView[]): string {
       const reset = w.resetAt === null ? "-" : String(Math.floor(w.resetAt / MINUTE_MS));
       return `${w.key}=${r}@${reset}${w.rejected ? "!" : ""}`;
     });
-    parts.push(`${v.account}#${v.order}:${windows.join(",")}`);
+    // Absent on most views, so a view without them keeps its digest.
+    const own = v.maxUsageByWindow
+      ? `~${thresholdsDigest({ switchAtByWindow: v.maxUsageByWindow })}`
+      : "";
+    parts.push(
+      `${v.account}#${v.order}${v.eligible === false ? "x" : ""}${own}:${windows.join(",")}`
+    );
   }
   return fnvHex(parts.join(";"));
 }

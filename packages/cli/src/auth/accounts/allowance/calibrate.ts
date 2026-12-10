@@ -12,10 +12,17 @@
  *   in a rolling difference, and the filter needs no β (opus M6).
  * - **Fit.** Weighted by CAL_FORGET^(age in weeks): `Δu = β·cu + η·dur`, β, η ≥ 0.
  *   η is fitted only with ≥ 3 spans whose cu/dur has a coefficient of variation
- *   ≥ 0.2; otherwise η = 0 and β = ΣΔu/Σcu.
- * - **Quality.** `calibrated`: η identifiable or ≥ 3 spans. `coarse`: 1–2 closed
- *   spans, or an open span with Δu ≥ 2 quanta. `prior`: the pooled β of
- *   accounts with the same plan class; with none, no estimate at all.
+ *   ≥ 0.2; otherwise η = 0 and β = ΣΔu/Σcu. Where coverage gates the spans (the
+ *   Claude pool) every use inside a span was seen, so there is no external
+ *   drift to fit: η = 0 and β = ΣΔu/Σcu always.
+ * - **Open tail.** The newest open span counts with the closed spans when it
+ *   has cu > 0 and Δu ≥ 2 quanta: the use since the last closed span is
+ *   measured too, and leaving it out sizes the account on part of its evidence.
+ * - **Quality.** `calibrated`: η identifiable or ≥ 3 closed spans. `coarse`:
+ *   1–2 closed spans, or an open span with Δu ≥ 2 quanta. `peer` / `prior`:
+ *   the mean β of same-plan accounts whose own spans add up to Δu ≥
+ *   CAL_MIN_DELTA (a two-reading flicker never sizes a peer); with none, no
+ *   estimate at all.
  * - **Recalibrate.** A jump of u ≥ CAL_MIN_DELTA with no claudish cu in between
  *   that is more than 3× the fitted drift raises `recalibrate` and halves the
  *   weight of every span closed before it (a mid-week plan change).
@@ -68,6 +75,8 @@ export interface WindowCalibration {
   eta: number;
   etaIdentified: boolean;
   spans: number;
+  /** Σ|Δu| of the spans β was fitted on (the open tail included); 0 without β. */
+  evidence: number;
 }
 
 export interface AccountCalibration {
@@ -103,6 +112,31 @@ export function liveTracks(track: AccountTrack): WindowTrack[] {
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
+/** Does [t0, t1] lie inside one span of time? */
+type Covers = (t0: Ms, t1: Ms) => boolean;
+
+const ALWAYS: Covers = () => true;
+
+/**
+ * Where all of an account's use was seen. Codex: everywhere (every request is
+ * claudish's). Claude: only inside an observation run of the account
+ * (`itemRuns`): elsewhere Claude Code may have spent the account on its own
+ * login with no transcript row attributed, and a span there reads that use as
+ * a tiny W.
+ */
+function coverageOf(state: AllowanceState, account: AccountId, cfg: AllowanceConfig): Covers {
+  if (!coverageGated(cfg)) return ALWAYS;
+  const runs = Object.values(state.itemRuns ?? {})
+    .flat()
+    .filter((r) => r.account === account && r.to > r.from);
+  return (t0, t1) => runs.some((r) => r.from <= t0 && t1 <= r.to);
+}
+
+/** Do calibration spans count only inside the account's observation runs (the Claude pool)? */
+function coverageGated(cfg: Pick<AllowanceConfig, "provider">): boolean {
+  return cfg.provider === "anthropic";
+}
+
 /** cu served in (t0, t1], by prefix sums over the account's served list. */
 function cuCounter(track: AccountTrack): (t0: Ms, t1: Ms) => number {
   const times = track.served.map((s) => s.at);
@@ -124,7 +158,7 @@ function cuCounter(track: AccountTrack): (t0: Ms, t1: Ms) => number {
 
 interface SpanScan {
   closed: Span[];
-  open: { du: number; cu: number } | null;
+  open: { du: number; cu: number; from: Ms; to: Ms } | null;
   /** Times of jumps with no claudish cu, with their Δu and duration (hours). */
   jumps: { at: Ms; du: number; dur: number }[];
 }
@@ -153,15 +187,32 @@ function scanFixed(
   w: WindowTrack,
   semantics: Semantics,
   cuBetween: (t0: Ms, t1: Ms) => number,
-  cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS" | "CAL_MIN_DELTA">
+  cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS" | "CAL_MIN_DELTA">,
+  covers: Covers = ALWAYS
 ): SpanScan {
   const scan: SpanScan = { closed: [], open: null, jumps: [] };
   for (const run of epochRuns(w, semantics, cfg)) {
     let start = run[0];
     if (!start) continue;
     let prev = start;
+    /** The newest covered open piece of this run: a span cut where its coverage ends. */
+    let open: SpanScan["open"] = null;
     for (const r of run.slice(1)) {
       const step = r.usedFraction - prev.usedFraction;
+      if (!covers(start.at, r.at)) {
+        // Use claudish did not see may lie between: the span ends at its last covered reading.
+        if (prev.at > start.at && covers(start.at, prev.at)) {
+          open = {
+            du: prev.usedFraction - start.usedFraction,
+            cu: cuBetween(start.at, prev.at),
+            from: start.at,
+            to: prev.at,
+          };
+        }
+        start = r;
+        prev = r;
+        continue;
+      }
       if (step >= cfg.CAL_MIN_DELTA - EPS && cuBetween(prev.at, r.at) === 0) {
         scan.jumps.push({ at: r.at, du: step, dur: (r.at - prev.at) / HOUR_MS });
       }
@@ -180,8 +231,13 @@ function scanFixed(
     // Only the newest epoch's open span is still open; earlier ones were discarded by their reset.
     scan.open =
       prev.at > start.at
-        ? { du: prev.usedFraction - start.usedFraction, cu: cuBetween(start.at, prev.at) }
-        : null;
+        ? {
+            du: prev.usedFraction - start.usedFraction,
+            cu: cuBetween(start.at, prev.at),
+            from: start.at,
+            to: prev.at,
+          }
+        : open;
   }
   return scan;
 }
@@ -227,8 +283,16 @@ function coefficientOfVariation(values: number[]): number {
   return Math.sqrt(variance) / mean;
 }
 
-/** Weighted non-negative least squares of `du = β·cu + η·dur` (η only when identifiable). */
-function fitSpans(spans: Span[], weights: number[], sliding: boolean): Fit | null {
+/**
+ * Weighted non-negative least squares of `du = β·cu + η·dur` (η only when
+ * identifiable, and never with `driftFree`: there β = ΣΔu/Σcu).
+ */
+function fitSpans(
+  spans: Span[],
+  weights: number[],
+  sliding: boolean,
+  driftFree: boolean
+): Fit | null {
   let scc = 0;
   let scd = 0;
   let sdd = 0;
@@ -252,6 +316,7 @@ function fitSpans(spans: Span[], weights: number[], sliding: boolean): Fit | nul
   const ratios = spans.filter((s) => s.dur > 0).map((s) => s.cu / s.dur);
   if (
     !sliding &&
+    !driftFree &&
     spans.length >= ETA_MIN_SPANS &&
     coefficientOfVariation(ratios) >= ETA_MIN_CV &&
     scc * sdd - scd * scd > EPS * scc * sdd
@@ -293,24 +358,49 @@ function windowCalibration(
   w: WindowTrack,
   cuBetween: (t0: Ms, t1: Ms) => number,
   refAt: Ms,
-  cfg: AllowanceConfig
+  cfg: AllowanceConfig,
+  covers: Covers = ALWAYS
 ): { cal: WindowCalibration; recalibrate: boolean } {
   const semantics = classifySemantics(w.readings, cfg);
   const sliding = semantics === "sliding";
-  const scan = sliding ? scanSliding(w, cuBetween, cfg) : scanFixed(w, semantics, cuBetween, cfg);
+  const raw = sliding
+    ? scanSliding(w, cuBetween, cfg)
+    : scanFixed(w, semantics, cuBetween, cfg, covers);
+  // A sliding span's cu reaches back one window length before its start.
+  const back = sliding && w.lengthMinutes !== null ? w.lengthMinutes * MINUTE_MS : 0;
+  const scan: SpanScan = {
+    closed: raw.closed.filter((s) => covers(s.at - s.dur * HOUR_MS - back, s.at)),
+    open: raw.open && covers(raw.open.from, raw.open.to) ? raw.open : null,
+    jumps: raw.jumps.filter((j) => covers(j.at - j.dur * HOUR_MS, j.at)),
+  };
   const empty: WindowCalibration = {
     semantics,
     beta: null,
     eta: 0,
     etaIdentified: false,
     spans: scan.closed.length,
+    evidence: 0,
   };
-  const usable = scan.closed.filter((s) => (sliding ? s.cu !== 0 : s.cu > 0 || s.dur > 0));
+  const delta = w.quantum;
+  const closed = scan.closed.filter((s) => (sliding ? s.cu !== 0 : s.cu > 0 || s.dur > 0));
+  const open = scan.open;
+  const tail: Span | null =
+    open && open.cu > 0 && open.du > 0 && open.du >= 2 * delta - EPS
+      ? { du: open.du, cu: open.cu, dur: (open.to - open.from) / HOUR_MS, at: open.to }
+      : null;
+  const usable = tail ? [...closed, tail] : closed;
   const weights = usable.map((s) => cfg.CAL_FORGET ** Math.max(0, (refAt - s.at) / WEEK_MS));
-  let fit = usable.length > 0 ? fitSpans(usable, weights, sliding) : null;
+  const driftFree = coverageGated(cfg);
+  // The tail alone is one ratio: no weight to apply, so none to round through.
+  let fit =
+    closed.length > 0
+      ? fitSpans(usable, weights, sliding, driftFree)
+      : tail
+        ? { beta: tail.du / tail.cu, eta: 0, etaIdentified: false, seRel: 0 }
+        : null;
 
   let recalibrate = false;
-  if (fit && !sliding) {
+  if (fit && !sliding && closed.length > 0) {
     const drift = fit.etaIdentified ? fit.eta : 0;
     const jump = scan.jumps.filter((j) => j.du > RECALIBRATE_FACTOR * drift * j.dur).at(-1);
     if (jump) {
@@ -318,16 +408,15 @@ function windowCalibration(
       usable.forEach((s, i) => {
         if (s.at < jump.at) weights[i] = (weights[i] ?? 1) / 2;
       });
-      fit = fitSpans(usable, weights, sliding) ?? fit;
+      fit = fitSpans(usable, weights, sliding, driftFree) ?? fit;
     }
   }
 
-  const delta = w.quantum;
   if (fit && usable.length > 0) {
     const n = usable.length;
     const sumDu = usable.reduce((a, s) => a + Math.abs(s.du), 0);
     const quantRel = sumDu > 0 ? (n * delta * delta) / 6 / (sumDu * sumDu) : 0;
-    const quality = fit.etaIdentified || n >= ETA_MIN_SPANS ? "calibrated" : "coarse";
+    const quality = fit.etaIdentified || closed.length >= ETA_MIN_SPANS ? "calibrated" : "coarse";
     let relSd = Math.sqrt(fit.seRel ** 2 + quantRel);
     if (quality === "coarse") relSd = Math.max(COARSE_MIN_RELSD, relSd);
     return {
@@ -336,17 +425,7 @@ function windowCalibration(
         beta: { value: fit.beta, relSd, quality },
         eta: fit.etaIdentified ? fit.eta : 0,
         etaIdentified: fit.etaIdentified,
-      },
-      recalibrate,
-    };
-  }
-  // No closed span: an open span with Δu ≥ 2 quanta is still coarse evidence.
-  const open = scan.open;
-  if (open && open.cu > 0 && open.du >= 2 * delta - EPS && open.du > 0) {
-    return {
-      cal: {
-        ...empty,
-        beta: { value: open.du / open.cu, relSd: COARSE_MIN_RELSD, quality: "coarse" },
+        evidence: sumDu,
       },
       recalibrate,
     };
@@ -365,11 +444,12 @@ function ownCalibration(
   cfg: AllowanceConfig
 ): OwnCalibration {
   const cuBetween = cuCounter(track);
+  const covers = coverageOf(state, track.id, cfg);
   const refAt = state.lastAt ?? 0;
   const windows: Record<WindowKey, WindowCalibration> = {};
   let recalibrate = false;
   for (const w of liveTracks(track)) {
-    const r = windowCalibration(w, cuBetween, refAt, cfg);
+    const r = windowCalibration(w, cuBetween, refAt, cfg, covers);
     windows[w.key] = r.cal;
     recalibrate ||= r.recalibrate;
   }
@@ -403,25 +483,47 @@ function coObserved(
   return { dS, dG };
 }
 
-/** The mean of the strong estimates of `key` on other accounts of the same plan class. */
+/**
+ * The mean of the OWN measurements of `key` on other accounts of the same plan
+ * group (quality `peer`: it sizes the account), or, for an account with no
+ * group, of the same plan class (quality `prior`, as before). Never a peer's
+ * own pooled value: only measurement sizes an account. `pick` returns null for
+ * a measurement too thin to size anyone (see `sizesPeers`).
+ */
 function pooled(
   state: AllowanceState,
   track: AccountTrack,
   pick: (other: AccountTrack) => Estimate | null
 ): Estimate | null {
-  if (track.planClass === null) return null;
+  const group = track.planGroup ?? null;
+  if (group === null && track.planClass === null) return null;
   const values: number[] = [];
   for (const other of Object.values(state.accounts)) {
-    if (other.id === track.id || other.planClass !== track.planClass) continue;
+    if (other.id === track.id) continue;
+    const same = group !== null ? other.planGroup === group : other.planClass === track.planClass;
+    if (!same) continue;
     const e = pick(other);
-    if (isStrong(e)) values.push(e.value);
+    if (isStrong(e) && e.quality !== "peer" && e.quality !== "assumed") values.push(e.value);
   }
   if (values.length === 0) return null;
   return {
     value: values.reduce((a, b) => a + b, 0) / values.length,
-    relSd: PRIOR_RELSD,
-    quality: "prior",
+    relSd: group !== null ? COARSE_MIN_RELSD : PRIOR_RELSD,
+    quality: group !== null ? "peer" : "prior",
   };
+}
+
+/**
+ * A window's own β when its spans add up to Δu ≥ CAL_MIN_DELTA, else null: a
+ * 0.02 open span over eight minutes is evidence for its own account, but in a
+ * peer mean it drags every same-plan account toward one flicker.
+ */
+function sizesPeers(
+  cal: WindowCalibration | undefined,
+  cfg: Pick<AllowanceConfig, "CAL_MIN_DELTA">
+): Estimate | null {
+  if (!cal?.beta || cal.evidence < cfg.CAL_MIN_DELTA - EPS) return null;
+  return cal.beta;
 }
 
 function kappaOf(
@@ -490,7 +592,7 @@ export function calibration(
   for (const [key, cal] of Object.entries(own.windows)) {
     const estimate = isStrong(cal.beta)
       ? cal.beta
-      : pooled(state, track, (other) => peer(other).windows[key]?.beta ?? null);
+      : pooled(state, track, (other) => sizesPeers(peer(other).windows[key], cfg));
     if (estimate) beta[key] = estimate;
   }
 

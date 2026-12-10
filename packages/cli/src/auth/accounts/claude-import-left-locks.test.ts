@@ -90,8 +90,6 @@ test("a switch opened after import's check, its writer still running, keeps its 
     env: s.env,
     configPath: () => s.config,
     state,
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => ({ accountUuid: `${H}-uuid` }),
     print: () => {},
   }).run();
@@ -119,8 +117,6 @@ test("with no switch open, import removes the left locks and adopts the login", 
     env: s.env,
     configPath: () => s.config,
     state: s.state,
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => ({ accountUuid: `${H}-uuid` }),
     print: () => {},
   }).run();

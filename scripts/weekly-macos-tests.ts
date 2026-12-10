@@ -28,9 +28,9 @@
  * - `RED-<UTC date>-part<k>.json`: written by a red run, with the date, the part, the commit,
  *   the failing tests and the log path. A later green run never deletes it: triage deletes it
  *   once the failures are filed. A red run also shows a macOS notification naming the marker.
- *   A run whose Claude Code facts check on npm's latest exits 1 (`factsAlertOf`) writes one too,
- *   with `"kind": "claude-code-facts"`, the version and the alerting mismatch lines, green part
- *   or red; the part's result and `--check` do not change.
+ *   A run whose black-box probe of npm's latest Claude Code exits 1 (`factsAlertOf`) writes one
+ *   too, with `"kind": "claude-code-facts"`, the version and the failed alerting checks' lines,
+ *   green part or red; the part's result and `--check` do not change.
  *
  * `--check` is the release gate's half that the nightly runs feed: it exits 0 only when every
  * part has a green result dated within the last 7 days (`checkGate`), and lists each part.
@@ -522,11 +522,11 @@ function factsEntryOf(advisory: unknown): { code?: unknown; report?: unknown } |
 }
 
 /**
- * The alert of the Claude Code facts check on npm's latest (`LATEST_FACTS_STEP`): the version and
- * the alerting mismatch lines, only when the step's report exists and its own `code` is 1. The
- * report is the evidence: the step's exit 1 alone is also the guard's (a signal, a tripwire) and
- * Bun's (a module that fails to load), so with no report it is no alert. Exit 0 and exit 2 (a
- * fetch or read failure) are no alert.
+ * The alert of the black-box probe of npm's latest Claude Code (`LATEST_FACTS_STEP`): the version
+ * and the failed alerting checks' lines, only when the step's report exists and its own `code` is
+ * 1. The report is the evidence: the step's exit 1 alone is also the guard's (a signal, a
+ * tripwire) and Bun's (a module that fails to load), so with no report it is no alert. Exit 0 and
+ * exit 2 (a fetch or setup failure) are no alert.
  */
 export function factsAlertOf(
   advisory: unknown

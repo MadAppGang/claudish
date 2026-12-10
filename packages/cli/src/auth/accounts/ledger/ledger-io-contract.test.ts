@@ -21,7 +21,7 @@ import {
   type LedgerRow,
   buildNoEligibleRow,
   buildResponseRow,
-  parseRow,
+  parseLedgerRow,
   toEvent,
   utcDay,
 } from "./ledger-row.js";
@@ -41,7 +41,7 @@ const now = Date.UTC(2026, 9, 23, 12);
 const api = { appendUsageRow, compactUsageLedger, createLedgerTail, readLedger, rollupDay };
 
 function row(at = now, attempt = 0, patch: Record<string, unknown> = {}): LedgerRow {
-  return parseRow(
+  return parseLedgerRow(
     JSON.stringify({
       ...buildResponseRow({
         provider: "openai-codex",
@@ -102,7 +102,7 @@ function diskRows(path: string): LedgerRow[] {
     .trim()
     .split("\n")
     .filter(Boolean)
-    .map((line) => parseRow(line)!);
+    .map((line) => parseLedgerRow(line)!);
 }
 
 describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
@@ -248,7 +248,7 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       .rollupDay(utcDay(now), rows)
       .trim()
       .split("\n")
-      .map((line) => parseRow(line)!);
+      .map((line) => parseLedgerRow(line)!);
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({
       v: 1,
@@ -278,7 +278,7 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       .rollupDay(utcDay(now), rows)
       .trim()
       .split("\n")
-      .map((line) => parseRow(line)!);
+      .map((line) => parseLedgerRow(line)!);
     expect(result).toHaveLength(5);
     const ids = result.map((r) => (r.kind === "rollup" ? r.id : ""));
     expect(new Set(ids).size).toBe(5);
@@ -299,7 +299,7 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       .rollupDay(utcDay(now), rows)
       .trim()
       .split("\n")
-      .map((line) => parseRow(line)!);
+      .map((line) => parseLedgerRow(line)!);
     expect(
       result.filter((r) => r.kind === "rollup").map((r) => r.kind === "rollup" && r.censoredMinutes)
     ).toEqual([10, 60, 60, 10, 30]);
@@ -319,7 +319,7 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       ])
       .trim()
       .split("\n")
-      .map((line) => parseRow(line)!);
+      .map((line) => parseLedgerRow(line)!);
     expect(rotated.every((r) => r.kind === "rollup" && r.censoredMinutes === 0)).toBe(true);
   });
 
@@ -519,7 +519,11 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       ];
       putRaw(dir, day, rows);
       const fold = (data: LedgerRow[]) =>
-        observeAll(initialState(), data.map(toEvent), DEFAULT_ALLOWANCE_CONFIG);
+        observeAll(
+          initialState(),
+          data.flatMap((r) => toEvent(r) ?? []),
+          DEFAULT_ALLOWANCE_CONFIG
+        );
       const raw = fold(rows);
       compactUsageLedger({ now, env });
       const replay = fold((await readLedger({ sinceMs: day, untilMs: day + DAY, env })).rows);
@@ -543,7 +547,9 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
       const fold = async () =>
         observeAll(
           initialState(),
-          (await readLedger({ sinceMs: day, untilMs: day + 2 * DAY, env })).rows.map(toEvent),
+          (await readLedger({ sinceMs: day, untilMs: day + 2 * DAY, env })).rows.flatMap(
+            (r) => toEvent(r) ?? []
+          ),
           DEFAULT_ALLOWANCE_CONFIG
         );
       const raw = await fold();

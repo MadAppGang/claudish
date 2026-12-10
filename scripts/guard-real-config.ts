@@ -279,8 +279,17 @@ const GUARDED: readonly GuardedFile[] = [
  * during the run, and live sessions append to both directories all the time.
  * The guard reports a change and does not fail on it; a test write is caught by
  * the run-home tripwire instead.
+ *
+ * An entry with `snapshot: false` is the tripwire alone: Claude Code's
+ * transcripts are tens of gigabytes that every live session appends to, so a
+ * before-and-after listing would be slow and always changed.
  */
-const GUARDED_DIRS = [
+const GUARDED_DIRS: readonly {
+  path: string;
+  label: string;
+  remedy: string;
+  snapshot?: false;
+}[] = [
   {
     path: join(homedir(), ".claudish", "accounts", "usage"),
     label: "REAL USAGE LEDGER",
@@ -295,7 +304,20 @@ const GUARDED_DIRS = [
     label: "REAL DYNAMIC MODELS CATALOG",
     remedy: "set CLAUDISH_DYNAMIC_CATALOG_DIR to a temp dir",
   },
-] as const;
+  {
+    // Claude Code's transcripts, which the transcript feeder (`harness-usage/`)
+    // reads as numbers. A test feeds a scratch directory through `roots`.
+    path: join(homedir(), ".claude", "projects"),
+    label: "REAL CLAUDE CODE TRANSCRIPTS",
+    remedy:
+      "pass feedHarnessUsage a scratch `roots` directory and a scratch `env.home`, never the " +
+      "real ~/.claude",
+    snapshot: false,
+  },
+];
+
+/** The directories compared before and after the run. */
+const SNAPSHOT_DIRS = GUARDED_DIRS.filter((g) => g.snapshot !== false);
 
 /** Relative path → size of every file under `dir`; null when the directory is absent. */
 function dirSnapshot(dir: string): Map<string, number> | null {
@@ -436,7 +458,7 @@ if (cmd.length === 0) {
 }
 
 const before = new Map(GUARDED.map((g) => [g.path, snapshot(g.path)]));
-const dirsBefore = new Map(GUARDED_DIRS.map((g) => [g.path, dirSnapshot(g.path)]));
+const dirsBefore = new Map(SNAPSHOT_DIRS.map((g) => [g.path, dirSnapshot(g.path)]));
 const ABSENT: Snapshot = { existed: false, content: null, mode: null, unreadable: false };
 
 /**
@@ -899,7 +921,7 @@ function settleGuardedFiles(): boolean {
 
 /** A changed real directory is reported, never restored, and never fails the run. */
 function reportGuardedDirs(): void {
-  for (const g of GUARDED_DIRS) {
+  for (const g of SNAPSHOT_DIRS) {
     const delta = describeDirDelta(dirsBefore.get(g.path) ?? null, dirSnapshot(g.path));
     if (delta.length === 0) continue;
     process.stderr.write(`\n\x1b[33m! ${g.label} changed during the run\x1b[0m — ${g.path}\n`);

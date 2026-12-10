@@ -59,8 +59,6 @@ test("a row removed while import waited for its gates is not adopted", async () 
     env: s.env,
     configPath: () => s.config,
     state,
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => ({ accountUuid: `${H}-uuid` }),
     print: () => {},
   }).run();

@@ -1098,7 +1098,7 @@ test("step 5a's refusals carry their kind: a refused login needs a new login, no
   );
   expect(netErr).toBeInstanceOf(ClaudeHandoffError);
   expect(refusalKindOf(netErr)).toBe("other");
-  // Neither is the facts check, so a switch by hand records neither.
+  // A switch by hand records no refusal.
   expect(silent.s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
 });
 
@@ -1114,7 +1114,7 @@ test("automatic follow refused by step 5a's refused login is recorded as relogin
   expect(recorded?.[0]?.reason).toContain("needs a new login");
 });
 
-test("a follow that renewed T, whose config write then failed, is not recorded as switching blocked", async () => {
+test("a follow that renewed T, whose config write then failed: the item is written back, T's renewal kept", async () => {
   const s = await switchSetup({ targetVerified: false });
   setups.push(s);
   await s.state.commitOwnership(
@@ -1138,6 +1138,10 @@ test("a follow that renewed T, whose config write then failed, is not recorded a
   }
   expect(endpoint.presented).toEqual([T_TOKENS.refresh]);
   expect(result.outcome).toBe("refused");
-  expect(result.reason).toMatch(/^Claude Code still shows .*was renewed/u);
-  expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
+  expect(result.reason).toContain("the login from before was written back");
+  expect(result.reason).toContain("was renewed");
+  expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+  // Claude Code holds H again; T's rotated login is claudish's, so nothing is lost.
+  expect((await s.store.read(T_REF, { uncached: true }))?.refreshToken).toBe(REFRESHED.refresh);
+  expect(s.state.ownershipSnapshot({ force: true }).accounts[T]?.owner).toBe("claudish");
 });

@@ -39,18 +39,25 @@ function candidate(
 }
 
 describe("account selection policy", () => {
-  test("keeps the sticky account while every live window is under threshold", () => {
+  test("fills the first account of the order under threshold, whichever account is in use", () => {
     const active = candidate("work", 1, { isActive: true });
     const first = candidate("personal", 0);
 
-    const result = selectAccount([first, active], { now: NOW, switchAt: 0.9 });
+    const byConfig = selectAccount([first, active], { now: NOW, switchAt: 0.9 });
+    expect(byConfig.kind).toBe("selected");
+    if (byConfig.kind !== "selected") throw new Error("expected an account");
+    expect(byConfig.candidate.ref.id).toBe("personal");
+    expect(byConfig.reason).toBe("first-under-threshold");
 
-    expect(result.kind).toBe("selected");
-    if (result.kind !== "selected") throw new Error("expected an account");
-    expect(result.candidate.ref.id).toBe("work");
-    expect(result.reason).toBe("sticky");
-
-    // Mutation caught: remove the sticky step and always choose the first account-list entry.
+    // A pinned order naming the account in use first keeps it.
+    const pinned = selectAccount([first, active], {
+      now: NOW,
+      switchAt: 0.9,
+      priority: ["work", "personal"],
+    });
+    if (pinned.kind !== "selected") throw new Error("expected an account");
+    expect(pinned.candidate.ref.id).toBe("work");
+    expect(pinned.reason).toBe("sticky");
   });
 
   test("switches when any live window crosses its own threshold", () => {
@@ -78,7 +85,7 @@ describe("account selection policy", () => {
     // ignoring the per-slot threshold that the secondary window crossed.
   });
 
-  test("uses the lowest-pressure account when every eligible account is over threshold", () => {
+  test("every eligible account over its switch-at: the account in use stays, never the least full", () => {
     const fuller = candidate("fuller", 0, {
       isActive: true,
       usage: usage([{ slot: "primary", usedFraction: 0.97, resetAt: NOW + 60_000 }]),
@@ -91,11 +98,11 @@ describe("account selection policy", () => {
 
     expect(result.kind).toBe("selected");
     if (result.kind !== "selected") throw new Error("expected an account");
-    expect(result.candidate.ref.id).toBe("lower");
-    expect(result.reason).toBe("lowest-pressure");
-
-    // Mutation caught: fail selection when all accounts are over the soft threshold,
-    // or keep the active account without comparing pressure.
+    expect(result.candidate.ref.id).toBe("fuller");
+    expect(result.reason).toBe("sticky");
+    // The earlier rule took the least full: kept only as `order: "config"`.
+    const earlier = selectAccount([fuller, lower], { now: NOW, switchAt: 0.9, order: "config" });
+    expect(earlier.kind === "selected" && earlier.candidate.ref.id).toBe("lower");
   });
 
   test("returns none with one blocker per account when all are exhausted", () => {

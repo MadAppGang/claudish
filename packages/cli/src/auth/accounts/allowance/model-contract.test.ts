@@ -28,6 +28,9 @@ const S = "len:300";
 const utc = { offsets: [] };
 const cfg: AllowanceConfig = {
   ...api.DEFAULT_ALLOWANCE_CONFIG,
+  // These design contracts and the adversarial traces' oracle figures assume a 100 % switch-at;
+  // the default is 99 % for every provider now.
+  thresholds: { switchAt: 1 },
   seed: 7,
   CAL_MIN_DELTA: 0.1,
   EPOCH_TOL_MS: 120_000,
@@ -383,14 +386,22 @@ describe("code-review capacity contracts", () => {
 
   test("F16 calibrated remaining and capacity share cu units", () => {
     const views = [view(A, 0.5, T + 100 * H, 0.01)];
-    expect(poolRemaining(views)).toEqual({ remainingNow: 50, capacity: 100, unit: "cu" });
+    expect(poolRemaining(views, { switchAt: 1 })).toEqual({
+      remainingNow: 50,
+      capacity: 100,
+      unit: "cu",
+    });
     const nested = structuredClone(views[0]!);
     nested.windows.push({ ...nested.windows[0]!, key: S, lengthMinutes: 300, remaining: 0.25 });
     nested.beta[S] = { value: 0.02, quality: "calibrated", relSd: 0 };
-    expect(poolRemaining([nested])).toEqual({ remainingNow: 12.5, capacity: 50, unit: "cu" });
+    expect(poolRemaining([nested], { switchAt: 1 })).toEqual({
+      remainingNow: 12.5,
+      capacity: 50,
+      unit: "cu",
+    });
     const prior = structuredClone(views[0]!);
     prior.beta[W]!.quality = "prior";
-    expect(poolRemaining([prior])).toEqual({
+    expect(poolRemaining([prior], { switchAt: 1 })).toEqual({
       remainingNow: 0.5,
       capacity: 1,
       unit: "account-fraction",
@@ -441,9 +452,9 @@ describe("capacity and simulation contracts", () => {
   });
   test("S17 hard-full is request-specific, not a fixed percentage", () => {
     const a = view(A, 0.02, T + H, 1e-7);
-    expect(M.requestCostCu(200_000, cfg)).toBe(216_000);
+    expect(M.requestCostCu(200_000, cfg)).toBe(204_000);
     expect(M.hardFull(a, 200_000, cfg)).toBe(true);
-    expect(M.requestCostCu(20_000, cfg)).toBe(36_000);
+    expect(M.requestCostCu(20_000, cfg)).toBe(24_000);
     expect(M.hardFull(a, 20_000, cfg)).toBe(false);
     a.beta[W]!.quality = "prior";
     expect(M.hardFull(a, 200_000, cfg)).toBe(false);
@@ -571,23 +582,22 @@ describe("forecast and digest contracts", () => {
     );
     expect(M.demandProfile(s, T, utc, cfg).level).toBeCloseTo(24e6, 4);
   });
-  test("F5 open-hour burst changes only short burn and is not scaled twice", () => {
+  test("F5 an open-hour burst counts once in both plain spans: the last 2 hours and the last day", () => {
     const s = fold(steady(7));
     const b = M.observe(s, response(T + 10 * MIN, 30e6), cfg);
     const now = T + 30 * MIN;
-    expect(M.burnRates(b, now, utc, cfg).long).toBeCloseTo(M.burnRates(s, now, utc, cfg).long, 9);
-    expect(M.burnRates(b, now, utc, cfg).long / 1e6).toBeCloseTo(1, 6);
-    const short = M.burnRates(b, now, utc, cfg).short / 1e6;
-    expect(short).toBeGreaterThan(9.5);
-    expect(short).toBeLessThan(10);
+    const before = M.burnRates(s, now, utc, cfg);
+    const after = M.burnRates(b, now, utc, cfg);
+    expect((after.short - before.short) / 1e6).toBeCloseTo(30 / 2, 6);
+    expect((after.long - before.long) / 1e6).toBeCloseTo(30 / 24, 6);
   });
-  test("F6 shifted Friday hours change long burn by the decay-weighted amount", () => {
+  test("F6 the day's burn is the plain mean of the ledger's last 24 hours", () => {
     const now = Date.parse("2026-10-24T00:00:00Z");
-    const ratio =
-      M.burnRates(weekday(now, true), now, utc, cfg).long /
-      M.burnRates(weekday(now), now, utc, cfg).long;
-    expect(ratio).toBeGreaterThanOrEqual(0.88);
-    expect(ratio).toBeLessThanOrEqual(0.97);
+    for (const s of [weekday(now, true), weekday(now)]) {
+      let sum = 0;
+      for (const b of s.demand) if (b.hour + H > now - 24 * H && b.hour < now) sum += b.cu;
+      expect(M.burnRates(s, now, utc, cfg).long).toBeCloseTo(sum / 24, 3);
+    }
   });
   test("F7 repeated seed is exact; open-hour demand and full-evidence readings do not move forecast", () => {
     const s = history(28);
@@ -677,7 +687,7 @@ describe("lookahead decisions and oracle figures", () => {
       const r = decide([b, a], rate, a0, ctx);
       expect(r.decision).toMatchObject({ account: expected, reason, usedPlan: true });
       if (gain !== null) expect(r.assessment.gainCu).toBeCloseTo(gain, 3);
-      if (a0) expect(r.assessment.switchCostCu).toBe(ctx * 0.9);
+      if (a0) expect(r.assessment.switchCostCu).toBe(ctx);
     });
   }
   test("K7 dwell prevents an otherwise profitable switch", () => {
@@ -722,7 +732,7 @@ describe("lookahead decisions and oracle figures", () => {
     const r = M.choose(s, req, plan, utc, c);
     expect(r.account).toBe(B);
     expect(r.candidates[A]).toMatchObject({ feasible: false, binding: S });
-    expect(r.requestCostCu).toBe(36_000);
+    expect(r.requestCostCu).toBe(24_000);
   });
   test("K12 reset-inferred feasible a0 is read and retained", () => {
     const a = view(A, 0.5, T + 100 * H);
@@ -806,7 +816,12 @@ describe("gap, alert, trajectory and contributions contracts", () => {
     expect(r.gaps[0]).toMatchObject({ start: T + 60 * H, end: T + 130 * H, lengthMs: 70 * H });
   });
   test("AL9 sustained demand raises WARN with a fifty-percent cut remedy", () => {
-    const events: AllowanceEvent[] = [...steady(7, 1.25e6)];
+    // The demand goes on past T: the second evaluation, at T + 15 min, reads a quarter of an
+    // hour's tokens in the open hour, so its last 2 hours hold the same rate as at T.
+    const events: AllowanceEvent[] = [
+      ...steady(7, 1.25e6),
+      response(T + 10 * MIN, 1.25e6 / 4, null, A, null, "sustained-open-hour"),
+    ];
     // Calibration is embedded in the same flat stream: each span's total cu
     // determines its reading delta, so calibration adds no unrelated demand.
     const begin = T - 168 * H;

@@ -309,7 +309,20 @@ export const SubscriptionAccountSchema = z.object({
 /** Codex slot names. Positions, not durations — see the block comment above. */
 export const CodexWindowSlotSchema = z.enum(CODEX_WINDOW_SLOTS.map((slot) => slot.fallbackId));
 
-export const SubscriptionAccountsEntrySchema = z.object({
+/**
+ * The retired pool-level `preferred` account, moved once: it becomes the head of
+ * a pinned priority order (an existing pin wins), and the field is removed. The
+ * schema applies it on every read; the first account-list write
+ * (`mutateAccountsConfig`) saves it, so the field leaves the file then.
+ */
+export function migratePreferred(entry: unknown): unknown {
+  if (entry === null || typeof entry !== "object" || !("preferred" in entry)) return entry;
+  const { preferred, ...rest } = entry as Record<string, unknown>;
+  if (rest.priority === undefined && typeof preferred === "string") rest.priority = [preferred];
+  return rest;
+}
+
+const SubscriptionAccountsEntryObject = z.object({
   enabled: z.boolean().optional(),
   switchAt: z.number().min(0).max(1).optional(),
   switchAtByWindow: z.record(z.string(), z.number().min(0).max(1)).optional(),
@@ -328,17 +341,24 @@ export const SubscriptionAccountsEntrySchema = z.object({
    */
   follow: z.enum(["on", "off"]).optional(),
   /**
-   * The generated id of the account selection tries first while it is
-   * eligible (`claudish switch`). An id rather than a label, so a rename
-   * keeps it; one that names no row matches nothing.
+   * The pinned priority order, generated account ids best first: the order
+   * the switching rule fills accounts in (`priority.ts`). Ids rather than
+   * labels, so a rename keeps it; one that names no row is ignored.
    */
-  preferred: z
-    .string()
-    .regex(/^[a-z0-9]{12}$/, "account ids are generated, 12 lowercase alphanumerics")
+  priority: z
+    .array(
+      z.string().regex(/^[a-z0-9]{12}$/, "account ids are generated, 12 lowercase alphanumerics")
+    )
+    .max(256)
     .optional(),
   generation: z.number().int().min(0),
   accounts: z.array(SubscriptionAccountSchema),
 });
+
+export const SubscriptionAccountsEntrySchema = z.preprocess(
+  migratePreferred,
+  SubscriptionAccountsEntryObject
+);
 
 export const SubscriptionAccountsSchema = z
   .object({

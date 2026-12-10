@@ -20,9 +20,11 @@
  * machine (`ai-docs/architecture/keychain.md`). A caller stops waiting instead.
  *
  * The locks are plain directories, as Claude Code makes them. claudish waits
- * for one that exists and never takes it over; it removes only a directory it
- * has just made, and only within {@link LOCK_RELEASE_WINDOW_MS} of the first,
- * because Claude Code replaces a lock nobody renews (15 s for the write lock).
+ * for one that exists, and replaces it only as Claude Code does: once nobody
+ * renewed it for its stale time (`CLAUDE_CODE_LOCK_STALE_MS`). It removes a
+ * directory it made only while that directory is still the one it made (device,
+ * inode, birth time), at any age: one Claude Code replaced at the same path is
+ * left in place.
  */
 
 import { spawn } from "node:child_process";
@@ -50,6 +52,7 @@ import { type ClaudeAccountKey, claudeKeyOf } from "./accounts/claude-identity.j
 import type { OwnershipSnapshot } from "./accounts/claude-ownership.js";
 import { fingerprintOf } from "./accounts/token-store.js";
 import {
+  CLAUDE_CODE_LOCK_STALE_MS,
   CLAUDE_CODE_OAUTH_ITEM_KEY,
   type ItemBinding,
   claudeCodeConfigDir,
@@ -808,6 +811,24 @@ export function itemTokens(
     : null;
 }
 
+/**
+ * The first field of `claudeAiOauth` claudish needs that the item lacks, as its path
+ * (`claudeAiOauth.refreshToken`), or null when every one is there: the two tokens as non-empty
+ * strings and `expiresAt` as a finite number. A check of the data, never of Claude Code's code.
+ */
+export function missingLoginField(item: ClaudeCodeItem | null): string | null {
+  const oauth = item?.oauth;
+  if (!oauth) return CLAUDE_CODE_OAUTH_ITEM_KEY;
+  for (const name of ["accessToken", "refreshToken"] as const) {
+    const value = oauth[name];
+    if (typeof value !== "string" || value === "") return `${CLAUDE_CODE_OAUTH_ITEM_KEY}.${name}`;
+  }
+  if (typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
+    return `${CLAUDE_CODE_OAUTH_ITEM_KEY}.expiresAt`;
+  }
+  return null;
+}
+
 /** The fingerprints of an item's tokens; never the tokens. */
 export function itemFingerprints(
   item: ClaudeCodeItem | null
@@ -1097,20 +1118,61 @@ export function writerRunning(grant: ClaudeCodeItemGrant, writer: ItemWriterIden
 // Claude Code's locks
 // ---------------------------------------------------------------------------
 
-/** A lock directory is removed only this soon after the first was taken; later it may be another's. */
-export const LOCK_RELEASE_WINDOW_MS = 10_000;
+/**
+ * How long a switch waits for Claude Code's refresh lock, the first of the three. A session that
+ * refreshes its login holds it for about a second; ten seconds covers several sessions in turn.
+ */
+export const CLAUDE_CODE_FIRST_LOCK_WAIT_MS = 10_000;
+/**
+ * How long a switch waits for each of the two later locks once it holds the first. Every Claude
+ * Code session that sees a new login in the item takes them to save it, one after another, so
+ * many sessions open at once keep them busy for seconds. Five seconds each still bounds the waits
+ * at 20 s in all, and the first lock, taken before them, stays held well under its 60 s stale
+ * time (two later waits and the switch's 7 s hold).
+ */
+export const CLAUDE_CODE_LATER_LOCK_WAIT_MS = 5_000;
 
 const LOCK_POLL_MS = 50;
 
 export interface ClaudeCodeLockHold {
-  /** Ms since the first lock was taken. */
+  /** Ms since all three locks were held: every step under them is timed from there. */
   elapsed(): number;
   /** Leave every lock directory in place on release. */
   leaveLocks(): void;
 }
 
-/** Make `path`, waiting up to `waitMs` while it exists; never take an existing one over. */
-async function takeLock(deps: ClaudeCodeItemDeps, path: string, waitMs: number): Promise<void> {
+/**
+ * Removes the lock directory at `path` when nobody renewed it for `staleMs`, as Claude Code
+ * replaces it: its modification time (the file system's wall clock) is older than that. A
+ * younger directory, or one that changed since it was judged, is never removed.
+ */
+function removeStaleLock(path: string, staleMs: number): void {
+  let judged: { ino: number; dev: number; mtimeMs: number };
+  try {
+    judged = lstatSync(path);
+  } catch {
+    return;
+  }
+  if (Date.now() - judged.mtimeMs <= staleMs) return;
+  try {
+    const now = lstatSync(path);
+    if (now.ino !== judged.ino || now.dev !== judged.dev || now.mtimeMs !== judged.mtimeMs) return;
+    rmdirSync(path);
+  } catch {
+    // Gone, renewed or not empty: the wait goes on.
+  }
+}
+
+/**
+ * Make `path`, waiting up to `waitMs` while it exists. A directory nobody renewed for `staleMs` is
+ * replaced; when another process makes it first, the wait goes on.
+ */
+async function takeLock(
+  deps: ClaudeCodeItemDeps,
+  path: string,
+  waitMs: number,
+  staleMs: number
+): Promise<void> {
   const start = deps.now();
   for (;;) {
     try {
@@ -1122,6 +1184,13 @@ async function takeLock(deps: ClaudeCodeItemDeps, path: string, waitMs: number):
           `Claude Code's lock ${path} could not be made (${(err as NodeJS.ErrnoException).code ?? "error"}).`
         );
       }
+    }
+    removeStaleLock(path, staleMs);
+    try {
+      mkdirSync(path);
+      return;
+    } catch {
+      // Still there, or another process made it first: wait.
     }
     const left = waitMs - (deps.now() - start);
     if (left <= 0) {
@@ -1297,8 +1366,10 @@ function startOfThisProcess(deps: ClaudeCodeItemDeps): string {
 /**
  * Run `run` holding Claude Code's three locks, taken in its order: the refresh
  * lock (waiting up to `firstWaitMs`), then the older refresh lock and the write
- * lock (`laterWaitMs` each). A failed wait releases what was taken, in reverse,
- * and throws {@link ClaudeCodeLockHeldError} naming the lock and its age.
+ * lock (`laterWaitMs` each). A lock nobody renewed for its stale time is
+ * replaced. A failed wait releases what was taken, in reverse, and throws
+ * {@link ClaudeCodeLockHeldError} naming the lock and its age. On release each
+ * directory is removed only while it is still the one this hold made.
  */
 export async function withClaudeCodeLocks<T>(
   grant: ClaudeCodeItemGrant,
@@ -1310,8 +1381,8 @@ export async function withClaudeCodeLocks<T>(
   const { deps } = grant;
   const { ledger } = opts;
   const paths = claudeCodeLockPaths(binding.configDir);
-  const taken: string[] = [];
-  let firstAt = 0;
+  const taken: LockDirIdentity[] = [];
+  let heldAt = 0;
   let leave = false;
   // This hold's own record, written once its first directory exists and
   // rewritten as each one is taken. A hold that takes nothing writes none, so
@@ -1325,10 +1396,15 @@ export async function withClaudeCodeLocks<T>(
       }
     : null;
   const release = () => {
-    if (leave || deps.now() - firstAt > LOCK_RELEASE_WINDOW_MS) return;
-    for (const path of [...taken].reverse()) {
+    if (leave) return;
+    for (const made of [...taken].reverse()) {
       try {
-        rmdirSync(path);
+        const now = identityOf(made.path);
+        // Another writer replaced it at the same path: theirs now.
+        if (now.dev !== made.dev || now.ino !== made.ino || now.birthtimeMs !== made.birthtimeMs) {
+          continue;
+        }
+        rmdirSync(made.path);
       } catch {
         // Gone or not empty: it is not ours to change.
       }
@@ -1337,21 +1413,27 @@ export async function withClaudeCodeLocks<T>(
   };
   try {
     for (const [i, path] of paths.entries()) {
-      await takeLock(deps, path, i === 0 ? opts.firstWaitMs : opts.laterWaitMs);
-      taken.push(path);
-      if (i === 0) firstAt = deps.now();
+      await takeLock(
+        deps,
+        path,
+        i === 0 ? opts.firstWaitMs : opts.laterWaitMs,
+        CLAUDE_CODE_LOCK_STALE_MS[i] ?? CLAUDE_CODE_LOCK_STALE_MS[2]
+      );
+      const made = identityOf(path);
+      taken.push(made);
       if (ledger && record) {
-        record.dirs.push(identityOf(path));
+        record.dirs.push(made);
         ledger.write(record);
       }
     }
+    heldAt = deps.now();
   } catch (err) {
     release();
     throw err;
   }
   try {
     return await run({
-      elapsed: () => deps.now() - firstAt,
+      elapsed: () => deps.now() - heldAt,
       leaveLocks: () => {
         leave = true;
       },

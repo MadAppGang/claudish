@@ -43,18 +43,25 @@ claudish usage
 codex
   ○ default me@example.com plus  7d 41%
   ● jack@example.com team  5h 3% · 7d 1%  active
-  switch at 90%
+  switch at 100%
   strategy: sticky
 ```
 
 Each account shows the email it signs in with (or its ChatGPT account id, when no email is known) unless the label
 already is that email, the usage of its windows (the 5-hour and weekly limits the vendor reports) and when it was
-last seen. `●` is the account in use.
+last seen. `●` is the active account.
 
 ## How claudish picks an account
 
-By default (`strategy: sticky`) it stays on the account in use while every window is under 90 %, then moves to the
-first account under that threshold in the order you added them, and only if all are over it takes the least used.
+claudish fills accounts in a priority order: it uses as few accounts as it can, drains each as far as it goes and
+leaves the rest untouched, so after a week or two you can see which account you do not need. The order is the
+one you pinned, else the one claudish measured (the account that gives the most allowance per week first), else
+the order of the account list. Each request goes to the first account in that order whose windows (the 5-hour one
+and the weekly one) are all under their switch-at (99 % unless you set one: readings come in whole percent, so the
+last percent is not usable). When that account reaches its switch-at, the next one serves; when a higher account
+can serve again (its 5-hour window refilled), claudish goes back to it. If every account is over its switch-at, it
+stays on the account in use while that one can still serve, and never moves to another account that is already
+over. A lower `switchAt`, or a `switchAtByWindow` value per window, moves earlier.
 Usage is read from every response, so it never spends allowance just to measure it.
 
 A request that hits a quota error switches once to the next account. If every account is spent, you get an error
@@ -140,10 +147,12 @@ read again.
 claudish switch codex <label>
 ```
 
-claudish then tries that account first on every request while it has allowance left. When it is spent, needs a
-login, is disabled or passes its switch threshold, claudish picks another account as usual, and comes back to it
-as soon as it can serve again. `usage` marks it `used first`. A disabled account cannot be chosen; enable
-it first. Removing the account clears the choice.
+This moves the account to the top of a pinned priority order (the other accounts keep the order claudish used),
+so claudish tries it first on every request while it has allowance left. When it is spent, needs a login, is
+disabled or passes its switch threshold, the next account in the order serves, and claudish comes back to it as
+soon as it can serve again. `usage` marks it `used first`. A disabled account cannot be chosen; enable it first.
+Removing an account takes it out of the order. Delete `priority` from the account list in
+`~/.claudish/config.json` to go back to the measured order.
 
 ## Usage after a login
 

@@ -101,6 +101,8 @@ describe("child isolation and additive contract", () => {
       "transcript",
       "replay",
       "view",
+      // Added within v1 after `view`: appended, never inserted.
+      "allowance-render",
     ]);
   });
 

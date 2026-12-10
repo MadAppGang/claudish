@@ -21,6 +21,22 @@
  * delegated the session through the claudish MCP server. The key is omitted when
  * there is none, so such a row is byte-identical to one from before the field; an
  * older reader strips it, a newer one reads its absence as null.
+ * `upstreamRequestId` (optional, `REQUEST_ID_PATTERN`) is Anthropic's
+ * `request-id` header on a native response row, the same way.
+ *
+ * ## Kinds that are not traffic claudish served
+ *
+ * - `snapshot`: one usage reading of one account (a Claude usage read), numbers
+ *   only. The model folds it as a reading.
+ * - `harness-usage`: one API response Claude Code made on its own login, read
+ *   from its transcript (`harness-usage/`), keyed `h:<request id>`; the model
+ *   folds it as an `ok` response with no windows. Compaction keeps it as a
+ *   `harness-rollup`.
+ * - `item-login`: which account Claude Code's login item held at one moment.
+ *   No model event: only the transcript feeder reads it, from the raw segments.
+ *
+ * These schemas are strict: a row with any other key is not a row. An older
+ * reader skips each such line and counts it. `claudish stats` ignores them.
  */
 
 import { z } from "zod";
@@ -32,6 +48,7 @@ import type {
   TokenCounts,
   WindowReading,
 } from "../allowance/types.js";
+import { FOLLOW_REFUSAL_KINDS } from "../follow-refusal-kinds.js";
 import type { SelectReason } from "../policy.js";
 import {
   ACCOUNT_ID_PATTERN,
@@ -76,7 +93,7 @@ export const SELECT_REASONS = [
   "lookahead-switch",
   "lookahead-forced",
   "lookahead-unknown-usage",
-] as const satisfies readonly SelectReason[];
+] as const satisfies readonly (SelectReason | "preferred")[];
 
 // A reason added to `SelectReason` must be listed above, or this stops compiling.
 type UnlistedSelectReason = Exclude<SelectReason, (typeof SELECT_REASONS)[number]>;
@@ -91,6 +108,17 @@ export const LEDGER_OUTCOMES = [
 ] as const satisfies readonly ResponseOutcome[];
 
 export const SESSION_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+/** Anthropic's opaque request id (`request-id` header, transcript `requestId`). Not a credential. */
+export const REQUEST_ID_PATTERN = /^req_[A-Za-z0-9]{1,64}$/;
+/** A `harness-usage` row's id: `h:` and the request id. */
+export const HARNESS_ROW_ID_PATTERN = /^h:req_[A-Za-z0-9]{1,64}$/;
+/** A login item, named by a hash of its binding. */
+export const ITEM_KEY_PATTERN = /^[0-9a-f]{8,16}$/;
+export const ITEM_LOGIN_CAUSES = ["read", "switch", "inbound"] as const;
+export type ItemLoginCause = (typeof ITEM_LOGIN_CAUSES)[number];
+/** Why an automatic switch of Claude Code's login was made (the follow's cause). */
+export const SWITCH_WHYS = ["limit", "maximum", "threshold", "return"] as const;
+export type SwitchWhy = (typeof SWITCH_WHYS)[number];
 export const MODEL_PATTERN = /^[A-Za-z0-9._:/@-]{1,80}$/;
 /** A window's `slot` and a named window key. */
 export const WINDOW_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,40}$/;
@@ -176,10 +204,13 @@ export const responseRowSchema = z.object({
   inTok: tokenCount,
   cacheReadTok: tokenCount,
   cacheWriteTok: tokenCount,
+  /** Of `cacheWriteTok`, the one-hour writes; absent when none. */
+  cacheWrite1hTok: tokenCount.optional(),
   outTok: tokenCount,
   finalInTok: tokenCount,
   windows: z.array(windowReadingSchema).max(16).nullable(),
   parent: z.string().regex(SESSION_PATTERN).nullable().optional(),
+  upstreamRequestId: z.string().regex(REQUEST_ID_PATTERN).optional(),
 });
 
 /**
@@ -201,6 +232,7 @@ const tokenCountsSchema = z.object({
   input: tokenCount,
   cacheRead: tokenCount,
   cacheWrite: tokenCount,
+  cacheWrite1h: tokenCount.optional(),
   output: tokenCount,
 });
 
@@ -228,16 +260,174 @@ export const rollupRowSchema = z.object({
   parent: z.string().regex(SESSION_PATTERN).nullable().optional(),
 });
 
+/** A pooled account id (the legacy Codex id for Codex only is checked by `accountIdFits`). */
+const pooledIdSchema = z
+  .string()
+  .refine((id) => ACCOUNT_ID_PATTERN.test(id) || id === LEGACY_CODEX_ACCOUNT_ID);
+
+/**
+ * A snapshot's window: the key, the used fraction and the reset are required;
+ * the rest default as a named, exact window reads (`slot` = `key`).
+ */
+const snapshotWindowSchema = windowReadingSchema.partial({
+  slot: true,
+  lengthMinutes: true,
+  rejected: true,
+  quantum: true,
+});
+
+export const snapshotRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("snapshot"),
+    at: finiteNonNegative,
+    provider: z.enum(ACCOUNT_PROVIDERS),
+    accountId: pooledIdSchema,
+    windows: z.array(snapshotWindowSchema).min(1).max(16),
+  })
+  .strict();
+
+export const harnessUsageRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("harness-usage"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    id: z.string().regex(HARNESS_ROW_ID_PATTERN),
+    accountId: z.string().regex(ACCOUNT_ID_PATTERN),
+    item: z.string().regex(ITEM_KEY_PATTERN),
+    session: z.string().regex(SESSION_PATTERN).nullable(),
+    model: z.string().regex(MODEL_PATTERN),
+    tokens: tokenCountsSchema.strict(),
+  })
+  .strict();
+
+/** `harness-usage` rows per (hour, account, session, model), as `rollup` sums `response` rows. */
+export const harnessRollupRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("harness-rollup"),
+    id: z.string().max(256),
+    hour: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    accountId: z.string().regex(ACCOUNT_ID_PATTERN),
+    session: z.string().regex(SESSION_PATTERN).nullable(),
+    model: z.string().regex(MODEL_PATTERN),
+    n: z.number().int().nonnegative(),
+    tokens: tokenCountsSchema.strict(),
+  })
+  .strict();
+
+export const itemLoginRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("item-login"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    item: z.string().regex(ITEM_KEY_PATTERN),
+    accountId: z.string().regex(ACCOUNT_ID_PATTERN).nullable(),
+    cause: z.enum(ITEM_LOGIN_CAUSES),
+  })
+  .strict();
+
+const finiteTime = z.number().finite();
+const poolAccountId = z.string().regex(ACCOUNT_ID_PATTERN);
+
+/**
+ * One forecast, written only when it changed materially (`forecast-history.ts`): times,
+ * minutes, a share, a closed strategy and pattern-checked account ids. Never read back into
+ * the model; `outcome` rows measure against it.
+ */
+export const forecastRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("forecast"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    horizonStart: finiteNonNegative,
+    next: poolAccountId.nullable(),
+    usual: finiteTime.nullable(),
+    soonest: finiteTime.nullable(),
+    latest: finiteTime.nullable(),
+    gapStart: finiteTime.nullable(),
+    gapMinutes: z.number().int().nonnegative().nullable(),
+    lostShare: z.number().min(0).max(1).nullable(),
+    strategy: z.enum(["sticky", "ebr", "lookahead"]),
+    paths: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const outcomeCheckSchema = z
+  .object({ errorMinutes: z.number().int().nullable(), matched: z.boolean() })
+  .strict()
+  .nullable();
+
+/** One real switch, measured against the forecasts current 1 h, 6 h and 24 h before it. */
+export const outcomeRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("outcome"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    from: poolAccountId.nullable(),
+    to: poolAccountId.nullable(),
+    switchKind: z.enum(["auto", "manual"]),
+    before1h: outcomeCheckSchema,
+    before6h: outcomeCheckSchema,
+    before24h: outcomeCheckSchema,
+    expectedMatched: z.boolean().nullable(),
+    /** An automatic switch's cause; absent on a manual one and on rows written before it. */
+    why: z.enum(SWITCH_WHYS).optional(),
+  })
+  .strict();
+
+/**
+ * One refused switch of Claude Code's login: when, between which accounts, the refusal's closed
+ * kind and the automatic switch's cause (null for a manual one). Never read into the model.
+ */
+export const switchRefusedRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("switch-refused"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    from: poolAccountId.nullable(),
+    to: poolAccountId.nullable(),
+    refusal: z.enum(FOLLOW_REFUSAL_KINDS),
+    why: z.enum(SWITCH_WHYS).nullable(),
+  })
+  .strict();
+
 export const ledgerRowSchema = z.discriminatedUnion("kind", [
   responseRowSchema,
   noEligibleRowSchema,
   rollupRowSchema,
+  snapshotRowSchema,
+  harnessUsageRowSchema,
+  harnessRollupRowSchema,
+  itemLoginRowSchema,
+  forecastRowSchema,
+  outcomeRowSchema,
+  switchRefusedRowSchema,
 ]);
 
 export type ResponseRow = z.infer<typeof responseRowSchema>;
 export type NoEligibleRow = z.infer<typeof noEligibleRowSchema>;
 export type RollupRow = z.infer<typeof rollupRowSchema>;
+export type SnapshotRow = z.infer<typeof snapshotRowSchema>;
+export type HarnessUsageRow = z.infer<typeof harnessUsageRowSchema>;
+export type HarnessRollupRow = z.infer<typeof harnessRollupRowSchema>;
+export type ItemLoginRow = z.infer<typeof itemLoginRowSchema>;
+export type ForecastLedgerRow = z.infer<typeof forecastRowSchema>;
+export type OutcomeLedgerRow = z.infer<typeof outcomeRowSchema>;
+export type SwitchRefusedRow = z.infer<typeof switchRefusedRowSchema>;
 export type LedgerRow = z.infer<typeof ledgerRowSchema>;
+/** The rows of traffic claudish served: what `claudish stats` counts. */
+export type TrafficRow = ResponseRow | NoEligibleRow | RollupRow;
+
+export function isTrafficRow(row: LedgerRow): row is TrafficRow {
+  return row.kind === "response" || row.kind === "no-eligible" || row.kind === "rollup";
+}
 
 /** The upstream plan-type value, lower-cased into the closed set. Absent → null. */
 export function planClassOf(raw: string | null | undefined): PlanClass | null {
@@ -284,11 +474,18 @@ export interface ResponseRowInput {
   usage?: UsageSnapshot;
   /** The delegating conversation's session id; dropped unless it passes SESSION_PATTERN. */
   parent?: string | null;
+  /** Anthropic's `request-id` header; dropped unless it passes REQUEST_ID_PATTERN. */
+  upstreamRequestId?: string | null;
 }
 
 /** A row whose account id is not one of its provider's (see {@link accountIdFits}). */
 function accountMismatch(row: LedgerRow): boolean {
-  return row.kind !== "no-eligible" && !accountIdFits(row.provider, row.accountId);
+  if (row.kind === "no-eligible") return false;
+  if (row.kind === "item-login" && row.accountId === null) return false;
+  // Forecast and outcome rows name accounts only through their pattern-checked fields.
+  if (row.kind === "forecast" || row.kind === "outcome" || row.kind === "switch-refused")
+    return false;
+  return row.accountId === null || !accountIdFits(row.provider, row.accountId);
 }
 
 function count(value: number | null | undefined): number {
@@ -323,6 +520,7 @@ export function buildResponseRow(input: ResponseRowInput): ResponseRow | null {
     inTok: count(input.tokens?.input),
     cacheReadTok: count(input.tokens?.cacheRead),
     cacheWriteTok: count(input.tokens?.cacheWrite),
+    ...(input.tokens ? oneHourTok(input.tokens) : {}),
     outTok: count(input.tokens?.output),
     finalInTok: count(input.finalInput),
     windows: isAccountProvider(input.provider) ? readingsOf(input.provider, input.usage) : null,
@@ -331,7 +529,94 @@ export function buildResponseRow(input: ResponseRowInput): ResponseRow | null {
   // omitted), never the row: attribution is optional, the row is not.
   const parent = input.parent;
   if (parent && SESSION_PATTERN.test(parent) && parent !== row.session) row.parent = parent;
+  const upstream = input.upstreamRequestId;
+  if (upstream && REQUEST_ID_PATTERN.test(upstream)) row.upstreamRequestId = upstream;
   return responseRowSchema.safeParse(row).success ? row : null;
+}
+
+/**
+ * One usage reading of one pooled account as a `snapshot` row, or null when
+ * the id is not the provider's or no window survives its guards.
+ */
+export function buildSnapshotRow(input: {
+  provider: AccountProvider;
+  at: number;
+  accountId: string;
+  usage: UsageSnapshot | undefined;
+}): SnapshotRow | null {
+  if (!accountIdFits(input.provider, input.accountId)) return null;
+  const windows = readingsOf(input.provider, input.usage);
+  if (!windows) return null;
+  const row: SnapshotRow = {
+    v: LEDGER_ROW_VERSION,
+    kind: "snapshot",
+    at: input.at,
+    provider: input.provider,
+    accountId: input.accountId,
+    windows,
+  };
+  return snapshotRowSchema.safeParse(row).success ? row : null;
+}
+
+/**
+ * One Claude Code response read from its transcript as a `harness-usage` row,
+ * or null when an identifier fails its pattern. A model outside the pattern is
+ * written as `other`, a session outside it as null.
+ */
+export function buildHarnessUsageRow(input: {
+  at: number;
+  requestId: string;
+  accountId: string;
+  item: string;
+  session: string | null;
+  model: string;
+  tokens: TokenCounts;
+}): HarnessUsageRow | null {
+  if (!REQUEST_ID_PATTERN.test(input.requestId)) return null;
+  const row: HarnessUsageRow = {
+    v: LEDGER_ROW_VERSION,
+    kind: "harness-usage",
+    at: input.at,
+    provider: "native-anthropic",
+    id: `h:${input.requestId}`,
+    accountId: input.accountId,
+    item: input.item,
+    session: input.session && SESSION_PATTERN.test(input.session) ? input.session : null,
+    model: MODEL_PATTERN.test(input.model) ? input.model : "other",
+    tokens: {
+      input: count(input.tokens.input),
+      cacheRead: count(input.tokens.cacheRead),
+      cacheWrite: count(input.tokens.cacheWrite),
+      ...oneHourWrites(input.tokens),
+      output: count(input.tokens.output),
+    },
+  };
+  return harnessUsageRowSchema.safeParse(row).success ? row : null;
+}
+
+/** `{cacheWrite1h}` when the one-hour share is positive (capped at the cache writes), else nothing. */
+export function oneHourWrites(tokens: TokenCounts): { cacheWrite1h?: number } {
+  const n = Math.min(count(tokens.cacheWrite1h), count(tokens.cacheWrite));
+  return n > 0 ? { cacheWrite1h: n } : {};
+}
+
+/** Claude Code's login item `item` held `accountId` (null: a login claudish does not know). */
+export function buildItemLoginRow(input: {
+  at: number;
+  item: string;
+  accountId: string | null;
+  cause: ItemLoginCause;
+}): ItemLoginRow | null {
+  const row: ItemLoginRow = {
+    v: LEDGER_ROW_VERSION,
+    kind: "item-login",
+    at: input.at,
+    provider: "native-anthropic",
+    item: input.item,
+    accountId: input.accountId,
+    cause: input.cause,
+  };
+  return itemLoginRowSchema.safeParse(row).success ? row : null;
 }
 
 export function buildNoEligibleRow(provider: AccountProvider, at: number): NoEligibleRow {
@@ -361,7 +646,7 @@ function nestRollupTokens(value: unknown): unknown {
 }
 
 /** Parse one line; null for anything that is not a valid v1 row. */
-export function parseRow(line: string): LedgerRow | null {
+export function parseLedgerRow(line: string): LedgerRow | null {
   let value: unknown;
   try {
     value = JSON.parse(line);
@@ -377,13 +662,90 @@ function tokensOf(row: ResponseRow): TokenCounts {
     input: row.inTok,
     cacheRead: row.cacheReadTok,
     cacheWrite: row.cacheWriteTok,
+    ...((row.cacheWrite1hTok ?? 0) > 0 ? { cacheWrite1h: row.cacheWrite1hTok } : {}),
     output: row.outTok,
   };
 }
 
-/** A row as the model's event. */
-export function toEvent(row: LedgerRow): AllowanceEvent {
+/** A response row's `{cacheWrite1hTok}` when the one-hour share is positive, else nothing. */
+function oneHourTok(tokens: TokenCounts): { cacheWrite1hTok?: number } {
+  const n = oneHourWrites(tokens).cacheWrite1h;
+  return n ? { cacheWrite1hTok: n } : {};
+}
+
+/** A snapshot row's windows as readings, each default filled in. */
+function snapshotReadings(row: SnapshotRow): WindowReading[] {
+  return row.windows.map((w) => ({
+    key: w.key,
+    slot: w.slot ?? w.key,
+    lengthMinutes: w.lengthMinutes ?? null,
+    usedFraction: w.usedFraction,
+    resetAt: w.resetAt,
+    rejected: w.rejected ?? false,
+    quantum: w.quantum ?? 0,
+  }));
+}
+
+/** A row as the model's event; null for a row the model does not fold (`item-login`). */
+/**
+ * The event the allowance model folds for `row`: `toEvent`'s, and for an
+ * `item-login` row (no spend, so `toEvent` gives none) its observation, which
+ * the model folds into coverage runs (`AllowanceState.itemRuns`).
+ */
+export function modelEventOf(row: LedgerRow): AllowanceEvent | null {
+  if (row.kind === "item-login") {
+    return {
+      kind: "item-login",
+      at: row.at,
+      item: row.item,
+      account: row.accountId,
+      cause: row.cause,
+    };
+  }
+  return toEvent(row);
+}
+
+export function toEvent(row: LedgerRow): AllowanceEvent | null {
   switch (row.kind) {
+    case "snapshot":
+      return {
+        kind: "snapshot",
+        at: row.at,
+        account: row.accountId,
+        windows: snapshotReadings(row),
+      };
+    case "harness-usage":
+      return {
+        kind: "response",
+        id: row.id,
+        at: row.at,
+        account: row.accountId,
+        session: row.session,
+        model: row.model,
+        tokens: { ...row.tokens },
+        finalInput: row.tokens.input + row.tokens.cacheRead + row.tokens.cacheWrite,
+        windows: null,
+        outcome: "ok",
+      };
+    case "harness-rollup":
+      return {
+        kind: "rollup",
+        id: row.id,
+        hour: row.hour,
+        account: row.accountId,
+        session: row.session,
+        model: row.model,
+        n: row.n,
+        tokens: { ...row.tokens },
+        first: null,
+        last: null,
+        censoredMinutes: 0,
+      };
+    case "item-login":
+    case "forecast":
+    case "outcome":
+    case "switch-refused":
+      return null;
     case "response":
       return {
         kind: "response",
@@ -423,6 +785,11 @@ export function toEvent(row: LedgerRow): AllowanceEvent {
         parent: row.parent ?? null,
       };
   }
+}
+
+/** When a row happened: a rollup's hour start, every other row's `at`. */
+export function ledgerRowTime(row: LedgerRow): number {
+  return row.kind === "rollup" || row.kind === "harness-rollup" ? row.hour : row.at;
 }
 
 /** `YYYY-MM-DD` of a UTC instant. */

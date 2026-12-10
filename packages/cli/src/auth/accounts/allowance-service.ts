@@ -49,10 +49,14 @@
  */
 
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { ENV } from "../../config.js";
 import type { AllowanceLabel } from "../../handlers/shared/token-tracker.js";
 import { log, logStderr } from "../../logger.js";
 import { isPaneChild } from "../../pane/child-env.js";
+import { type DiskCacheV3, readAllModelsCache } from "../../providers/all-models-cache.js";
+import { type ItemBinding, claudeCodeItemBinding } from "../claude-code-facts.js";
 import {
   ALLOWANCE_REPORT_SCHEMA,
   type AllowanceReport,
@@ -62,18 +66,24 @@ import {
   type AlertPayload,
   type AlertsRun,
   alertsSliced,
-  paceInCuPerHour,
+  paceForecast,
   remedyText,
 } from "./allowance/alerts.js";
 import { accountViews, combinedNow, isRead } from "./allowance/capacity.js";
 import { choose, planFor } from "./allowance/choose.js";
-import { DEFAULT_ALLOWANCE_CONFIG, USAGE_HOURS, alertStrategy } from "./allowance/constants.js";
+import {
+  DEFAULT_ALLOWANCE_CONFIG,
+  USAGE_HOURS,
+  alertModelConfig,
+  alertStrategy,
+  trajPaths,
+} from "./allowance/constants.js";
 import { contributions } from "./allowance/contributions.js";
 import { forecastKey } from "./allowance/digest.js";
 import { forecastSliced } from "./allowance/forecast.js";
-import { burnRates } from "./allowance/profile.js";
-import { candidatesToChooseRequest, threadKeyOf } from "./allowance/request.js";
-import { evidenceOf, ledgerDays } from "./allowance/state.js";
+import { burnRates, rateSpans, weekRate } from "./allowance/profile.js";
+import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
+import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
 import { initialState, observeAll, observeAllInPlace } from "./allowance/state.js";
 import { STRATEGIES } from "./allowance/strategies/strategy.js";
 import { sparkline, trajectory } from "./allowance/trajectory.js";
@@ -87,19 +97,38 @@ import type {
   Calendar,
   ChooseRequest,
   Forecast,
+  Gap,
   PaceResult,
   Plan,
   PlanClass,
   ResponseOutcome,
   StrategyName,
+  SwitchThresholds,
   ThreadKey,
   TokenCounts,
   Trajectory,
   Transition,
+  ViewWindow,
 } from "./allowance/types.js";
 import { usageByHour } from "./allowance/usage.js";
+import { weeklyAllowance } from "./allowance/weekly.js";
+import {
+  API_PRICE_MONTH_MS,
+  type ApiPriceFigures,
+  type ApiPriceSpan,
+  apiPriceByAccount,
+  apiPriceOfRows,
+  claudeApiPricesOf,
+} from "./api-price.js";
 import { atomicWriteFileSync } from "./atomic-write.js";
+import { claudeOwnership, sameItemBinding } from "./claude-ownership.js";
+import { claudePlanGroup } from "./claude-plan-group.js";
+import { claudeTokenWeights } from "./claude-token-weights.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
+import { writeExpectedNext } from "./forecast-expectation.js";
+import { recordForecast } from "./forecast-history-record.js";
+import { feedHarnessUsage } from "./harness-usage/feeder.js";
+import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
   type LedgerProvider,
@@ -107,16 +136,28 @@ import {
   SESSION_PATTERN,
   buildNoEligibleRow,
   buildResponseRow,
+  buildSnapshotRow,
+  modelEventOf,
   toEvent,
   utcDay,
 } from "./ledger/ledger-row.js";
-import { appendUsageRow, setLedgerIdleProbe } from "./ledger/ledger-writer.js";
-import { allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths.js";
+import { appendUsageRow, ledgerEnabled, setLedgerIdleProbe } from "./ledger/ledger-writer.js";
+import { pickHolds } from "./manual-pick.js";
+import { accountsDir, allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths.js";
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
+import {
+  measuredOrder,
+  priorityFor,
+  readMeasuredPriority,
+  writeMeasuredPriority,
+} from "./priority.js";
 import { getAccountRegistry } from "./registry.js";
 import { type FollowRefusal, StateStore, getStateStore } from "./state-store.js";
+import { stickyAccountOf } from "./sticky-account.js";
+import { type SwitcherView, readSwitcher } from "./switcher.js";
 import {
   type AccountProvider,
+  type AccountRecord,
   type AccountRef,
   type AllowanceSelectionHint,
   type UsageSnapshot,
@@ -140,6 +181,9 @@ const LOAD_RAW_MS = 48 * HOUR_MS;
 const LOAD_DEFER_MS = 1_000;
 /** The ledger tail refreshes the state at most this often (§2.4). */
 const REFRESH_MIN_MS = 60_000;
+
+/** The Claude API price figures are read again at most this often. */
+const API_PRICE_TTL_MS = 10 * 60_000;
 /** The alert timer runs while a pooled request was served within this (§2.4). */
 const SERVED_RECENTLY_MS = DAY_MS;
 /** The `allowance-alerts.json` try-lock: a short wait, off the request path. */
@@ -384,6 +428,8 @@ export interface UsageHistoryRecord {
   finalInput: number | null;
   /** The provider's window readings, for a pooled provider; ignored for a single login. */
   usage?: UsageSnapshot;
+  /** Anthropic's `request-id` header of the attempt's response, when it passed its pattern. */
+  upstreamRequestId?: string;
 }
 
 export class AllowanceService {
@@ -399,6 +445,15 @@ export class AllowanceService {
   private readonly models = new Map<AccountProvider, ProviderModel>();
   /** `state.json` at `statePath(this.env)`, read by `report()` only; built on first use. */
   private reportStateStore: StateStore | null = null;
+  /**
+   * The last Claude API price figures, the pool's and each account's week, and when they were
+   * read; at most one read per API_PRICE_TTL_MS.
+   */
+  private apiPriceRead: {
+    at: number;
+    figures: ApiPriceFigures | null;
+    byAccount: Map<string, ApiPriceSpan> | null;
+  } | null = null;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
   private readonly parentSession: string | null;
 
@@ -463,6 +518,7 @@ export class AllowanceService {
         finalInput: attempt.finalInput,
         usage: attempt.usage,
         parent: this.parentSession,
+        ...(attempt.upstreamRequestId ? { upstreamRequestId: attempt.upstreamRequestId } : {}),
       });
       if (!row) {
         this.warnOnce("a usage row failed its guards and was not written");
@@ -471,6 +527,25 @@ export class AllowanceService {
       appendUsageRow(row, this.env);
     } catch {
       this.warnOnce("a usage row could not be recorded");
+    }
+  }
+
+  /**
+   * Append one usage reading of one pooled account as a `snapshot` row, and
+   * hand it to the provider's model when one is loaded. A Claude usage read
+   * calls it: it is how the model sees windows of accounts no request through
+   * claudish read. Synchronous, never throws, never awaits.
+   */
+  recordSnapshot(provider: AccountProvider, accountId: string, usage: UsageSnapshot): void {
+    try {
+      const row = buildSnapshotRow({ provider, at: usage.observedAt, accountId, usage });
+      if (!row) return;
+      appendUsageRow(row, this.env);
+      const m = this.models.get(provider);
+      const event = toEvent(row);
+      if (m?.state && event) this.buffer(m, event);
+    } catch {
+      this.warnOnce("a usage reading could not be recorded");
     }
   }
 
@@ -533,7 +608,8 @@ export class AllowanceService {
     try {
       const row = buildNoEligibleRow(provider, now);
       appendUsageRow(row, this.env);
-      this.buffer(this.modelFor(provider), toEvent(row));
+      const event = toEvent(row);
+      if (event) this.buffer(this.modelFor(provider), event);
     } catch {
       this.warnOnce("a no-eligible row could not be recorded");
     }
@@ -575,6 +651,49 @@ export class AllowanceService {
   }
 
   /**
+   * The ranker for a decision asked outside any request: the switch screen's
+   * follow target. The configured strategy decides as {@link ranker} does, and a
+   * planning strategy with no pool plan yet gets one made here first (this
+   * caller is never on the request path), so the screen names the account the
+   * proxy's plan would. Undefined under `sticky` or while the model cannot load.
+   */
+  followRanker(provider: AccountProvider, options: SelectOptions): AllowanceRank | undefined {
+    let m: ProviderModel;
+    try {
+      if (this.configFor(provider).strategy === "sticky") return undefined;
+      m = this.modelFor(provider);
+    } catch {
+      return undefined;
+    }
+    return (eligible) => {
+      try {
+        const state = m.state;
+        if (!state) return null;
+        const request = candidatesToChooseRequest(eligible, options, {
+          session: null,
+          thread: null,
+          threadAccount: null,
+          lastSwitchAt: null,
+          contextTokens: null,
+        });
+        const fresh = withSelectionSettings(m.cfg, this.configFor(provider));
+        if (fresh.changed) {
+          m.cfg = fresh.cfg;
+          m.plans.clear();
+        }
+        const strategy = m.cfg.strategy;
+        if (STRATEGIES[strategy].plan && !m.plans.has("")) {
+          remember(m.plans, "", planFor(state, request, m.cal, m.cfg, m.fc ?? undefined));
+        }
+        return this.decide(provider, request);
+      } catch (err) {
+        this.warnRankOnce(err);
+        return null;
+      }
+    };
+  }
+
+  /**
    * One decision over a mapped request: `choose` with the thread's (or the
    * pool's) last plan. Null declines (sticky serves): before the load
    * completes, or when the strategy declines. Never computes a plan or a
@@ -587,13 +706,14 @@ export class AllowanceService {
   ): { id: string; reason: SelectReason } | null {
     const m = this.modelFor(provider);
     if (!m.state) return null;
-    // The pool read the strategy for THIS request; the model follows that read,
-    // never a copy up to REFRESH_MIN_MS old.
-    const strategy = this.configFor(provider).strategy;
-    if (strategy !== m.cfg.strategy) {
-      m.cfg = { ...m.cfg, strategy };
+    // The pool read its settings for THIS request (strategy, switch-at values, priority); the
+    // model follows that read, never a copy up to REFRESH_MIN_MS old.
+    const fresh = withSelectionSettings(m.cfg, this.configFor(provider));
+    if (fresh.changed) {
+      m.cfg = fresh.cfg;
       m.plans.clear();
     }
+    const strategy = m.cfg.strategy;
     if (strategy === "sticky") return null;
     const key = request.thread ?? "";
     remember(m.requests, key, request);
@@ -614,8 +734,8 @@ export class AllowanceService {
     m.dirty.add(key);
     if (result.account === null) return null;
     // `lookahead` without a fresh plan answers with the MODEL's sticky pick (ledger views,
-    // SELECTION_THRESHOLD); declining lets the pool's own sticky path decide with the
-    // user's `switchAt` over the live `state.json` view (§1.8 step 3).
+    // `thresholdFor`); declining lets the pool's own sticky path decide over the live
+    // `state.json` view (§1.8 step 3).
     if (strategy === "lookahead" && !result.usedPlan) return null;
     return { id: result.account, reason: result.reason };
   }
@@ -682,6 +802,8 @@ export class AllowanceService {
       async () => {
         await this.load(provider, m);
         await this.refresh(provider, m);
+        // A switch-at written since the last tail applies to this evaluation.
+        m.cfg = { ...m.cfg, thresholds: this.configFor(provider).thresholds };
         won = await this.alertStep(provider, m, announce);
       },
       "alert"
@@ -697,6 +819,8 @@ export class AllowanceService {
    * `claudish.allowance.v1` before it is returned.
    */
   async report(provider: AccountProvider, horizonMs: number): Promise<AllowanceReport> {
+    // Claude Code's own usage, read from its transcripts, before the ledger is read.
+    if (provider === "native-anthropic") await this.feedHarness(provider);
     // Read-only: evaluates against the shared memory but never takes the lock,
     // writes it or announces. A poller (the magus mod) must not win the
     // transitions a headless run is there to print.
@@ -712,7 +836,10 @@ export class AllowanceService {
     } catch {
       /* labels are cosmetic */
     }
-    return buildReport({
+    const pathStart = this.startAccount(provider, s, now);
+    const writes = !(this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR);
+    const report = buildReport({
+      provider,
       s,
       now,
       horizonMs,
@@ -722,9 +849,163 @@ export class AllowanceService {
       alerts: m.lastAlerts,
       labels,
       poolActive: this.activeNow(provider, s),
+      pathStart,
+      switcher: provider === "native-anthropic" ? this.switcherNow() : null,
       switchBlocked: provider === "native-anthropic" ? this.switchBlockedNow() : null,
+      priorityPinned: this.priorityPinned(provider),
+      apiPrice: await this.apiPriceNow(provider),
+      apiPriceByAccount: await this.apiPriceByAccountNow(provider),
       ...(provider === "native-anthropic" ? { provider } : {}),
     });
+    // The measured priority order, for the rule to fill in while nothing is pinned. A test with
+    // no pinned accounts directory never writes the user's own file.
+    if (report.evidence !== "none" && writes) {
+      this.writeMeasuredOrder(provider, s, now, m.cfg);
+    }
+    // What this forecast expects next, for the login follow to record beside the switch it makes.
+    // A test with no pinned accounts directory never writes the user's own file.
+    if (
+      provider === "native-anthropic" &&
+      report.evidence !== "none" &&
+      !(this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR)
+    ) {
+      writeExpectedNext(this.env, {
+        at: now,
+        from: pathStart,
+        next: report.trajectory.takeovers?.[0]?.accountId ?? null,
+      });
+      await recordForecast(report, {
+        now,
+        paths: trajPaths(alertModelConfig(m.cfg)),
+        env: this.env,
+        key: accountsDir(this.env),
+      });
+    }
+    return report;
+  }
+
+  /**
+   * What the Claude pool's last 7 and 30 days of use would cost on the metered Claude API
+   * (`api-price.ts`), from the ledger's usage rows (hourly files for compacted days, raw segments
+   * for the rest) and the cloud models catalog's Claude API prices. Read at most once per
+   * API_PRICE_TTL_MS: the figures move by the hour, and the read is 30 days of ledger. Null for a
+   * Codex pool, with no priced connection, on a read that fails, and in a test with no pinned
+   * accounts directory (the user's own ledger). Never throws.
+   */
+  async apiPriceNow(
+    provider: AccountProvider,
+    catalog: () => DiskCacheV3 | null = readAllModelsCache
+  ): Promise<ApiPriceFigures | null> {
+    return (await this.apiPriceReadNow(provider, catalog))?.figures ?? null;
+  }
+
+  /**
+   * Each account's last 7 days at the Claude API's prices (`apiPriceByAccount`), by account id,
+   * from the same read and under the same rules as `apiPriceNow`. Never throws.
+   */
+  async apiPriceByAccountNow(
+    provider: AccountProvider,
+    catalog: () => DiskCacheV3 | null = readAllModelsCache
+  ): Promise<Map<string, ApiPriceSpan> | null> {
+    return (await this.apiPriceReadNow(provider, catalog))?.byAccount ?? null;
+  }
+
+  /** The one ledger read behind `apiPriceNow` and `apiPriceByAccountNow`; null where neither reads. */
+  private async apiPriceReadNow(
+    provider: AccountProvider,
+    catalog: () => DiskCacheV3 | null
+  ): Promise<NonNullable<AllowanceService["apiPriceRead"]> | null> {
+    if (provider !== "native-anthropic") return null;
+    if (this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR) return null;
+    const now = this.clock();
+    if (this.apiPriceRead !== null && now - this.apiPriceRead.at < API_PRICE_TTL_MS)
+      return this.apiPriceRead;
+    let figures: ApiPriceFigures | null = null;
+    let byAccount: Map<string, ApiPriceSpan> | null = null;
+    try {
+      const prices = claudeApiPricesOf(catalog());
+      if (prices.size > 0) {
+        const read = await readLedger({ sinceMs: now - API_PRICE_MONTH_MS, env: this.env });
+        figures = apiPriceOfRows(read.rows, prices, now);
+        byAccount = apiPriceByAccount(read.rows, prices, now);
+      }
+    } catch {
+      figures = null;
+      byAccount = null;
+    }
+    this.apiPriceRead = { at: now, figures, byAccount };
+    return this.apiPriceRead;
+  }
+
+  /** The account list pins the priority order of `provider`. */
+  private priorityPinned(provider: AccountProvider): boolean {
+    try {
+      return (getAccountRegistry().settingsFor(provider).priority?.length ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Writes `provider`'s measured order: weekly allowance, most first, starting from the order
+   * written last so a gap within the uncertainty does not reorder (`measuredOrder`).
+   */
+  private writeMeasuredOrder(
+    provider: AccountProvider,
+    s: AllowanceState,
+    now: number,
+    cfg: AllowanceConfig
+  ): void {
+    try {
+      const views = accountViews(s, now, cfg);
+      const measures = views.map((v) => {
+        const w = weeklyAllowance(v);
+        return {
+          id: v.account,
+          order: v.order,
+          weekly: w?.weekly ?? null,
+          relSd: w?.relSd ?? null,
+        };
+      });
+      if (!measures.some((m) => m.weekly !== null)) return;
+      const previous = readMeasuredPriority(this.env, provider)?.order ?? [];
+      writeMeasuredPriority(this.env, provider, {
+        at: now,
+        order: measuredOrder(measures, previous),
+        weeklyTokens: Object.fromEntries(
+          measures.flatMap((m) => (m.weekly === null ? [] : [[m.id, Math.round(m.weekly)]]))
+        ),
+      });
+    } catch {
+      /* the rule keeps the order it has */
+    }
+  }
+
+  /** The one switcher of the Claude pool, as the report shows it; null with none or unreadable. */
+  private switcherNow(): SwitcherView | null {
+    // A test with no pinned accounts directory would read the user's real state.json.
+    if (this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR) return null;
+    try {
+      return readSwitcher({ now: this.clock() });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The account the user chose by hand (`state.json` `manualPick`), only while Claude Code's
+   * login holds it here; null otherwise or unreadable.
+   */
+  private heldManualPick(): string | null {
+    try {
+      this.reportStateStore ??= new StateStore({ path: statePath(this.env) });
+      const pick = this.reportStateStore.followSnapshot({ force: false }).manualPick?.id;
+      if (!pick) return null;
+      const held = this.claudeTargets(getAccountRegistry().listAccounts("native-anthropic"))?.held;
+      return pickHolds(pick, held) ? pick : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -741,6 +1022,49 @@ export class AllowanceService {
   }
 
   /**
+   * One run of the transcript feeder (`harness-usage/`) over the transcripts of
+   * every Claude Code config directory a Claude account's login item names:
+   * this process's item, and each item a held account is bound to. Never in a
+   * pane child, never with the ledger off (a test without a pinned accounts
+   * directory), never on a request path: only a report calls it. When it wrote
+   * rows, the loaded model tails the ledger at once, so this report sees them.
+   * Never throws.
+   */
+  private async feedHarness(provider: AccountProvider): Promise<void> {
+    try {
+      if (isPaneChild(this.env) || !ledgerEnabled(this.env)) return;
+      const bindings = new Map<string, ItemBinding>();
+      const own = claudeCodeItemBinding(this.env);
+      if (own) bindings.set(itemKeyOf(own), own);
+      const snapshot = getStateStore().ownershipSnapshot({ force: false });
+      for (const fields of Object.values(snapshot.accounts)) {
+        if (fields.owner === "claude-code" && fields.heldItem) {
+          bindings.set(itemKeyOf(fields.heldItem), fields.heldItem);
+        }
+      }
+      if (bindings.size === 0) return;
+      const roots = [...bindings].map(([item, b]) => ({
+        dir: join(b.configDir, "projects"),
+        item,
+      }));
+      const fed = await feedHarnessUsage({
+        roots,
+        now: this.clock(),
+        env: {
+          home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
+          ...(this.env.CLAUDISH_ACCOUNTS_DIR
+            ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
+            : {}),
+        },
+      });
+      const m = this.models.get(provider);
+      if (fed.rows > 0 && m) m.lastTailAt = 0;
+    } catch {
+      this.warnOnce("Claude Code's transcripts could not be read");
+    }
+  }
+
+  /**
    * The pool's active account as `state.json` says it NOW: the model's
    * `poolActive` is refreshed at most every REFRESH_MIN_MS, and the report's
    * `accounts[].active` must match `usage`. Read from `statePath(this.env)`,
@@ -748,6 +1072,61 @@ export class AllowanceService {
    * its own file. An unreadable or corrupt file falls back to the model's value.
    */
   private activeNow(provider: AccountProvider, s: AllowanceState): string | null {
+    if (provider === "native-anthropic") {
+      try {
+        const held = this.claudeTargets(getAccountRegistry().listAccounts(provider))?.held;
+        if (held !== undefined) return held;
+      } catch {
+        /* an unreadable account list falls back to state.json */
+      }
+    }
+    return this.stateActive(provider, s);
+  }
+
+  /**
+   * Where the forecast's paths start, the account the panel draws first. For the
+   * Claude pool: the account being spent now by evidence (`spendingNow`: the most
+   * tokens served in the last hour, from Claude Code's transcripts and claudish's
+   * responses), else the account Claude Code holds, else `state.json`'s active. A
+   * recorded active account goes stale while Claude Code serves on its own login;
+   * the tokens being charged do not. Codex: `state.json`'s active.
+   */
+  private startAccount(provider: AccountProvider, s: AllowanceState, now: number): string | null {
+    if (provider !== "native-anthropic") return this.stateActive(provider, s);
+    let held: string | null = null;
+    try {
+      held = this.claudeTargets(getAccountRegistry().listAccounts(provider))?.held ?? null;
+    } catch {
+      /* an unreadable account list: no held account */
+    }
+    return stickyAccountOf({
+      active: this.stateActive(provider, s),
+      activeAt: this.stateActiveAt(provider),
+      spending: spendingNow(s, now),
+      held,
+      now,
+    });
+  }
+
+  /** `state.json`'s `activeAt` for the provider; null when absent or unreadable. */
+  private stateActiveAt(provider: AccountProvider): number | null {
+    try {
+      this.reportStateStore ??= new StateStore({ path: statePath(this.env) });
+      const read = this.reportStateStore.read();
+      if (read.kind === "failed") return null;
+      return read.state.providers[provider]?.activeAt ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * `state.json`'s `active` for the provider: the account the proxy's switching
+   * rule keeps while it is under its switch-at (`isActive` in `pool.ts`), so
+   * the trajectory's paths start where the proxy would. An unreadable or
+   * corrupt file falls back to the model's value.
+   */
+  private stateActive(provider: AccountProvider, s: AllowanceState): string | null {
     try {
       this.reportStateStore ??= new StateStore({ path: statePath(this.env) });
       const read = this.reportStateStore.read();
@@ -820,12 +1199,37 @@ export class AllowanceService {
 
   private configFor(provider: AccountProvider): AllowanceConfig {
     let strategy: StrategyName = "sticky";
+    let thresholds: SwitchThresholds = {};
+    let priority: readonly string[] | undefined;
+    let keep: string | null = null;
     try {
-      strategy = getAccountRegistry().settingsFor(provider).strategy;
+      const registry = getAccountRegistry();
+      strategy = registry.settingsFor(provider).strategy;
+      priority = priorityFor(provider, registry.settingsFor(provider).priority, this.env);
+      // While Claude Code holds the account the user chose by hand, the forecast stays on it until
+      // it is spent, as the follow does.
+      if (provider === "native-anthropic") keep = this.heldManualPick();
+      // The values the user set, not the defaulted ones: `thresholdFor` applies the default
+      // (99 %, the same for every provider).
+      const entry = registry.snapshot(provider).settings[provider];
+      thresholds = {
+        ...(entry?.switchAt !== undefined ? { switchAt: entry.switchAt } : {}),
+        ...(entry?.switchAtByWindow ? { switchAtByWindow: { ...entry.switchAtByWindow } } : {}),
+      };
     } catch {
-      /* an unreadable account list reads as sticky */
+      /* an unreadable account list reads as sticky at the default threshold */
     }
-    return { ...DEFAULT_ALLOWANCE_CONFIG, strategy, provider: costProviderOf(provider) };
+    // The Claude pool counts weighted tokens: a cache read draws a fraction of an input token.
+    const tokenWeights = provider === "native-anthropic" ? claudeTokenWeights() : null;
+    return {
+      ...DEFAULT_ALLOWANCE_CONFIG,
+      strategy,
+      thresholds,
+      ...(priority ? { priority } : {}),
+      ...(keep ? { keep } : {}),
+      ...(tokenWeights ? { tokenWeights } : {}),
+      provider: costProviderOf(provider),
+    };
   }
 
   /** Run `task` on its own tick, after every task already scheduled for this provider. */
@@ -846,7 +1250,8 @@ export class AllowanceService {
     // Only a pool has an allowance model; a single login's rows are history only.
     if (!isAccountProvider(provider)) return;
     const m = this.modelFor(provider);
-    this.buffer(m, toEvent(row));
+    const event = toEvent(row);
+    if (event) this.buffer(m, event);
     if (row.kind === "response" && row.outcome === "ok") {
       m.lastServedAt = this.clock();
       this.ensureTimer(provider, m);
@@ -956,11 +1361,19 @@ export class AllowanceService {
   private eventsOf(provider: AccountProvider, rows: LedgerRow[]): AllowanceEvent[] {
     return rows
       .filter((r) => r.provider === provider)
-      .map(toEvent)
+      .map(modelEventOf)
+      .filter((e): e is AllowanceEvent => e !== null)
       .sort((a, b) => eventTime(a) - eventTime(b));
   }
 
-  /** The registry's account list as the model's `accounts` event; plan classes from the rows. */
+  /**
+   * The registry's account list as the model's `accounts` event; plan classes
+   * from the rows, each account's own `maxUsageByWindow` from its record. For
+   * the Claude pool, the accounts a switch may not move Claude Code's login to
+   * are marked not eligible ({@link claudeTargets}), and the active account is
+   * the one Claude Code's login holds here. An account Claude Code holds is capacity like any
+   * other ({@link claudeForecastTargets}).
+   */
   private accountsEvent(provider: AccountProvider, now: number, rows: LedgerRow[]): AllowanceEvent {
     const planClass = new Map<string, PlanClass | null>();
     for (const r of rows) {
@@ -975,6 +1388,15 @@ export class AllowanceService {
     } catch {
       active = undefined; // unreadable: keep the last one
     }
+    const claude = provider === "native-anthropic" ? this.claudeTargets(records) : null;
+    if (claude?.held !== undefined) active = claude.held;
+    // A quota rejection's exhaustedUntil: the simulator serves nothing before it, as the pool does.
+    let exhausted: Record<string, { exhaustedUntil?: number }> = {};
+    try {
+      exhausted = getStateStore().read().state.providers[provider]?.accounts ?? {};
+    } catch {
+      /* unreadable: no marks */
+    }
     return {
       kind: "accounts",
       at: now,
@@ -984,8 +1406,56 @@ export class AllowanceService {
         order,
         enabled: r.enabled,
         planClass: planClass.get(r.id) ?? null,
+        ...((exhausted[r.id]?.exhaustedUntil ?? 0) > now
+          ? { exhaustedUntil: exhausted[r.id]?.exhaustedUntil as number }
+          : {}),
+        // A Claude account's rate tier or plan: same-plan accounts share a measured size.
+        ...(provider === "native-anthropic" && claudePlanGroup(r.identity)
+          ? { planGroup: claudePlanGroup(r.identity) as string }
+          : {}),
+        ...(r.maxUsageByWindow ? { maxUsageByWindow: { ...r.maxUsageByWindow } } : {}),
+        ...(claude && !claudeEligible(r.id, claude) ? { eligible: false } : {}),
       })),
     };
+  }
+
+  /**
+   * The Claude accounts a switch of Claude Code's login may move to: those
+   * claudish holds that need no login (the follow's `targetReason`). Also the
+   * one account Claude Code's login holds here, when exactly one does. An
+   * unreadable state answers null: no account is marked, as before.
+   */
+  private claudeTargets(
+    records: readonly AccountRecord[]
+  ): { targets: Set<string>; held?: string } | null {
+    try {
+      const store = getStateStore();
+      const snapshot = store.ownershipSnapshot({ force: false });
+      if (!snapshot.readable) return null;
+      const item = claudeCodeItemBinding(this.env);
+      const states = store.read().state.providers["native-anthropic"]?.accounts ?? {};
+      const byId = new Map(records.map((r) => [r.id, r]));
+      return claudeForecastTargets(
+        records.map((r) => r.id),
+        {
+          holder: (id) => {
+            const r = byId.get(id);
+            const holder = claudeOwnership(snapshot, {
+              provider: "native-anthropic",
+              id,
+              label: r?.label ?? id,
+            });
+            if (holder.kind === "claude-code") {
+              return { kind: "claude-code", here: !!item && sameItemBinding(holder.item, item) };
+            }
+            return { kind: holder.kind === "claudish" ? "claudish" : "unknown" };
+          },
+          needsLogin: (id) => states[id]?.needsReauth !== undefined,
+        }
+      );
+    } catch {
+      return null;
+    }
   }
 
   /** Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS. */
@@ -1003,10 +1473,8 @@ export class AllowanceService {
         /* an unreadable account list keeps the last one */
       }
       const cfg = this.configFor(provider);
-      if (cfg.strategy !== m.cfg.strategy) {
-        m.plans.clear();
-        m.cfg = cfg;
-      }
+      if (cfg.strategy !== m.cfg.strategy) m.plans.clear();
+      m.cfg = cfg;
     }
     if (now - m.calBuiltAt >= DAY_MS) {
       m.cal = localCalendar(now);
@@ -1201,7 +1669,7 @@ export class AllowanceService {
     let label: AllowanceLabel | undefined;
     if (status === "ok") {
       // The same figure as the report's `combined`, as a share of its capacity.
-      const pool = poolRemaining(accountViews(m.state, now, m.cfg));
+      const pool = poolRemaining(accountViews(m.state, now, m.cfg), m.cfg.thresholds);
       const remainingPct =
         pool === null || pool.capacity <= 0
           ? null
@@ -1348,19 +1816,22 @@ const FORECAST_DIGITS = 4;
  * the read-account count). Null with no read account.
  */
 export function poolRemaining(
-  views: readonly AccountView[]
+  views: readonly AccountView[],
+  thresholds: AllowanceConfig["thresholds"] = {}
 ): { remainingNow: number; capacity: number; unit: "cu" | "account-fraction" } | null {
-  const read = views.filter(isRead);
+  // An unread account's assumed window is no reading: it counts in neither left nor capacity.
+  const read = views.filter((v) => isRead(v) && !v.unread);
   if (read.length === 0) return null;
-  const now = combinedNow(read);
+  // Each window's switch-at is the account's full: left and capacity both stop at that mark.
+  const full = (v: AccountView, w: ViewWindow) => switchAtOf(v, w.slot, thresholds);
+  const now = combinedNow(read, full);
   let capacity = 0;
   for (const v of read) {
-    if (now.unit === "account-fraction") {
-      capacity += 1;
-      continue;
-    }
     let least = Number.POSITIVE_INFINITY;
-    for (const w of v.windows) least = Math.min(least, 1 / (v.beta[w.key]?.value ?? 1));
+    for (const w of v.windows) {
+      const size = now.unit === "account-fraction" ? 1 : 1 / (v.beta[w.key]?.value ?? 1);
+      least = Math.min(least, full(v, w) * size);
+    }
     if (Number.isFinite(least)) capacity += least;
   }
   return { remainingNow: now.value, capacity, unit: now.unit };
@@ -1410,19 +1881,48 @@ function blockedView(b: Trajectory["blocked"][number]) {
 }
 
 /**
- * `burn.sustainable` in cu/h (§T1): under an active alert the top remedy's
- * cut × the raw `burn.long`, or 0 for a pause or a not-addressable gap, always
- * computed here so `cutToPercent / 100 × burn.long` holds exactly; otherwise
- * the scanned safe pace converted to cu/h; null when neither exists.
+ * The Claude accounts the forecast may serve from, and the one Claude Code holds in this
+ * process's item (`held`, when exactly one). An account Claude Code holds is capacity in any
+ * item: Claude Code spends it, and a switch moves Claude Code's login, not claudish's token
+ * (claudish's own signing keeps its restriction in `pool.ts`). An account claudish holds counts
+ * when it needs no login; one whose holder is unknown, or that needs a login, does not.
  */
-function sustainableOf(
-  top: Alert | undefined,
-  pace: PaceResult | null,
-  burnLong: number
-): number | null {
-  const long = Number.isFinite(burnLong) ? Math.max(0, burnLong) : 0;
-  if (top) return top.remedy.kind === "cut" ? top.remedy.cutToFraction * long : 0;
-  return pace ? paceInCuPerHour(pace, long) : null;
+export function claudeForecastTargets(
+  ids: readonly string[],
+  o: {
+    holder: (
+      id: string
+    ) => { kind: "claude-code"; here: boolean } | { kind: "claudish" | "unknown" };
+    needsLogin: (id: string) => boolean;
+  }
+): { targets: Set<string>; held?: string } {
+  const targets = new Set<string>();
+  const held: string[] = [];
+  for (const id of ids) {
+    const h = o.holder(id);
+    if (h.kind === "claude-code" && h.here) held.push(id);
+    if (h.kind === "unknown" || o.needsLogin(id)) continue;
+    targets.add(id);
+  }
+  return { targets, ...(held.length === 1 ? { held: held[0] } : {}) };
+}
+
+/** May the forecast's selection move to Claude account `id`? ({@link claudeForecastTargets}) */
+export function claudeEligible(
+  id: string,
+  claude: { targets: Set<string>; held?: string }
+): boolean {
+  return claude.targets.has(id) || claude.held === id;
+}
+
+/** A pace-forecast gap as the report writes it. */
+function paceGapView(g: Gap): { kind: "7d" | "5h"; start: string; end: string } {
+  return { kind: g.kind, start: iso(g.start), end: iso(g.end) };
+}
+
+/** The model's unit as the report names it: its `cu` is one token. */
+function reportUnit(unit: "cu" | "account-fraction"): "tok" | "account-fraction" {
+  return unit === "cu" ? "tok" : unit;
 }
 
 /**
@@ -1453,7 +1953,7 @@ function usageView(
     start: iso(grid.start),
     stepHours: 1,
     hours: USAGE_HOURS,
-    unit: "cu",
+    unit: "tok",
     coveredFrom: grid.coveredFrom === null ? null : iso(grid.coveredFrom),
     accounts: [
       ...views.map((v) => ({
@@ -1467,6 +1967,48 @@ function usageView(
 }
 
 /** The inputs of one report: the model's state and the last evaluation. */
+/**
+ * An account's priority-fill fields in the report: its weekly allowance (tokens only), its
+ * 1-based place in the fill order (`priority`, else config order), the pin flag, and the whole
+ * days since it last served (the ledger's age when it served none in it).
+ */
+function priorityFieldsOf(
+  v: AccountView,
+  views: readonly AccountView[],
+  s: AllowanceState,
+  now: number,
+  priority: readonly string[] | undefined,
+  pinned: boolean,
+  unit: string
+): {
+  weeklyTokens?: number;
+  priority: number;
+  priorityPinned?: true;
+  unusedDays?: number;
+} {
+  const weekly = unit === "tok" ? weeklyAllowance(v) : null;
+  const named = new Map((priority ?? []).map((id, i) => [id, i]));
+  const place = (x: AccountView) => named.get(x.account) ?? named.size + x.order;
+  const rank =
+    1 +
+    views.filter((x) => place(x) < place(v) || (place(x) === place(v) && x.order < v.order)).length;
+  const served = s.accounts[v.account]?.served;
+  const last = served && served.length > 0 ? served[served.length - 1]?.at : undefined;
+  const age = ledgerDays(s, now);
+  const unusedDays =
+    last !== undefined
+      ? Math.max(0, Math.floor((now - last) / 86_400_000))
+      : age > 0
+        ? Math.floor(age)
+        : undefined;
+  return {
+    ...(weekly ? { weeklyTokens: Math.round(weekly.weekly) } : {}),
+    priority: rank,
+    ...(pinned ? { priorityPinned: true as const } : {}),
+    ...(unusedDays !== undefined ? { unusedDays } : {}),
+  };
+}
+
 export interface ReportInput {
   /** The pool reported (the Codex pool when absent). */
   provider?: "openai-codex" | "native-anthropic";
@@ -1480,13 +2022,39 @@ export interface ReportInput {
   /** Account id → the registry's label. */
   labels: Map<string, string>;
   /**
-   * `state.json` `active` read at report time; absent → the model's
-   * `s.poolActive`. It sets `accounts[].active` and is where the trajectory's
-   * paths start.
+   * The active account read at report time (for Claude, the account Claude
+   * Code holds); absent → the model's `s.poolActive`. It sets
+   * `accounts[].active`, and is where the trajectory's paths start unless
+   * `pathStart` is given.
    */
   poolActive?: string | null;
+  /**
+   * Where the trajectory's paths start: the account the proxy's switching rule
+   * is sticky on (`state.json` `active`); absent → `poolActive`.
+   */
+  pathStart?: string | null;
+  /** The process that switches Claude Code's login for every session (`switcher.ts`); null: none. */
+  switcher?: SwitcherView | null;
   /** The Claude pool's last refused switch while none has gone through since; null: none. */
   switchBlocked?: FollowRefusal | null;
+  /** `cfg.priority` is the user's pin (`subscriptionAccounts.<provider>.priority`). */
+  priorityPinned?: boolean;
+  /** The Claude API price of the last 7 and 30 days (`apiPriceOfRows`); null or absent: none. */
+  apiPrice?: ApiPriceFigures | null;
+  /**
+   * Each account's last 7 days at the Claude API's prices (`apiPriceByAccount`), by account id;
+   * null or absent: none, and no account carries `apiPriceWeek`.
+   */
+  apiPriceByAccount?: ReadonlyMap<string, ApiPriceSpan> | null;
+}
+
+/** One span of the Claude API price as the report sends it: dollars to the cent. */
+function apiPriceSpanView(s: ApiPriceSpan) {
+  return {
+    usd: s.usd === null ? null : Math.max(0, Math.round(s.usd * 100) / 100),
+    tokens: Math.max(0, Math.round(s.tokens)),
+    unpricedTokens: Math.max(0, Math.round(s.unpricedTokens)),
+  };
 }
 
 /**
@@ -1502,17 +2070,20 @@ export function buildReport(input: ReportInput): AllowanceReport {
   const none = evidence === "none";
   const views = accountViews(s, now, cfg);
   const poolActive = input.poolActive !== undefined ? input.poolActive : (s.poolActive ?? null);
-  // A shallow copy: the trajectory's paths start from the account the flag shows.
-  const traj = trajectory({ ...s, poolActive }, now, horizonMs, cal, cfg);
-  const unit = fc?.unit ?? traj.unit;
+  // A shallow copy: the paths start from the account the proxy would keep.
+  const pathStart = input.pathStart !== undefined ? input.pathStart : poolActive;
+  const traj = trajectory({ ...s, poolActive: pathStart }, now, horizonMs, cal, cfg);
+  // The model counts tokens in its `cu` fields; the report names the unit `tok`.
+  const unit = reportUnit(fc?.unit ?? traj.unit);
   const burn = none ? { long: 0, short: 0 } : burnRates(s, now, cal, cfg);
   // A rate whose evidence is shorter than its half-life is a few turns' mean, not a rate.
   const ledgerHours = ledgerDays(s, now) * 24;
   const label = (id: string) => input.labels.get(id) ?? id;
-  const pool = poolRemaining(views);
-  const top = input.alerts.active[0];
+  const pool = poolRemaining(views, cfg.thresholds);
   const status = none ? "insufficient-evidence" : input.alerts.status;
   const fmt = (at: number) => formatLocalTime(at);
+  // One simulation at this week's pace: its gaps, its slower gaps and accountsNeeded.
+  const pace = none ? null : paceForecast(s, now, cal, cfg);
   const report: AllowanceReport = {
     schema: ALLOWANCE_REPORT_SCHEMA,
     generatedAt: iso(now),
@@ -1534,8 +2105,9 @@ export function buildReport(input: ReportInput): AllowanceReport {
         planClass: s.accounts[v.account]?.planClass ?? null,
         deliverable: v.deliverable === null ? null : Math.min(1, Math.max(0, v.deliverable)),
         binding: v.binding,
+        // An unread account's one window is the simulator's assumption, never a reading.
         windows: v.windows
-          .filter((w) => w.remaining !== null)
+          .filter((w) => w.remaining !== null && !v.unread)
           .map((w) => ({
             key: w.key,
             displayId: w.slot,
@@ -1546,6 +2118,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
           })),
         lambda: null,
         calibration: { beta: g?.quality ?? "prior", kappa: k?.quality ?? null },
+        ...(v.sizing ? { sizing: v.sizing } : {}),
         // `usage`'s predicate (pool.ts `isActive`); an active id outside `accounts[]` flags none.
         active: poolActive !== null && v.account === poolActive,
         // The registry position (`accountsEvent`), disabled accounts counted: `usage`'s number − 1.
@@ -1558,6 +2131,19 @@ export function buildReport(input: ReportInput): AllowanceReport {
               p90: Math.min(1, Math.max(0, lost.q.p90)),
             }
           : null,
+        ...priorityFieldsOf(v, views, s, now, cfg.priority, input.priorityPinned === true, unit),
+        // With per-account figures, every account carries one: no use in the week prices nothing.
+        ...(input.apiPriceByAccount
+          ? {
+              apiPriceWeek: apiPriceSpanView(
+                input.apiPriceByAccount.get(v.account) ?? {
+                  usd: null,
+                  tokens: 0,
+                  unpricedTokens: 0,
+                }
+              ),
+            }
+          : {}),
       };
     }),
     combined: {
@@ -1567,9 +2153,18 @@ export function buildReport(input: ReportInput): AllowanceReport {
     burn: {
       long: ledgerHours < cfg.BURN_LONG_HL_H ? null : burn.long,
       short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : burn.short,
-      sustainable:
-        status === "ok" ? sustainableOf(top, input.alerts.pace ?? null, burn.long) : null,
-      unit: "cu/h",
+      week: none ? null : weekRate(s, now),
+      // The hours `week` really covers: under 168 while the ledger is younger than a week, so the
+      // label says "since Dec 2" or "last 3.4 days", never "last 7 days".
+      ...(none ? {} : { weekHours: rateSpans(s, now).weekHours }),
+      // One prediction: the drawn path's highest clean multiple of its own demand, as a rate
+      // (`safeRate`, in tokens); in account fractions that multiple × the week rate.
+      sustainable: (() => {
+        if (traj.safeRate !== undefined) return traj.safeRate;
+        const week = none ? null : weekRate(s, now);
+        return traj.safeK !== undefined && week !== null ? traj.safeK * week : null;
+      })(),
+      unit: "tok/h",
     },
     alerts: none
       ? []
@@ -1610,6 +2205,22 @@ export function buildReport(input: ReportInput): AllowanceReport {
           };
         }),
     blockedNow: none ? false : input.alerts.blockedNow,
+    accountsNeeded: pace?.accountsNeeded ?? null,
+    paceForecast: pace
+      ? {
+          slowerFactor: pace.slowerFactor,
+          gaps: pace.gaps.map(paceGapView),
+          slowerGaps: pace.slowerGaps.map(paceGapView),
+        }
+      : null,
+    switcher: input.switcher
+      ? {
+          session: input.switcher.session,
+          kind: input.switcher.kind,
+          since: iso(input.switcher.since),
+          self: input.switcher.self,
+        }
+      : null,
     // Every report carries the key, null while nothing is refused.
     switchBlocked: input.switchBlocked
       ? {
@@ -1618,6 +2229,13 @@ export function buildReport(input: ReportInput): AllowanceReport {
           to: input.switchBlocked.to,
           kind: input.switchBlocked.kind,
           reason: input.switchBlocked.reason.slice(0, 600),
+        }
+      : null,
+    // Every report carries the key, null when nothing was priced (and for a Codex pool).
+    apiPrice: input.apiPrice
+      ? {
+          lastWeek: apiPriceSpanView(input.apiPrice.lastWeek),
+          lastMonth: apiPriceSpanView(input.apiPrice.lastMonth),
         }
       : null,
     status,
@@ -1655,11 +2273,70 @@ export function buildReport(input: ReportInput): AllowanceReport {
                 .map((h) => ({ at: iso(h.at), remaining: h.remaining, provenance: h.provenance })),
             })),
       switches: traj.switches.map(switchView),
-      slower: {
-        factor: Math.round(traj.slower.factor * 1000) / 1000,
-        switches: traj.slower.switches.map(switchView),
-        blocked: traj.slower.blocked.map(blockedView),
-      },
+      // The account the paths start on: the one the panel draws first.
+      ...(none
+        ? {}
+        : {
+            startAccountId:
+              pathStart !== null && views.some((v) => v.account === pathStart) ? pathStart : null,
+          }),
+      ...(traj.takeovers && traj.takeovers.length > 0
+        ? { takeovers: traj.takeovers.map((t) => ({ accountId: t.account, at: iso(t.at) })) }
+        : {}),
+      ...(traj.exhaustedByAccount && traj.exhaustedByAccount.length > 0
+        ? {
+            exhaustedByAccount: traj.exhaustedByAccount.map((e) => ({
+              accountId: e.account,
+              from: iso(e.from),
+              to: iso(e.to),
+              usedFraction: Math.min(1, Math.max(0, e.usedFraction)),
+            })),
+          }
+        : {}),
+      ...(traj.gaps && traj.gaps.length > 0
+        ? {
+            gaps: traj.gaps.map((g) => ({
+              start: iso(g.start),
+              end: g.end === null ? null : iso(g.end),
+              hours: Math.round(g.hours * 10) / 10,
+              probability: Math.min(1, Math.max(0, Math.round(g.probability * 1000) / 1000)),
+              level: g.level,
+              accountIds: g.accounts,
+            })),
+          }
+        : {}),
+      ...(traj.weekUnused
+        ? {
+            weekUnused: {
+              accountsInUse: traj.weekUnused.accountsInUse,
+              accounts: traj.weekUnused.accounts,
+              unusedShare: Math.min(
+                1,
+                Math.max(0, Math.round(traj.weekUnused.unusedShare * 1000) / 1000)
+              ),
+              ...(traj.weekUnused.unusedTokens !== null
+                ? { unusedTokens: Math.round(traj.weekUnused.unusedTokens) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(traj.accountsNeeded ? { accountsNeeded: traj.accountsNeeded } : {}),
+      ...(traj.hourly
+        ? {
+            hourly: {
+              start: iso(traj.hourly.start),
+              stepHours: 1,
+              served: traj.hourly.served.map((parts) =>
+                parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.tokens) }))
+              ),
+              demand: {
+                p10: traj.hourly.demand.p10.map((x) => Math.round(x)),
+                p50: traj.hourly.demand.p50.map((x) => Math.round(x)),
+                p90: traj.hourly.demand.p90.map((x) => Math.round(x)),
+              },
+            },
+          }
+        : {}),
       spark48: sparkline(
         {
           ...traj,
@@ -1716,6 +2393,30 @@ let safeRankerWarned = false;
  * sticky. Nothing here can reach `rethrowSelectionFailure` and become a
  * `RefreshUnavailableError`.
  */
+/**
+ * `current` with the selection settings of a fresh read (strategy, switch-at values, priority)
+ * when any differs; `changed` says whether plans made under the old ones must be dropped.
+ */
+export function withSelectionSettings(
+  current: AllowanceConfig,
+  read: Pick<AllowanceConfig, "strategy" | "thresholds" | "priority" | "keep">
+): { cfg: AllowanceConfig; changed: boolean } {
+  const key = (c: Pick<AllowanceConfig, "strategy" | "thresholds" | "priority" | "keep">) =>
+    JSON.stringify([c.strategy, c.thresholds ?? {}, c.priority ?? null, c.keep ?? null]);
+  if (key(current) === key(read)) return { cfg: current, changed: false };
+  const { priority: _old, keep: _oldKeep, ...rest } = current;
+  return {
+    cfg: {
+      ...rest,
+      strategy: read.strategy,
+      thresholds: read.thresholds,
+      ...(read.priority !== undefined ? { priority: read.priority } : {}),
+      ...(read.keep !== undefined ? { keep: read.keep } : {}),
+    },
+    changed: true,
+  };
+}
+
 export function safeRanker(
   provider: AccountProvider,
   hint: AllowanceSelectionHint | null,

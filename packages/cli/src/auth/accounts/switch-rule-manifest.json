@@ -1,0 +1,37 @@
+{
+  "selectionCallers": [
+    "auth/accounts/policy.ts",
+    "auth/accounts/pool.ts",
+    "auth/accounts/switch-rule.ts",
+    "auth/accounts/claude-follow.ts",
+    "auth/accounts/allowance/sim/run.ts",
+    "auth/accounts/allowance/strategies/sticky.ts"
+  ],
+  "thresholdOwners": ["auth/accounts/policy.ts"],
+  "canonicalComparisons": [
+    "auth/accounts/pool.ts",
+    "auth/accounts/account-view.ts",
+    "auth/accounts/claude-follow-trigger.ts",
+    "auth/accounts/allowance/request.ts",
+    "auth/accounts/allowance/simulate.ts",
+    "auth/accounts/allowance/step.ts",
+    "auth/accounts/allowance/trajectory.ts"
+  ],
+  "sha256": {
+    "packages/cli/src/auth/accounts/policy.ts": "0277d5451c12370d291fc99800f901d572b859c0d4d4e581fa96b4ed8797520d",
+    "packages/cli/src/auth/accounts/types.ts": "b63145adacaab033abc250f58c9e3423551b2be8a64727a76d97c86c609e5177",
+    "packages/cli/src/auth/accounts/switch-rule.ts": "643783b3db21b2d8ea2494a9d7c725ee3730fc19ba8fcbbe4133ced0f6a2eb03",
+    "packages/cli/src/auth/accounts/one-switch-rule.test.ts": "153eaf1bba55c19edbb77f2b9c40c41f01b943e0b5b8b5a79fbdf4f6b294d32d",
+    "packages/cli/src/auth/accounts/switch-rule-guard.test.ts": "d2bc809456a509a1d71d448850f6c8c8e39db3fd1a1392e77d3f71921c64bf91",
+    "packages/cli/src/auth/accounts/switch-rule-equivalence.test.ts": "ba9e0a758da148a4c2507125d3e56cb294fc343dacad58c0d9234461ae2e2ec6"
+  },
+  "providerDefaultCallers": [
+    "auth/accounts/types.ts",
+    "auth/accounts/pool.ts",
+    "auth/accounts/registry.ts",
+    "auth/accounts/claude-follow.ts",
+    "auth/accounts/claude-follow-trigger.ts",
+    "auth/accounts/allowance-service.ts",
+    "auth/accounts/switch-rule.ts"
+  ]
+}

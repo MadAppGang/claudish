@@ -7,8 +7,8 @@
  *
  * claudish lists the ordered pairs of the Claude pool's accounts Claude Code would ask about, and
  * while automatic switching is on approves them all itself (`claude-code-account-moves-sync.ts`,
- * through `addClaudeCodeApprovedAccountMoves`), only while the installed Claude Code still reads
- * that key that way ({@link accountMovesFact}); otherwise nothing is written and Claude Code asks.
+ * through `addClaudeCodeApprovedAccountMoves`). Claude Code's binary is never read: a Claude Code
+ * that does not read the key ignores it, and then asks as before.
  */
 
 /** One login as the key names it: its account, and its organization when it has one. */
@@ -85,92 +85,4 @@ export function unapprovedMoves(
     }
   }
   return out;
-}
-
-/** A minified identifier. */
-const ID = String.raw`[\w$]+`;
-
-/**
- * The key builder, as one function: both logins must be `via:"login"`, and the key is each side's
- * `via:accountUuid:organizationUuid` (organization `""` when absent) joined with `>`. Group 1 is
- * its name.
- */
-const BUILDER = new RegExp(
-  String.raw`function (${ID})\((${ID}),(${ID})\)\{if\(\2\?\.via!=="login"\|\|\3\?\.via!=="login"\)return;` +
-    String.raw`return\[\2,\3\]\.map\(\((${ID})\)=>` +
-    "`" +
-    String.raw`\$\{\4\.via\}:\$\{\4\.accountUuid\}:\$\{\4\.organizationUuid\?\?""\}` +
-    "`" +
-    String.raw`\)\.join\(">"\)\}`,
-  "gu"
-);
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&");
-}
-
-/**
- * Where the whole lookup function is, nothing before or after its expression: `function L(a,b){let
- * k=<builder>(a,b);return k!==void 0&&<config>().approvedAccountMoves?.[k]===!0}`, the builder
- * handed the lookup's own two arguments in order; -1 when there is none. A key changed between the
- * two (`"v2:"+…`), an extra condition (`&&policyAllowsMove()`) or the arguments swapped do not
- * match.
- */
-function lookupAt(builder: string, text: string): number {
-  const lookup = new RegExp(
-    String.raw`function ${ID}\((${ID}),(${ID})\)\{let (${ID})=${escapeRegExp(builder)}\(\1,\2\);` +
-      String.raw`return \3!==void 0&&${ID}\(\)\.approvedAccountMoves\?\.\[\3\]===!0\}`,
-    "u"
-  );
-  return text.search(lookup);
-}
-
-/**
- * The lookup's call resolves to the builder at `builderAt`: of every function named `name`, the
- * one nearest the lookup is that builder. Minified names repeat across the separate bundles a
- * binary holds, so the nearest definition stands for the one in the lookup's own scope.
- */
-function resolvesTo(name: string, builderAt: number, lookup: number, text: string): boolean {
-  let nearest = -1;
-  for (const m of text.matchAll(new RegExp(String.raw`function ${escapeRegExp(name)}\(`, "gu"))) {
-    const at = m.index ?? -1;
-    if (nearest === -1 || Math.abs(at - lookup) < Math.abs(nearest - lookup)) nearest = at;
-  }
-  return nearest === builderAt;
-}
-
-/**
- * Whether the installed Claude Code (its binary's text) still reads the approvals as claudish
- * writes them, as one fact: a builder function that makes the key from both `login` sides'
- * `via:accountUuid:organizationUuid` joined with `>`, and a lookup that tests
- * `approvedAccountMoves?.[key]===true` with that builder's result unchanged. `reason` says what is
- * missing.
- */
-export function accountMovesFact(
-  binaryText: string | null
-): { ok: true } | { ok: false; reason: string } {
-  if (binaryText === null)
-    return { ok: false, reason: "the installed Claude Code could not be read" };
-  if (!binaryText.includes("approvedAccountMoves")) {
-    return {
-      ok: false,
-      reason:
-        "the installed Claude Code does not read approvedAccountMoves the way claudish writes it",
-    };
-  }
-  let sawBuilder = false;
-  for (const match of binaryText.matchAll(BUILDER)) {
-    sawBuilder = true;
-    const name = match[1] as string;
-    const lookup = lookupAt(name, binaryText);
-    if (lookup !== -1 && resolvesTo(name, match.index ?? -1, lookup, binaryText)) {
-      return { ok: true };
-    }
-  }
-  return {
-    ok: false,
-    reason: sawBuilder
-      ? "the installed Claude Code does not read approvedAccountMoves the way claudish writes it"
-      : "the installed Claude Code does not build its account-move keys the way claudish writes them",
-  };
 }

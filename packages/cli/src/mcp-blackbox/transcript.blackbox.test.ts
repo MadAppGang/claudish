@@ -86,6 +86,7 @@ const EXPECTED_CAPABILITIES: Array<(typeof CAPABILITIES)[number]> = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ];
 let layout: TempLayout;
 let server: McpServer | undefined;

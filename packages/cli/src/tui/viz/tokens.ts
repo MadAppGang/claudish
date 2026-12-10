@@ -37,7 +37,12 @@
  * skill's version matrix puts `--compile` on 0.1.x). Dropping it is the version
  * adaptation, not a downgrade — restore it if claudish ever moves to 0.4.x.
  */
-import { C, registerPaletteRefresher } from "../theme.js";
+import {
+  ALLOWANCE_DARK,
+  ALLOWANCE_LIGHT,
+  type AllowanceColors,
+} from "../../allowance-panel/colors.js";
+import { C, isLightTheme, registerPaletteRefresher } from "../theme.js";
 
 /**
  * Severity / status, then chrome. A token means ONE thing across the whole app:
@@ -77,7 +82,13 @@ export const tokens: Record<
   | "bgPanel"
   | "ink",
   string
-> = {
+> & {
+  /**
+   * The allowance panel's colours (`allowance-panel/colors.ts`), the design's
+   * own light and dark sets, picked by the theme that is applied.
+   */
+  allowance: AllowanceColors;
+} = {
   fatal: C.red, //          catastrophic
   error: C.red, //          recoverable error
   warn: C.orange, //        warning
@@ -94,6 +105,7 @@ export const tokens: Record<
   accent: C.focusBorder, // focus / titles
   bgPanel: C.bgAlt, //      panel background — see note below
   ink: C.black, //          text on bright badges
+  allowance: isLightTheme() ? ALLOWANCE_LIGHT : ALLOWANCE_DARK,
 };
 
 // `C` is mutable (dual light/dark palette, reassigned when the terminal theme
@@ -119,6 +131,7 @@ function refreshTokens(): void {
   tokens.accent = C.focusBorder;
   tokens.bgPanel = C.bgAlt;
   tokens.ink = C.black;
+  tokens.allowance = isLightTheme() ? ALLOWANCE_LIGHT : ALLOWANCE_DARK;
   refreshRamps();
 }
 

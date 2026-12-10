@@ -20,7 +20,8 @@
  *   0.2/h, α 0.6, decay 1 h, rescaled to steady's weekly mean); `refactor-day`
  *   (one day at 6×, parallel threads); `over-subscribed` (1.4× capacity);
  *   `external-drift` (steady, plus external use at 20 % of demand, applied by
- *   the scenario's vendor accounts).
+ *   the scenario's vendor accounts); `diurnal` (every day, 10–02 UTC carries 10×
+ *   the night rate, same weekly mean: one person's working day and evening).
  *
  * Time is UTC (the tournament's calendar is offset 0), from `start`.
  */
@@ -40,7 +41,8 @@ export type TraceProfile =
   | "weekday-heavy"
   | "refactor-day"
   | "over-subscribed"
-  | "external-drift";
+  | "external-drift"
+  | "diurnal";
 
 /** Weekly demand as a share of the combined weekly capacity. */
 export const PROFILE_LOAD: Readonly<Record<TraceProfile, number>> = {
@@ -50,6 +52,7 @@ export const PROFILE_LOAD: Readonly<Record<TraceProfile, number>> = {
   "refactor-day": 0.9,
   "over-subscribed": 1.4,
   "external-drift": 0.9,
+  diurnal: 0.45,
 };
 
 /** External use (not routed by claudish) as a share of claudish demand. */
@@ -60,6 +63,7 @@ export const PROFILE_EXTERNAL: Readonly<Record<TraceProfile, number>> = {
   "refactor-day": 0,
   "over-subscribed": 0,
   "external-drift": 0.2,
+  diurnal: 0,
 };
 
 /** One request of the trace, at the cache state of an unswitched thread. */
@@ -86,6 +90,7 @@ const OUTPUT_MEDIAN = 1_500;
 const SUBAGENT_SHARE = 0.3;
 const CACHE_SHARE_MAX = 0.95;
 const WEEKDAY_HIGH_TO_LOW = 10;
+const DIURNAL_HIGH_TO_LOW = 10;
 const REFACTOR_FACTOR = 6;
 const HAWKES_BASE = 0.2;
 const HAWKES_ALPHA = 0.6;
@@ -209,6 +214,12 @@ function factorAt(profile: TraceProfile, at: Ms, start: Ms, refactorDay: number)
     const busy = day >= 1 && day <= 5 && hour >= 9 && hour < 19;
     const high = (7 * 24) / (50 + (7 * 24 - 50) / WEEKDAY_HIGH_TO_LOW);
     return busy ? high : high / WEEKDAY_HIGH_TO_LOW;
+  }
+  if (profile === "diurnal") {
+    const hour = Math.floor(at / HOUR_MS) % 24;
+    const busy = hour >= 10 || hour < 2;
+    const high = 24 / (16 + 8 / DIURNAL_HIGH_TO_LOW);
+    return busy ? high : high / DIURNAL_HIGH_TO_LOW;
   }
   if (profile === "refactor-day") {
     return Math.floor((at - start) / DAY_MS) === refactorDay ? REFACTOR_FACTOR : 1;

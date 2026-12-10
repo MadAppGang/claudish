@@ -28,17 +28,8 @@ const CLAUDE_MAXIMUM_SLOTS: readonly string[] = Object.values(CLAUDE_USAGE_WINDO
   (w) => w.slot
 );
 
-/**
- * Claude accounts follow the one Claude Code holds: no account is used first
- * by configuration, and selection is sticky only.
- */
+/** Claude accounts take only the sticky strategy (priority fill, no ranker). */
 function checkClaudeEntry(entry: SubscriptionAccountsEntry): void {
-  if (entry.preferred !== undefined) {
-    throw new Error(
-      `${fieldPath(["native-anthropic", "preferred"])}: Claude accounts have no preferred ` +
-        "account; the one Claude Code holds is used first"
-    );
-  }
   if (entry.strategy !== undefined && entry.strategy !== "sticky") {
     throw new Error(
       `${fieldPath(["native-anthropic", "strategy"])}: Claude accounts take only the sticky strategy`

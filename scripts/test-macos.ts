@@ -12,8 +12,9 @@
  * them, and so does the last nightly part, `--part 7/7` (scripts/weekly-macos-tests.ts). Nightly part
  * `ADVISORY_PART` also boots npm's `latest` Claude Code (`LATEST_CANARY_STEP`), an advisory step:
  * a red result is reported and written to `--advisory-out <file>`, and never makes the run red.
- * Every nightly part also checks npm's `latest` Claude Code against the facts the account commands
- * rely on (`LATEST_FACTS_STEP`), advisory the same way.
+ * Every nightly part also runs the black-box probe of npm's `latest` Claude Code: a switch through
+ * claudish's code in a scratch HOME, then the real binary asked what it sees (`LATEST_FACTS_STEP`),
+ * advisory the same way.
  * `--full` runs every test file, the slow and macOS-only ones no pull request runs included:
  *
  *  0. `bun run build:cli`, so the tests that start packages/cli/dist test this commit (a failed
@@ -315,16 +316,19 @@ export const LATEST_CANARY_STEP = "Claude Code boot canary, npm latest";
 export const ADVISORY_PART = 1;
 
 /**
- * The Claude Code facts check on npm's `latest` (scripts/claude-facts-latest.ts), an advisory
- * step of every nightly part: it reads the newest published Claude Code as data against the facts
- * the account commands rely on. Its exit 1 makes scripts/weekly-macos-tests.ts write a RED marker
- * for triage; it never makes the part red, so it never holds back the release gate's `--check`.
+ * The black-box probe of npm's `latest` Claude Code (scripts/claude-facts-latest.ts), an advisory
+ * step of every nightly part: claudish switches a scratch login with made-up tokens, then the
+ * newest published Claude Code is run and asked which account it shows and which lock folders it
+ * creates. Its binary is never read. Its exit 1 makes scripts/weekly-macos-tests.ts write a RED
+ * marker for triage; it never makes the part red, so it never holds back the release gate's
+ * `--check`.
  */
 export const LATEST_FACTS_STEP = "Claude Code facts check, npm latest";
 const FACTS_REPORT = "claude-facts-latest.json";
 /**
- * The facts step's wall-clock limit: above the sum of its fetch limits (`npm view` 60 s,
- * `CLAUDE_CODE_FETCH_TIMEOUTS`), so a fetch that times out still reports its own failure.
+ * The probe step's wall-clock limit: above the sum of its fetch limits (`npm view` 60 s,
+ * `CLAUDE_CODE_FETCH_TIMEOUTS`) and its two Claude Code runs (60 s and 45 s), so a fetch that
+ * times out still reports its own failure.
  */
 export const FACTS_DEADLINE_MS = 15 * 60_000;
 

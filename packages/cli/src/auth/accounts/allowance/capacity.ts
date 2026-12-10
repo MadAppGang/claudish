@@ -21,7 +21,6 @@
  */
 
 import { calibration, isStrong, liveTracks } from "./calibrate.js";
-import { costPriorsFor } from "./constants.js";
 import { classifySemantics } from "./semantics.js";
 import type {
   AccountId,
@@ -174,17 +173,118 @@ export function accountView(
       kappa: cal.kappa,
       externalPerHour: cal.externalPerHour,
       observedAt,
+      ...(track?.maxUsageByWindow ? { maxUsageByWindow: { ...track.maxUsageByWindow } } : {}),
+      ...(track?.eligible === false ? { eligible: false } : {}),
+      ...(track?.exhaustedUntil !== undefined ? { exhaustedUntil: track.exhaustedUntil } : {}),
     },
     now
   );
 }
 
-/** Every known account's view, in config order. */
+/** Every known account's view, in config order, each sized (`sizeViews`). */
 export function accountViews(state: AllowanceState, now: Ms, cfg: AllowanceConfig): AccountView[] {
-  return Object.values(state.accounts)
+  const views = Object.values(state.accounts)
     .filter((a) => a.enabled)
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1))
     .map((a) => accountView(state, a.id, now, cfg));
+  return sizeViews(views, now);
+}
+
+const ASSUMED_RELSD = 1;
+
+/** Is `e` an account's own measurement (not a peer's, not assumed, not a prior)? */
+function ownMeasurement(e: Estimate | undefined): boolean {
+  return isStrong(e) && e.quality !== "peer" && e.quality !== "assumed" && e.value > 0;
+}
+
+function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const v = [...values].sort((a, b) => a - b);
+  const mid = v.length / 2;
+  return v.length % 2 === 1
+    ? (v[Math.floor(mid)] ?? null)
+    : ((v[mid - 1] ?? 0) + (v[mid] ?? 0)) / 2;
+}
+
+/**
+ * Mixed units. While at least one read account is measured, every read
+ * account is counted in tokens: by its own β, else a same-plan peer's
+ * (`peer`, from `calibrate.ts`), else, as an explicit assumption, the pool's
+ * typical size (`assumed`): per window key the median of the accounts' own
+ * measurements of that key, else the median of their governing windows' (so
+ * an unmeasured shorter window never binds before its week). `sizing` names
+ * which. With no account measured, the views are returned as they are and the
+ * forecast stays in account fractions (`strongBetas` false). No size ratio is
+ * ever written down: every size comes from a measurement.
+ */
+export function sizeViews(views: AccountView[], now: Ms): AccountView[] {
+  const read = views.filter(isRead);
+  const byKey = new Map<WindowKey, number[]>();
+  const governing: number[] = [];
+  for (const v of read) {
+    for (const w of v.windows) {
+      const e = v.beta[w.key];
+      if (!e || !ownMeasurement(e)) continue;
+      byKey.set(w.key, [...(byKey.get(w.key) ?? []), e.value]);
+      if (w.key === v.governing) governing.push(e.value);
+    }
+  }
+  const typicalGoverning = median(governing);
+  // The governing window most read accounts have: the shape an unread account is given.
+  const template = read.find((v) => v.governing !== null && ownMeasurement(v.beta[v.governing]));
+  const templateWindow = template?.windows.find((w) => w.key === template.governing);
+  return views.map((v) => {
+    if (v.windows.length === 0 && typicalGoverning !== null && templateWindow) {
+      // Unread: the real rule takes it as eligible and under its switch-at, so
+      // the simulator gives it a full window that opens at its first use.
+      const window: ViewWindow = {
+        key: templateWindow.key,
+        slot: templateWindow.slot,
+        lengthMinutes: templateWindow.lengthMinutes,
+        remaining: 1,
+        resetAt: null,
+        provenance: "unknown",
+        semantics: "fixed-start",
+        quantum: templateWindow.quantum,
+        rejected: false,
+      };
+      const value = median(byKey.get(window.key) ?? []) ?? typicalGoverning;
+      return {
+        ...finishView(
+          {
+            ...v,
+            windows: [window],
+            beta: { [window.key]: { value, relSd: ASSUMED_RELSD, quality: "assumed" } },
+          },
+          now
+        ),
+        sizing: "assumed" as const,
+        unread: true as const,
+      };
+    }
+    if (!isRead(v)) return v;
+    const g = v.governing === null ? undefined : v.beta[v.governing];
+    let beta = v.beta;
+    if (typicalGoverning !== null) {
+      for (const w of v.windows) {
+        if (w.remaining === null) continue;
+        const e = beta[w.key];
+        if (isStrong(e) && e.value > 0) continue;
+        const value = median(byKey.get(w.key) ?? []) ?? typicalGoverning;
+        beta = { ...beta, [w.key]: { value, relSd: ASSUMED_RELSD, quality: "assumed" } };
+      }
+    }
+    const sized = beta === v.beta ? v : finishView({ ...v, beta }, now);
+    const governingNow = sized.governing === null ? undefined : sized.beta[sized.governing];
+    const sizing: AccountView["sizing"] = ownMeasurement(g)
+      ? "measured"
+      : g?.quality === "peer"
+        ? "peer"
+        : governingNow?.quality === "assumed"
+          ? "assumed"
+          : undefined;
+    return sizing ? { ...sized, sizing } : sized;
+  });
 }
 
 type ViewCore = Omit<AccountView, "binding" | "governing" | "deliverable">;
@@ -272,15 +372,19 @@ export function windowBlocks(w: ViewWindow): boolean {
 }
 
 /**
- * ĉ_req in cu: this request's cost if its whole context is written, the worst
- * case — `(contextTokens ?? REQ_CTX_DEFAULT)·ω_w + REQ_OUTPUT_EST·ω_o`.
+ * ĉ_req in cu: this request's cost, its whole context plus the output
+ * estimate — `(contextTokens ?? REQ_CTX_DEFAULT) + REQ_OUTPUT_EST`. In plain
+ * tokens a written context costs what a read one does; with token weights the
+ * context is read from the cache and the output is weighted as output.
  */
 export function requestCostCu(
   contextTokens: number | null,
-  cfg: Pick<AllowanceConfig, "provider" | "REQ_CTX_DEFAULT" | "REQ_OUTPUT_EST">
+  cfg: Pick<AllowanceConfig, "REQ_CTX_DEFAULT" | "REQ_OUTPUT_EST" | "tokenWeights" | "provider">
 ): number {
-  const w = costPriorsFor(cfg);
-  return (contextTokens ?? cfg.REQ_CTX_DEFAULT) * w.cacheWrite + cfg.REQ_OUTPUT_EST * w.output;
+  const w = cfg.provider === "anthropic" ? cfg.tokenWeights : undefined;
+  const context = contextTokens ?? cfg.REQ_CTX_DEFAULT;
+  if (!w) return context + cfg.REQ_OUTPUT_EST;
+  return context * w.cacheRead + cfg.REQ_OUTPUT_EST * w.output;
 }
 
 /**
@@ -299,7 +403,10 @@ export function hardFull(
   return view.windows.some((w) => {
     if (w.remaining === null) return false;
     const beta = view.beta[w.key];
-    return isStrong(beta) ? w.remaining < beta.value * cost : w.remaining < cfg.HARD_MIN_REMAINING;
+    // An assumed size (`sizeViews`) never lets a request through a window that is nearly full.
+    return isStrong(beta) && beta.quality !== "assumed"
+      ? w.remaining < beta.value * cost
+      : w.remaining < cfg.HARD_MIN_REMAINING;
   });
 }
 
@@ -336,14 +443,18 @@ export interface Combined {
  * `account-fraction` for EVERY account (`Σ_a min_w r_{a,w}`), assuming
  * equal-size accounts. Unread accounts count nothing.
  */
-export function combinedNow(views: readonly AccountView[]): Combined {
+export function combinedNow(
+  views: readonly AccountView[],
+  /** A window's switch-at, the account's full: only what is left below it counts. Absent: 100 %. */
+  fullOf?: (view: AccountView, w: ViewWindow) => number
+): Combined {
   const read = views.filter(isRead);
   const cu = strongBetas(read);
   let value = 0;
   for (const v of read) {
     let least = Number.POSITIVE_INFINITY;
     for (const w of v.windows) {
-      const r = w.remaining ?? 0;
+      const r = Math.max(0, (w.remaining ?? 0) - (1 - (fullOf ? fullOf(v, w) : 1)));
       least = Math.min(least, cu ? r / (v.beta[w.key]?.value ?? 1) : r);
     }
     if (Number.isFinite(least)) value += least;
@@ -447,25 +558,53 @@ function byWindowKey(a: { key: WindowKey }, b: { key: WindowKey }): number {
 }
 
 /**
+ * Tokens in one governing window of the pool's typical account: 1 / the median
+ * of the read accounts' strong governing β. null when no account has one.
+ */
+export function typicalCapacity(views: readonly AccountView[]): number | null {
+  const betas = views
+    .filter(isRead)
+    .map((v) => (v.governing === null ? undefined : v.beta[v.governing]))
+    .filter((e): e is Estimate => isStrong(e) && e.value > 0)
+    .map((e) => e.value)
+    .sort((a, b) => a - b);
+  if (betas.length === 0) return null;
+  const mid = betas.length / 2;
+  const median =
+    betas.length % 2 === 1
+      ? (betas[Math.floor(mid)] ?? 0)
+      : ((betas[mid - 1] ?? 0) + (betas[mid] ?? 0)) / 2;
+  return median > 0 ? 1 / median : null;
+}
+
+/**
  * The window rates of §1.7 (`window-only` evidence), from each account's
- * governing window: `u_g / elapsed`, elapsed = now − (R_g − L_g) in hours (at
- * least 15 min). `frac` in W/h with no β; `cu` in cu/h only when every β is at
- * least coarse, else null.
+ * governing window: the pool's used share `Σ u_g` over the longest elapsed
+ * span, elapsed = now − (R_g − L_g) in hours (at least 15 min). `frac` in W/h
+ * with no β; `cu` in cu/h only when every β is at least coarse, else null.
  */
 export function windowRates(
   views: readonly AccountView[],
   now: Ms
 ): { frac: number; cu: number | null } {
-  let frac = 0;
-  let cu: number | null = strongBetas(views) ? 0 : null;
+  // One person spends through one account at a time, so the windows' use adds up over ONE span,
+  // the longest elapsed. Summing each window's own average would add a window opened two hours
+  // ago at its burst rate on top of the older windows' averages, which already cover those hours
+  // (a measured pool read 477M tok/h that way against 167M). A window reset inside the span loses
+  // its earlier use, so this is a lower bound when one did.
+  let usedFrac = 0;
+  let usedCu: number | null = strongBetas(views) ? 0 : null;
+  let spanH = 0;
   for (const v of views.filter(isRead)) {
     const g = v.windows.find((w) => w.key === v.governing);
     const L = g ? lengthMs(g) : null;
     if (!g || g.remaining === null || g.resetAt === null || L === null) continue;
     const elapsedH = Math.max(0.25, (now - (g.resetAt - L)) / HOUR_MS);
     const used = 1 - g.remaining;
-    frac += used / elapsedH;
-    if (cu !== null) cu += used / (v.beta[g.key]?.value ?? 1) / elapsedH;
+    usedFrac += used;
+    if (usedCu !== null) usedCu += used / (v.beta[g.key]?.value ?? 1);
+    spanH = Math.max(spanH, elapsedH);
   }
-  return { frac, cu };
+  if (spanH === 0) return { frac: 0, cu: usedCu === null ? null : 0 };
+  return { frac: usedFrac / spanH, cu: usedCu === null ? null : usedCu / spanH };
 }

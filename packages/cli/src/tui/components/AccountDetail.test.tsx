@@ -11,7 +11,6 @@ function view(extra: Partial<AccountView> = {}): AccountView {
     legacyFile: false,
     enabled: true,
     active: false,
-    preferred: false,
     status: "ready",
     identity: "me@work.example",
     plan: "pro",

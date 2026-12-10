@@ -29,7 +29,7 @@
  */
 
 import { combinedNow, isRead } from "./capacity.js";
-import { eligibleOfView } from "./request.js";
+import { eligibleOfView, switchAtOf } from "./request.js";
 import { type BucketOutcome, type DecideFn, createWorld, stepBucket } from "./step.js";
 import type {
   AccountId,
@@ -194,7 +194,7 @@ export function simulate(
         views: candidates,
         thread: { account: a0, lastSwitchAt, contextTokens },
         poolActive,
-        eligible: candidates.map((v) => eligibleOfView(v, cfg.SELECTION_THRESHOLD)),
+        eligible: candidates.map((v) => eligibleOfView(v, cfg.thresholds)),
       };
       if (strategy.plan) {
         const stale = strategy.needsReplan ? strategy.needsReplan(plan, input, cfg) : plan === null;
@@ -227,14 +227,17 @@ export function simulate(
     const outcome = stepBucket(world, k, demand[k] ?? 0, decideFn, cfg);
     outcomes.push(outcome);
     remainingAt.push(outcome.remainingAtStart);
-    remainingCombined.push(combinedAtStart(world.views, outcome));
+    remainingCombined.push(combinedAtStart(world.views, outcome, cfg.thresholds));
     for (const s of outcome.servedBy) {
       const entry = bucketDecisions.find((d) => d.account === s.account && d.cu === 0);
       if (entry) entry.cu = s.cu;
     }
-    if (first !== undefined && first !== null) {
-      a0 = first;
-      poolActive = first;
+    // The next hour starts on the account that served last in this one (a takeover inside the
+    // hour moved the pool), not on the hour's first decision.
+    const last = world.current ?? first;
+    if (last !== undefined && last !== null) {
+      a0 = last;
+      poolActive = last;
     }
   }
 
@@ -256,7 +259,11 @@ export function simulate(
 }
 
 /** The combined capacity of `views` with each window at its bucket-start remaining. */
-function combinedAtStart(views: readonly AccountView[], outcome: BucketOutcome): number {
+function combinedAtStart(
+  views: readonly AccountView[],
+  outcome: BucketOutcome,
+  thresholds: AllowanceConfig["thresholds"]
+): number {
   const atStart = views.map((v) => ({
     ...v,
     windows: v.windows.map((w) => ({
@@ -264,5 +271,5 @@ function combinedAtStart(views: readonly AccountView[], outcome: BucketOutcome):
       remaining: outcome.remainingAtStart[v.account]?.[w.key] ?? w.remaining,
     })),
   }));
-  return combinedNow(atStart).value;
+  return combinedNow(atStart, (v, w) => switchAtOf(v, w.slot, thresholds)).value;
 }

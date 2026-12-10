@@ -246,8 +246,11 @@ export interface SubscriptionAccountsEntry {
   legacyCodexSuppressed?: boolean;
   /** The allowance model's selection strategy. Absent means `sticky`. */
   strategy?: StrategyName;
-  /** The id of the account selection tries first while it is eligible (`switch`). */
-  preferred?: string;
+  /**
+   * The pinned priority order, account ids best first (`priority.ts`): the order the switching
+   * rule fills accounts in. Absent: the measured order.
+   */
+  priority?: string[];
   /** Claude only: follow Claude Code's login on exhaustion. Absent means `on`. */
   follow?: "on" | "off";
   /** Bumped by every account-list mutation, so a reader can detect one. */
@@ -268,8 +271,40 @@ export type SubscriptionAccountsConfig = Partial<
   Record<AccountProvider, SubscriptionAccountsEntry>
 >;
 
-/** The default switch threshold, as a fraction. Per window. */
-export const DEFAULT_SWITCH_AT = 0.9;
+/**
+ * The default switch threshold, as a fraction. Per window. At 1.0 an account
+ * stays in use until a window is full or the vendor refuses the request; a
+ * pool or account value set below it switches earlier.
+ */
+/** The quantum of a usage reading: whole percent, for every provider read today. */
+export const READING_QUANTUM = 0.01;
+/**
+ * The default switch-at of every window, every provider: 1 − the reading quantum. With whole-
+ * percent readings and a vendor that refuses at 100 %, the last percent is not usable: 99 % is
+ * the account's full.
+ */
+export const DEFAULT_SWITCH_AT = 1 - READING_QUANTUM;
+
+/**
+ * A switch-at typed as a whole percent → the stored fraction. 100 is the account's full, which is
+ * DEFAULT_SWITCH_AT: a switch at the vendor's own 100 % would come after it refuses requests.
+ */
+export function switchAtFromPercent(percent: number): number {
+  return Math.min(percent / 100, DEFAULT_SWITCH_AT);
+}
+
+/** A switch-at fraction → the whole percent shown: DEFAULT_SWITCH_AT and above read 100. */
+export function switchAtPercent(fraction: number): number {
+  return fraction >= DEFAULT_SWITCH_AT - 1e-9 ? 100 : Math.round(fraction * 100);
+}
+
+/** The default switch-at of `provider`'s pool: DEFAULT_SWITCH_AT, the same for every provider. */
+export function defaultSwitchAtFor(_provider: AccountProvider): number {
+  return DEFAULT_SWITCH_AT;
+}
+
+/** The refusal for a usage threshold that is not a whole percent from 1 to 100. */
+export const SWITCH_AT_REFUSAL = "A threshold is a whole percent from 1 to 100";
 
 /**
  * `^[a-z0-9]{12}$` — generated, opaque, never user-supplied.

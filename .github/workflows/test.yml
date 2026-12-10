@@ -71,8 +71,8 @@ jobs:
   #   so it runs there, in three slices.
   # - pane (real magmux panes) stays on macOS: on ubuntu-latest it fails 23 tests. It runs on
   #   the owner's Mac (`bun run test:macos`, the nightly parts), never on GitHub.
-  # - rest also runs on Linux, in the rest job below, on every PR: 6 jobs, each running 3 of
-  #   18 slices as concurrent processes. The files written for the
+  # - rest also runs on Linux, in the rest job below, on every PR: 8 jobs, each running up to 3
+  #   of 22 slices as concurrent processes. The files written for the
   #   darwin-only shared Antigravity token store are listed in test-tiers.json's macOnly, and
   #   ci-tests.ts drops them off darwin.
   # The org is on the free plan: 20 Linux jobs at once across every repo, so rest runs three
@@ -178,30 +178,36 @@ jobs:
           name: junit-idle-${{ matrix.slice }}
           path: packages/cli/junit-*.xml
 
-  # Each job runs three slices of 18 as concurrent `bun test` processes (ci-tests.ts prefixes
-  # each output line with its slice). A test file runs in one process on one core, and the
-  # public repository's ubuntu-latest runner has 4 vCPUs, so three slices take about as long as
-  # one. Job k runs slices k, k+6 and k+12: the planner gives slices 1-3 the heaviest files
+  # Each job runs up to three slices of 22 as concurrent `bun test` processes (ci-tests.ts
+  # prefixes each output line with its slice). A test file runs in one process on one core, and
+  # the public repository's ubuntu-latest runner has 4 vCPUs, so three slices take about as long
+  # as one. 22 slices keep every github-tier slice under the 22 s budget (18 weighed 26.5 s once
+  # the measured times lagged the new files, each counted at UNMEASURED_SECONDS). Job k runs
+  # slices k, k+8 and k+16 (jobs 7 and 8 run two): the planner gives slices 1-3 the heaviest files
   # (the pinned Codex pool tests, about 20 s each), so no job holds two of them.
   rest:
-    name: hermetic · rest ${{ matrix.job }}/6
+    name: hermetic · rest ${{ matrix.job }}/8
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - job: 1
-            slices: rest@1/18,rest@7/18,rest@13/18
+            slices: rest@1/22,rest@9/22,rest@17/22
           - job: 2
-            slices: rest@2/18,rest@8/18,rest@14/18
+            slices: rest@2/22,rest@10/22,rest@18/22
           - job: 3
-            slices: rest@3/18,rest@9/18,rest@15/18
+            slices: rest@3/22,rest@11/22,rest@19/22
           - job: 4
-            slices: rest@4/18,rest@10/18,rest@16/18
+            slices: rest@4/22,rest@12/22,rest@20/22
           - job: 5
-            slices: rest@5/18,rest@11/18,rest@17/18
+            slices: rest@5/22,rest@13/22,rest@21/22
           - job: 6
-            slices: rest@6/18,rest@12/18,rest@18/18
+            slices: rest@6/22,rest@14/22,rest@22/22
+          - job: 7
+            slices: rest@7/22,rest@15/22
+          - job: 8
+            slices: rest@8/22,rest@16/22
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       CLAUDISH_SKIP_LIVE_E2E: "1"

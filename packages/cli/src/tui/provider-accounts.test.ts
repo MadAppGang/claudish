@@ -315,12 +315,12 @@ describe("accountKeyAction", () => {
     expect(parsedVerb(argv)).toMatchObject({ verb: "switch", provider: "codex", account: "work" });
   });
 
-  test("p on the provider row, the preferred account or a disabled one runs nothing", () => {
+  test("p on the provider row, the account used first or a disabled one runs nothing", () => {
     expect(accountKeyAction("p", codex, null)).toEqual({
       kind: "status",
       text: "Select an account row under OpenAI Codex to use it first.",
     });
-    expect(accountKeyAction("p", codex, { ...(work as AccountView), preferred: true })).toEqual({
+    expect(accountKeyAction("p", codex, { ...(work as AccountView), priority: 1 })).toEqual({
       kind: "status",
       text: "work is already used first.",
     });

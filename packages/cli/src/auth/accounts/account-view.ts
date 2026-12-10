@@ -13,7 +13,7 @@
 import { shellWord } from "./account-label.js";
 import type { Holder } from "./claude-ownership.js";
 import { claudePlanName } from "./claude-plan.js";
-import { liveWindows, thresholdFor } from "./policy.js";
+import { isUsageOverThreshold, liveWindows } from "./policy.js";
 import type { AccountDescription, PoolDescription } from "./pool.js";
 import {
   ACCOUNT_MAXIMUM_SLOTS,
@@ -24,6 +24,13 @@ import {
 } from "./types.js";
 
 /** One status per account; a blocker outranks "in use". */
+/** An account's 1-based place in `priority`; one the order does not name comes after it. */
+function priorityPlace(priority: readonly string[] | undefined, id: string): { priority?: number } {
+  if (!priority) return {};
+  const i = priority.indexOf(id);
+  return { priority: i < 0 ? priority.length + 1 : i + 1 };
+}
+
 export type AccountStatus =
   | "active"
   | "ready"
@@ -60,8 +67,8 @@ export interface AccountView {
   legacyFile: boolean;
   enabled: boolean;
   active: boolean;
-  /** The account selection tries first (`claudish switch`). */
-  preferred: boolean;
+  /** 1-based place in the order selection fills accounts in; absent: no order (config order). */
+  priority?: number;
   status: AccountStatus;
   /** Email, else the ChatGPT account id — omitted when the label already says it. */
   identity: string | null;
@@ -215,7 +222,17 @@ function usageOf(row: AccountDescription, pool: PoolDescription, now: number): A
           : {}),
         text: windowDetail(w, now),
         detail: windowDetail(w, now, { detailed: true }),
-        overThreshold: w.usedFraction >= thresholdFor(w.slot, pool, row.record.maxUsageByWindow),
+        // The rule's own test, one window at a time.
+        overThreshold: isUsageOverThreshold(
+          { observedAt: usage?.observedAt ?? now, windows: [w] },
+          now,
+          {
+            ...pool,
+            ...(row.record.maxUsageByWindow
+              ? { maxUsageByWindow: row.record.maxUsageByWindow }
+              : {}),
+          }
+        ),
       };
     }),
   };
@@ -305,7 +322,7 @@ export function accountView(
     legacyFile: record.legacy || record.store === "legacy-codex-file",
     enabled: record.enabled,
     active: row.isActive,
-    preferred: pool.preferred !== undefined && pool.preferred === row.ref.id,
+    ...priorityPlace(pool.priority, row.ref.id),
     status: statusOf(row),
     identity: who && who.toLowerCase() !== record.label.toLowerCase() ? printable(who) : null,
     ...(record.identity.email ? { email: printable(record.identity.email) } : {}),

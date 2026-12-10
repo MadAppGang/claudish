@@ -158,6 +158,7 @@ const expectedCapabilities: Array<(typeof CAPABILITIES)[number]> = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ];
 const expectedTools = [
   "allowance_status",

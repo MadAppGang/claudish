@@ -6,24 +6,7 @@
  * step 10). Any change to a default needs a bench report in `ai-docs/benches/`.
  */
 
-import type {
-  AllowanceConfig,
-  CostPriors,
-  CostProvider,
-  StrategyName,
-  TokenCounts,
-} from "./types.js";
-
-/**
- * ω_r / ω_w / ω_o per vendor: API price ratios used as weak priors, because
- * vendor allowance accounting is opaque. OpenAI has no cache-write premium, so
- * a written token is billed as uncached input (ω_w = 1.0). No decision needs a
- * vendor token price.
- */
-export const PROVIDER_COST_PRIORS: Readonly<Record<CostProvider, CostPriors>> = {
-  "openai-codex": { cacheRead: 0.1, cacheWrite: 1.0, output: 4 },
-  anthropic: { cacheRead: 0.1, cacheWrite: 1.25, output: 5 },
-};
+import type { AllowanceConfig, StrategyName, TokenCounts } from "./types.js";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -35,6 +18,8 @@ export const DEFAULT_ALLOWANCE_CONFIG: Readonly<AllowanceConfig> = {
   provider: "openai-codex",
   /** `used-percent` is a whole percent (#49645). */
   QUANTUM_CODEX: 0.01,
+  /** Claude's `utilization` is a whole percent too: a reading is never exact. */
+  QUANTUM_CLAUDE: 0.01,
   /** `resetAt` is second-granular, and a header and a body can disagree by seconds. */
   EPOCH_TOL_MS: 2 * MINUTE_MS,
   /** Quantization error < δ/Δu = 10 %. */
@@ -49,8 +34,8 @@ export const DEFAULT_ALLOWANCE_CONFIG: Readonly<AllowanceConfig> = {
   REQ_CTX_DEFAULT: 100_000,
   /** A typical agent turn's output, in tokens. */
   REQ_OUTPUT_EST: 4_000,
-  /** Today's `policy.ts` threshold; `sticky` reads it through the real `selectAccount`. */
-  SELECTION_THRESHOLD: 0.9,
+  /** No pool value: `sticky` then switches at `policy.ts`'s `DEFAULT_SWITCH_AT`. */
+  thresholds: {},
   /** One quantum; a smaller leftover is noise. */
   LAMBDA_EPS: 0.01,
   /** One unserved cu costs more than ten wasted ones: a block stops work, waste only loses value. */
@@ -194,19 +179,40 @@ export function alertModelConfig<C extends Pick<AllowanceConfig, "strategy">>(cf
   return strategy === cfg.strategy ? cfg : { ...cfg, strategy };
 }
 
-/** The vendor's cost priors for `cfg`. */
-export function costPriorsFor(cfg: Pick<AllowanceConfig, "provider">): CostPriors {
-  return PROVIDER_COST_PRIORS[cfg.provider];
-}
-
-/** cu = uncached + ω_r·cacheRead + ω_w·cacheWrite + ω_o·output, uncached = max(0, input − cacheRead − cacheWrite). */
-export function cuOf(tokens: TokenCounts, cfg: Pick<AllowanceConfig, "provider">): number {
-  const w = costPriorsFor(cfg);
-  const uncached = Math.max(0, tokens.input - tokens.cacheRead - tokens.cacheWrite);
-  return (
-    uncached +
-    w.cacheRead * tokens.cacheRead +
-    w.cacheWrite * tokens.cacheWrite +
-    w.output * tokens.output
-  );
+/**
+ * The tokens one response spent, the unit the whole model counts in (its `cu`
+ * fields hold tokens): every input token, cached or not, plus every output
+ * token, with no price weights. A row keeps its vendor's own counts, so the sum
+ * follows the vendor's meaning of `input`:
+ *
+ * - Anthropic (`anthropic`): `input_tokens` EXCLUDES cache tokens, so the total
+ *   is `input + cacheRead + cacheWrite + output`.
+ * - OpenAI (`openai-codex`): `input_tokens` INCLUDES the cached tokens, so the
+ *   total is `input + output`.
+ *
+ * The vendor meters its limits with weights it does not publish; the model
+ * learns each window's capacity W in these tokens, so a share of cache reads
+ * that changes moves the forecast until W learns again.
+ */
+export function cuOf(
+  tokens: TokenCounts,
+  cfg: Pick<AllowanceConfig, "provider" | "tokenWeights">
+): number {
+  const count = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n > 0 ? n : 0);
+  const w = cfg.provider === "anthropic" ? cfg.tokenWeights : undefined;
+  if (w) {
+    const oneHour = Math.min(count(tokens.cacheWrite1h), count(tokens.cacheWrite));
+    return (
+      count(tokens.input) * w.input +
+      count(tokens.cacheRead) * w.cacheRead +
+      (count(tokens.cacheWrite) - oneHour) * w.cacheWrite +
+      oneHour * w.cacheWrite1h +
+      count(tokens.output) * w.output
+    );
+  }
+  const input =
+    cfg.provider === "anthropic"
+      ? count(tokens.input) + count(tokens.cacheRead) + count(tokens.cacheWrite)
+      : count(tokens.input);
+  return input + count(tokens.output);
 }

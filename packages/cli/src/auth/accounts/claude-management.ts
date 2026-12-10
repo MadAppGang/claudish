@@ -16,6 +16,7 @@ import { sameClaudeAccount } from "./claude-identity.js";
 import { type Holder, claudeOwnership } from "./claude-ownership.js";
 import { mutateAccountsConfig, withRawConfigTransaction } from "./config-lock.js";
 import { accountRefreshLockPath } from "./paths.js";
+import { thresholdFor } from "./policy.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { getAccountRegistry } from "./registry.js";
 import { type StateStore, getStateStore } from "./state-store.js";
@@ -27,8 +28,11 @@ import {
   type AccountMaximumChange,
   type AccountRecord,
   type AccountStoreKind,
+  SWITCH_AT_REFUSAL,
   type SubscriptionAccountsEntry,
   printable,
+  switchAtFromPercent,
+  switchAtPercent,
 } from "./types.js";
 
 const PROVIDER = "native-anthropic";
@@ -152,24 +156,83 @@ function validSelector(selector: string): void {
   }
 }
 
-/** A window as Claude Code names it on its usage screen. */
-const MAXIMUM_WINDOW_NAME: Readonly<Record<string, string>> = { "5h": "session", "7d": "week" };
+/** One switch-at per window as a change: a whole percent sets it, `null` clears it, absent leaves it. */
+export type SwitchAtChange = AccountMaximumChange;
 
-/** The line that says an account's own maximum as it now is. */
-function maximumLine(name: string, fractions: Record<string, number> | undefined): string {
-  const parts = ACCOUNT_MAXIMUM_SLOTS.flatMap((slot) => {
-    const value = fractions?.[slot];
-    return value === undefined
-      ? []
-      : [`${Math.round(value * 100)}% of its ${MAXIMUM_WINDOW_NAME[slot]}`];
-  });
-  return parts.length === 0
-    ? `${name} has no maximum of its own.`
-    : `${name} is used up to ${parts.join(" and ")}.`;
+/** The switch-at in force for `slot` with no account value: the rule's own lookup (`thresholdFor`). */
+function poolSwitchAt(entry: SubscriptionAccountsEntry, slot: string): number {
+  return thresholdFor(slot, entry);
+}
+
+/** `<a>% (5 hours) · <b>% (7 days)`, from fractions per window. */
+function switchAtText(
+  fractionOf: (slot: (typeof ACCOUNT_MAXIMUM_SLOTS)[number]) => number
+): string {
+  const percent = (slot: (typeof ACCOUNT_MAXIMUM_SLOTS)[number]) =>
+    `${switchAtPercent(fractionOf(slot))}%`;
+  return `${percent("5h")} (5 hours) · ${percent("7d")} (7 days)`;
 }
 
 /**
- * Set or clear one Claude account's own maximum, per window. A number (an
+ * The line that says an account's usage threshold as it now is: its own value
+ * per window, else the default threshold; `uses the default threshold` with no
+ * value of its own.
+ */
+function accountSwitchAtLine(
+  name: string,
+  own: Record<string, number> | undefined,
+  entry: SubscriptionAccountsEntry
+): string {
+  if (own === undefined || Object.keys(own).length === 0)
+    return `${name} uses the default threshold.`;
+  return `${name} usage threshold: ${switchAtText((slot) => thresholdFor(slot, entry, own))}.`;
+}
+
+/** The line that says the default threshold as it now is. */
+function poolSwitchAtLine(entry: SubscriptionAccountsEntry): string {
+  return `Default threshold: ${switchAtText((slot) => poolSwitchAt(entry, slot))}.`;
+}
+
+/** Each value of a change is empty or a whole percent from 1 to 100. */
+function checkPercents(change: AccountMaximumChange, refusal: string): void {
+  for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
+    const value = change[slot];
+    if (value === undefined || value === null) continue;
+    if (!Number.isInteger(value) || value < 1 || value > 100) throw new Error(refusal);
+  }
+}
+
+/**
+ * Set or clear the Claude pool's switch-at for all accounts, per window
+ * (`switchAtByWindow`, keys `5h` and `7d`). A whole percent sets the window,
+ * `null` clears it, an absent key leaves it; clearing the last window removes
+ * the field, and `switchAt` is never touched. One config transaction, the
+ * generation moving only on a change; nothing Claude Code reads is touched.
+ * The caller invalidates the registry.
+ */
+export function setClaudeSwitchAt(
+  configPath: () => string,
+  change: SwitchAtChange
+): { changed: boolean; lines: string[] } {
+  checkPercents(change, `${SWITCH_AT_REFUSAL}.`);
+  let line = "";
+  const changed = mutateAccountsConfig(configPath(), PROVIDER, (entry) => {
+    const next: Record<string, number> = { ...(entry.switchAtByWindow ?? {}) };
+    for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
+      const value = change[slot];
+      if (value === null) delete next[slot];
+      else if (value !== undefined) next[slot] = switchAtFromPercent(value);
+    }
+    if (Object.keys(next).length === 0) delete entry.switchAtByWindow;
+    else entry.switchAtByWindow = next;
+    line = poolSwitchAtLine(entry);
+  });
+  return { changed, lines: [line] };
+}
+
+/**
+ * Set or clear one Claude account's own switch-at (`maxUsageByWindow`), per
+ * window, which overrides the value for all accounts. A number (an
  * integer 1..100, percent) sets the window, `null` clears it, an absent key
  * leaves it; clearing the last window removes the field. One config
  * transaction: the generation moves only on a change. It touches no token,
@@ -184,13 +247,7 @@ export function setClaudeAccountMaximum(
   if (!ACCOUNT_ID_PATTERN.test(id)) {
     throw new Error("Not a generated account id, as `claudish usage --json` shows.");
   }
-  for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
-    const value = change[slot];
-    if (value === undefined || value === null) continue;
-    if (!Number.isInteger(value) || value < 1 || value > 100) {
-      throw new Error("A maximum is a whole percent from 1 to 100, or empty for none.");
-    }
-  }
+  checkPercents(change, `${SWITCH_AT_REFUSAL}, or empty to follow all accounts.`);
   let line = "";
   const changed = mutateAccountsConfig(configPath(), PROVIDER, (entry) => {
     const row = entry.accounts.find((a) => a.id === id);
@@ -199,11 +256,11 @@ export function setClaudeAccountMaximum(
     for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
       const value = change[slot];
       if (value === null) delete next[slot];
-      else if (value !== undefined) next[slot] = value / 100;
+      else if (value !== undefined) next[slot] = switchAtFromPercent(value);
     }
     if (Object.keys(next).length === 0) delete row.maxUsageByWindow;
     else row.maxUsageByWindow = next;
-    line = maximumLine(named(asRecord(row)), row.maxUsageByWindow);
+    line = accountSwitchAtLine(named(asRecord(row)), row.maxUsageByWindow, entry);
   });
   return { changed, lines: [line] };
 }
@@ -386,7 +443,8 @@ export class ClaudeAccountManagement {
           );
         }
         entry.accounts = entry.accounts.filter((row) => row.id !== target.id);
-        if (entry.preferred === target.id) delete entry.preferred;
+        if (entry.priority) entry.priority = entry.priority.filter((id) => id !== target.id);
+        if (entry.priority?.length === 0) delete entry.priority;
       });
       await this.invalidate();
       try {

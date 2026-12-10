@@ -23,6 +23,8 @@ export const CONTRACT_VERSION = 1;
  * `replay` is additive: the `replay_session` tool and `team(mode="replay")` open a finished
  * session's real interface read only, and `close_replay` ends it. `view` is additive: rows
  * and the capture, resize and replay answers carry `view`, the holder of the active view.
+ * `allowance-render` is additive: `allowance_status` takes a `render` argument and answers
+ * with the band row or the forecast panel as styled lines claudish drew.
  * Appended, never inserted: the mod's goldens replay the order.
  */
 export const CAPABILITIES = [
@@ -38,6 +40,7 @@ export const CAPABILITIES = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ] as const;
 
 export interface ContractMeta {

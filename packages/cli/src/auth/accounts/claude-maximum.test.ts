@@ -10,7 +10,7 @@ const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await im
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { SubscriptionAccountSchema } = await import("../../config-schema.js");
-const { setClaudeAccountMaximum } = await import("./claude-management.js");
+const { setClaudeAccountMaximum, setClaudeSwitchAt } = await import("./claude-management.js");
 const { AccountRegistry } = await import("./registry.js");
 
 const provider = "native-anthropic";
@@ -74,7 +74,7 @@ test("REQ-7, REQ-10: clearing the week preserves the session maximum; repeating 
     setClaudeAccountMaximum(configPath, work.id, { "5h": 100, "7d": 60 });
 
     expect(setClaudeAccountMaximum(configPath, work.id, { "7d": null }).changed).toBe(true);
-    expect(reload().find((row) => row.id === work.id)?.maxUsageByWindow).toEqual({ "5h": 1 });
+    expect(reload().find((row) => row.id === work.id)?.maxUsageByWindow).toEqual({ "5h": 0.99 });
     const saved = contents();
     expect(setClaudeAccountMaximum(configPath, work.id, { "7d": null }).changed).toBe(false);
     expect(contents()).toBe(saved);
@@ -98,6 +98,44 @@ test("REQ-7: invalid percentages leave the config bytes unchanged", () => {
     const before = contents();
     for (const percent of [0, 60.5, 101]) {
       expect(() => setClaudeAccountMaximum(configPath, work.id, { "7d": percent })).toThrow();
+      expect(contents()).toBe(before);
+    }
+  });
+});
+
+test("the switch-at for all accounts is written per window and an empty answer clears it", () => {
+  withConfig(({ configPath, contents }) => {
+    const first = setClaudeSwitchAt(configPath, { "5h": 80, "7d": null });
+    expect(first.changed).toBe(true);
+    expect(first.lines).toEqual(["Default threshold: 80% (5 hours) · 100% (7 days)."]);
+    const entry = () => JSON.parse(contents()).subscriptionAccounts[provider];
+    expect(entry().switchAtByWindow).toEqual({ "5h": 0.8 });
+    expect(entry().switchAt).toBeUndefined();
+
+    const cleared = setClaudeSwitchAt(configPath, { "5h": null, "7d": null });
+    expect(cleared.changed).toBe(true);
+    expect(cleared.lines).toEqual(["Default threshold: 100% (5 hours) · 100% (7 days)."]);
+    expect(entry().switchAtByWindow).toBeUndefined();
+  });
+});
+
+test("an account's own switch-at line names the value for all accounts where it has none", () => {
+  withConfig(({ configPath }) => {
+    setClaudeSwitchAt(configPath, { "5h": 70, "7d": 90 });
+    const result = setClaudeAccountMaximum(configPath, work.id, { "5h": 50, "7d": null });
+    expect(result.lines).toEqual(["work usage threshold: 50% (5 hours) · 90% (7 days)."]);
+    const none = setClaudeAccountMaximum(configPath, work.id, { "5h": null, "7d": null });
+    expect(none.lines).toEqual(["work uses the default threshold."]);
+  });
+});
+
+test("an out-of-range switch-at for all accounts leaves the config bytes unchanged", () => {
+  withConfig(({ configPath, contents }) => {
+    const before = contents();
+    for (const percent of [0, 60.5, 101]) {
+      expect(() => setClaudeSwitchAt(configPath, { "5h": percent })).toThrow(
+        "A threshold is a whole percent from 1 to 100"
+      );
       expect(contents()).toBe(before);
     }
   });

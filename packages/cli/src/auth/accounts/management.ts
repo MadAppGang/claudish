@@ -42,6 +42,7 @@ import { LoginCancelledError } from "./errors.js";
 import { FileLockUnavailableError } from "./file-lock.js";
 import { isDefaultConfigPath, legacyMoveKeychainBlocked } from "./legacy-move.js";
 import { accountRefreshLockPath, claudishHome, legacyCodexCredentialsPath } from "./paths.js";
+import { priorityFor } from "./priority.js";
 import { type AcquireGateOptions, withRefreshGate } from "./refresh-lock.js";
 import { AccountRegistry, LEGACY_CODEX_LABEL, getAccountRegistry } from "./registry.js";
 import { type StateStore, getStateStore } from "./state-store.js";
@@ -1013,7 +1014,7 @@ export class CodexAccountManagement {
 
   // -- enable / disable ----------------------------------------------------
 
-  /** Record the account selection tries first while it is eligible. */
+  /** Move the account to the head of the pinned priority order: selection fills it first. */
   private async use(target: AccountRecord): Promise<string[]> {
     if (target.legacy) {
       return [`${target.label} is the only Codex account; claudish already uses it.`];
@@ -1031,8 +1032,15 @@ export class CodexAccountManagement {
         const current = this.resolve(entry, { id: target.id });
         sameTarget(current, target);
         if (!current.enabled) throw new Error(`Codex account ${target.label} is disabled.`);
-        // Idempotent: an unchanged entry is not written and its generation does not move.
-        if (entry.preferred !== target.id) entry.preferred = target.id;
+        // Idempotent: an unchanged entry is not written and its generation does not move. The
+        // pin starts from the order selection uses now (pinned, else measured, else config).
+        const enabled = entry.accounts.filter((a) => a.enabled !== false).map((a) => a.id);
+        const base = priorityFor(PROVIDER, entry.priority) ?? enabled;
+        const rest = [...base, ...enabled].filter(
+          (id, i, all) => id !== target.id && enabled.includes(id) && all.indexOf(id) === i
+        );
+        const next = [target.id, ...rest];
+        if (JSON.stringify(entry.priority) !== JSON.stringify(next)) entry.priority = next;
       });
     });
     if (changed) await this.invalidate();
@@ -1199,7 +1207,8 @@ export class CodexAccountManagement {
         );
         sameTarget(current, target);
         entry.accounts = entry.accounts.filter((row) => row.id !== target.id);
-        if (entry.preferred === target.id) delete entry.preferred;
+        if (entry.priority) entry.priority = entry.priority.filter((id) => id !== target.id);
+        if (entry.priority?.length === 0) delete entry.priority;
         // The empty provider entry is kept: it carries the marker.
         if (legacyFile) entry.legacyCodexSuppressed = true;
       });

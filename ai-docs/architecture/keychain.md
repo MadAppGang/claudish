@@ -307,7 +307,10 @@ Claude Code keeps its login in a generic password item: service `Claude Code-cre
 `-<sha256(configDir)[0:8]>` suffix whenever `CLAUDE_CONFIG_DIR` is set, account `$USER`, data a JSON
 object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*).
 `add claude --from-claude-code` reads it and `switch claude` writes it. Nothing else in claudish
-touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**.
+touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**. claudish reads
+the item's data, never Claude Code's binary: an item is accepted when `claudeAiOauth` has a
+non-empty `accessToken` and `refreshToken` and a numeric `expiresAt` (`missingLoginField`), and
+refused otherwise with one line naming the missing field.
 
 **The grant.** `grantClaudeCodeItemAccess(env, mode)` is the only way to obtain a
 `ClaudeCodeItemGrant`, and every read, write and lock function takes one; a grant is recognised by
@@ -356,7 +359,10 @@ records the `"cdat"<timedate>` line in the journal (`itemCreated`); the read-bac
 it again. An update keeps it (D4: the `dump-keychain` attribute dump was byte-identical across a
 `-U`; the attribute output carries `cdat`, as the Muse capture of 2026-10-16 shows). A different
 date, or none, is exit 3 with no owner commit, and recovery answers `other-item-state`, which
-`import` settles. `recheckTarget` allows exactly these two reads. On the credentials-file backend
+`import` settles. `recheckTarget` allows exactly these two reads. A read-back that names another
+login is written back: the switch starts a second writer with the item text it read under the
+locks, still inside the locks and the 7.0 s hold, and requires the item to read back as that text
+(`accounts.md`, *The rollback*). On the credentials-file backend
 `send()` refuses when the file is gone.
 **Above the line limit: argv, as Claude Code does.** A line longer than `ITEM_LINE_LIMIT`
 (`MAX_STDIN_LINE`, 4000 bytes, under `security -i`'s 4095-byte chunk) is written as

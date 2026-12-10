@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_ALLOWANCE_CONFIG, PROVIDER_COST_PRIORS } from "./constants.js";
+import { DEFAULT_ALLOWANCE_CONFIG, cuOf } from "./constants.js";
 import { DEPLOYABLE } from "./strategies/strategy.js";
 
 const MINUTE_MS = 60_000;
@@ -22,11 +22,13 @@ describe("allowance defaults (§1.11), pinned after the 2026-10-24 bench", () =>
     expect([...DEPLOYABLE]).toEqual(["sticky", "ebr", "lookahead"]);
   });
 
-  test("cost priors per vendor", () => {
-    expect(PROVIDER_COST_PRIORS).toEqual({
-      "openai-codex": { cacheRead: 0.1, cacheWrite: 1.0, output: 4 },
-      anthropic: { cacheRead: 0.1, cacheWrite: 1.25, output: 5 },
-    });
+  test("usage is counted in plain tokens, by each vendor's meaning of input", () => {
+    const tokens = { input: 2, cacheRead: 82_661, cacheWrite: 2_624, output: 143 };
+    // Anthropic's input_tokens excludes the cache tokens: every count adds.
+    expect(cuOf(tokens, { provider: "anthropic" })).toBe(2 + 82_661 + 2_624 + 143);
+    // OpenAI's input_tokens includes the cached ones: input + output.
+    const codex = { input: 90_000, cacheRead: 80_000, cacheWrite: 0, output: 500 };
+    expect(cuOf(codex, { provider: "openai-codex" })).toBe(90_500);
   });
 
   test("every constant", () => {
@@ -35,6 +37,7 @@ describe("allowance defaults (§1.11), pinned after the 2026-10-24 bench", () =>
       strategy: "sticky",
       provider: "openai-codex",
       QUANTUM_CODEX: 0.01,
+      QUANTUM_CLAUDE: 0.01,
       EPOCH_TOL_MS: 2 * MINUTE_MS,
       CAL_MIN_DELTA: 0.1,
       CAL_FORGET: 0.7,
@@ -42,7 +45,7 @@ describe("allowance defaults (§1.11), pinned after the 2026-10-24 bench", () =>
       HARD_MIN_REMAINING: 0.02,
       REQ_CTX_DEFAULT: 100_000,
       REQ_OUTPUT_EST: 4_000,
-      SELECTION_THRESHOLD: 0.9,
+      thresholds: {},
       LAMBDA_EPS: 0.01,
       UNSERVED_WEIGHT: 10,
       SWITCH_HYSTERESIS: 2,

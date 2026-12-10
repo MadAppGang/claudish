@@ -8,16 +8,45 @@
  * refused grant never blocks a row verb.
  */
 
+import type { AllowanceReport } from "../../auth/accounts/allowance-report-schema.js";
+import {
+  BACKGROUND_FORECAST_MS,
+  FORECAST_HORIZON_MS,
+  readLatestForecast,
+  runBackgroundForecast,
+  writeLatestForecast,
+} from "../../auth/accounts/background-forecast.js";
 import type { ClaudeChangeCheckDeps } from "../../auth/accounts/claude-change-check.js";
+import type { Thresholds } from "../../auth/accounts/claude-follow-trigger.js";
+import type {
+  FollowResult,
+  LiveFollowFacts,
+  LiveFollowStep,
+} from "../../auth/accounts/claude-follow.js";
 import type { ClaudeHandoffDeps } from "../../auth/accounts/claude-handoff.js";
 import type { ClaudeHarnessLoginDeps } from "../../auth/accounts/claude-harness-login.js";
 import type { ClaudeImportDeps } from "../../auth/accounts/claude-import.js";
-import type { ClaudeManagementCommand } from "../../auth/accounts/claude-management.js";
+import type {
+  ClaudeManagementCommand,
+  SwitchAtChange,
+} from "../../auth/accounts/claude-management.js";
+import { poolSwitchAtFor } from "../../auth/accounts/policy.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
-import type { AccountMaximumChange } from "../../auth/accounts/types.js";
+import { type AccountMaximumChange, switchAtPercent } from "../../auth/accounts/types.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
-import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "../backend.js";
+import type {
+  AccountBackend,
+  AccountRef,
+  AccountRow,
+  LiveAccounts,
+  LiveFollowState,
+  LivePanel,
+  LiveRefresh,
+  LoginRunner,
+  ScreenSwitcher,
+} from "../backend.js";
 import { AccountCommandError } from "../errors.js";
+import { NEXT_STATUS } from "../views/account-table.js";
 import type { ClaudeCodeShown } from "../views/usage-view.js";
 import type { ClaudeRowUsage } from "./claude-usage-read.js";
 import { poolRows, poolStats, poolUsage, refreshPoolCaches, translated } from "./pool-common.js";
@@ -37,7 +66,21 @@ export interface ClaudeBackendDeps {
   /** The re-read after a change; tests hand in the wait and the claude-swap lookup. */
   check?: Partial<Pick<ClaudeChangeCheckDeps, "settleMs" | "sleep" | "claudeSwapPresent">>;
   /** Replaces the usage read of the rows `pick` keeps; tests hand in a fixed answer. */
-  readUsage?: (pick: (row: AccountDescription) => boolean) => Promise<UsageReads>;
+  readUsage?: (
+    pick: (row: AccountDescription) => boolean,
+    /** Called as each account's reading is answered, for the live view's progress. */
+    onRead?: () => void
+  ) => Promise<UsageReads>;
+  /**
+   * Replaces the live view's automatic switch from H to T (the in-process
+   * `runClaudeFollow` under a write grant); tests hand in its result.
+   */
+  liveFollow?: (from: string, to: string) => Promise<FollowResult>;
+  /**
+   * Replaces the Claude pool's allowance report the auto-switch screen draws
+   * (`AllowanceService.report`); tests hand in a fixed report.
+   */
+  allowanceReport?: () => Promise<AllowanceReport>;
 }
 
 type UsageReads = Map<string, ClaudeRowUsage>;
@@ -45,17 +88,25 @@ type UsageReads = Map<string, ClaudeRowUsage>;
 /** A reading this recent is shown as it is; an older one, or none, is read again. */
 const FRESH_USAGE_MS = 5 * 60_000;
 
+/** How often the live switch view refreshes: no faster than one follow per minute allows. */
+export const LIVE_REFRESH_MS = 60_000;
+/** A reading this recent is not read again by the live view, so each row reads once a tick. */
+export const LIVE_USAGE_FRESH_MS = 50_000;
+
 /**
- * The rows to read: a stored reading missing, older than {@link FRESH_USAGE_MS}
- * or past a reset, or a row with no plan name or organization name saved, whose
- * read also reads the profile that fills them.
+ * The rows to read: a stored reading missing, older than `freshMs` or past a
+ * reset, or a row with no plan name or organization name saved, whose read
+ * also reads the profile that fills them.
  */
-function needsUsageRead(now: number): (row: AccountDescription) => boolean {
+function needsUsageRead(
+  now: number,
+  freshMs: number = FRESH_USAGE_MS
+): (row: AccountDescription) => boolean {
   return (row) => {
     const identity = row.record.identity;
     if (!identity.planName || !identity.orgName) return true;
     const usage = row.state.usage;
-    if (!usage || now - usage.observedAt > FRESH_USAGE_MS) return true;
+    if (!usage || now - usage.observedAt > freshMs) return true;
     return usage.windows.some((w) => w.resetAt !== undefined && w.resetAt <= now);
   };
 }
@@ -89,11 +140,22 @@ async function itemLogin(deps: ClaudeBackendDeps) {
  * Reads the plan windows of the rows `pick` keeps (`readClaudeUsages`) and
  * records each reading in the state. An unreadable account list reads nothing.
  */
+/** How many accounts a usage read with `pick` covers; 0 when the pool cannot be described. */
+async function usageReadCount(pick: (row: AccountDescription) => boolean): Promise<number> {
+  try {
+    const { getAccountPool } = await import("../../auth/accounts/pool.js");
+    return getAccountPool("native-anthropic").describe().accounts.filter(pick).length;
+  } catch {
+    return 0;
+  }
+}
+
 async function readUsages(
   deps: ClaudeBackendDeps,
-  pick: (row: AccountDescription) => boolean
+  pick: (row: AccountDescription) => boolean,
+  onRead?: () => void
 ): Promise<UsageReads> {
-  if (deps.readUsage) return deps.readUsage(pick);
+  if (deps.readUsage) return deps.readUsage(pick, onRead);
   const { getAccountPool } = await import("../../auth/accounts/pool.js");
   const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
   const { getStateStore } = await import("../../auth/accounts/state-store.js");
@@ -122,7 +184,10 @@ async function readUsages(
     saveIdentity: (id, profile) =>
       fillClaudeIdentity(config, id, loginKeyOf(profile, null), displayFieldsOf(profile, null)) !==
       undefined,
-    record: (ref, usage) => pool.report(ref, { kind: "usage", usage }),
+    record: (ref, usage) =>
+      pool.report(ref, { kind: "usage", usage }).finally(() => {
+        onRead?.();
+      }),
   });
   await getStateStore()
     .flush()
@@ -185,14 +250,16 @@ async function withFollow(
 ): Promise<string[] | object> {
   const { getStateStore } = await import("../../auth/accounts/state-store.js");
   const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
-  const { followJson, followLines } = await import("../views/follow-view.js");
+  const { followJson, followLines, followWordsOf } = await import("../views/follow-view.js");
   const snapshot = getStateStore().followSnapshot({ force: false });
   let list: AccountRow[];
   let setting: "on" | "off" | undefined;
+  let shared: Thresholds;
   try {
     list = await rows();
-    setting =
-      getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"]?.follow;
+    const entry = getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"];
+    setting = entry?.follow;
+    shared = await sharedThresholds();
   } catch {
     return output;
   }
@@ -200,19 +267,10 @@ async function withFollow(
   const { readable: _readable, ...state } = snapshot;
   const context = { setting, accounts: list.length };
   if (!Array.isArray(output)) return { ...output, follow: followJson(state, context) };
-  const labels = new Map(list.map((row) => [row.id, row.table.account]));
-  // The limit an account hit, from the windows its row shows at 100%.
-  const limitOf = (id: string) => {
-    const full = list
-      .find((row) => row.id === id)
-      ?.table.windows.filter((w) => w.usedPercent >= 100);
-    if (full?.some((w) => w.name === "week")) return "weekly";
-    if (full?.some((w) => w.name === "session")) return "session";
-    return undefined;
-  };
-  const maximumOf = (id: string, window: "session" | "week") =>
-    list.find((row) => row.id === id)?.maximum?.[window === "session" ? "5h" : "7d"];
-  return [...output, ...followLines(state, { ...context, labels, limitOf, maximumOf, verbose })];
+  return [
+    ...output,
+    ...followLines(state, { ...context, ...followWordsOf(list, poolPercents(shared)), verbose }),
+  ];
 }
 
 /** `switch claude --follow on|off`: the setting only; nothing of Claude Code's is read. */
@@ -242,7 +300,48 @@ async function setFollow(deps: ClaudeBackendDeps, value: "on" | "off"): Promise<
   return lines;
 }
 
-/** One account's own maximum: the setting only; nothing of Claude Code's is read. */
+/** The Claude pool's switch-at values as configured: explicit ones only. */
+async function sharedThresholds(): Promise<Thresholds> {
+  const { sharedThresholdsOf } = await import("../../auth/accounts/switch-rule.js");
+  return sharedThresholdsOf("native-anthropic");
+}
+
+/** The switch-at for all accounts set explicitly, in percent by window slot. */
+function poolPercents(shared: Thresholds): Partial<Record<"5h" | "7d", number>> {
+  const out: Partial<Record<"5h" | "7d", number>> = {};
+  for (const slot of ["5h", "7d"] as const) {
+    const value = poolSwitchAtFor(slot, shared);
+    if (value !== undefined) out[slot] = switchAtPercent(value);
+  }
+  return out;
+}
+
+/** The switch-at for all accounts: the setting only; nothing of Claude Code's is read. */
+async function setSwitchAt(deps: ClaudeBackendDeps, change: SwitchAtChange): Promise<string[]> {
+  const { setClaudeSwitchAt } = await import("../../auth/accounts/claude-management.js");
+  const { changed, lines } = setClaudeSwitchAt((await handoffDeps(deps)).configPath, change);
+  if (changed) {
+    const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+    getAccountRegistry().invalidate();
+  }
+  return lines;
+}
+
+/**
+ * The pinned priority order (account ids, highest first), or the measured order again (null): the
+ * account list's `priority` only; nothing of Claude Code's is read.
+ */
+async function setPriority(deps: ClaudeBackendDeps, order: string[] | null): Promise<string[]> {
+  const { setClaudePriority } = await import("../../auth/accounts/priority.js");
+  const { changed, lines } = setClaudePriority((await handoffDeps(deps)).configPath, order);
+  if (changed) {
+    const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+    getAccountRegistry().invalidate();
+  }
+  return lines;
+}
+
+/** One account's own switch-at: the setting only; nothing of Claude Code's is read. */
 async function setMaximum(
   deps: ClaudeBackendDeps,
   ref: AccountRef,
@@ -266,6 +365,10 @@ async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: s
   const { runClaudeFollow } = await import("../../auth/accounts/claude-follow.js");
   const { approveBeforeSwitch } = await import("../../auth/claude-code-account-moves-sync.js");
   const handoff = await handoffDeps(deps);
+  // Claude Code's current login first, as every reader of the item does: a /login, or a refreshed
+  // login Claude Code wrote back, becomes the held row before anything is decided. It never
+  // throws: an item that cannot be read leaves the state as it is, with one debug line.
+  await followItemLogin(deps);
   let result: Awaited<ReturnType<typeof runClaudeFollow>>;
   let grant: Awaited<ReturnType<typeof grantFor>> | undefined;
   let refusedAt = 0;
@@ -292,14 +395,11 @@ async function follow(deps: ClaudeBackendDeps, to: string, from: string, item: s
         ...handoff,
         // The approvals run once the claim is taken: a follow that is skipped reads nothing.
         beforeSwitch: async () =>
-          syncedDeps(
-            handoff,
-            await approveBeforeSwitch({
-              prepare: async () => undefined,
-              sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
-              run: async (_prepared, synced) => synced,
-            })
-          ),
+          approveBeforeSwitch({
+            prepare: async () => undefined,
+            sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
+            run: async () => ({}),
+          }),
       }
     );
   }
@@ -382,31 +482,22 @@ async function accountMovesPool() {
   };
 }
 
-/** What a sync read that the switch can use: the installed Claude Code's text, when it read it. */
-interface SyncedMoves {
-  text?: string;
-  /** Where that text was read, so a facts refusal names its path. */
-  path?: string;
-}
-
 /**
  * While automatic switching is on, every ordered pair of the pool's identified accounts approved in
  * Claude Code's config file (`syncApprovedAccountMoves`), so a session never stops at "This session
  * belongs to another account". Never throws: a refusal is one debug line, and Claude Code then asks.
  * Once `signal` aborts or `deadlineAt` passes (the switch is due), nothing more is read, locked or
- * written. Returns the binary text it read, so the switch's own facts check does not read the
- * binary a second time.
+ * written.
  */
 async function syncAccountMoves(
   deps: ClaudeBackendDeps,
   signal: AbortSignal,
   deadlineAt: number
-): Promise<SyncedMoves> {
+): Promise<void> {
   const { log } = await import("../../logger.js");
-  const synced: SyncedMoves = {};
   try {
     const claudeConfig = await claudeCodeConfigFileFor(deps);
-    if (claudeConfig === null || signal.aborted) return synced;
+    if (claudeConfig === null || signal.aborted) return;
     const { syncApprovedAccountMoves } = await import(
       "../../auth/claude-code-account-moves-sync.js"
     );
@@ -415,53 +506,11 @@ async function syncAccountMoves(
       configPath: claudeConfig,
       signal,
       deadlineAt,
-      claudeCodeText: async (s) => {
-        if (deps.handoff?.claudeCodeBinary) {
-          const text = await deps.handoff.claudeCodeBinary();
-          if (text !== null) synced.text = text;
-          return text;
-        }
-        const { installedClaudeCode } = await import("../../auth/accounts/claude-import.js");
-        const found = await installedClaudeCode(deps.env ?? deps.handoff?.env ?? process.env, {
-          signal: s,
-        });
-        if (found.text !== null) {
-          synced.text = found.text;
-          if (found.path !== null) synced.path = found.path;
-        }
-        return found.text;
-      },
       log: (line) => log(line),
     });
   } catch (err) {
     log(`[account-moves] skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return synced;
-}
-
-/**
- * What the switch's dependencies gain from the sync: its facts check handed the binary text the
- * sync already read, with the path it was read from. Nothing when the sync read none, or when the
- * dependencies already name a binary.
- */
-function syncedDeps(
-  handoff: { claudeCodeBinary?: () => Promise<string | null> },
-  synced: SyncedMoves | undefined
-): { claudeCodeBinary?: () => Promise<string | null>; claudeCodePath?: string } {
-  const text = synced?.text;
-  if (text === undefined || handoff.claudeCodeBinary) return {};
-  return {
-    claudeCodeBinary: async () => text,
-    ...(synced?.path !== undefined ? { claudeCodePath: synced.path } : {}),
-  };
-}
-
-/** The switch's dependencies with {@link syncedDeps} added. */
-function withSyncedBinary<D extends { claudeCodeBinary?: () => Promise<string | null> }>(
-  handoff: D,
-  synced: SyncedMoves | undefined
-): D {
-  return { ...handoff, ...syncedDeps(handoff, synced) };
 }
 
 async function grantFor(deps: ClaudeBackendDeps, mode: "read" | "write") {
@@ -569,8 +618,6 @@ function importDepsOf(handoff: ClaudeHandoffDeps): CheckImportDeps {
     ...(handoff.state ? { state: handoff.state } : {}),
     ...(handoff.store ? { store: handoff.store } : {}),
     ...(handoff.profile ? { profile: handoff.profile } : {}),
-    ...(handoff.checkFacts ? { checkFacts: handoff.checkFacts } : {}),
-    ...(handoff.claudeCodeBinary ? { claudeCodeBinary: handoff.claudeCodeBinary } : {}),
     ...(handoff.gateOptions ? { gateOptions: handoff.gateOptions } : {}),
     ...(handoff.now ? { now: handoff.now } : {}),
   };
@@ -584,6 +631,10 @@ function importDepsOf(handoff: ClaudeHandoffDeps): CheckImportDeps {
  * registered one becomes the held row and the row held before becomes
  * claudish's. An unreadable state, an open switch, no Claude rows or any
  * failure changes nothing. Returns the line naming a row it added.
+ *
+ * Each read of the item is also an observation for the ledger
+ * (`recordItemLogin`, cause `read`): the row the item's login is, or none when
+ * it is a login claudish does not know.
  */
 async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
   try {
@@ -606,14 +657,33 @@ async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
     const { fingerprintOf } = await import("../../auth/accounts/token-store.js");
     const { sameItemBinding } = await import("../../auth/accounts/claude-ownership.js");
     const access = fingerprintOf(tokens.access);
-    const unchanged = Object.values(snapshot.accounts).some(
-      (fields) =>
+    const { recordItemLogin } = await import("../../auth/accounts/harness-usage/item-login.js");
+    const observe = (accountId: string | null) =>
+      recordItemLogin({
+        binding: grant.binding,
+        accountId,
+        cause: "read",
+        ...(deps.env ? { env: deps.env } : {}),
+      });
+    const unchanged = Object.entries(snapshot.accounts).find(
+      ([, fields]) =>
         fields.owner === "claude-code" &&
         fields.heldItem !== undefined &&
         sameItemBinding(fields.heldItem, grant.binding) &&
         fields.boundAccess === access
     );
-    if (unchanged) return [];
+    if (unchanged) {
+      observe(rows.some((row) => row.id === unchanged[0]) ? unchanged[0] : null);
+      return [];
+    }
+    // The row held in this item before: a login for another account is one Claude Code got by
+    // itself (its own /login), the user's pick; the same account's refreshed login is not.
+    const heldBefore = Object.entries(snapshot.accounts).find(
+      ([, fields]) =>
+        fields.owner === "claude-code" &&
+        fields.heldItem !== undefined &&
+        sameItemBinding(fields.heldItem, grant.binding)
+    )?.[0];
     const { ClaudeAccountImport } = await import("../../auth/accounts/claude-import.js");
     const { fetchClaudeProfile } = await import("../../auth/claude-oauth.js");
     const result = await new ClaudeAccountImport({
@@ -624,7 +694,17 @@ async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
       grant,
       interactive: false,
       print: () => {},
-    }).adopt({});
+    })
+      .adopt({})
+      .catch((err: unknown) => {
+        observe(null);
+        throw err;
+      });
+    observe(result.row.id);
+    if (result.row.id !== heldBefore) {
+      const { recordManualPick } = await import("../../auth/accounts/manual-pick.js");
+      await recordManualPick(await stateOf(handoff), result.row.id, (handoff.now ?? Date.now)());
+    }
     if (!result.added) return [];
     const { printable } = await import("../../auth/accounts/types.js");
     const email = result.row.identity?.email;
@@ -668,20 +748,737 @@ async function claudeCodeShown(deps: ClaudeBackendDeps): Promise<ClaudeCodeShown
   };
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The binding of Claude Code's item this process reaches; null when no grant is given. */
+async function itemBinding(deps: ClaudeBackendDeps) {
+  try {
+    return (await grantFor(deps, "read")).binding;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The live view's follow facts as they are now: the pool (throws when the
+ * account list is unreadable), the follow setting, the pool's switch-at as
+ * configured, the follow state forced, and the one row Claude Code holds in
+ * this process's item. The candidates are `followCandidatesOf`, the mapping
+ * the MCP render's switching rule uses too.
+ */
+async function readLiveFollow(
+  deps: ClaudeBackendDeps,
+  now: number
+): Promise<LiveFollowFacts & { rows: AccountDescription[]; realSwitch?: RealSwitch }> {
+  const { getAccountPool } = await import("../../auth/accounts/pool.js");
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  const { getAllowanceService } = await import("../../auth/accounts/allowance-service.js");
+  const { stickyAccountOf } = await import("../../auth/accounts/sticky-account.js");
+  const { followCandidatesOf, nextFollowTarget, spentFactsOfRow } = await import(
+    "../../auth/accounts/claude-follow.js"
+  );
+  const { sameItemBinding } = await import("../../auth/accounts/claude-ownership.js");
+  const pool = getAccountPool("native-anthropic").describe();
+  const setting =
+    getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"]?.follow;
+  const store = await stateOf(await handoffDeps(deps));
+  const snapshot = store.followSnapshot({ force: true });
+  const binding = snapshot.readable ? await itemBinding(deps) : null;
+  const held = binding
+    ? pool.accounts.filter(
+        (row) => row.holder?.kind === "claude-code" && sameItemBinding(row.holder.item, binding)
+      )
+    : [];
+  const heldRow = held.length === 1 ? held[0] : undefined;
+  const heldFacts = heldRow ? { id: heldRow.ref.id, ...spentFactsOfRow(heldRow) } : null;
+  const shared = await sharedThresholds();
+  return {
+    now,
+    setting,
+    accounts: pool.accounts.length,
+    suspended: snapshot.followSuspended !== undefined,
+    manualPick: snapshot.manualPick?.id ?? null,
+    ...(snapshot.lastFollow ? { lastFollowAt: snapshot.lastFollow.at } : {}),
+    ...(snapshot.lastFollow?.outcome === "switched"
+      ? { realSwitch: { to: snapshot.lastFollow.to, at: snapshot.lastFollow.at } }
+      : {}),
+    held: heldFacts,
+    shared,
+    target: nextFollowTarget(
+      followCandidatesOf(pool.accounts),
+      heldFacts?.id ?? null,
+      now,
+      shared,
+      pool.priority,
+      // The sticky account as the proxy keeps it: a stale active one gives way to the held one.
+      stickyAccountOf({
+        active: pool.accounts.find((row) => row.isActive)?.ref.id ?? null,
+        activeAt: store.read().state.providers["native-anthropic"]?.activeAt ?? null,
+        spending: null,
+        held: heldFacts?.id ?? null,
+        now,
+      }),
+      (options) => getAllowanceService().followRanker("native-anthropic", options)
+    ),
+    // Where the rule wants the login now, the held account kept: a higher account that can
+    // serve again is priority fill's one return.
+    wanted: heldFacts
+      ? nextFollowTarget(
+          followCandidatesOf(pool.accounts),
+          heldFacts.id,
+          now,
+          shared,
+          pool.priority,
+          heldFacts.id,
+          undefined,
+          true
+        )
+      : null,
+    rows: pool.accounts,
+  };
+}
+
+/** The panel's report built now in this process (`AllowanceService.report`, off any request path). */
+async function buildPanelReport(deps: ClaudeBackendDeps): Promise<AllowanceReport> {
+  return deps.allowanceReport
+    ? deps.allowanceReport()
+    : (await import("../../auth/accounts/allowance-service.js"))
+        .getAllowanceService()
+        .report("native-anthropic", FORECAST_HORIZON_MS);
+}
+
+/**
+ * The auto-switch screen's panel: the Claude pool's allowance report drawn as
+ * `viewOfReport`'s view, its next account the follow's own target and its
+ * switch-at values the pool's and each account's own. The report is the latest
+ * forecast (`background-forecast.ts`) while it is recent enough, else, or when
+ * `fresh`, one built here and written as the latest. A report that fails says why.
+ */
+async function livePanel(
+  deps: ClaudeBackendDeps,
+  facts: LiveFollowFacts & { rows: AccountDescription[]; realSwitch?: RealSwitch },
+  o: { fresh?: boolean } = {}
+): Promise<LivePanel> {
+  try {
+    const env = deps.env ?? process.env;
+    const latest = o.fresh ? null : readLatestForecast(env, Date.now());
+    let report: AllowanceReport;
+    let computedAt: number;
+    if (latest) {
+      report = latest.report;
+      computedAt = latest.computedAt;
+    } else {
+      computedAt = Date.now();
+      report = await buildPanelReport(deps);
+      writeLatestForecast({ computedAt, report }, env);
+    }
+    const { autoSwitchViewOf, viewAccountIds } = await import("../views/auto-switch-view.js");
+    const { switchAtOptionsOf, withSwitchAtScale } = await import(
+      "../../auth/accounts/switch-at-view.js"
+    );
+    const switchAt = switchAtOptionsOf(
+      facts.shared ?? {},
+      facts.rows.map((row) => ({
+        id: row.ref.id,
+        ...(row.record.maxUsageByWindow ? { maxUsageByWindow: row.record.maxUsageByWindow } : {}),
+      }))
+    );
+    // The switch-at facts come from the switching rule; the panel only draws them.
+    const view = withSwitchAtScale(
+      autoSwitchViewOf(report, { nextAccountId: facts.held ? facts.target : null, switchAt })
+    );
+    // The ids in the view's order: the priority order when the report sends one.
+    const ids = viewAccountIds(report, view);
+    // The last real switch: after the report was built, it is the current state, not the forecast's.
+    const real = facts.realSwitch;
+    const realNumber = real ? view.accounts[ids.indexOf(real.to)]?.number : undefined;
+    if (real && realNumber !== undefined) view.realSwitch = { account: realNumber, at: real.at };
+    return { kind: "view", view, ids, computedAt };
+  } catch (err) {
+    return { kind: "failed", reason: errorText(err) };
+  }
+}
+
+/** The last automatic switch that went through: the account it moved Claude Code's login to. */
+type RealSwitch = { to: string; at: number };
+
+/** Automatic switching as the view shows it. */
+function liveFollowStateOf(facts: Pick<LiveFollowFacts, "setting" | "accounts" | "suspended">) {
+  const state: LiveFollowState =
+    facts.accounts < 2
+      ? "single"
+      : facts.suspended
+        ? "stopped"
+        : facts.setting === "off"
+          ? "off"
+          : "on";
+  return state;
+}
+
+/**
+ * The view's switch: `runClaudeFollow` in this process, under a write grant,
+ * the same function the proxy's follow child runs. Never throws.
+ */
+async function followInProcess(
+  deps: ClaudeBackendDeps,
+  from: string,
+  to: string
+): Promise<FollowResult> {
+  try {
+    if (deps.liveFollow) return await deps.liveFollow(from, to);
+    const { runClaudeFollow, itemBindingKey } = await import(
+      "../../auth/accounts/claude-follow.js"
+    );
+    const grant = await grantFor(deps, "write");
+    const { approveBeforeSwitch } = await import("../../auth/claude-code-account-moves-sync.js");
+    const handoff = await handoffDeps(deps);
+    // As every other switch: Claude Code's account moves approved once the claim is taken.
+    return await runClaudeFollow(
+      { grant, from, to, item: itemBindingKey(grant.binding) },
+      {
+        ...handoff,
+        beforeSwitch: async () =>
+          approveBeforeSwitch({
+            prepare: async () => undefined,
+            sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
+            run: async () => ({}),
+          }),
+      }
+    );
+  } catch (err) {
+    return { outcome: "refused", from, to, reason: errorText(err) };
+  }
+}
+
+/**
+ * The live switch view's source (`LiveAccounts`). Each refresh, in order:
+ * adopts a login another program put into Claude Code's item, reads the usage
+ * of every row whose reading is older than {@link LIVE_USAGE_FRESH_MS} (the
+ * selector's own read, its grants and owner rule unchanged), decides with
+ * `liveFollowStep`, runs the switch in this process when it says so, and
+ * returns the rows with the `next` mark.
+ *
+ * One refresh runs at a time. A refused switch waits as the proxy's trigger
+ * does (`FOLLOW_REFUSED_BACKOFF_MS`, doubling to the cap), and its line is
+ * shown once until its reason changes.
+ */
+/**
+ * Switch Claude Code's login to account `id` now, through this process's own write grant on the
+ * item (the handoff): what `switch claude <account>` and the selector's ⏎ run.
+ */
+async function switchNow(deps: ClaudeBackendDeps, id: string, yes: boolean): Promise<string[]> {
+  const { approveBeforeSwitch } = await import("../../auth/claude-code-account-moves-sync.js");
+  return approveBeforeSwitch({
+    // Claude Code's current login adopted first, so its pairs are written at this switch.
+    prepare: () => followItemLogin(deps),
+    sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
+    run: async (added) => {
+      const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
+      const handoff = await handoffDeps(deps);
+      // One switcher for every session: while another session owns the switching, this one does
+      // not switch behind it.
+      const { otherSwitcher, realProcessIdentity } = await import(
+        "../../auth/accounts/switcher.js"
+      );
+      const owner = otherSwitcher(
+        await stateOf(handoff),
+        (handoff.now ?? Date.now)(),
+        realProcessIdentity,
+        process.pid,
+        process.ppid
+      );
+      if (owner) {
+        throw new AccountCommandError(
+          1,
+          `${owner.session} switches Claude accounts for every session: switch there, or close it first.`
+        );
+      }
+      const grant = await grantFor(deps, "write");
+      // The account Claude Code's item holds before the switch: the `from` of a real switch.
+      const holderOfItem = async (): Promise<string | null> => {
+        const { sameItemBinding } = await import("../../auth/accounts/claude-ownership.js");
+        const snapshot = (await stateOf(handoff)).ownershipSnapshot({ force: true });
+        if (!snapshot.readable) return null;
+        const held = Object.entries(snapshot.accounts).find(
+          ([, f]) =>
+            f.owner === "claude-code" &&
+            f.heldItem !== undefined &&
+            sameItemBinding(f.heldItem, grant.binding)
+        );
+        return held?.[0] ?? null;
+      };
+      const from = await holderOfItem();
+      const lines = await suspendOnUnknown(
+        handoff,
+        () => runClaudeHandoff({ to: { id, yes }, grant, deps: handoff }),
+        { plain: true }
+      );
+      // An outcome only for a real switch: the item now holds `id` and held another before (not
+      // a cancelled handoff, nor a target that was already Claude Code's).
+      if (from !== id && (await holderOfItem()) === id) {
+        const { recordSwitchOutcome } = await import(
+          "../../auth/accounts/forecast-history-record.js"
+        );
+        await recordSwitchOutcome({
+          at: (handoff.now ?? Date.now)(),
+          from,
+          to: id,
+          kind: "manual",
+          expected: null,
+          env: handoff.env ?? process.env,
+        });
+      }
+      await confirmAfterChange(deps, grant, importDepsOf(handoff));
+      return [...added, ...lines];
+    },
+  });
+}
+
+/**
+ * The auto-switch screen's side of the one switcher (`auth/accounts/switcher.ts`): a
+ * `Switcher` of kind `autoswitch` whose executor runs a `use` through this process's own grant
+ * ({@link switchNow}) and automatic switching on or off through {@link setFollow}; requests to
+ * another owner go through `requestSwitch`, answers through `requestOutcomeOf`.
+ */
+/**
+ * The auto-switch screen's side of the one switcher. `o` reaches the Switcher's options for tests
+ * (a scratch state file, a process identity); production passes nothing.
+ */
+export function screenSwitcher(
+  deps: ClaudeBackendDeps,
+  o: Pick<
+    import("../../auth/accounts/switcher.js").SwitcherOptions,
+    "state" | "now" | "ident" | "pid" | "timers"
+  > = {}
+): ScreenSwitcher {
+  let sw: import("../../auth/accounts/switcher.js").Switcher | null = null;
+  let session: string | null = null;
+  const mod = () => import("../../auth/accounts/switcher.js");
+  const nameOfSession = async () => {
+    session ??= (await mod()).sessionNameOf();
+    return session;
+  };
+  return {
+    async claim() {
+      const { Switcher } = await mod();
+      sw ??= new Switcher({
+        ...o,
+        kind: "autoswitch",
+        session: await nameOfSession(),
+        // The latest forecast every few minutes, for this screen and every other one.
+        background: {
+          everyMs: BACKGROUND_FORECAST_MS,
+          run: async () => {
+            const { getAllowanceService } = await import(
+              "../../auth/accounts/allowance-service.js"
+            );
+            await runBackgroundForecast({
+              env: deps.env ?? process.env,
+              idle: () => getAllowanceService().idle(),
+              report: () => buildPanelReport(deps),
+            });
+          },
+        },
+        execute: async (request) => {
+          try {
+            if (request.kind === "use") {
+              if (request.accountId === undefined)
+                return { outcome: "refused", reason: "the request names no account" };
+              await translated(() => switchNow(deps, request.accountId as string, true));
+            } else await setFollow(deps, request.kind === "follow-on" ? "on" : "off");
+            return { outcome: "done" };
+          } catch (err) {
+            // Exit 3: the switch's outcome is unknown and needs `--resume`; never a plain refusal.
+            const unknown = err instanceof AccountCommandError && err.exitCode === 3;
+            return { outcome: unknown ? "unknown" : "refused", reason: errorText(err) };
+          }
+        },
+      });
+      return sw.claim();
+    },
+    async stop() {
+      // A stopped Switcher never claims again; the next claim builds a new one.
+      const held = sw;
+      sw = null;
+      await held?.stop();
+    },
+    async request(kind, accountId) {
+      const { requestSwitch } = await mod();
+      // The same state, clock and process identity the switcher was built with.
+      const asked = await requestSwitch({
+        kind,
+        ...(accountId === undefined ? {} : { accountId }),
+        session: await nameOfSession(),
+        ...(o.state ? { state: o.state } : {}),
+        ...(o.now ? { now: o.now } : {}),
+        ...(o.ident ? { ident: o.ident } : {}),
+        ...(o.pid !== undefined ? { pid: o.pid } : {}),
+      });
+      return asked.kind === "queued"
+        ? { kind: "queued", id: asked.id, owner: asked.owner.session }
+        : { kind: "run-here" };
+    },
+    async outcome(id) {
+      const found = (await mod()).requestOutcomeOf(id, ...(o.state ? [o.state] : []));
+      return found === null
+        ? null
+        : { outcome: found.outcome, ...(found.reason ? { reason: found.reason } : {}) };
+    },
+  };
+}
+
+function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
+  const pending: string[] = [];
+  let inFlight: Promise<LiveRefresh> | null = null;
+  // The step the refresh in flight is at, for a screen waiting on it; null between refreshes.
+  let phase: string | null = null;
+  // The early forecast's report, once started: the full refresh builds its own only after it, so
+  // the two reports never run at once. Only the first panel refresh is answered early.
+  let earlyReport: Promise<unknown> | null = null;
+  let earlyServed = false;
+  // The current refresh's adoption of Claude Code's login: the early answer and the full refresh
+  // both read only after it, so no frame draws a holder the item no longer names.
+  let adoption: Promise<void> = Promise.resolve();
+  // A change the screen runs while it stays open: no automatic switch starts beside it.
+  let actingOn: Promise<unknown> | null = null;
+  // A fresh forecast was asked for: the next panel built is one, not the latest stored.
+  let wantFresh = false;
+  // The switches seen: the account Claude Code's login held and the follow state's last switch,
+  // as the last read saw them, and a change of the held account seen here (a switch by hand, or
+  // one no follow recorded), with when it was seen.
+  let seenHeld: string | null | undefined;
+  let seenFollowAt: number | undefined;
+  let heldChange: RealSwitch | undefined;
+  /** Records what `facts` say; true when a switch happened since the last read. */
+  const noteSwitches = (facts: Awaited<ReturnType<typeof readLiveFollow>>): boolean => {
+    let changed = false;
+    const held = facts.held?.id ?? null;
+    if (seenHeld !== undefined && held !== null && held !== seenHeld) {
+      heldChange = { to: held, at: Date.now() };
+      changed = true;
+    }
+    if (held !== null || seenHeld === undefined) seenHeld = held;
+    const followAt = facts.realSwitch?.at;
+    if (followAt !== undefined) {
+      if (seenFollowAt !== undefined && followAt > seenFollowAt) changed = true;
+      seenFollowAt = Math.max(seenFollowAt ?? followAt, followAt);
+    } else if (seenFollowAt === undefined) seenFollowAt = 0;
+    if (changed) wantFresh = true;
+    return changed;
+  };
+  /** `facts` with the latest real switch: the follow state's, or a held change seen here. */
+  const withSeenSwitch = (
+    facts: Awaited<ReturnType<typeof readLiveFollow>>
+  ): Awaited<ReturnType<typeof readLiveFollow>> => {
+    const follow = facts.realSwitch;
+    const latest = heldChange && (!follow || heldChange.at > follow.at) ? heldChange : follow;
+    return latest ? { ...facts, realSwitch: latest } : facts;
+  };
+  let switching = false;
+  let refusals = 0;
+  let retryAt = 0;
+  let lastRefusal: string | undefined;
+
+  const trySwitch = async (step: Extract<LiveFollowStep, { kind: "switch" }>) => {
+    const { log } = await import("../../logger.js");
+    switching = true;
+    let result: FollowResult;
+    try {
+      result = await followInProcess(deps, step.from, step.to);
+    } finally {
+      switching = false;
+    }
+    const { FOLLOW_REFUSED_BACKOFF_CAP_MS, FOLLOW_REFUSED_BACKOFF_MS } = await import(
+      "../../auth/accounts/claude-follow-trigger.js"
+    );
+    if (result.outcome === "refused") {
+      const wait = Math.min(
+        FOLLOW_REFUSED_BACKOFF_MS * 2 ** refusals,
+        FOLLOW_REFUSED_BACKOFF_CAP_MS
+      );
+      refusals += 1;
+      retryAt = Date.now() + wait;
+    } else if (result.outcome === "switched") {
+      refusals = 0;
+      retryAt = 0;
+      lastRefusal = undefined;
+    }
+    // A refusal's line is written by the follow itself, once per new reason or target.
+    if (result.outcome !== "refused") {
+      log(
+        `[accounts] switch claude view: follow ${step.from} -> ${step.to}: ${result.outcome}` +
+          (result.reason ? ` (${result.reason})` : "")
+      );
+    }
+    return result;
+  };
+
+  /** The line a switch's result shows, or none (a skip, a refusal already shown). */
+  const lineOf = async (
+    result: FollowResult,
+    step: Extract<LiveFollowStep, { kind: "switch" }>,
+    rows: readonly AccountRow[]
+  ): Promise<string | undefined> => {
+    const { automaticSwitchLine, followWordsOf } = await import("../views/follow-view.js");
+    const words = followWordsOf(rows, poolPercents(await sharedThresholds().catch(() => ({}))));
+    const name = (id: string) => words.labels.get(id) ?? id;
+    if (result.outcome === "switched") {
+      const why = result.why ?? step.why;
+      const window = result.window ?? step.window;
+      return automaticSwitchLine(
+        { from: result.from, to: result.to, why, ...(window ? { window } : {}) },
+        words
+      );
+    }
+    if (result.outcome === "unknown") {
+      return (await import("../../auth/accounts/claude-handoff.js")).STOPPED_HALFWAY;
+    }
+    if (result.outcome === "refused") {
+      const reason = result.reason ?? "no reason";
+      if (reason === lastRefusal) return undefined;
+      lastRefusal = reason;
+      return `Automatic switch to ${name(result.to)} refused: ${reason}`;
+    }
+    return undefined;
+  };
+
+  /**
+   * The early answer: the panel from the stored readings, with no usage read, no switch and no
+   * line. Null when it could not be built; the full refresh then answers alone.
+   */
+  const early = async (): Promise<LiveRefresh | null> => {
+    try {
+      await adoption;
+      const facts = await readLiveFollow(deps, Date.now());
+      const rows = await inPriorityOrder(
+        poolRows("native-anthropic", Date.now(), new Map(), await claudeCodeShown(deps)),
+        deps.env ?? process.env
+      );
+      noteSwitches(facts);
+      const built = livePanel(deps, withSeenSwitch(facts));
+      earlyReport = built;
+      const panel = await built;
+      if (panel.kind !== "view") return null;
+      return {
+        kind: "rows",
+        rows,
+        follow: liveFollowStateOf(facts),
+        events: [],
+        panel,
+        early: true,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const run = async (panel: boolean): Promise<LiveRefresh> => {
+    try {
+      const { liveFollowStep } = await import("../../auth/accounts/claude-follow.js");
+      phase = "Checking Claude Code's login";
+      await adoption;
+      const pick = needsUsageRead(Date.now(), LIVE_USAGE_FRESH_MS);
+      const total = await usageReadCount(pick);
+      let done = 0;
+      const counted = () => {
+        phase =
+          total > 0
+            ? `Reading usage · ${Math.min(done, total)} of ${total} accounts`
+            : "Reading usage";
+      };
+      counted();
+      const reads = await readUsages(deps, pick, () => {
+        done++;
+        counted();
+      });
+      let facts = await readLiveFollow(deps, Date.now());
+      const step = liveFollowStep(facts);
+      let switched:
+        | { result: FollowResult; step: Extract<LiveFollowStep, { kind: "switch" }> }
+        | undefined;
+      if (step.kind === "switch" && Date.now() >= retryAt && actingOn === null) {
+        switched = { result: await trySwitch(step), step };
+        await refreshPoolCaches();
+        facts = await readLiveFollow(deps, Date.now());
+      }
+      const rows = await inPriorityOrder(
+        poolRows("native-anthropic", Date.now(), unavailableOf(reads), await claudeCodeShown(deps)),
+        deps.env ?? process.env
+      );
+      const follow = liveFollowStateOf(facts);
+      const target = follow === "on" && facts.held ? facts.target : null;
+      const nextId = rows.some((row) => row.id === target && row.table.status === undefined)
+        ? (target as string)
+        : undefined;
+      const marked = rows.map((row) =>
+        row.id === nextId ? { ...row, table: { ...row.table, status: NEXT_STATUS } } : row
+      );
+      const line = switched ? await lineOf(switched.result, switched.step, rows) : undefined;
+      const events = line === undefined ? [] : [line];
+      pending.push(...events);
+      // A switch since the last refresh: drawn now from the new account (the stored forecast under
+      // the real switch), and a fresh forecast asked for at once.
+      const changed = noteSwitches(facts);
+      return {
+        kind: "rows",
+        rows: marked,
+        follow,
+        ...(nextId ? { nextId } : {}),
+        events,
+        ...(panel ? { panel: await fullPanel(withSeenSwitch(facts), { defer: changed }) } : {}),
+        ...(changed && panel ? { forecastWanted: true as const } : {}),
+      };
+    } catch (err) {
+      return { kind: "failed", reason: errorText(err) };
+    } finally {
+      phase = null;
+    }
+  };
+
+  /** The full refresh's panel, on fresh reads, built after the early report has ended. */
+  const fullPanel = async (
+    facts: Awaited<ReturnType<typeof readLiveFollow>>,
+    o: { defer?: boolean } = {}
+  ) => {
+    if (earlyReport) await earlyReport.catch(() => {});
+    // Deferred: this frame is drawn from the stored forecast at once; the next refresh builds one.
+    const fresh = wantFresh && o.defer !== true;
+    if (fresh) wantFresh = false;
+    if (fresh) phase = "Building the forecast";
+    return livePanel(deps, facts, { fresh });
+  };
+
+  return {
+    intervalMs: LIVE_REFRESH_MS,
+    refresh(o = {}) {
+      if (!inFlight) {
+        adoption = followItemLogin(deps).then(() => undefined);
+        const started = run(o.panel === true);
+        inFlight = started;
+        void started.finally(() => {
+          if (inFlight === started) inFlight = null;
+        });
+      }
+      // The first panel refresh answers with whichever comes first: the early forecast from the
+      // stored readings, or the full refresh. The early one is drawn and never acted on.
+      if (o.panel === true && !earlyServed) {
+        earlyServed = true;
+        const full = inFlight;
+        const first = early().then((r) => r ?? full);
+        return Promise.race([full, first]);
+      }
+      return inFlight;
+    },
+    progress: () => phase,
+    freshForecast() {
+      wantFresh = true;
+    },
+    async switchSeen() {
+      // A cheap read between refreshes: the follow state's last switch, against the last refresh's.
+      try {
+        const last = (await stateOf(await handoffDeps(deps))).followSnapshot({
+          force: false,
+        }).lastFollow;
+        return last?.outcome === "switched" && seenFollowAt !== undefined && last.at > seenFollowAt;
+      } catch {
+        return false;
+      }
+    },
+    async history(days) {
+      const { readSwitchHistory } = await import("../../auth/accounts/switch-history.js");
+      const { claudeTokenWeights } = await import("../../auth/accounts/claude-token-weights.js");
+      return readSwitchHistory(deps.env ?? process.env, {
+        now: Date.now(),
+        days,
+        weights: claudeTokenWeights(),
+      });
+    },
+    async settle() {
+      if (inFlight) await inFlight;
+    },
+    switching: () => switching,
+    async followState() {
+      try {
+        const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+        const snapshot = getAccountRegistry().snapshot("native-anthropic");
+        const state = (await stateOf(await handoffDeps(deps))).followSnapshot({ force: true });
+        return liveFollowStateOf({
+          setting: snapshot.settings["native-anthropic"]?.follow,
+          accounts: snapshot.accounts["native-anthropic"].length,
+          suspended: state.followSuspended !== undefined,
+        });
+      } catch {
+        return "single";
+      }
+    },
+    drain: () => pending.splice(0, pending.length),
+    acting(work) {
+      actingOn = work;
+      const clear = () => {
+        if (actingOn === work) actingOn = null;
+      };
+      void work.then(clear, clear);
+    },
+  };
+}
+
+/**
+ * `rows` in the priority order the switching rule uses: the pinned order (the account list's
+ * `priority`), else the measured one (`measuredClaudePriority`, the last report's, no forecast
+ * run), else as listed. The ids the order names come first in it, any other row after them as
+ * listed; an unreadable list or measure keeps the rows as listed.
+ */
+export async function inPriorityOrder(
+  rows: AccountRow[],
+  env: NodeJS.ProcessEnv = process.env
+): Promise<AccountRow[]> {
+  let order: readonly string[] | null = null;
+  try {
+    const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+    const pinned =
+      getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"]?.priority;
+    if (pinned && pinned.length > 0) order = pinned;
+    else order = (await import("../../auth/accounts/priority.js")).measuredClaudePriority(env);
+  } catch {
+    return rows;
+  }
+  if (order === null) return rows;
+  const rank = new Map(order.map((id, i) => [id, i] as const));
+  const at = (r: AccountRow) => rank.get(r.id) ?? Number.POSITIVE_INFINITY;
+  return rows
+    .map((row, i) => ({ row, i }))
+    .sort((x, y) => at(x.row) - at(y.row) || x.i - y.i)
+    .map((x) => x.row);
+}
+
 export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
   const rows = async () =>
-    poolRows("native-anthropic", Date.now(), new Map(), await claudeCodeShown(deps));
+    inPriorityOrder(
+      poolRows("native-anthropic", Date.now(), new Map(), await claudeCodeShown(deps)),
+      deps.env ?? process.env
+    );
   return {
     rows,
     selectorRows: async () => {
       await followItemLogin(deps);
       const now = Date.now();
       const reads = await readUsages(deps, needsUsageRead(now));
-      return poolRows(
-        "native-anthropic",
-        Date.now(),
-        unavailableOf(reads),
-        await claudeCodeShown(deps)
+      return inPriorityOrder(
+        poolRows("native-anthropic", Date.now(), unavailableOf(reads), await claudeCodeShown(deps)),
+        deps.env ?? process.env
+      );
+    },
+    adoptLogin: async () => {
+      await followItemLogin(deps);
+    },
+    // The owned-accounts notice not accepted yet: the first switch asks it in the terminal.
+    switchAsks: async () => {
+      const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+      return (
+        getAccountRegistry().snapshot("native-anthropic").settings["native-anthropic"]
+          ?.noticeAcceptedAt === undefined
       );
     },
     loginDecidesAccount: true,
@@ -710,28 +1507,22 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         if (o.ifExhausted !== undefined) {
           return follow(deps, ref.id, o.ifExhausted, o.item ?? "");
         }
-        const { approveBeforeSwitch } = await import(
-          "../../auth/claude-code-account-moves-sync.js"
-        );
-        return approveBeforeSwitch({
-          // Claude Code's current login adopted first, so its pairs are written at this switch.
-          prepare: () => followItemLogin(deps),
-          sync: (signal, deadlineAt) => syncAccountMoves(deps, signal, deadlineAt),
-          run: async (added, synced) => {
-            const { runClaudeHandoff } = await import("../../auth/accounts/claude-handoff.js");
-            const handoff = withSyncedBinary(await handoffDeps(deps), synced);
-            const grant = await grantFor(deps, "write");
-            const lines = await suspendOnUnknown(
-              handoff,
-              () => runClaudeHandoff({ to: { id: ref.id, yes: o.yes }, grant, deps: handoff }),
-              { plain: true }
-            );
-            await confirmAfterChange(deps, grant, importDepsOf(handoff));
-            return [...added, ...lines];
-          },
-        });
+        return switchNow(deps, ref.id, o.yes);
       }),
     setFollow: (value) => setFollow(deps, value),
+    setPriority: (order) => translated(() => setPriority(deps, order)),
+    syncAccountMoves: async () => {
+      const { BEFORE_SWITCH_WAIT_MS } = await import(
+        "../../auth/claude-code-account-moves-sync.js"
+      );
+      await syncAccountMoves(
+        deps,
+        new AbortController().signal,
+        Date.now() + BEFORE_SWITCH_WAIT_MS
+      );
+    },
+    setSwitchAt: (change) => translated(() => setSwitchAt(deps, change)),
+    live: () => ({ ...liveAccounts(deps), switcher: screenSwitcher(deps) }),
     setMaximum: (ref, change) => translated(() => setMaximum(deps, ref, change)),
     resume: () =>
       translated(async () => {

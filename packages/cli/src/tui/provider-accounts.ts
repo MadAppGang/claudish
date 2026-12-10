@@ -182,7 +182,7 @@ export function accountKeyAction(
         text: `Select an account row under ${provider.displayName} to use it first.`,
       };
     }
-    if (account.preferred) {
+    if (account.priority === 1) {
       return { kind: "status", text: `${printable(account.label)} is already used first.` };
     }
     if (!account.enabled) {

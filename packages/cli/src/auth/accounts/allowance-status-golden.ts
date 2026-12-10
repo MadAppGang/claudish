@@ -72,7 +72,7 @@ export const GOLDEN_ALLOWANCE_WARN_ANSWER = {
     strategy: "lookahead",
     alertModel: "ebr",
     evidence: "full",
-    unit: "cu",
+    unit: "tok",
     assumption: null,
     horizonHours: 168,
     accounts: [
@@ -131,7 +131,7 @@ export const GOLDEN_ALLOWANCE_WARN_ANSWER = {
     ],
     combined: { remainingNow: 58_000_000, capacity: 100_000_000 },
     // Under the cut-60 alert the safe pace is the remedy's: 0.60 × 410_000 (cutToPercent / 100 × long).
-    burn: { long: 410_000, short: 520_000, sustainable: 246_000, unit: "cu/h" },
+    burn: { long: 410_000, short: 520_000, sustainable: 246_000, unit: "tok/h" },
     alerts: [
       {
         level: "warn",
@@ -312,7 +312,7 @@ export const GOLDEN_ALLOWANCE_WARN_ANSWER = {
       start: GOLDEN_USAGE_START,
       stepHours: 1,
       hours: 336,
-      unit: "cu",
+      unit: "tok",
       coveredFrom: GOLDEN_USAGE_START,
       accounts: [
         {
@@ -364,7 +364,7 @@ export const GOLDEN_ALLOWANCE_NO_EVIDENCE_ANSWER = {
       start: GOLDEN_USAGE_START,
       stepHours: 1,
       hours: 336,
-      unit: "cu",
+      unit: "tok",
       coveredFrom: null,
       accounts: [],
       censored: [],

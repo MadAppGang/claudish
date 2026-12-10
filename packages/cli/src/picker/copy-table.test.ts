@@ -30,7 +30,13 @@ const ROWS = [
 
 test("a usage cell of several runs copies as one Markdown cell", () => {
   const table = accountPickerFor("login", ROWS);
-  expect(tableCells(table.header, table.header)).toEqual(["ACCOUNT", "PLAN", "5H", "7D", "STATUS"]);
+  expect(tableCells(table.header, table.header)).toEqual([
+    "ACCOUNT",
+    "PLAN",
+    "5H USED",
+    "7D USED",
+    "STATUS",
+  ]);
   expect(tableCells(table.header, table.rows[0]?.segments ?? [])).toEqual([
     "w@example.com",
     "Claude Max",

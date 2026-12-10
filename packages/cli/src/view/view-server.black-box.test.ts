@@ -155,7 +155,9 @@ describe("local read-only view protocol over real Unix sockets", () => {
         protocol: "claudish.view.v1",
         contract_version: 1,
       });
-      expect(client.helloResult?.capabilities.at(-1)).toBe("view");
+      // `view` was appended within v1, then `allowance-render` after it.
+      expect(client.helloResult?.capabilities.at(-2)).toBe("view");
+      expect(client.helloResult?.capabilities.at(-1)).toBe("allowance-render");
       const snap = seen.find((e) => e.event === "snapshot");
       expect(snap?.event === "snapshot" ? snap.items.map((i) => i.target) : []).toEqual([target]);
     }

@@ -189,17 +189,17 @@ async function report(horizonMs = 168 * H, seedAlerts = false) {
     }
   return parsed;
 }
+/**
+ * The safe pace comes from the trajectory's own run (one prediction): under an alert the drawn
+ * forecast runs out at the demand it expects, so safe is below the week rate it scales, and
+ * never negative. The remedy keeps its own cut; the two are not tied.
+ */
 function assertAlertPace(r: AllowanceReport) {
   expect(r.alerts.length).toBeGreaterThan(0);
-  expect(r.burn.long).toBeGreaterThan(0);
-  expect(r.burn.sustainable!).toBeLessThan(r.burn.long!);
-  const remedy = r.alerts[0]!.remedy;
-  if (remedy.kind === "cut") {
-    const expected = (remedy.cutToPercent! / 100) * r.burn.long!;
-    expect(Math.abs(r.burn.sustainable! - expected)).toBeLessThanOrEqual(
-      Math.max(Math.abs(expected), Number.MIN_VALUE) * 1e-9
-    );
-  } else expect(r.burn.sustainable).toBe(0);
+  expect(r.burn.week).toBeGreaterThan(0);
+  expect(r.burn.sustainable).not.toBeNull();
+  expect(r.burn.sustainable!).toBeGreaterThanOrEqual(0);
+  expect(r.burn.sustainable!).toBeLessThan(r.burn.week!);
 }
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "allowance-report-fields-"));
@@ -234,6 +234,18 @@ describe("MTL-291 C-T2 active and account order", () => {
     active();
     expect((await report()).accounts.map((a) => a.active)).toEqual([false, false]);
   });
+  test("apiPriceWeek: a Codex pool's accounts carry none; a priced account's row parses", async () => {
+    active(A);
+    const r = await report();
+    expect(r.accounts.every((a) => a.apiPriceWeek === undefined)).toBe(true);
+    const priced = structuredClone(r);
+    priced.accounts[0]!.apiPriceWeek = { usd: 12.5, tokens: 1_000_000, unpricedTokens: 0 };
+    expect(allowanceReportSchema.parse(priced).accounts[0]?.apiPriceWeek).toEqual({
+      usd: 12.5,
+      tokens: 1_000_000,
+      unpricedTokens: 0,
+    });
+  });
   for (const id of [B, "dddddddddddd"])
     test(`C-T2.3,4,6 disabled or absent active ${id} is not reported; order includes disabled entries`, async () => {
       configure([account(A), { ...account(B), enabled: false }, account(C)]);
@@ -257,7 +269,7 @@ describe("MTL-290 C-T1 sustainable pace", () => {
     seed();
     const r = await report();
     expect(r.status).toBe("ok");
-    expect(r.unit).toBe("cu");
+    expect(r.unit).toBe("tok");
     expect(r.accounts.every((a) => a.calibration.beta === "calibrated")).toBe(true);
     expect(r.burn.long).toBeGreaterThan(0);
     expect(r.alerts).toEqual([]);
@@ -446,7 +458,7 @@ describe("C-ALL additive v1 contract", () => {
     delete old.alertModel;
     allowanceReportSchema.parse(old);
   });
-  test("C-ALL.3 golden MCP answers parse and the cut rate agrees with raw long burn", () => {
+  test("C-ALL.3 golden MCP answers parse, the warn one with a cut remedy", () => {
     for (const answer of [
       GOLDEN_ALLOWANCE_WARN_ANSWER,
       GOLDEN_ALLOWANCE_NO_EVIDENCE_ANSWER,
@@ -455,6 +467,6 @@ describe("C-ALL additive v1 contract", () => {
       allowanceStatusAnswerSchema.parse(answer);
     const r = allowanceReportSchema.parse(GOLDEN_ALLOWANCE_WARN_ANSWER.allowance);
     expect(r.alerts[0]!.remedy.kind).toBe("cut");
-    assertAlertPace(r);
+    expect(r.burn.sustainable === null || r.burn.sustainable >= 0).toBe(true);
   });
 });

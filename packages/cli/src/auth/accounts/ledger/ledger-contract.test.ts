@@ -4,7 +4,7 @@ import {
   SELECT_REASONS,
   buildNoEligibleRow,
   buildResponseRow,
-  parseRow,
+  parseLedgerRow,
   planClassOf,
   responseRowSchema,
   serializeRow,
@@ -29,7 +29,7 @@ const input: ResponseRowInput = {
   finalInput: 60000,
 };
 
-const api = { buildResponseRow, parseRow, planClassOf, serializeRow, toEvent, windowKeyFor };
+const api = { buildResponseRow, parseLedgerRow, planClassOf, serializeRow, toEvent, windowKeyFor };
 
 describe("allowance ledger row contract (§2.1; L5–L7)", () => {
   test("plan class is a lower-cased closed set, never upstream text", () => {
@@ -134,7 +134,7 @@ describe("allowance ledger row contract (§2.1; L5–L7)", () => {
     expect(text).not.toContain("PRIVATE PROMPT TEXT");
     expect(text).not.toContain("PRIVATE PROJECT");
     expect(JSON.parse(text).planClass).toBe("other");
-    expect(api.parseRow(text)).toEqual(row);
+    expect(api.parseLedgerRow(text)).toEqual(row);
   });
 
   test("row parser rejects invalid versions, arbitrary plans, invalid windows and numeric corruption", () => {
@@ -148,7 +148,7 @@ describe("allowance ledger row contract (§2.1; L5–L7)", () => {
       rejected: false,
       quantum: 0.01,
     };
-    expect(api.parseRow(JSON.stringify({ ...valid, windows: [window] }))).not.toBeNull();
+    expect(api.parseLedgerRow(JSON.stringify({ ...valid, windows: [window] }))).not.toBeNull();
     for (const patch of [
       { v: 2 },
       { planClass: "ultra" },
@@ -159,9 +159,9 @@ describe("allowance ledger row contract (§2.1; L5–L7)", () => {
       { windows: [{ ...window, slot: "x y" }] },
       { windows: [{ ...window, key: "x".repeat(41) }] },
     ]) {
-      expect(api.parseRow(JSON.stringify({ ...valid, ...patch }))).toBeNull();
+      expect(api.parseLedgerRow(JSON.stringify({ ...valid, ...patch }))).toBeNull();
     }
-    expect(api.parseRow("{torn")).toBeNull();
+    expect(api.parseLedgerRow("{torn")).toBeNull();
   });
 
   test("serialization enforces the 4095-byte cap on schema-valid rows", () => {

@@ -48,6 +48,7 @@ const CAPABILITIES = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ];
 const SLOT_STATES = [
   "STARTING",

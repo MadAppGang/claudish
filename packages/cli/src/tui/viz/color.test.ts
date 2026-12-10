@@ -162,7 +162,7 @@ describe("pickInk — the MORE LEGIBLE of two inks, measured", () => {
           .padStart(2, "0");
         return `#${v}${v}${v}`;
       }),
-      ...Object.values(tokens),
+      ...Object.values(tokens).filter((v): v is string => typeof v === "string"),
     ];
     const losers: string[] = [];
     for (const bg of bgs) {
