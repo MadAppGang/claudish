@@ -52,6 +52,10 @@
     {
       "file": "src/model-selector-antigravity-order.test.ts",
       "guards": "production Antigravity discovery reads the shared token store, which is macOS-only"
+    },
+    {
+      "file": "src/auth/claude-code-lock-waits.test.ts",
+      "guards": "tells claudish's own lock folder from one another writer made at the same path by device, inode and birth time; APFS never reuses an inode number, while Linux hands a freed inode back within the same millisecond, and claudish takes Claude Code's locks only to write the macOS Keychain item"
     }
   ],
   "slow": [

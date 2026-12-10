@@ -102,8 +102,12 @@ every file it discovers from it and from `ci-test-times.json`:
 - **A macOS-only file** (`macOnly` in `test-tiers.json`) takes its tier by the rules above, and
   `ci-tests.ts` drops it from every tier when it runs off darwin (`forPlatform`). The list holds
   the four Antigravity files that exercise the shared Antigravity token store, which refuses on
-  Linux by design; the first Linux `rest` run failed 57 tests in exactly those files. On a Mac
-  nothing is dropped.
+  Linux by design; the first Linux `rest` run failed 57 tests in exactly those files. It also
+  holds `auth/claude-code-lock-waits.test.ts`: it tells claudish's own lock folder from one
+  another writer made at the same path by device, inode and birth time, which holds on APFS and
+  not on Linux, where a folder removed and made again within one millisecond keeps both (the
+  Linux job failed it once in two runs); claudish takes Claude Code's locks only for the macOS
+  Keychain item. On a Mac nothing is dropped.
 
 On the timing table of 2026-11-19, on darwin, the essential tier is 640 files (idle 4, pane 16,
 rest 620), the full tier 819 and the weekly tier 179; on Linux the four macOS-only files leave
