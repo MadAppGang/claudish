@@ -53,14 +53,16 @@ async function mount(o: {
       accounts={accounts}
       follow="on"
       now={o.now}
-      tickMs={5}
+      tickMs={50}
       onDone={() => {}}
     />,
     { width: o.width ?? 140, height: 70 }
   );
+  // The wait runs outside act: the screen's clock keeps scheduling updates, and act would flush
+  // them for as long as they keep coming.
   const settle = async (ms = 0) => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, ms));
       await ui.renderOnce();
     });
     await act(async () => {
@@ -69,7 +71,15 @@ async function mount(o: {
     });
     return ui.captureCharFrame();
   };
-  return { ui, settle, destroy: () => act(async () => ui.renderer.destroy()) };
+  // Draws until the title passes `ok`, so a slow machine waits for the screen rather than racing it.
+  const titleUntil = async (ok: (title: string) => boolean, what: string) => {
+    for (let i = 0; i < 200; i++) {
+      const title = titleOf(await settle(10));
+      if (ok(title)) return title;
+    }
+    throw new Error(`the title never showed ${what}`);
+  };
+  return { ui, settle, titleUntil, destroy: () => act(async () => ui.renderer.destroy()) };
 }
 
 const titleOf = (screen: string) =>
@@ -118,9 +128,13 @@ test("the title says refreshing… while a refresh is in flight, then how long a
     now: () => clock.t,
   });
   try {
-    expect(titleOf(await s.settle())).toContain("· refreshing…");
+    expect(await s.titleUntil((t) => t.includes("·"), "a freshness mark")).toContain(
+      "· refreshing…"
+    );
     release(result);
-    expect(titleOf(await s.settle())).toContain("· updated 0s ago");
+    expect(await s.titleUntil((t) => t.includes("updated"), "the update")).toContain(
+      "· updated 0s ago"
+    );
   } finally {
     await s.destroy();
   }
@@ -130,6 +144,7 @@ test("between refreshes the mark ticks with the clock, and so does the NEXT SWIT
   const clock = { t: GOLDEN_NOW };
   const s = await mount({ refresh: async () => result, now: () => clock.t });
   try {
+    await s.titleUntil((t) => t.includes("updated"), "the update");
     const first = await s.settle();
     expect(titleOf(first)).toContain("· updated 0s ago");
     const usual = (screen: string) => /switch in (\d+[dhm](?: \d+[dhm])?)/u.exec(screen)?.[1];
@@ -137,9 +152,12 @@ test("between refreshes the mark ticks with the clock, and so does the NEXT SWIT
     expect(before).toBeDefined();
     // 12 seconds, then 2 hours, on the screen's clock; no refresh in between
     clock.t += 12_000;
-    expect(titleOf(await s.settle(20))).toContain("· updated 12s ago");
+    expect(await s.titleUntil((t) => !t.includes("0s ago"), "the tick")).toContain(
+      "· updated 12s ago"
+    );
     clock.t += 2 * 3_600_000;
-    const later = await s.settle(20);
+    await s.titleUntil((t) => !t.includes("12s ago"), "the tick");
+    const later = await s.settle();
     expect(titleOf(later)).toContain("· updated 2h ago");
     expect(usual(later)).toBeDefined();
     expect(usual(later)).not.toBe(before);
@@ -152,8 +170,7 @@ test("a title too narrow for the mark drops the mark first", async () => {
   const clock = { t: GOLDEN_NOW };
   const s = await mount({ refresh: async () => result, now: () => clock.t, width: 64 });
   try {
-    const title = titleOf(await s.settle());
-    expect(title).toContain("auto-switch on");
+    const title = await s.titleUntil((t) => t.includes("auto-switch on"), "the follow state");
     expect(title).not.toContain("updated");
   } finally {
     await s.destroy();
