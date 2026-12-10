@@ -590,6 +590,15 @@ describe("the review signs only with the Claude Code login", () => {
     expect(code).toBe(0);
   });
 
+  test("a .credentials.json with only MCP logins and the login in the Keychain passes", async () => {
+    const { code } = await refusal(({ home, deps }) => {
+      writeCredentials(home, JSON.stringify({ mcpOAuth: { "linear|0": {} } }));
+      deps.keychainPresence = (service) =>
+        service === "Claude Code-credentials" ? "found" : "absent";
+    });
+    expect(code).toBe(0);
+  });
+
   const notALogin: [string, string][] = [
     ["{}", "{}"],
     ["an empty accessToken", JSON.stringify({ claudeAiOauth: { accessToken: "" } })],

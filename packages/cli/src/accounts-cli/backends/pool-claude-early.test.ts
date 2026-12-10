@@ -419,3 +419,32 @@ test("a switch mid-interval: seen at once, drawn from the new account, a fresh f
   expect(fresh.forecastWanted).toBeUndefined();
   expect(fresh.panel.computedAt).toBeGreaterThanOrEqual(at);
 });
+
+test("the full refresh builds its own forecast on the fresh reads, never the early one it stored", async () => {
+  const env = scratchEnv();
+  const reads = slowReads();
+  const r = reports();
+  const live = claudeBackend({
+    env,
+    readUsage: reads.readUsage,
+    allowanceReport: r.allowanceReport,
+  }).live!();
+  const first = await live.refresh({ panel: true });
+  if (first.kind !== "rows" || first.panel?.kind !== "view") throw new Error("expected a view");
+  expect(first.early).toBe(true);
+  expect(r.calls()).toBe(1);
+
+  const again = live.refresh({ panel: true });
+  reads.release();
+  const second = await again;
+  if (second.kind !== "rows" || second.panel?.kind !== "view") throw new Error("expected a view");
+  expect(second.early).toBeUndefined();
+  expect(r.calls()).toBe(2);
+  expect(r.overlapped()).toBe(false);
+  expect(second.panel.computedAt).toBeGreaterThan(first.panel.computedAt);
+  expect(readLatestForecast(env, Date.now())?.computedAt).toBe(second.panel.computedAt);
+
+  // Later refreshes draw the stored one again: nothing more is built.
+  await live.refresh({ panel: true });
+  expect(r.calls()).toBe(2);
+});

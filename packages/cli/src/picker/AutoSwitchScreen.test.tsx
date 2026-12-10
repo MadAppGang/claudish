@@ -510,12 +510,12 @@ test("prompt words and answers", () => {
 describe("height", () => {
   const LOGO = "██████╗██╗";
 
-  test("120x60: the whole panel, no section bar, the logo where the rows allow it", async () => {
+  test("120x60: the whole panel, no tab strip, the logo where the rows allow it", async () => {
     const ui = await mount(frame(), { width: 120, height: 60 });
     try {
       await ui.frame();
       const screen = await ui.frame();
-      expect(screen).not.toContain("[1 overview]");
+      expect(screen).not.toContain("1 overview");
       expect(screen).toContain("ACCOUNT");
       expect(screen).toContain("THIS WEEK");
       expect(screen).toContain(LOGO);
@@ -524,31 +524,31 @@ describe("height", () => {
     }
   });
 
-  test("120x30: no logo, a section bar; 2 shows the relay strip; tab cycles; LEFT NOW stays", async () => {
+  test("120x30: no logo, a tab strip; 2 shows the relay strip; tab cycles; LEFT NOW stays", async () => {
     const ui = await mount(frame(), { width: 120, height: 30 });
     try {
       await ui.frame();
       const first = await ui.frame();
       expect(first).not.toContain(LOGO);
-      expect(first).toContain("[1 overview]");
+      expect(first).toContain(" 1 overview   2 this week   3 speed ");
       expect(first).toContain("NEXT SWITCH");
       // LEFT NOW is the account list: under every page.
       expect(first).toContain("ACCOUNT");
       const week = await ui.press("2");
-      expect(week).toContain("[2 this week]");
+      expect(week).toContain("2 this week");
       expect(week).toContain("▶ predicted");
       expect(week).not.toContain("NEXT SWITCH");
       expect(week).not.toContain("SPEED");
       expect(week).toContain("ACCOUNT");
       const speed = await ui.press("tab");
-      expect(speed).toContain("[3 speed]");
+      expect(speed).toContain("3 speed");
       expect(speed).toContain("SPEED");
       expect(speed).not.toContain("▶ predicted");
       expect(speed).toContain("ACCOUNT");
       const back = await ui.press("shift+tab");
-      expect(back).toContain("[2 this week]");
-      // The section bar names its key; every hint stays.
-      expect(back).toContain("tab next section");
+      expect(back).toContain("▶ predicted");
+      // The tab strip names its key; every hint stays.
+      expect(back).toContain("tab next");
       expect(back).toContain("esc  back");
       expect(ui.choices).toEqual([]);
     } finally {

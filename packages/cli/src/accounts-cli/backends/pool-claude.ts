@@ -1257,7 +1257,13 @@ function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
         deps.env ?? process.env
       );
       noteSwitches(facts);
-      const built = livePanel(deps, withSeenSwitch(facts));
+      const startedAt = Date.now();
+      // A report built here, on the stored readings, is stored as the latest forecast: the full
+      // refresh, on fresh reads, builds its own rather than drawing this one again.
+      const built = livePanel(deps, withSeenSwitch(facts)).then((p) => {
+        if (p.kind === "view" && p.computedAt >= startedAt) wantFresh = true;
+        return p;
+      });
       earlyReport = built;
       const panel = await built;
       if (panel.kind !== "view") return null;

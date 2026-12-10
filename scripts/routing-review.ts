@@ -434,7 +434,11 @@ function consoleKeyRefusal(
   return undefined;
 }
 
-/** A claude.ai login: an OAuth access token in `.credentials.json`, or the Keychain login item. */
+/**
+ * A claude.ai login: an OAuth access token in `.credentials.json`, or the Keychain login item. A
+ * `.credentials.json` without one (Claude Code keeps MCP servers' logins there too) leaves the
+ * Keychain item to decide.
+ */
 function loginRefusal(childEnv: Record<string, string>, deps: CredentialDeps): string | undefined {
   const credentialsPath = join(claudeCodeConfigDir(childEnv, deps.cwd), ".credentials.json");
   const credentials = jsonObjectAt(credentialsPath);
@@ -445,7 +449,6 @@ function loginRefusal(childEnv: Record<string, string>, deps: CredentialDeps): s
         ? (oauth as Record<string, unknown>).accessToken
         : undefined;
     if (typeof token === "string" && token !== "") return undefined;
-    return `${credentialsPath} holds no claude.ai login; ${LOGIN_ADVICE}`;
   }
   const loginItem = keychainAny(
     claudeCodeSecureStorageServices("-credentials", childEnv, deps.cwd),
@@ -453,6 +456,9 @@ function loginRefusal(childEnv: Record<string, string>, deps: CredentialDeps): s
   );
   if (loginItem === "found") return undefined;
   if (loginItem === "failed") return "the macOS Keychain did not answer for the login item";
+  if (credentials !== undefined) {
+    return `${credentialsPath} holds no claude.ai login and the Keychain has no login item; ${LOGIN_ADVICE}`;
+  }
   return `Claude Code has no login; ${LOGIN_ADVICE}`;
 }
 
