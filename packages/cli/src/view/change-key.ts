@@ -45,5 +45,7 @@ export function paneChangeKey(snap: PaneSnapshot): string {
     recent?.length ?? 0,
     recent?.[recent.length - 1]?.at ?? null,
     activityBucket(snap.lastActivityAt),
+    snap.dialog?.id ?? null,
+    snap.dialogsDriven?.length ?? 0,
   ]);
 }

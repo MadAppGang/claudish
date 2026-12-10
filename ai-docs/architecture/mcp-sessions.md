@@ -83,10 +83,41 @@ prompt. Any accepted send makes a one-shot session interactive. The answer is
 `{success:true, queued}` or `{success:false, reason, state}` with `reason` one of `terminal`,
 `delivery_unavailable`, `unsupported_command`, `unknown_session`.
 
+**AWAITING_DIALOG, and `send_input {option}`.** A session held at boot by a Claude Code dialog that
+claudish does not answer itself (`pane-session.md` § Boot: everything off the closed safe list —
+workspace trust, bypass, an API key, an MCP server, any unknown dialog) waits in AWAITING_DIALOG
+(activity `dialog`) with no timer of claudish's own; the session's `timeout_seconds` still
+applies. `create_session` launches its pane with `dialogAnswerable` on; that is what lets it wait
+(a launch nobody polls, such as `team` `judge`, fails such a dialog at once). Its `list_sessions`
+row and `get_diagnostics` carry `dialog` (`id`, `header`, `text`, `options`, `default`; `dialog` in
+diagnostics is the snapshot's `{id, header, text, options, defaultIndex}`), present only while it
+waits, its words through `redactSecrets`. The `id` changes whenever the dialog's words change while
+it waits. A text send there stays queued for the first prompt and never presses Esc: a boot dialog
+is never declined by a send. The caller answers it with `send_input {session_id, option,
+dialog_id}` — `option` instead of `text`; both or neither is `invalid_args`, keeping the 20-tool
+surface; `option` without `dialog_id` is `invalid_args` naming `dialog_id`, and the pane is not
+asked — which chooses the option with that label (exact, then ignoring case) and answers
+`{success:true, chosen, state}` (STARTING again, the boot clock restarted) or `{success:false,
+reason, state, options?, dialog?}` with `reason` one of `no_dialog`, `unknown_option` (the options
+listed), `dialog_changed` (`dialog_id` is not the waiting dialog's id, or the screen no longer
+shows the dialog that was published; no key was written, and `dialog` is the one waiting now when
+one is), `not_ready` (the pane's connection was replaced and is not bound yet, or no frame of it
+has arrived; no key), `key_unconfirmed` (an earlier key to this dialog got no reply or an error
+reply; no key until a newer frame shows what happened), `not_selected` (the `❯` never reached the
+option within 3 s, so no Enter), `terminal`, `unknown_session`. On `not_ready` or
+`key_unconfirmed`, poll and answer again with the row's current `dialog.id`. A `Press Enter to continue` boot screen is a dialog with the one option
+`Enter`. A safe-list dialog claudish pressed itself is listed in the row's
+`dialogs_driven` (`{name, header, chosen}`, diagnostics `dialogsDriven`), present once there is
+one. `events.jsonl` gets one `{type:"dialog", action:"driven", name, chosen}` line per pressed
+safe dialog and one `{type:"dialog", action:"answered", header, chosen}` line per caller answer.
+`waits.jsonl` opens a wait on AWAITING_DIALOG like the other two waiting states, and the session
+event is `awaiting_dialog`.
+
 **Persistence is redacted and bounded.** `output.log` holds each settled turn's answer prose, plus
 claudish's own `[claudish] <STATE> <reason>: <detail>` note on a session that did not complete.
-`events.jsonl` holds claudish's own records — `state` transitions, `tool` changes, `anomaly` keys and
-one `{type:"assistant", message:{id}, at}` line per main-chain message id — `redactSecrets`-filtered
+`events.jsonl` holds claudish's own records — `state` transitions, `tool` changes, `anomaly` keys,
+`dialog` lines (above) and one `{type:"assistant", message:{id}, at}` line per main-chain message
+id — `redactSecrets`-filtered
 per line and capped at 4 MB (`{"type":"claudish_truncated"}` marks the cut); message content is not
 copied, because the transcript already holds it. `screen.txt` is the pane's final screen, redacted,
 written at the terminal transition. These files and the transcript are what `get_diagnostics`
@@ -948,8 +979,9 @@ an `@inline` copy.
 #### A work_dir child's folder trust
 
 A pane child in a folder Claude Code has not trusted stops at its trust dialog ("Do you trust the
-files in this folder?"), which claudish never answers (`pane-session.md` § boot dialogs), and the
-session ended `first_run_dialog`. The MCP caller named that work_dir, so before the pane starts
+files in this folder?"), which claudish never answers (`pane-session.md` § boot dialogs): the
+session waits in AWAITING_DIALOG until the caller answers it (before that state existed it ended
+`first_run_dialog`). The MCP caller named that work_dir, so before the pane starts
 `ensureWorkDirTrust` (`mcp-session/work-dir-trust.ts`) records the trust Claude Code records when
 its dialog is accepted. claudish writes the trust; it never presses the dialog. `spawn.json`
 records the outcome as `workDirTrust`.

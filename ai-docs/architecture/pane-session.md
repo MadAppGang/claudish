@@ -249,7 +249,7 @@ local override (#99130), and it delays SessionStart by about 250 ms. Parked in `
 trigger. Nor is any of its prompt paths, the messaging socket or an argv first prompt a delivery
 route: a pane child receives every prompt the way a user gives it — typed, pasted, or an image paste.
 
-## Boot: ready when the gate says so, and never accept a dialog
+## Boot: ready when the gate says so, and answer only a dialog on the safe list
 
 Boot is ready when the input gate's published `input.ready` is true. claudish no longer reads the
 box for it: magmux's readiness already requires the box and a raw terminal both still for 1 s, AND
@@ -272,31 +272,122 @@ a clean `prompt_not_accepted` at the deadline with one copy sent. A rising count
 `gate_text_mismatch_box_empty` is a boot floor too short for some Claude Code.
 
 What blocks boot is decided by **the gate not being ready on a screen static for 5 s**
-(`BOOT_STATIC_MS`), and named by the gate's dialog kind first, the screen's words second:
+(`BOOT_STATIC_MS`). Such a screen under a `dialog:<kind>` reason, or under a reason with no kind
+over a screen that reads as a dialog, is read as one (`readBootDialog`: the region below the last
+full-width rule, its first row as the header, the option block that holds the ONE `❯` row; a
+screen with no `❯` row whose choice is the footer `Press Enter to continue` reads as a dialog with
+the one option `Enter`) and classified (`classifyBootDialog`). What happens to a dialog claudish
+does not press depends on whether anyone can answer it: `PaneSessionOptions.dialogAnswerable`,
+true for MCP `create_session` and `team` mode `run` (the caller polls and answers), false
+(the default) for `team` modes `judge` and `run-and-judge` and the CLI `team` command, where a
+waiting slot would hang the call with nobody to answer.
 
 | gate (static 5 s, not ready) | outcome |
 |---|---|
-| `dialog:trust`, `dialog:bypass`, `dialog:api_key`, `dialog:onboarding` | FAILED `first_run_dialog`, the dialog's words from the screen (`dialogText`) in `detail` |
-| any reason, with a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `Is this a directory you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`) | FAILED `first_run_dialog`; magmux files a reworded boot dialog under `select`. The `--add-dir` trust dialog ("Adding a new directory:", 2.1.333) arrives as `dialog:select` (fixture `dialog-trust-add-dir`, measured live) and was `boot_blocked` until its marker was listed |
 | `vim_mode` | FAILED `boot_blocked`, `vim editing mode is on (-- INSERT -- under the box)` |
-| `dialog:select` or another `dialog:*` | FAILED `boot_blocked`, screen text in `detail` |
-| `starting`, `terminal_not_ready`, `no_input_box` with choice markers on screen (`Press Enter to continue`, numbered Yes/No rows, a selection footer — e.g. `New MCP server found in this project`, which magmux has no kind for) | FAILED `boot_blocked`, screen text in `detail` |
-| not ready at 90 s | FAILED `boot_timeout`, or `boot_blocked` when the screen is static and the gate names a dialog or the screen names something; `detail` ends `gate: <reason> (<detail>)` |
+| a dialog on the closed safe list (`SAFE_BOOT_DIALOGS`), not pressed before | ONE Enter on its `❯` default; booting goes on. Recorded in `dialogs_driven` and as an `events.jsonl` `{type:"dialog", action:"driven", name, chosen}`. Either way of `dialogAnswerable` |
+| any other dialog whose options read: `dialog:trust`, `dialog:bypass`, `dialog:api_key`, `dialog:onboarding`, `dialog:permission`/`plan`/`question`, a `dialog:select` whose header or options are not on the list (the `--add-dir` trust dialog "Adding a new directory:", 2.1.333, fixture `dialog-trust-add-dir`), a kindless `starting`/`terminal_not_ready`/`no_input_box` choice screen such as `New MCP server found in this project`, a `Press Enter to continue` screen, any unknown one; or a safe-list dialog still drawn after its press, or whose press was withheld or failed | `dialogAnswerable`: AWAITING_DIALOG (phase `DIALOG`), its `id`, `header`, `text`, `options` and `default` on the row; no second press. Otherwise FAILED with the dialog's words in `detail`: `first_run_dialog` for a boot kind (`dialog:trust`, `bypass`, `api_key`, `onboarding`) or a named first-run marker on screen (`Choose the text style`, `Is this a project you created or one you trust`, `Is this a directory you created or one you trust`, `running in Bypass Permissions mode`, `Detected a custom API key in your environment`; magmux files a reworded boot dialog under `select`), `boot_blocked` for another `dialog:*` or a kindless choice screen |
+| a dialog whose options cannot be read (two `❯` rows, no `❯` row and no `Press Enter to continue` footer) | FAILED `boot_blocked`, its words in `detail` |
+| not ready at 90 s of the boot clock | FAILED `boot_timeout`, or `boot_blocked` when the screen is static and the gate names a dialog or the screen names something; `detail` ends `gate: <reason> (<detail>)` |
+
+**One key at a time, judged on a newer frame.** After claudish writes a key to a boot dialog (the
+safe press's Enter, or any key of a caller's answer) boot judges no dialog until a frame NEWER than
+the one the key was written on (`screen.seq` above the seq at the write) has been static 5 s, and no
+second key is written while a key write's reply is pending (`dialogKey`). The frame the key was
+written on still shows the dialog the key answered: judging it again read a pressed safe dialog as
+"still drawn" and moved the slot to AWAITING_DIALOG 250 ms after the press (and let `team run`
+return early), and a second tick could write a second Enter before the first redraw.
+
+A dialog key is written only on a connection that passed its binding check AND whose own frame
+is the screen in hand (`dialogKeysReady`: `lastFrameGen === trustedGen`, input not withheld). After
+a reconnect the cached screen is the OLD connection's picture; a key judged against it may land on
+another screen, so the safe press waits for a frame of the new connection and `answerDialog`
+answers `not_ready` with no key. A key whose write got no reply or an error reply may or may not
+have reached the pane: it is never retried. Further answers refuse `key_unconfirmed` until a newer
+frame arrives; with nobody to answer, an unconfirmed safe press fails `boot_blocked`. When no newer
+frame arrives within 5 s of a key's reply, boot takes the dialog as still drawn
+(`keyBroughtNoFrame`): with `dialogAnswerable` it waits in AWAITING_DIALOG (the
+`key_unconfirmed` lock released), otherwise it fails `first_run_dialog` with the dialog's words.
+That bound is the static window, never the 90 s boot deadline: `BOOT_STATIC_MS` is also how long
+claudish waits for a redraw after a key before it treats the dialog as still drawn, and only on a
+frame of the trusted connection. A frame that arrives later and changes the dialog makes an answer
+to the republished id fail `dialog_changed`, because the screen is read again before every key.
+
+**Safe** means ALL five hold: the gate files it under `dialog:select` or under no kind at all
+(`starting`, `terminal_not_ready`, `no_input_box`), never a boot kind nor a runtime one; no named
+first-run marker is on screen; its header matches an entry of the closed list; its options were
+read with one `❯` default; and every option label matches one of that entry's option patterns, the
+`❯` row matching the FIRST. The list's one entry is `autocompact_default`
+(`/^Autocompact now defaults to \d+k tokens\b/`, Claude Code 2.1.34x, fixture
+`dialog-autocompact`), options `/^Apply \(all models\)$/` (the default), `/^Apply \(.+ only\)$/`,
+`/^Keep \d+k$/`: an announcement whose `❯` row applies the announced default, filed under
+`dialog:select` (its footer `enter to confirm · esc to close` matches no claudish footer). Before
+this rule it ended every slot `boot_blocked` 5 s after it settled. The header alone is not enough:
+an unknown option on the row, or the `❯` on another option, means the dialog is not the one that
+was read, and pressing its default would answer a question nobody saw. A new safe dialog is a new
+list entry plus its captured screen. A structural rule ("press the `❯` row of any dialog") is wrong:
+every 2.1.290 boot dialog defaults to `❯ No, exit`, which exits the child, and the MCP-server
+dialog's answer is an access decision. Unknown is dangerous, so the list is closed. A `Press Enter
+to continue` dialog is never safe.
+
+**Waiting in DIALOG.** Nothing runs on a timer there: `evalBoot` does not run and a team slot has
+no deadline (a `create_session`'s own `timeout_seconds` still applies). No key is pressed, and a
+caller's text send stays queued for the first prompt: the queue presses Esc only in `QUESTION` and
+`PERMISSION`, so a boot dialog is never Escaped. The published dialog's `header`, `text` and
+`options` pass through `redactSecrets`, the redaction a failure's `detail` gets: a path or an
+environment line on a trust or MCP-server dialog can carry a credential, and the row is read by
+every poller and viewer. The header a driven safe dialog records in `dialogs_driven` is redacted
+the same way. It carries an `id` that changes whenever its words change while it waits
+(`evalDialog` publishes the dialog again when the same header is redrawn with other rows, a
+workspace path for one); where the `❯` stands does not count as a change. Identity is judged on
+the RAW words (`bootDialogRaw`, never published): two secrets that redact to the same mask are two
+dialogs, and an id read before the second one is refused. The id is a counter
+(`<paneId>-dialog-<n>`), not a hash: it changes whenever the dialog's raw words change, and the
+same words drawn again later get a new one. The id is part of the view change key
+(`view/change-key.ts`), so a viewer sees the new dialog. The caller answers by label
+(`answerDialog`, MCP `send_input {option, dialog_id}`, `team mode:"answer"` with `option` and
+`dialog_id`); the id is required (`dialog_id_required` from the pane with the dialog waiting,
+`invalid_args` naming `dialog_id` from MCP), and one other than the waiting dialog's id is
+`dialog_changed` with the dialog waiting now, and no key. An answer while a key is unconfirmed is
+`key_unconfirmed`; on a connection that is not bound or has no frame of its own yet it is
+`not_ready`; both write nothing. Before EVERY key write the screen is read again and must still
+show the same dialog (same header, options and words); a dialog that changed is published under a
+new id and answered `dialog_changed`, one that is gone answers `dialog_changed` with no dialog,
+both with no key, so an answer never lands on a dialog the caller did not see, nor on a cached
+frame. The label is matched exactly, then ignoring case; the arrow keys (`down`/`up`, target minus
+the current `❯` row) go in one ungated send; a frame showing the `❯` on the target row (read every
+25 ms, at most 3 s — evidence, not a timed send; none gives `not_selected` and no Enter); then
+Enter, back to BOOTING. An answer naming the option already under the `❯`, and the `Enter` of a
+`Press Enter to continue` dialog, is the Enter alone, with no arrow key and no selection wait.
+`not_selected` means the highlight never reached the option and no Enter was written; an Enter
+whose write was not confirmed is `key_unconfirmed`. When the gate turns ready, the session goes
+back to BOOTING at once. When the dialog leaves the screen with no answer from claudish (answered
+in a viewer, or closed on its own), it goes back only once the other screen has been static for
+5 s: a single frame mid-redraw with no readable dialog is not an answer, and the same dialog drawn
+again keeps its id and records no `dialog_answered`. Either way the boot clock
+restarts (`bootClockFrom`): the 90 s boot bound, the gate wait's end and the created prompt's 90 s
++ 120 s record-wait cap all count from the answer, so a session that waited minutes for its caller
+does not fail `boot_timeout` on its first tick. A pressed safe dialog does not restart it (it
+spends about 5 s of the 90). `first_run_dialog` stays a boot outcome only where nobody can answer
+(`dialogAnswerable` off), and the admission-time stop when a boot dialog kind opens while a prompt
+is being delivered.
 
 Under `--agent` the top rule carries the agent's name at its right end (`──── dev:reviewer ─`);
 until 10.4.2 claudish's own box test refused that one label and every slot given an `agent` failed
 `boot_timeout` at 90 s with a ready box on screen (fixture `repl-boot-agent`). The gate's
 `registry_idle_gate_starting` comparison is the canary for the same class of miss on magmux's side.
 
-**Nothing is ever auto-accepted.** Every 2.1.290 boot dialog has `❯ No, exit` as its default, and
-pressing one on the user's behalf (enabling a project's MCP servers, accepting an API key) is a
-decision claudish has no standing to make. Folder trust is the one decision the MCP caller makes
-itself, by naming `work_dir`: before a `create_session` pane starts, claudish WRITES that folder's
-trust into Claude Code's `.claude.json` (`projects[<real path>].hasTrustDialogAccepted`, under
-Claude Code's own lock, only when the folder is not trusted yet), so the trust dialog never
-draws. It never presses the dialog: a folder it could not record (an unreadable config, a held
-lock, the home folder) still stops at `dialog:trust` and ends `first_run_dialog`
-(`mcp-sessions.md` § A work_dir child's folder trust). claudish also records trust for its own
+**Only the safe list is pressed.** Every 2.1.290 boot dialog has `❯ No, exit` as its default, and
+answering one on the user's behalf (enabling a project's MCP servers, accepting an API key) is a
+decision claudish has no standing to make: those wait in AWAITING_DIALOG for the caller, or fail
+the session where no caller can answer. Folder
+trust is the one decision the MCP caller makes itself, by naming `work_dir`: before a
+`create_session` pane starts, claudish WRITES that folder's trust into Claude Code's
+`.claude.json` (`projects[<real path>].hasTrustDialogAccepted`, under Claude Code's own lock, only
+when the folder is not trusted yet), so the trust dialog never draws. It never presses the dialog:
+a folder it could not record (an unreadable config, a held lock, the home folder) still stops at
+`dialog:trust` and waits in AWAITING_DIALOG for the caller's answer (`mcp-sessions.md` § A
+work_dir child's folder trust). claudish also records trust for its own
 pane root (`sockRootFor(env)`), once per root per process, before a `team` slot or a
 `create_session` pane starts (`ensurePaneRootTrust`). Every pane passes a fresh, random
 `launch-XXXXXX` folder under that root as `--add-dir`, and Claude Code 2.1.333 asks about an
@@ -1891,7 +1982,8 @@ terminals absorb, so a late pane `exit` cannot overturn a CANCELLED or TIMEOUT.
 
 | phase | wire state | leaves by |
 |---|---|---|
-| BOOTING | STARTING | gate `ready` (IDLE, or ADMITTING with a queued prompt); boot dialog, blocked screen, 90 s → FAILED; binding check failed → FAILED `pane_lost` |
+| BOOTING | STARTING | gate `ready` (IDLE, or ADMITTING with a queued prompt); a boot dialog off the safe list (or a safe one still drawn after its press) → DIALOG when `dialogAnswerable`, else FAILED `first_run_dialog` / `boot_blocked`; vim mode, an unreadable dialog, 90 s → FAILED; binding check failed → FAILED `pane_lost` |
+| DIALOG | AWAITING_DIALOG (activity `dialog`) | the caller's answer, the gate turning ready, or another screen static for 5 s → BOOTING with the boot clock restarted; no timer |
 | ADMITTING | STARTING for the prompt the session was created with, else RUNNING | gate `ok` with history evidence, or the witness → RUNNING; a stop row (vim mode, boot dialog, `bad_request`, an unexpected code), a panel command, or 30 s (with Enter pressed and no proof, the end of the record wait) → FAILED `prompt_not_accepted` / `first_run_dialog` (created prompt) or back to IDLE with `send_not_accepted` (a later send); an unaccepted hook injection in a one-shot session → SETTLING (`hook_admit_abandoned`), which concludes on the chain so far |
 | RUNNING | RUNNING | question → QUESTION; permission → PERMISSION; `decide` → IDLE (`continue`) or COMPLETED / EMPTY / FAILED; with a hook binding and idle work, `settle_hold` → SETTLING |
 | SETTLING | RUNNING (activity `hook`) | only with a hook binding: the settled turn is recorded and `sessionIdle` runs. `hold_inject` → IDLE (an injection is admitted next); `hold_rewake` → RUNNING (same turn); `turn_continue` → IDLE; the verdict → COMPLETED / EMPTY / FAILED. See [`hooks.md`](hooks.md) |
@@ -1912,8 +2004,11 @@ A peer's Claude Code mod polls claudish at about 1 Hz to draw every slot and ses
 types live in **`pane/contract.ts`**, the single source; within version 1 no field changes meaning or
 type and new fields may only be added.
 
-- `SlotState` is a closed set of ten: STARTING, RUNNING, AWAITING_INPUT, AWAITING_PERMISSION
-  (non-terminal), COMPLETED, FAILED, CANCELLED, TIMEOUT, EMPTY, SHAPE_MISMATCH (terminal).
+- `SlotState` is a closed set of eleven: STARTING, RUNNING, AWAITING_INPUT, AWAITING_PERMISSION,
+  AWAITING_DIALOG (non-terminal), COMPLETED, FAILED, CANCELLED, TIMEOUT, EMPTY, SHAPE_MISMATCH
+  (terminal). AWAITING_DIALOG (a boot dialog waiting for the caller; the row's additive `dialog`
+  and `dialogs_driven` fields) was added within v1 the same way: a reader that does not know it
+  reads it as not finished.
   `FailureReason` is a closed set of fifteen, produced by both owners. SHAPE_MISMATCH (a team slot
   whose answer missed `require_pattern`, reason `shape_mismatch`; a session never reaches it) was
   added within v1 with no version bump, as `resize` and `allowance` were: the installed mod

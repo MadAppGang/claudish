@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -41,6 +42,7 @@ import {
   ContractErrorException,
   DEFAULT_PANE_COLS,
   DEFAULT_PANE_ROWS,
+  type DialogAnswer,
   type FailureReason,
   type FinalVerdict,
   MAX_LIVE_PANES,
@@ -52,6 +54,7 @@ import {
   SLOT_STATES,
   type ScrollRequest,
   type SettledTurn,
+  type SlotDialog,
   type SlotRow,
   type SlotState,
   TERMINAL_STATES,
@@ -80,6 +83,7 @@ import {
   requestedAgentOf,
   reservePanes,
   resolveProvider,
+  slotDialogOf,
   sockRootFor,
   startPaneSession,
   toSlotRow,
@@ -210,6 +214,12 @@ export interface TeamStatus {
 
 export interface TeamRunOptions {
   claudeFlags?: string[]; // extra flags passed to child claudish (checked by checkChildFlags)
+  /**
+   * The caller polls the run and can answer a slot's boot dialog (`answerTeamSlotDialog`), so
+   * such a slot waits in AWAITING_DIALOG. Absent or false: nobody would answer, and the slot
+   * fails at once (`PaneSessionOptions.dialogAnswerable`).
+   */
+  dialogAnswerable?: boolean;
   /**
    * The Claude Code conversation that delegated this run (`parentSessionForCall`),
    * passed to every slot as `CLAUDISH_PARENT_SESSION`: the slot's proxy records it as
@@ -943,6 +953,64 @@ export async function resizeTeamSlot(
   if (!isTerminalState(e.session.snapshot().state)) viewServices?.claims.claim(target, caller);
   return stamp({ ...where, ...(await e.session.resize(cols, rows)) });
 }
+
+/**
+ * `team(mode="answer")`: answer the boot dialog one slot waits on (AWAITING_DIALOG) with the
+ * option labelled `option` (`PaneSession.answerDialog`), addressed like `resizeTeamSlot`.
+ * `dialogId` must be the waiting dialog's id (`dialog_changed` otherwise, with the dialog
+ * waiting now in its `SlotDialog` shape). An answer is recorded in the slot's
+ * `work/<slot>/events.jsonl` as the `{type:"dialog", action:"answered"}` line a session's
+ * `events.jsonl` gets. A slot whose pane never spawned answers `no_dialog`. Throws
+ * `ContractErrorException`: `unknown_run`, `unknown_slot`.
+ */
+export async function answerTeamSlotDialog(
+  path: string | undefined,
+  slot: string,
+  option: string,
+  runId: string | undefined,
+  dialogId: string
+): Promise<{ run_id: string; path: string; slot: string } & TeamDialogAnswer> {
+  const run = addressRun(path, runId);
+  if (!run) throw unknownRun(path, runId);
+  const e = run.slots.get(slot);
+  if (!e)
+    throw new ContractErrorException(
+      "unknown_slot",
+      `run ${run.runId} has no slot ${JSON.stringify(slot)}`
+    );
+  const where = { run_id: run.runId, path: run.path, slot };
+  if (!e.session) return { ...where, ok: false, reason: "no_dialog" };
+  const header = e.session.snapshot().dialog?.header ?? null;
+  const r = await e.session.answerDialog(option, dialogId);
+  if (r.ok) {
+    appendSlotEvent(run.path, slot, {
+      type: "dialog",
+      action: "answered",
+      header,
+      chosen: r.chosen,
+      at: new Date().toISOString(),
+    });
+    return { ...where, ...r };
+  }
+  const { dialog, ...refusal } = r;
+  return { ...where, ...refusal, ...(dialog ? { dialog: slotDialogOf(dialog) } : {}) };
+}
+
+/** One redacted line in a slot's `work/<slot>/events.jsonl`. A record is never load-bearing. */
+function appendSlotEvent(path: string, slot: string, record: Record<string, unknown>): void {
+  try {
+    const dir = join(path, "work", slot);
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "events.jsonl"), `${redactSecrets(JSON.stringify(record))}\n`);
+  } catch {
+    /* the answer stands without its record */
+  }
+}
+
+/** `DialogAnswer` with a changed dialog in its contract shape (`SlotDialog`). */
+export type TeamDialogAnswer =
+  | Extract<DialogAnswer, { ok: true }>
+  | (Omit<Extract<DialogAnswer, { ok: false }>, "dialog"> & { dialog?: SlotDialog });
 
 /**
  * Contract G: scroll one slot's transcript view (`PaneSession.scroll`), addressed like
@@ -2308,6 +2376,7 @@ async function startModelsIn(
         shape: "one-shot",
         initialPrompt: inputContent,
         readAvailable,
+        dialogAnswerable: opts.dialogAnswerable === true,
         decide: (turn) => teamDecide(e, turn),
         onBlocked: (b) => teamOnBlocked(e, b),
         onTransition: (t) => onSlotTransition(e, t.snap),

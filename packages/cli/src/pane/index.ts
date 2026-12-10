@@ -5,7 +5,7 @@
  */
 
 export * from "./contract.js";
-export { toSlotRow } from "./slot-row.js";
+export { dialogFieldsOf, slotDialogOf, toSlotRow } from "./slot-row.js";
 export { REASON_DETAIL_MAX_CHARS, reasonDetail, upstreamRecordsFor } from "./reason-detail.js";
 export { deliveryRefusal } from "./prompt-delivery.js";
 export {
@@ -38,6 +38,7 @@ export {
   sweepOrphanPanes,
 } from "./pane-registry.js";
 export {
+  type DialogAnswer,
   type PaneBlock,
   type PaneDiagnostics,
   type PaneLastSend,
@@ -119,6 +120,6 @@ export {
   type TranscriptSource,
   writerLiveness,
 } from "./transcript-page.js";
-export type { FinalVerdict, PaneSnapshot, SettledTurn } from "./types.js";
+export type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
 export { chainAnswerOf } from "./types.js";
 export type { Phase } from "./slot-state.js";

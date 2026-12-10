@@ -16,6 +16,8 @@ const ALL_EVENTS: PhaseEvent[] = [
   "boot_dialog",
   "boot_blocked",
   "boot_deadline",
+  "boot_dialog_wait",
+  "dialog_answered",
   "admit",
   "prompt_accepted",
   "admit_deadline",
@@ -47,6 +49,8 @@ describe("slot-state transition table (§5)", () => {
     ["BOOTING", "boot_dialog", "FAILED"],
     ["BOOTING", "boot_blocked", "FAILED"],
     ["BOOTING", "boot_deadline", "FAILED"],
+    ["BOOTING", "boot_dialog_wait", "DIALOG"],
+    ["DIALOG", "dialog_answered", "BOOTING"],
     ["ADMITTING", "prompt_accepted", "RUNNING"],
     ["ADMITTING", "admit_deadline", "FAILED"],
     ["ADMITTING", "admit_abandoned", "IDLE"],
@@ -109,7 +113,7 @@ describe("slot-state transition table (§5)", () => {
   test("the table has exactly the listed legal edges plus the four any-live edges", () => {
     let count = 0;
     for (const p of PHASES) count += Object.keys(TRANSITIONS[p]).length;
-    expect(count).toBe(legal.length + 4 * 7);
+    expect(count).toBe(legal.length + 4 * 8);
   });
 
   test("no wait turns into another wait: no QUESTION/PERMISSION/IDLE edge between them", () => {

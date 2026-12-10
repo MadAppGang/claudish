@@ -191,7 +191,7 @@ as `work_dir`. `create_session` is in the session tool group, which the default
 (`CLAUDISH_MCP_TOOLS` unset or `all`) includes.
 
 **Parameters:**
-- `mode` (required) - One of: `run`, `status`, `list`, `capture`, `cancel`, `resize`, `scroll`, `transcript`, `replay`, `judge`, `run-and-judge`
+- `mode` (required) - One of: `run`, `status`, `list`, `capture`, `cancel`, `resize`, `scroll`, `transcript`, `replay`, `answer`, `judge`, `run-and-judge`
 - `path` - Session directory path (must be within current working directory). Required by every mode except `list`
 - `models` - Model IDs to run (required for `run` and `run-and-judge`). Native Claude names (`opus`, `sonnet`, `haiku`, `internal`) are runnable slots too
 - `user_required_provider` - The `models` / `judges` entries whose provider you, the user, named, exactly as written there. A `provider@` on a cloud catalog model is removed so claudish routing picks the provider from your setup; the answer names what was removed. Local providers, custom URLs and chains are never changed
@@ -205,8 +205,10 @@ as `work_dir`. `create_session` is in the session tool group, which the default
 - `agent` - Claude Code subagent every slot runs as (e.g. `dev:reviewer`); an unknown agent fails the slot `agent_rejected`
 - `task_type` - A short label shown beside each slot, e.g. `research`, `review`, `implement`. It is a label only: it changes nothing about where a slot runs, so an `implement` or `test` run still puts every slot in your own checkout
 - `claude_flags` - Other Claude Code flags and their values, space-separated, never positional text (write `--allowedTools Read,Bash`; a value after a Claude Code switch, as in `--brief now`, would be the session's first prompt and is refused). Flags that would break the interactive pane (`-p`, `--output-format`, `--resume`, …) and print-mode-only flags (`--max-turns`, `--max-budget-usd`, …) are refused
-- `slot` - For `capture`, `resize`, `scroll`, `transcript` and `replay` (required) and `cancel` (omit to stop the whole run): the anonymised slot id
-- `run_id` - For `status`, `capture`, `cancel`, `resize`, `scroll`, `transcript` and `replay`: the `run_id` a `run` answer returned; addresses that run even after a newer run reused the path. Omit it for the newest run at `path`
+- `slot` - For `capture`, `resize`, `scroll`, `transcript`, `replay` and `answer` (required) and `cancel` (omit to stop the whole run): the anonymised slot id
+- `option` - For `answer` (required): the label of the dialog option to choose, one of the slot row's `dialog.options` (case is ignored when no label matches exactly)
+- `dialog_id` - For `answer` (required): the slot row's `dialog.id`. If the dialog changed since you read it, nothing is pressed and the answer is `reason: "dialog_changed"` with the new `dialog`. `not_ready` and `key_unconfirmed` mean nothing could be pressed safely yet: poll `status` and answer again
+- `run_id` - For `status`, `capture`, `cancel`, `resize`, `scroll`, `transcript`, `replay` and `answer`: the `run_id` a `run` answer returned; addresses that run even after a newer run reused the path. Omit it for the newest run at `path`
 - `since_seq`, `spans` - For `capture` only: see `capture_session`
 - `cols`, `rows` - For `resize` (required): see `resize_session`. For `replay` (optional): see `replay_session`
 - `by`, `to` - For `scroll` (exactly one): see `scroll_session`
@@ -224,14 +226,18 @@ as `work_dir`. `create_session` is in the session tool group, which the default
 | `scroll` | Scroll one slot's transcript view by `by` rows or `to:"end"`; answers `{run_id, path, slot, seq}` (same rules as `scroll_session`) |
 | `transcript` | One slot's conversation as text lines, at most 200 lines and 32,000 bytes per call, paged with `since`; answers `{run_id, path, slot, cursor, lines, more, final}` (same rules as `transcript_session`). Without `run_id` it reads the newest run at `path`, from its `status.json` once the server no longer holds the run |
 | `replay` | Open one finished slot's real interface read only; answers `{replay_id, seq}` (same rules as `replay_session`). Needs the session tools: under `CLAUDISH_MCP_TOOLS=agentic` it answers `invalid_args` |
+| `answer` | Choose `option` on the boot dialog one `AWAITING_DIALOG` slot waits on; answers `{run_id, path, slot, ok, chosen}` or `{run_id, path, slot, ok:false, reason, options?, dialog?}`. The slot goes back to `STARTING` and boots on |
 | `judge` | Blind-vote on existing outputs in the session directory |
 | `run-and-judge` | Full pipeline: run models, then judge the outputs; holds the call open for the whole run |
 
 No slot is ever stopped on a timer once its prompt is accepted. A slot inside a long build or test
 suite can be silent for minutes and still be working; read `idle_seconds` and `activity`, and use
 `cancel` if you decide a slot is stuck. A slot that stops on a question or a permission dialog it
-cannot answer is FAILED `blocked`, with the question in its detail. A path holds at most one active
-run.
+cannot answer is FAILED `blocked`, with the question in its detail. A slot held at boot by a
+Claude Code dialog waits in `AWAITING_DIALOG` (its row's `dialog` holds the text and options) until
+`answer` chooses an option; `run` returns with it waiting, and no timer ends it. In `judge` and
+`run-and-judge`, which give you no turn to answer, such a slot fails instead (`first_run_dialog` or
+`boot_blocked`, the dialog's text in its detail). A path holds at most one active run.
 
 **Example:**
 ```
@@ -347,6 +353,12 @@ tools, and the warning says it was renamed to `session`.
    - `AWAITING_PERMISSION`: a permission or plan-approval dialog is open (only when your
      `claude_flags` ask for one, e.g. `--permission-mode plan`). A send declines it and becomes
      the next prompt.
+   - `AWAITING_DIALOG`: Claude Code drew a dialog while booting that claudish does not answer
+     itself (workspace trust, an MCP server, a `Press Enter to continue` screen, any dialog it
+     does not know). The row's `dialog` holds its `id`, `header`, `text`, `options` and
+     `default`, with secrets redacted; choose one with
+     `send_input {session_id, option: "<label>", dialog_id: "<id>"}`. Nothing ends this wait on
+     a timer, and text sent meanwhile stays queued for the first prompt.
    - `COMPLETED`, `FAILED`, `TIMEOUT`, `CANCELLED`, `EMPTY`: finished.
 3. `send_input` may be called at any time; it is queued until the session is idle.
 4. `COMPLETED`: call `get_output` for the answer.
@@ -415,13 +427,18 @@ Send a prompt to a session. Accepted in every state that has not ended, and queu
 session is idle: during `STARTING` and `RUNNING` it waits its turn; in `AWAITING_INPUT` it is
 delivered at once; during a question or a permission dialog the dialog is declined and the text
 becomes the next prompt. Any accepted send makes a one-shot session interactive. `/clear` and
-`/resume` are not accepted.
+`/resume` are not accepted. In `AWAITING_DIALOG` a text send stays queued and never closes the
+dialog; pass `option` instead to answer it.
 
 **Parameters:**
 - `session_id` (required) - Session ID from `create_session`
-- `text` (required) - Text to send
+- `text` - Text to send
+- `option` - `AWAITING_DIALOG` only, instead of `text`: the label of the dialog option to choose (one of the row's `dialog.options`; case is ignored when no label matches exactly)
+- `dialog_id` - Required with `option`: the row's `dialog.id`, so an answer never lands on a dialog that changed after you read it
 
-**Returns:** `{ success: true, queued: <n> }`, or `{ success: false, reason, state }` with `reason` one of `terminal`, `delivery_unavailable`, `unsupported_command`, `unknown_session`.
+Exactly one of `text` and `option` is required; both or neither answers `invalid_args`.
+
+**Returns:** for `text`, `{ success: true, queued: <n> }`, or `{ success: false, reason, state }` with `reason` one of `terminal`, `delivery_unavailable`, `unsupported_command`, `unknown_session`. For `option`, `{ success: true, chosen, state }` (the session is `STARTING` again), or `{ success: false, reason, state, options?, dialog? }` with `reason` one of `no_dialog`, `unknown_option` (with the `options`), `dialog_changed` (the dialog is not the one with your `dialog_id`, or the screen changed before a key was pressed; nothing was pressed, and `dialog` is the one waiting now when there is one), `not_ready` (claudish's connection to the session's terminal was replaced and is not ready yet; nothing was pressed), `key_unconfirmed` (an earlier key to this dialog got no reply, so claudish waits for the screen to show what happened; nothing was pressed), `not_selected` (the highlight never reached the option, so nothing was chosen), `terminal`, `unknown_session`. On `not_ready` or `key_unconfirmed`, poll and answer again with the row's current `dialog.id`. `option` without `dialog_id` answers `invalid_args`.
 
 ---
 
@@ -697,7 +714,7 @@ server read these files; they are a stable contract.
 | `spawn.json` | once, before the session's pane starts; atomic | `schema`, `kind: "session"`, `sessionId`, `hostPid` (the Claude Code process running this MCP server), `mcpPid`, `startedAt`, `model`, `timeoutSeconds`, `claudeSessionId`; `launcherPid` when claudish runs through the npm launcher; `parentClaudeSessionId`, the Claude Code conversation live in the calling window when the call ran (read from Claude Code's session record for `hostPid`, else from `CLAUDE_CODE_SESSION_ID`; absent when neither has an id) |
 | `waits.jsonl` | one line each time the session starts and stops waiting for `send_input` | `{"wait":"open","since":…,"turns":…}` then `{"wait":"closed","since":…,"at":…,"to":…}`. Written by interactive sessions, and by any session stopped on a question or permission dialog; append-only, so a wait that opened and closed between two reads still shows. Stops at 1 MB |
 | `meta.json` | once, when the session ends, before its pane is closed | the final record: `status`, `terminalReason`, `exitCode`, `turnsCompleted`, `toolCallCount`, `costUsd` (null for native Claude models), plus `state`, `detail`, `tokensIn`, `tokensOut`, and `parentClaudeSessionId` exactly when `spawn.json` has it |
-| `events.jsonl` | while the session runs | claudish's own records: state changes, tools, anomalies, and one `{"type":"assistant","message":{"id":…}}` line per model reply. Capped at 4 MB |
+| `events.jsonl` | while the session runs | claudish's own records: state changes, tools, anomalies, one `{"type":"assistant","message":{"id":…}}` line per model reply, and one `{"type":"dialog","action":"driven","name":…,"chosen":…}` or `{"type":"dialog","action":"answered","header":…,"chosen":…}` line per boot dialog closed by claudish or by your `option`. Capped at 4 MB |
 | `output.log`, `screen.txt` | while it runs / when it ends | the answer prose; the pane's final screen |
 
 A `team(mode:"run")` gets a record in the same directory, `team-<8 hex>/`, named by the

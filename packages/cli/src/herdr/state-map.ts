@@ -47,7 +47,7 @@ export function clipText(s: string, max: number = HERDR_TEXT_MAX): string {
 export function herdrAgentState(item: ViewItem): HerdrAgentState {
   if (item.kind === "replay") return "idle";
   if (item.state === "STARTING" || item.state === "RUNNING") return "working";
-  if (item.state === "AWAITING_PERMISSION") return "blocked";
+  if (item.state === "AWAITING_PERMISSION" || item.state === "AWAITING_DIALOG") return "blocked";
   if (item.state === "AWAITING_INPUT")
     return item.activity === "AskUserQuestion" ? "blocked" : "idle";
   if (TERMINAL_STATES.has(item.state)) return "idle";
@@ -79,6 +79,7 @@ function stateLabels(item: ViewItem): HerdrMetadata["state_labels"] {
   else if (item.activity) labels.working = clipText(item.activity);
   if (item.state === "AWAITING_PERMISSION")
     labels.blocked = clipText(item.activity ? `permission: ${item.activity}` : "permission");
+  else if (item.state === "AWAITING_DIALOG") labels.blocked = "dialog";
   else if (item.activity === "AskUserQuestion") labels.blocked = "question";
   if (TERMINAL_STATES.has(item.state)) {
     labels.idle = clipText(item.reason ? `${item.state} (${item.reason})` : item.state);
@@ -155,6 +156,7 @@ function hcState(item: ViewItem): Pick<HcStatus, "state" | "kind"> {
   if (herdr === "blocked")
     return {
       state: "blocked",
+      // OSC 7501 knows no dialog kind: a boot dialog waits for an answer, like a question
       kind: item.state === "AWAITING_PERMISSION" ? "permission" : "question",
     };
   if (herdr === "working") return { state: "working" };
