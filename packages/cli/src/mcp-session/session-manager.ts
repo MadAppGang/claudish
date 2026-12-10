@@ -58,6 +58,7 @@ import {
   sessionHooksNeedBinding,
 } from "../hooks/session/binding.js";
 import type { InBandApiErrorRecord } from "../in-band-api-error.js";
+import { log } from "../logger.js";
 import {
   type Accounting,
   type CaptureResult,
@@ -299,7 +300,10 @@ interface SessionEntry {
   session: PaneSession | null;
   /** Answer prose, one line per entry. What `get_output` returns. */
   scrollback: ScrollbackBuffer;
+  /** null once ended, or once an open or write error closed it */
   outputLogStream: WriteStream | null;
+  /** Settles when the ended `output.log` stream has closed; null before it is ended. */
+  outputLogClosed: Promise<void> | null;
   sessionDir: string;
   cwd: string;
   tokenFile: string;
@@ -348,6 +352,23 @@ interface SessionEntry {
   lastChangeKey: string | null;
   /** Stops watching the token file; null when nothing watches it. */
   stopTokenWatch: (() => void) | null;
+}
+
+/**
+ * Open the entry's `output.log`. The file opens asynchronously, so its directory can be
+ * gone by then; an open or write error is logged at debug and closes the stream for the
+ * entry. It never reaches the process as an unhandled `error` event.
+ */
+function openOutputLog(entry: SessionEntry, path: string): WriteStream {
+  const stream = createWriteStream(path);
+  stream.on("error", (err) => {
+    log(
+      `[claudish] session ${entry.info.sessionId}: output.log failed: ` +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+    if (entry.outputLogStream === stream) entry.outputLogStream = null;
+  });
+  return stream;
 }
 
 const DEFAULT_MAX_SESSIONS = 20;
@@ -1250,7 +1271,7 @@ export class SessionManager {
     const parentEnv = opts.parentEnv ?? this.parentEnv;
     const spawnModel = opts.spawnModel ?? null;
     const tokenFile = opts.tokenFile ?? join(sessionDir, "tokens.json");
-    return {
+    const entry: SessionEntry = {
       info: {
         sessionId,
         model: opts.model,
@@ -1290,7 +1311,8 @@ export class SessionManager {
       },
       session: null,
       scrollback: new ScrollbackBuffer(this.scrollbackCapacity),
-      outputLogStream: createWriteStream(join(sessionDir, "output.log")),
+      outputLogStream: null,
+      outputLogClosed: null,
       sessionDir,
       cwd,
       tokenFile,
@@ -1317,6 +1339,8 @@ export class SessionManager {
       lastChangeKey: null,
       stopTokenWatch: null,
     };
+    entry.outputLogStream = openOutputLog(entry, join(sessionDir, "output.log"));
+    return entry;
   }
 
   /** Start the entry's pane. A throw ends the record FAILED `pane_lost` and is rethrown. */
@@ -1559,7 +1583,14 @@ export class SessionManager {
   private endRecords(entry: SessionEntry, screenLines: string[] | null): void {
     if (entry.ended) return;
     entry.ended = true;
-    entry.outputLogStream?.end();
+    const stream = entry.outputLogStream;
+    if (stream) {
+      entry.outputLogClosed = new Promise<void>((done) => {
+        stream.once("close", () => done());
+        stream.once("error", () => done());
+      });
+      stream.end();
+    }
     entry.outputLogStream = null;
     if (screenLines) {
       try {
@@ -2180,6 +2211,9 @@ export class SessionManager {
       pending.push(session.terminal.catch(() => undefined));
     }
     await Promise.all(pending);
+    // Each terminal transition ended its `output.log`; resolve only once the last text is
+    // on disk and the descriptor is closed.
+    await Promise.all([...this.sessions.values()].map((entry) => entry.outputLogClosed));
   }
 
   // ─── Internal: the read-only disk fallback ───────────────────────────────
