@@ -200,8 +200,8 @@ Three structural rules follow, and each removes a class of defect:
      list's `priority`). In both, `[` / `]` move the account under the cursor one place and pin the
      new order (`setPriority` → `setClaudePriority`); on the screen `r` goes back to the measured
      order while one is pinned. The keys come last in the footer, so a narrow one cuts them first,
-     never `esc`. LEFT NOW's WEEKLY column is each account's measured allowance per week
-     (`weeklyTokens`, weighted tokens, `2.4G/wk`): why the order is what it is. After it, `API $/WK`
+     never `esc`. LEFT NOW's USED/WK column is the tokens each account served in the last 7 days
+     (`usedTokensWeek`). After it, `API $/WK`
      is what the account's last 7 days would cost on the metered Claude API (`apiPriceWeek`), the
      first column a narrow screen drops. No summary line sits
      under the chart: the LOST column already says which accounts the week leaves unused.
@@ -217,7 +217,12 @@ Three structural rules follow, and each removes a class of defect:
      latest file older than 11 minutes, or none, and the screen builds its own. While the rule
      fills by soonest reset (`trajectory.mode`), a dim line under the headline:
      `gap forecast this week · filling by soonest reset`.
-   - **The switch history.** `h` replaces the panel with the last 7 days (`historyLines`): an
+   - **The tabs** (`tabBar`). Over the panel, one tab per forecast page (one `forecast` tab when
+     the terminal fits it whole), then `history`; each tab on a fill of its own, the shown one
+     inverted and bold. `tab` / `shift+tab` and the digit keys move between them, while the
+     history is shown too, and the tabs stay the same there. With no history and one page there
+     is no strip.
+   - **The switch history.** The last tab, or `h`: the last 7 days (`historyLines`): an
      `active` row, a `switch` row of cause letters (L limit, M maximum, T threshold, R return,
      A automatic, U by hand, S by claudish with no cause recorded, ? no claudish record, ✕ refused,
      in the colour of the account switched to), one lane per account in the week chart's colours,

@@ -26,8 +26,10 @@
  * - `u` asks for a fresh forecast. The panel otherwise draws the latest one stored
  *   (the switcher builds it every five minutes, `background-forecast.ts`); the title
  *   says how old it is (` · forecast 3m ago`, ` · forecast updating…` until the fresh one lands).
- * - `h` opens the switch history in place of the panel (`historyLines`): the last 7 days, `d`
- *   for 14 and back; `esc` or `q` returns to the panel, never out of the screen.
+ * - The panel's tabs ({@link tabBar}): the forecast (one tab, or one per page when the terminal is
+ *   too short for it whole), then the switch history (`historyLines`). `tab` / `shift+tab` and
+ *   the digit keys move between them; `h` opens the history. The history shows the last 7 days,
+ *   `d` 14 and back; `esc` or `q` there returns to the forecast, never out of the screen.
  * - While automatic switching is off and nothing else is to be said, the notice
  *   line says no account is switched on its own ({@link FOLLOW_OFF_NOTICE}).
  * - `c` copies what the screen shows as plain text ({@link screenText}: the title, the panel's
@@ -105,32 +107,30 @@ export type {
 } from "../accounts-cli/backend.js";
 
 /**
- * The section bar of a panel drawn one page at a time: `[1 overview]  2 this week  3 left now`,
- * the page shown bold in brackets, the others dim, then `tab next section` dim. The keys live here
- * and not in the hint row, which is already as wide as the dialog.
+ * The tab strip: each tab ` 1 overview ` on a fill of its own, the one shown in the page colour on
+ * the text colour and bold, the others dim on the meter track's colour; then `tab next` dim. The
+ * keys live here and not in the hint row, which is already as wide as the dialog.
  */
-export function sectionBar(
-  pages: readonly ForecastPage[],
-  current: number,
-  c: AllowanceColors
-): PaneLine {
+export function tabBar(titles: readonly string[], current: number, c: AllowanceColors): PaneLine {
   const line: PaneLine = [];
-  pages.forEach((page, i) => {
-    if (i > 0) line.push("  ");
-    const said = `${i + 1} ${page.title}`;
+  titles.forEach((title, i) => {
+    if (i > 0) line.push(" ");
+    const said = ` ${i + 1} ${title} `;
     line.push(
       i === current
-        ? { text: `[${said}]`, color: c.text, bold: true }
-        : { text: ` ${said} `, color: c.dim }
+        ? { text: said, color: c.page, backgroundColor: c.text, bold: true }
+        : { text: said, color: c.dim, backgroundColor: c.track }
     );
   });
-  line.push(
-    "   ",
-    { text: "tab", color: c.text, bold: true },
-    { text: " next section", color: c.dim }
-  );
+  line.push("   ", { text: "tab", color: c.text, bold: true }, { text: " next", color: c.dim });
   return line;
 }
+
+/** The history's tab title, after the forecast's tabs. */
+export const HISTORY_TAB = "history";
+
+/** The forecast's one tab when it is drawn whole. */
+export const FORECAST_TAB = "forecast";
 
 /**
  * A page within `rows`: whole where it fits, else its short form (the overview's one-line NEXT
@@ -613,10 +613,11 @@ export function AutoSwitchScreen({
     )
   );
   const cursorRef = useRef(cursor);
-  // The page shown while the panel does not fit the terminal's height; `pageCountRef` is the
-  // number of pages the last render had, so a key can move between them.
+  // The forecast's page shown while the panel does not fit the terminal's height. The last render's
+  // tabs: how many, which one is shown, and the history's place (-1 without one), so a key can move
+  // between them.
   const [page, setPage] = useState(0);
-  const pageCountRef = useRef(0);
+  const tabsRef = useRef({ count: 0, shown: 0, history: -1 });
   const moveCursor = (next: number) => {
     cursorRef.current = next;
     setCursor(next);
@@ -764,6 +765,25 @@ export function AutoSwitchScreen({
       return;
     }
     setCopied(null);
+    const tabs = tabsRef.current;
+    if (tabs.count > 1) {
+      const n = Number(name);
+      const to =
+        name === "tab"
+          ? (tabs.shown + (key.shift ? tabs.count - 1 : 1)) % tabs.count
+          : /^[1-9]$/.test(name) && n <= tabs.count && plain(key)
+            ? n - 1
+            : null;
+      if (to !== null) {
+        if (to === tabs.history) {
+          if (historyDaysRef.current === null) openHistory(7);
+        } else {
+          if (historyDaysRef.current !== null) closeHistory();
+          setPage(to);
+        }
+        return;
+      }
+    }
     if (historyDaysRef.current !== null) {
       if (name === "escape" || (name === "q" && plain(key))) closeHistory();
       else if (name === "d" && plain(key)) openHistory(historyDaysRef.current === 7 ? 14 : 7);
@@ -771,18 +791,6 @@ export function AutoSwitchScreen({
     }
     setNotice(null);
     setEvent(null);
-    const pages = pageCountRef.current;
-    if (pages > 1) {
-      if (name === "tab") {
-        setPage((p) => (key.shift ? p + pages - 1 : p + 1) % pages);
-        return;
-      }
-      const n = Number(name);
-      if (/^[1-9]$/.test(name) && n <= pages && plain(key)) {
-        setPage(n - 1);
-        return;
-      }
-    }
     if (name === "escape" || (name === "q" && plain(key))) {
       onDone({ kind: "back" });
       return;
@@ -883,32 +891,44 @@ export function AutoSwitchScreen({
     spend: { frame: animationFrame },
   };
   const historyOpen = historyDays !== null;
-  const whole: PaneLine[] = historyOpen
-    ? historyRead === "loading"
+  const withHistory = live.history !== undefined;
+  const forecastWhole: PaneLine[] = view
+    ? forecastLines({ view, ...panelInput })
+    : loading
+      ? loadingLines({
+          accounts: accounts.map((a, i) => ({ number: i + 1, label: a.label })),
+          frame: animationFrame,
+          columns,
+          c,
+          step: live.progress?.() ?? LOADING_STEP,
+        })
+      : [[{ text: FORECAST_TEXT.pending, color: c.dim }]];
+  const historyWhole: PaneLine[] =
+    historyRead === "loading"
       ? [[{ text: HISTORY_LOADING, color: c.dim }]]
       : historyRead === null
         ? [[{ text: HISTORY_UNAVAILABLE, color: c.dim }]]
-        : historyLines(historyRead, columns, c)
-    : view
-      ? forecastLines({ view, ...panelInput })
-      : loading
-        ? loadingLines({
-            accounts: accounts.map((a, i) => ({ number: i + 1, label: a.label })),
-            frame: animationFrame,
-            columns,
-            c,
-            step: live.progress?.() ?? LOADING_STEP,
-          })
-        : [[{ text: FORECAST_TEXT.pending, color: c.dim }]];
-  // Border, the panel, the rule, the notice and the hints. Taller than the terminal, the panel is
-  // drawn one page at a time under a section bar, LEFT NOW (the account list) under every page.
+        : historyLines(historyRead, columns, c);
+  // Border, the panel, the rule, the notice and the hints; the tab strip and its blank row over
+  // the panel when there is more than one tab. Taller than the terminal, the forecast is drawn one
+  // page at a time, each page a tab, LEFT NOW (the account list) under every page. The tabs do not
+  // change while the history is shown.
   const chromeRows = 2 + 1 + 1 + 1;
-  const paged = view !== null && !historyOpen && chromeRows + whole.length > termHeight;
+  const stripRows = withHistory ? 2 : 0;
+  const paged = view !== null && chromeRows + stripRows + forecastWhole.length > termHeight;
   const { pages, left } = paged
     ? forecastPages({ view, ...panelInput })
     : { pages: [] as ForecastPage[], left: [] as PaneLine[] };
-  pageCountRef.current = pages.length;
-  const shown = Math.min(page, Math.max(0, pages.length - 1));
+  const forecastTabs = paged ? pages.map((p) => p.title) : [FORECAST_TAB];
+  const tabTitles = withHistory ? [...forecastTabs, HISTORY_TAB] : forecastTabs;
+  const shown = Math.min(page, forecastTabs.length - 1);
+  const tabShown = historyOpen && withHistory ? forecastTabs.length : shown;
+  tabsRef.current = {
+    count: tabTitles.length,
+    shown: tabShown,
+    history: withHistory ? forecastTabs.length : -1,
+  };
+  const strip: PaneLine[] = tabTitles.length > 1 ? [tabBar(tabTitles, tabShown, c), []] : [];
   // A page taller than the rows left gives way at its bottom; the bar, LEFT NOW, the notice and
   // the hints always keep their rows.
   const keyRows = left.length > 0 ? left.length + 1 : 0;
@@ -921,19 +941,18 @@ export function AutoSwitchScreen({
         0,
         Math.min(
           fields.length,
-          paged ? pageRoom - MIN_PAGE_ROWS - 1 : termHeight - chromeRows - whole.length - 1
+          paged
+            ? pageRoom - MIN_PAGE_ROWS - 1
+            : termHeight - chromeRows - stripRows - forecastWhole.length - 1
         )
       );
   const fieldBlock = fieldsShown > 0 ? fieldsShown + 1 : 0;
   const pageRows = Math.max(1, pageRoom - fieldBlock);
-  const lines: PaneLine[] = paged
-    ? [
-        sectionBar(pages, shown, c),
-        [],
-        ...pageLines(pages[shown], pageRows),
-        ...(left.length > 0 ? [[], ...left] : []),
-      ]
-    : whole;
+  const lines: PaneLine[] = historyOpen
+    ? [...strip, ...historyWhole]
+    : paged
+      ? [...strip, ...pageLines(pages[shown], pageRows), ...(left.length > 0 ? [[], ...left] : [])]
+      : [...strip, ...forecastWhole];
   const headerAt = view && !historyOpen ? leftNowHeaderAt(lines) : -1;
   const marked = headerAt >= 0 ? headerAt + 1 + cursor : undefined;
   const status = `${autoSwitchStatus(accounts.length, follow)}${switcherStatus(view?.switcher)}`;
@@ -941,10 +960,10 @@ export function AutoSwitchScreen({
     historyDays !== null
       ? historyHints(historyDays)
       : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined);
-  // The dialog keeps the width of the whole panel, so switching pages does not resize it.
+  // The dialog keeps the width of the whole forecast, so switching tabs does not narrow it.
   const widest = Math.max(
     0,
-    ...whole.map(lineCells),
+    ...forecastWhole.map(lineCells),
     ...lines.map(lineCells),
     ...fields.slice(0, fieldsShown).map((l) => l.reduce((n, s) => n + displayWidth(s.text), 0))
   );
