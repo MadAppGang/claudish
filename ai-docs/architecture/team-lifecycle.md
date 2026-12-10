@@ -300,6 +300,12 @@ frame's rule), `cancelled` when all were cancelled. Only `run` writes a record:
 **Shutdown ends the record too.** Stdin EOF, SIGINT, SIGTERM and SIGHUP run
 `shutdownAllTeamRuns()` before the pane reap: every live slot is cancelled, each
 run's `done` resolves on those transitions, and every record ends `cancelled`.
+A `run` or `run-and-judge` call still in its checks (the catalog wait, the model
+choice, `preflightTeamRun`) is registered from its first await (`beginTeamCall`):
+shutdown marks it, the call refuses with "the server is shutting down" before it
+writes anything or opens a pane, and `shutdownAllTeamRuns()` resolves only after it
+has. Without that, a call in preflight was invisible to shutdown, outlived it and
+started its panes afterwards.
 After a SIGKILL no record ends; the pane watchers still remove every process, and
 the monitor reports the run from the writer's death.
 

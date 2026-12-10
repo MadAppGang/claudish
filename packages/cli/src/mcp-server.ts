@@ -137,9 +137,11 @@ import { renderEffortTableMarkdown, renderRecommendedMarkdown } from "./recommen
 import { sanitizeForReport } from "./redact.js";
 import {
   type ModelStatus,
+  type TeamCall,
   type TeamRunOutcome,
   type TeamStatus,
   answerTeamSlotDialog,
+  beginTeamCall,
   cancelTeamRun,
   captureTeamSlot,
   getStatus,
@@ -2664,9 +2666,13 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       ) {
         return teamContractVerb(mode, args);
       }
+      // Visible to shutdown from the first await: a shutdown that begins while the call
+      // is in its checks makes `handOff` throw, so no pane starts after it.
+      let call: TeamCall | undefined;
       try {
         if (mode !== "run" && mode !== "judge" && mode !== "run-and-judge")
           throw new Error(`Unknown mode: ${mode}`);
+        if (mode !== "judge") call = beginTeamCall();
         // Refused before anything is read or started, like a malformed flag.
         const taskType = taskTypeArg(args.task_type) ?? undefined;
         const path = args.path;
@@ -2802,6 +2808,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
               input: promptText(),
               requirePattern,
             });
+            call?.handOff();
             setupSession(resolved, models, input);
 
             // The run's record in the sessions directory, for observers outside
@@ -2902,6 +2909,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
               input: promptText(),
               requirePattern,
             });
+            call?.handOff();
             setupSession(resolved, models, input);
             const handle = await startModels(resolved, runOpts);
             await handle.done;
@@ -2946,6 +2954,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           ],
           isError: true,
         };
+      } finally {
+        call?.end();
       }
     },
   });

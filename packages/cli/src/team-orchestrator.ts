@@ -472,8 +472,44 @@ interface StartFlight {
   aborted: boolean;
 }
 
-/** Every `startModels` in progress, to the promise it returns (§20.3 item 8). */
+/**
+ * Every `startModels` in progress, to the promise it returns (§20.3 item 8), and every
+ * MCP team call still before its `startModels`, to a promise that settles when the
+ * call hands off or ends.
+ */
 const startsInFlight = new Map<StartFlight, Promise<unknown>>();
+
+const SHUTTING_DOWN = "cancelled: the server is shutting down";
+
+/** An MCP team call registered with shutdown before its first await. */
+export interface TeamCall {
+  /**
+   * Throw once shutdown has begun, keeping the registration so shutdown waits for the
+   * call's own `end`; otherwise end the registration. Call it in the same synchronous
+   * step as `startModels`, which registers its own start from there.
+   */
+  handOff(): void;
+  /** End the registration. Idempotent; a refused call, or one that never hands off, ends here. */
+  end(): void;
+}
+
+/** Register a team call that will start panes: shutdown refuses its start and awaits it. */
+export function beginTeamCall(): TeamCall {
+  const flight: StartFlight = { aborted: false };
+  const ended = Promise.withResolvers<void>();
+  startsInFlight.set(flight, ended.promise);
+  const end = (): void => {
+    startsInFlight.delete(flight);
+    ended.resolve();
+  };
+  return {
+    handOff() {
+      if (flight.aborted) throw new Error(SHUTTING_DOWN);
+      end();
+    },
+    end,
+  };
+}
 
 /**
  * Runs this process started, keyed by run_id (CA-13). An ACTIVE run stays until it
@@ -1221,7 +1257,9 @@ function cancelEverySlot(): void {
  * A run still in its spawn loop is not in `teamRuns` yet: it is told to stop spawning,
  * unwinds through its own `catch` (its handler writes `start-failed`), and is awaited. A
  * run whose loop finished meanwhile registers, so the cancel pass repeats until no start
- * is in flight. Then every run's `settled` — the end of `done`, after `onSettled` — is
+ * is in flight. An MCP team call still before its `startModels` (`beginTeamCall`) is
+ * told the same way: its `handOff` throws, it starts no pane, and it is awaited until its
+ * `end`, after its result is built. Then every run's `settled` — the end of `done`, after `onSettled` — is
  * awaited, so no record is left without its end on a clean shutdown.
  */
 export async function shutdownAllTeamRuns(): Promise<void> {
@@ -1957,7 +1995,7 @@ export function startModels(sessionPath: string, opts: TeamRunOptions = {}): Pro
 /** The stagger before slot `i` (X-L8), then the shutdown check: no pane starts after it. */
 async function beforeSpawn(i: number, flight: StartFlight): Promise<void> {
   if (i > 0) await new Promise((r) => setTimeout(r, BOOT_STAGGER_MS));
-  if (flight.aborted) throw new Error("cancelled: the server is shutting down");
+  if (flight.aborted) throw new Error(SHUTTING_DOWN);
 }
 
 async function startModelsIn(
