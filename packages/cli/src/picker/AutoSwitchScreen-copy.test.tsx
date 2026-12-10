@@ -73,8 +73,20 @@ async function mount(extra: Partial<AutoSwitchScreenProps>) {
     });
     return ui.captureCharFrame();
   };
+  // Draws until the frame passes `ok`, so a slow machine waits for the screen rather than racing it.
+  const until = async (ok: (frame: string) => boolean, what: string) => {
+    for (let i = 0; i < 200; i++) {
+      const frame = await render();
+      if (ok(frame)) return frame;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }
+    throw new Error(`the screen never showed ${what}`);
+  };
   return {
     frame: () => render(),
+    until,
     press: (key: string) =>
       render(() => (key === "down" ? ui.mockInput.pressArrow("down") : ui.mockInput.pressKey(key))),
     destroy: async () => {
@@ -169,15 +181,11 @@ test("a clipboard that refuses or throws is said on the notice line, never throw
 });
 
 test("the copy's notice goes after its time", async () => {
-  const ui = await mount({ copy: () => true, noticeMs: 20 });
+  const ui = await mount({ copy: () => true, noticeMs: 500 });
   try {
-    await ui.frame();
-    await ui.frame();
+    await ui.until((f) => f.includes(" c  copy "), "the copy key");
     expect(await ui.press("c")).toContain("copied ");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-    expect(await ui.frame()).not.toContain("copied ");
+    expect(await ui.until((f) => !f.includes("copied "), "the notice gone")).toContain(" c  copy ");
   } finally {
     await ui.destroy();
   }
