@@ -72,6 +72,7 @@ const EXPECTED_CAPABILITIES: Array<(typeof CAPABILITIES)[number]> = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ];
 
 let layout: TempLayout;
@@ -449,9 +450,9 @@ describe("capability and MCP tool surface (REQ-1)", () => {
   test("TEST-1 REQ-1: CAPABILITIES appends view after replay and is announced by list_sessions and team(mode:list)", async () => {
     expect(CONTRACT_VERSION).toBe(1);
     expect([...CAPABILITIES]).toEqual(EXPECTED_CAPABILITIES);
-    expect(CAPABILITIES.at(-3)).toBe("transcript");
-    expect(CAPABILITIES.at(-2)).toBe("replay");
-    expect(CAPABILITIES.at(-1)).toBe("view");
+    expect(CAPABILITIES.at(-4)).toBe("transcript");
+    expect(CAPABILITIES.at(-3)).toBe("replay");
+    expect(CAPABILITIES.at(-2)).toBe("view");
     expect(isReplayId("replay-0123456789abcdef")).toBe(true);
     expect(isReplayId("replay-0123456789abcde")).toBe(false);
     expect(isReplayId("01234567")).toBe(false);

@@ -46,6 +46,7 @@ const { NativeHandler } = await import("./native-handler.js");
 const { setNativePoolScope } = await import("./shared/native-account-swap.js");
 const { FollowTrigger, itemBindingKey } = await import("../auth/accounts/claude-follow-trigger.js");
 const { claudeAccountNode } = await import("../auth/accounts/state-store.js");
+const { setClaudePriority } = await import("../auth/accounts/priority.js");
 const { fingerprintOf } = await import("../auth/accounts/token-store.js");
 const { H, INBOUND_BEARER, T, T_ACCESS, nativePoolSetup } = await import(
   "./shared/native-account-swap.test-helper.js"
@@ -186,13 +187,48 @@ test("a spawner that never resolves does not delay the response", async () => {
   expect(h.spawns).toHaveLength(1);
 });
 
-test("H not exhausted (a threshold switch): no follow child", async () => {
+test("H still serves and T comes first in the order: T signs, and the login returns to T", async () => {
   const h = await harness(() => ok());
   const response = await h.send();
   expect(response.status).toBe(200);
   expect(h.outbound).toEqual([`Bearer ${T_ACCESS}`]);
-  expect(h.spawns).toEqual([]);
+  expect(h.spawns).toEqual([{ to: T, from: H, item: itemBindingKey(h.s.b1) }]);
 });
+
+/** Pins H first, so H fills before T and a T request is no return. */
+async function heldFirst(s: Setup): Promise<void> {
+  setClaudePriority(() => s.config, [H, T]);
+}
+
+/** H is the account in use, with one window's reading at `used` and no switch-at set. */
+async function heldAt(s: Setup, used: number, slot: "5h" | "7d" = "7d"): Promise<void> {
+  await s.state.setActive("native-anthropic", H);
+  await s.state.recordUsage(heldRef, {
+    observedAt: Date.now() - 1_000,
+    windows: [{ slot, displayId: slot, usedFraction: used, resetAt: Date.now() + 3_600_000 }],
+  });
+}
+
+for (const slot of ["7d", "5h"] as const) {
+  test(`H at 99 % of its ${slot} window: signed on T before any rejection, and the switch starts`, async () => {
+    const h = await harness(() => ok());
+    await heldAt(h.s, 0.99, slot);
+    const response = await h.send();
+    expect(response.status).toBe(200);
+    expect(h.outbound).toEqual([`Bearer ${T_ACCESS}`]);
+    expect(h.spawns).toEqual([{ to: T, from: H, item: itemBindingKey(h.s.b1) }]);
+  });
+
+  test(`H first in the order at 98 % of its ${slot} window: H keeps serving, no switch`, async () => {
+    const h = await harness(() => ok());
+    await heldFirst(h.s);
+    await heldAt(h.s, 0.98, slot);
+    const response = await h.send();
+    expect(response.status).toBe(200);
+    expect(h.outbound).toEqual([`Bearer ${INBOUND_BEARER}`]);
+    expect(h.spawns).toEqual([]);
+  });
+}
 
 test("a per-minute 429 to T: no follow child", async () => {
   const h = await harness(() => perMinute());

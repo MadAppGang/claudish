@@ -18,12 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  accountMoveKey,
-  accountMovesFact,
-  moveAccountsOf,
-  unapprovedMoves,
-} from "./claude-code-account-moves.js";
+import { accountMoveKey, moveAccountsOf, unapprovedMoves } from "./claude-code-account-moves.js";
 import {
   ClaudeCodeApprovalsWithdrawnError,
   ClaudeCodeConfigChangedError,
@@ -87,39 +82,6 @@ describe("the pairs not approved", () => {
     expect(unapprovedMoves([a, b], approvedAll)).toEqual([]);
     expect(unapprovedMoves([a, b, c], approvedAll)).toHaveLength(4);
     expect(unapprovedMoves([a, { ...a, id: "9" }], {})).toEqual([]);
-  });
-});
-
-describe("the installed Claude Code still reads them", () => {
-  // As Claude Code 2.1.337 has it (minified names vary between builds).
-  const READS =
-    'function UAi(n,e){if(n?.via!=="login"||e?.via!=="login")return;return[n,e].map((o)=>`${o.via}:${o.accountUuid}:${o.organizationUuid??""}`).join(">")}' +
-    "function Uzd(n,e){let o=UAi(n,e);return o!==void 0&&ye().approvedAccountMoves?.[o]===!0}";
-  test("the lookup against true, and the key built the way claudish writes it", () => {
-    expect(accountMovesFact(READS)).toEqual({ ok: true });
-    // Other minified names read the same.
-    const renamed = READS.replaceAll("(o)=>`${o.", "(q)=>`${q.").replaceAll("${o.", "${q.");
-    expect(accountMovesFact(renamed)).toEqual({ ok: true });
-  });
-  test("a lookup without that key, a key without that lookup, or no binary: not offered", () => {
-    expect(accountMovesFact("ye().approvedAccountMoves?.[o]===!0").ok).toBe(false);
-    expect(accountMovesFact(READS.replace("approvedAccountMoves", "approvedMoves")).ok).toBe(false);
-    expect(accountMovesFact(READS.replace('join(">")', 'join("|")')).ok).toBe(false);
-    expect(accountMovesFact("nothing here").ok).toBe(false);
-    expect(accountMovesFact(null).ok).toBe(false);
-  });
-  test("the lookup must use the builder's result unchanged: a prefixed or rebuilt key fails", () => {
-    // The builder unchanged, but the lookup reads `"v2:" + build(...)`: claudish's keys are ignored.
-    const prefixed = READS.replace("let o=UAi(n,e);", 'let o="v2:"+UAi(n,e);');
-    expect(accountMovesFact(prefixed).ok).toBe(false);
-    // The lookup keyed by something other than the builder's result.
-    const other = READS.replace("approvedAccountMoves?.[o]", 'approvedAccountMoves?.["v2:"+o]');
-    expect(accountMovesFact(other).ok).toBe(false);
-    // The builder and the lookup in separate places, not linked: not one fact.
-    const unlinked =
-      "function Uzd(n,e){let o=Zz(n,e);return o!==void 0&&ye().approvedAccountMoves?.[o]===!0}" +
-      READS.slice(0, READS.indexOf("function Uzd"));
-    expect(accountMovesFact(unlinked).ok).toBe(false);
   });
 });
 
@@ -479,24 +441,6 @@ test("an empty top-level object keeps its own whitespace", () => {
   expect(spliceApprovedAccountMoves("{ \t }", ["login:a:>login:b:"])).toBe(
     '{"approvedAccountMoves": {"login:a:>login:b:": true} \t }'
   );
-});
-
-describe("the facts check reads the whole lookup and the builder it calls", () => {
-  const READS =
-    'function UAi(n,e){if(n?.via!=="login"||e?.via!=="login")return;return[n,e].map((o)=>`${o.via}:${o.accountUuid}:${o.organizationUuid??""}`).join(">")}' +
-    "function Uzd(n,e){let o=UAi(n,e);return o!==void 0&&ye().approvedAccountMoves?.[o]===!0}";
-  test("a condition appended to the lookup fails", () => {
-    expect(accountMovesFact(READS)).toEqual({ ok: true });
-    const appended = READS.replace("===!0}", "===!0&&policyAllowsMove()}");
-    expect(accountMovesFact(appended).ok).toBe(false);
-  });
-  test("a lookup whose nearest function of that name is another one fails", () => {
-    const twice = `${READS}function UAi(n,e){return"v2:"+n.accountUuid}`;
-    expect(accountMovesFact(twice).ok).toBe(false);
-  });
-  test("a lookup that hands the builder other arguments fails", () => {
-    expect(accountMovesFact(READS.replace("let o=UAi(n,e);", "let o=UAi(e,n);")).ok).toBe(false);
-  });
 });
 
 describe("the accounts a pair is made of", () => {

@@ -20,6 +20,8 @@
  *   only hours with cu or censoring.
  * - **Bounds.** 6 weeks of hourly demand, READINGS_MAX readings per window,
  *   sessions idle over SESSION_TTL_D dropped, at most SESSIONS_MAX sessions.
+ *   A run of unchanged readings keeps only its first and newest point, so the
+ *   readings bound change points, not time.
  *   Ages are measured from the newest event folded (`lastAt`), never a clock.
  */
 
@@ -32,6 +34,7 @@ import type {
   AllowanceState,
   HourBucket,
   Ms,
+  ReadingPoint,
   SessionKey,
   TokenCounts,
   WindowReading,
@@ -103,6 +106,8 @@ function eventId(e: AllowanceEvent): string | null {
       return `no-eligible:${e.at}`;
     case "accounts":
       return null;
+    case "item-login":
+      return `item-login:${e.item}:${e.at}:${e.account ?? "-"}:${e.cause}`;
   }
 }
 
@@ -141,6 +146,10 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
       applySnapshot(ensureAccount(s, e.account), e.at, e.windows, cfg);
       touch(s, e.at);
       return;
+    case "item-login":
+      foldItemLogin(s, e);
+      touch(s, e.at);
+      return;
     case "no-eligible":
       record(s, hourOf(e.at));
       if (e.until === undefined) {
@@ -164,6 +173,14 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
         account.order = entry.order;
         account.enabled = entry.enabled;
         account.planClass = entry.planClass;
+        if (entry.planGroup) account.planGroup = entry.planGroup;
+        else delete account.planGroup;
+        if (entry.exhaustedUntil !== undefined) account.exhaustedUntil = entry.exhaustedUntil;
+        else delete account.exhaustedUntil;
+        if (entry.maxUsageByWindow) account.maxUsageByWindow = { ...entry.maxUsageByWindow };
+        else delete account.maxUsageByWindow;
+        if (entry.eligible === false) account.eligible = false;
+        else delete account.eligible;
       }
       if (e.active !== undefined) s.poolActive = e.active;
       touch(s, e.at);
@@ -193,6 +210,38 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
       return;
     }
   }
+}
+
+/** Two observations of an item further apart than this do not cover the time between. */
+export const ITEM_RUN_GAP_MS = 2 * HOUR_MS;
+/** Runs kept per item; the oldest go first. */
+const ITEM_RUNS_MAX = 2048;
+
+/**
+ * One `item-login` observation into its item's runs. An observation of the
+ * run's own account within ITEM_RUN_GAP_MS extends the run; a `switch` first
+ * extends the run it ends to the switch itself (the item held that account
+ * until then); anything else starts a new run. An observation older than the
+ * item's newest one is ignored: the ledger is read in time order.
+ */
+function foldItemLogin(
+  s: AllowanceState,
+  e: Extract<AllowanceEvent, { kind: "item-login" }>
+): void {
+  const all = s.itemRuns ?? {};
+  s.itemRuns = all;
+  const runs = all[e.item] ?? [];
+  all[e.item] = runs;
+  const last = runs[runs.length - 1];
+  if (last && e.at < last.to) return;
+  const near = last !== undefined && e.at - last.to <= ITEM_RUN_GAP_MS;
+  if (last && near && last.account === e.account) {
+    last.to = e.at;
+    return;
+  }
+  if (last && near && e.cause === "switch" && last.account !== null) last.to = e.at;
+  runs.push({ account: e.account, from: e.at, to: e.at });
+  while (runs.length > ITEM_RUNS_MAX) runs.shift();
 }
 
 /** A ledger row was folded for `hour`: the usage grid's coverage starts at the first one. */
@@ -312,10 +361,37 @@ function addSession(
   track.tokens.input += tokens.input;
   track.tokens.cacheRead += tokens.cacheRead;
   track.tokens.cacheWrite += tokens.cacheWrite;
+  if ((tokens.cacheWrite1h ?? 0) > 0) {
+    track.tokens.cacheWrite1h = (track.tokens.cacheWrite1h ?? 0) + (tokens.cacheWrite1h ?? 0);
+  }
   track.tokens.output += tokens.output;
   track.models[model] = (track.models[model] ?? 0) + n;
   // A session has one delegator: the first one seen stays.
   if (parent !== null && (track.parent ?? null) === null) track.parent = parent;
+}
+
+/**
+ * A reading's quantum. A Claude reading is a whole percent even where the
+ * ledger stored it as exact (quantum 0, written before Claude readings carried
+ * their quantum).
+ */
+function quantumOf(r: WindowReading, cfg: Pick<AllowanceConfig, "provider" | "QUANTUM_CLAUDE">) {
+  return cfg.provider === "anthropic" ? Math.max(r.quantum, cfg.QUANTUM_CLAUDE) : r.quantum;
+}
+
+/**
+ * Do `a` and `b` read the same: one used fraction, one rejected flag and a
+ * reset within EPOCH_TOL_MS (a vendor reset jitters by a second or two)?
+ */
+function unchanged(
+  a: ReadingPoint | undefined,
+  b: ReadingPoint | undefined,
+  cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS">
+): boolean {
+  if (a === undefined || b === undefined) return false;
+  if (a.usedFraction !== b.usedFraction || a.rejected !== b.rejected) return false;
+  if (a.resetAt === null || b.resetAt === null) return a.resetAt === b.resetAt;
+  return Math.abs(a.resetAt - b.resetAt) <= cfg.EPOCH_TOL_MS;
 }
 
 /**
@@ -338,7 +414,7 @@ function applySnapshot(
         key: r.key,
         slot: r.slot,
         lengthMinutes: r.lengthMinutes,
-        quantum: r.quantum,
+        quantum: quantumOf(r, cfg),
         readings: [],
         missedComplete: 0,
         retired: false,
@@ -355,12 +431,24 @@ function applySnapshot(
       same.at === at &&
       same.usedFraction === point.usedFraction &&
       same.resetAt === point.resetAt;
-    if (!duplicate) list.splice(i, 0, point);
+    if (duplicate) {
+      // The same reading at the same time: nothing new.
+    } else if (
+      i === list.length &&
+      unchanged(list[i - 2], list[i - 1], cfg) &&
+      unchanged(list[i - 1], point, cfg)
+    ) {
+      // A run of unchanged readings keeps its first and newest point: slide the newest forward,
+      // so READINGS_MAX bounds change points, not time (a reading every 2 min fills 512 in 17 h).
+      list[i - 1] = point;
+    } else {
+      list.splice(i, 0, point);
+    }
     while (list.length > cfg.READINGS_MAX) list.shift();
     if (current) {
       track.slot = r.slot;
       track.lengthMinutes = r.lengthMinutes ?? track.lengthMinutes;
-      track.quantum = r.quantum;
+      track.quantum = quantumOf(r, cfg);
       track.missedComplete = 0;
       track.retired = false;
     }
@@ -382,6 +470,9 @@ function prune(s: AllowanceState, cfg: AllowanceConfig): void {
   while ((s.demand[0]?.hour ?? Number.POSITIVE_INFINITY) < firstHour) s.demand.shift();
   for (const account of Object.values(s.accounts)) {
     while ((account.served[0]?.at ?? Number.POSITIVE_INFINITY) < horizon) account.served.shift();
+  }
+  for (const runs of Object.values(s.itemRuns ?? {})) {
+    while ((runs[0]?.to ?? Number.POSITIVE_INFINITY) < horizon) runs.shift();
   }
   const ttl = s.lastAt - cfg.SESSION_TTL_D * DAY_MS;
   for (const [key, track] of Object.entries(s.sessions)) {
@@ -422,4 +513,33 @@ export function evidenceOf(
   const days = ledgerDays(s, now);
   if (days < 1) return "window-only";
   return days < 7 ? "partial" : "full";
+}
+
+/** How far back the served tokens are read to say which account is being spent now. */
+export const SPENDING_NOW_MS = 60 * 60 * 1000;
+
+/**
+ * The account being spent now, by evidence: the one that served the most tokens
+ * in the last {@link SPENDING_NOW_MS} (each account's `served`, which the ledger
+ * fills from Claude Code's transcripts and claudish's own responses). Null when
+ * none served in that span. A pool's recorded active account can be stale (the
+ * user's Claude Code serving on its own login with no claudish request); the
+ * tokens being charged are not.
+ */
+export function spendingNow(s: AllowanceState, now: Ms): AccountId | null {
+  let best: AccountId | null = null;
+  let most = 0;
+  for (const [id, track] of Object.entries(s.accounts)) {
+    let cu = 0;
+    for (let i = track.served.length - 1; i >= 0; i--) {
+      const entry = track.served[i] as { at: Ms; cu: number };
+      if (entry.at < now - SPENDING_NOW_MS) break;
+      if (entry.at <= now) cu += entry.cu;
+    }
+    if (cu > most) {
+      most = cu;
+      best = id;
+    }
+  }
+  return best;
 }

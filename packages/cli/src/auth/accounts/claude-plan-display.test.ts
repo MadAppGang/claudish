@@ -26,7 +26,6 @@ const { switchSetup } = await import("./claude-handoff.test-helper.js");
 const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
 const { ClaudeAccountImport } = await import("./claude-import.js");
 const { fetchClaudeProfile } = await import("../claude-oauth.js");
-const { checkClaudeCodeFacts } = await import("../claude-code-facts-check.js");
 const { claudePlanName } = await import("./claude-plan.js");
 type ClaudeProfile = import("../claude-oauth.js").ClaudeProfile;
 
@@ -66,8 +65,6 @@ function importer(s: Setup, profile: () => ClaudeProfile) {
     state: s.state,
     newStore: () => s.store,
     newId: () => "eeeeeeeeeeee",
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => profile(),
     print: () => {},
   });
@@ -87,17 +84,6 @@ test("a plan display name Claude Code rejects is not read", async () => {
     });
     expect(profile.planName).toBeUndefined();
   }
-});
-
-test("the facts name Claude Code's plan display name code", () => {
-  const names = checkClaudeCodeFacts("// @bun\nvar x=1;\0").map((m) => m.name);
-  expect(names).toEqual(
-    expect.arrayContaining([
-      "plan display name",
-      "plan display name source",
-      "plan display name pattern",
-    ])
-  );
 });
 
 test("an adopted row keeps the organization's name and plan display name", async () => {

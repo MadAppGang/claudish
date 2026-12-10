@@ -17,6 +17,7 @@
  * would have taken it.
  */
 
+import type { AllowanceConfig } from "../types.js";
 import { PROFILE_EXTERNAL, PROFILE_LOAD, type TraceProfile } from "./traces.js";
 import type { VendorAccountSpec, VendorSemantics } from "./vendor.js";
 
@@ -36,6 +37,10 @@ export interface Scenario {
   alerts: boolean;
   /** §5 case 38b: after the first WARN, reset every window and drop demand to 0.3×. */
   recovery?: boolean;
+  /** Overrides PROFILE_LOAD[profile] for the trace. */
+  load?: number;
+  /** Config the scenario runs under (the Claude pool: provider, switch-at). */
+  cfg?: Partial<AllowanceConfig>;
 }
 
 interface AccountShape {
@@ -169,9 +174,100 @@ function build(): Scenario[] {
 
 export const SCENARIOS: readonly Scenario[] = build();
 
+/**
+ * A Claude pool shaped like a measured 8-account one: weekly sizes relative to
+ * the measured peer (one account 1.107×, one 0.911×), weekly resets 21 h apart,
+ * every 5-hour window unopened (first-use, no reset until the first request),
+ * under the Claude rule (provider `anthropic`, switch-at 99 %).
+ */
+const CLAUDE_SIZES = [1, 1, 1, 1.107, 1, 1, 1, 0.911];
+
+function claudePoolAccounts(
+  load: number,
+  fiveHourShare: number
+): (start: number) => VendorAccountSpec[] {
+  return (start) =>
+    CLAUDE_SIZES.map((size, i) => {
+      const week = WEEK_CU * size;
+      const resetH = 6 + 21 * i;
+      const elapsed = (WEEK_H - resetH) / WEEK_H;
+      return {
+        id: `claude${i + 1}`.padEnd(12, "x"),
+        windows: [
+          {
+            slot: "secondary",
+            lengthMinutes: 10_080,
+            capacityCu: week,
+            semantics: "fixed-start",
+            usedCu: Math.min(0.95, load * elapsed) * week,
+            resetAt: start + resetH * HOUR_MS,
+          },
+          {
+            slot: "primary",
+            lengthMinutes: 300,
+            capacityCu: week * fiveHourShare,
+            semantics: "first-use",
+            usedCu: 0,
+          },
+        ],
+        quantum: 0.01,
+        rounding: "floor",
+        admission: "below-cap",
+        externalCuPerHour: 0,
+      } satisfies VendorAccountSpec;
+    });
+}
+
+const CLAUDE_CFG: Partial<AllowanceConfig> = {
+  provider: "anthropic",
+  thresholds: { switchAt: 0.99 },
+};
+
+function buildClaude(): Scenario[] {
+  const out: Scenario[] = [];
+  const loads: [string, number][] = [
+    ["light 0.25", 0.25],
+    ["measured 0.45", 0.45],
+    ["heavy 0.75", 0.75],
+    ["over 1.1", 1.1],
+  ];
+  for (const [label, load] of loads) {
+    out.push({
+      name: `claude-pool 8× · diurnal · ${label}`,
+      profile: "diurnal",
+      accounts: claudePoolAccounts(load, 1 / 8),
+      alerts: false,
+      load,
+      cfg: CLAUDE_CFG,
+    });
+  }
+  out.push({
+    name: "claude-pool 8× · bursty · measured 0.45",
+    profile: "bursty",
+    accounts: claudePoolAccounts(0.45, 1 / 8),
+    alerts: false,
+    load: 0.45,
+    cfg: CLAUDE_CFG,
+  });
+  out.push({
+    name: "claude-pool 8× · diurnal · heavy 0.75 · 5h = week/4",
+    profile: "diurnal",
+    accounts: claudePoolAccounts(0.75, 1 / 4),
+    alerts: false,
+    load: 0.75,
+    cfg: CLAUDE_CFG,
+  });
+  return out;
+}
+
+/** The Claude-pool scenarios; not part of `SCENARIOS` (the §4 gate's own list). */
+export const CLAUDE_POOL_SCENARIOS: readonly Scenario[] = buildClaude();
+
 /** Scenarios whose name contains `filter` (case-insensitive); all when it is empty. */
 export function scenariosMatching(filter: string | undefined): Scenario[] {
   if (!filter) return [...SCENARIOS];
   const lower = filter.toLowerCase();
-  return SCENARIOS.filter((s) => s.name.toLowerCase().includes(lower));
+  return [...SCENARIOS, ...CLAUDE_POOL_SCENARIOS].filter((s) =>
+    s.name.toLowerCase().includes(lower)
+  );
 }

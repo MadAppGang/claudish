@@ -21,16 +21,15 @@
  * **`decide`.** A stale or absent plan → `sticky`'s decision (`usedPlan:
  * false`; the ranker then declines). Otherwise a* = the best first account
  * among the feasible read accounts, `gain = min(ΔJ75, ΔJ90)` against a0, and
- * `c_s = ctx·(ω_w − ω_r)`. A read, feasible a0 (observed OR reset-inferred) is
+ * `c_s = ctx`, the context in tokens. A read, feasible a0 (observed OR reset-inferred) is
  * left only when `gain ≥ SWITCH_HYSTERESIS·c_s`, both β are at least coarse and
- * SWITCH_DWELL has passed; the 0.9 threshold never moves a thread (R7). With no
- * a0 → a* (`initial`); an infeasible or ineligible a0 → a* (`forced`). An unread
- * account is taken (`unknown-usage`) when the chosen one has λ = 1, or when no
+ * SWITCH_DWELL has passed; the switch-at threshold never moves a thread
+ * (R7). With no a0 → a* (`initial`); an infeasible or ineligible a0 → a*
+ * (`forced`). An unread account is taken (`unknown-usage`) when the chosen one has λ = 1, or when no
  * read account is feasible.
  */
 
 import { feasible, hardFull, isRead, strongBetas, usable } from "../capacity.js";
-import { costPriorsFor } from "../constants.js";
 import { planKey } from "../digest.js";
 import { simulate } from "../simulate.js";
 import { hourStart } from "../step.js";
@@ -53,14 +52,18 @@ import { sticky } from "./sticky.js";
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
-/** c_s in cu: the extra debit of the first request after a switch; null when ctx is unknown. */
+/**
+ * c_s in tokens: what a switch costs the hysteresis, the whole context the new
+ * account receives with no cache of it; null when ctx is unknown. In plain
+ * tokens the old account would have counted those tokens too (as cache reads),
+ * so this is an upper bound kept on purpose: with 0, any gain would switch and
+ * a thread would move back and forth on noise.
+ */
 export function switchCostCu(
   contextTokens: number | null,
-  cfg: Pick<AllowanceConfig, "provider">
+  _cfg: Pick<AllowanceConfig, "provider">
 ): number | null {
-  if (contextTokens === null) return null;
-  const w = costPriorsFor(cfg);
-  return contextTokens * (w.cacheWrite - w.cacheRead);
+  return contextTokens;
 }
 
 /** The first boundary `h_k ≥ at`, as a bucket index from `h_0` (§1.6). */

@@ -38,6 +38,7 @@ import {
   type AccountCandidate,
   type SelectOptions,
   blockerFor,
+  isUsageOverThreshold,
   selectAccount,
 } from "../../policy.js";
 import type { UsageSnapshot } from "../../types.js";
@@ -45,7 +46,7 @@ import { alerts, initialAlertMemory } from "../alerts.js";
 import { accountViews, overlayReadings } from "../capacity.js";
 import { choose, planFor } from "../choose.js";
 import { forecast } from "../forecast.js";
-import { accountProviderOf, candidatesToChooseRequest } from "../request.js";
+import { accountProviderOf, candidatesToChooseRequest, selectThresholds } from "../request.js";
 import { simulate } from "../simulate.js";
 import { initialState, observeAll } from "../state.js";
 import { needsReplan } from "../strategies/lookahead.js";
@@ -151,6 +152,54 @@ export interface RunLog {
   plans: number;
   /** When the vendor-side reset of §5 case 38b happened. */
   recoveryAt: Ms | null;
+  /**
+   * Every change of the account the pool serves from, in order: one entry per move, however
+   * many sessions follow it. `requests[].switched` counts per thread, so one move counts
+   * once for every thread that sends a request afterwards.
+   */
+  poolMoves: PoolMove[];
+}
+
+/**
+ * Why the pool left `from`, judged from what the rule saw of it at the move: refused or
+ * exhausted (`blocked`), its period window at the switch-at (`7d`), its short window at the
+ * switch-at (`5h`), else `other`: `from` could still serve (priority fill's return to a higher
+ * account, or a ranker preferring another one).
+ */
+export type PoolMoveCause = "blocked" | "7d" | "5h" | "other";
+
+export interface PoolMove {
+  at: Ms;
+  from: AccountId;
+  to: AccountId;
+  cause: PoolMoveCause;
+  /** The cache rebuilt for it: the extra cu of every session's first request after the move. */
+  rebuildCu: number;
+}
+
+function moveCause(
+  entry: PoolEntry | undefined,
+  at: Ms,
+  opts: Pick<SelectOptions, "switchAt" | "switchAtByWindow">
+): PoolMoveCause {
+  if (!entry) return "other";
+  const windows = entry.usage?.windows ?? [];
+  if ((entry.exhaustedUntil ?? 0) > at || windows.some((w) => w.rejected)) return "blocked";
+  // The rule's own comparison, asked of the period windows and of the short ones apart.
+  const over = (period: boolean) =>
+    isUsageOverThreshold(
+      {
+        observedAt: entry.usage?.observedAt ?? at,
+        windows: windows.filter(
+          (w) => w.lengthMinutes !== undefined && w.lengthMinutes >= 1440 === period
+        ),
+      },
+      at,
+      opts
+    );
+  if (over(true)) return "7d";
+  if (over(false)) return "5h";
+  return "other";
 }
 
 interface ThreadMemory {
@@ -215,6 +264,7 @@ export function runScenario(input: RunInput): RunLog {
   const { seed, scenario, contestant, cfg: base, start, trace } = input;
   const cfg: AllowanceConfig = {
     ...base,
+    ...scenario.cfg,
     strategy: contestant.deployable ? (contestant.name as StrategyName) : base.strategy,
   };
   const end = start + input.days * DAY_MS;
@@ -240,6 +290,7 @@ export function runScenario(input: RunInput): RunLog {
     transitions: [],
     plans: 0,
     recoveryAt: null,
+    poolMoves: [],
   };
 
   // --- what the contestant sees -------------------------------------------
@@ -264,6 +315,8 @@ export function runScenario(input: RunInput): RunLog {
     pending.push({ kind: "snapshot", at: start, account: p.spec.id, windows });
   }
   let active: AccountId | null = null;
+  /** The account the last served request went to: the pool's account, for every contestant. */
+  let served: AccountId | null = null;
   const threads = new Map<string, ThreadMemory>();
   const threadPlans = new Map<string, PlanSlot>();
   const poolPlan: PlanSlot = { plan: null, pending: null, lastAt: start, request: null };
@@ -331,7 +384,14 @@ export function runScenario(input: RunInput): RunLog {
         ? { exhaustedUntil: p.exhaustedUntil }
         : {}),
     }));
-  const selectOpts = (now: Ms): SelectOptions => ({ now, switchAt: cfg.SELECTION_THRESHOLD });
+  // The Claude rule: with every account over its switch-at the pool stays where it is.
+  const selectOpts = (now: Ms): SelectOptions => ({
+    now,
+    ...selectThresholds(cfg.thresholds),
+    ...(cfg.provider === "anthropic" ? { stayWhenAllOver: true } : {}),
+    ...(cfg.selectionOrder ? { order: cfg.selectionOrder } : {}),
+    ...(cfg.priority ? { priority: cfg.priority } : {}),
+  });
 
   const requestFor = (
     d: Demand,
@@ -474,6 +534,19 @@ export function runScenario(input: RunInput): RunLog {
         if (result.reason.endsWith("-switch")) thread.lastSwitchAt = d.at;
         thread.account = account;
         if (!ranked) active = account;
+        if (served !== null && served !== account) {
+          const from = pool.find((p) => p.spec.id === served);
+          log.poolMoves.push({
+            at: d.at,
+            from: served,
+            to: account,
+            cause: moveCause(from, d.at, selectThresholds(cfg.thresholds)),
+            rebuildCu: 0,
+          });
+        }
+        served = account;
+        const move = log.poolMoves[log.poolMoves.length - 1];
+        if (switched && move) move.rebuildCu += record.rebuildCu;
         break;
       }
       const resets = (r.event.windows ?? [])

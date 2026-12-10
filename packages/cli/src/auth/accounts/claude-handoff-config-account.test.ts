@@ -167,18 +167,21 @@ test("a profile read that names another account is refused before any write", as
   expect(s.fake.raw()).toBe(item);
 });
 
-test("Claude Code's config lock stays taken: exit 1, no Switched, and a rerun finishes it", async () => {
+test("Claude Code's config lock stays taken: the item is written back, exit 1, a rerun switches", async () => {
   const s = await setup();
+  const item = s.fake.raw();
   fs.mkdirSync(`${configPath(s)}.lock`);
   const err = await failure(runSwitch(s));
   expect(err.exitCode).toBe(1);
-  expect(err.message).toBe(
-    "Claude Code still shows held@example.invalid. Run this again: claudish switch claude target"
-  );
+  expect(err.message).toContain("the login from before was written back");
+  expect(err.message).toContain("Claude Code's login didn't change");
   expect(err.message).not.toContain("Switched");
-  // The item holds T's login, so Claude Code is the one to refresh it.
-  expect(authStatus(s).storedAccess).toBe(T_TOKENS.access);
-  expect(s.state.ownershipSnapshot({ force: true }).accounts[T]?.owner).toBe("claude-code");
+  expect(err.message).not.toContain("\n");
+  // Claude Code holds H's login again, and H's block: ownership is as before the switch.
+  expect(s.fake.raw()).toBe(item);
+  expect(authStatus(s).email).toBe(H_BLOCK.emailAddress);
+  expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
+  expect(s.state.ownershipSnapshot({ force: true }).handoff).toBeUndefined();
 
   fs.rmdirSync(`${configPath(s)}.lock`);
   expect(await runSwitch(s)).toEqual(["Switched to target."]);
@@ -235,21 +238,26 @@ test("a config file naming neither account is replaced, and H's block is not tak
   expect(readSavedConfigAccount(s.env, H)).toEqual(H_BLOCK);
 });
 
-test("a Claude Code whose account code differs is refused before any write", async () => {
-  const s = await setup();
-  s.deps.checkFacts = ((text: string) =>
-    text === "" ? [] : [{ group: "account", name: "config lock", expected: "x" }]) as never;
-  s.deps.claudeCodeBinary = async () => "claude code";
-  const item = s.fake.raw();
-  const config = fs.readFileSync(configPath(s), "utf8");
-  await expect(runSwitch(s)).rejects.toThrow("account config lock");
-  expect(s.fake.raw()).toBe(item);
-  expect(fs.readFileSync(configPath(s), "utf8")).toBe(config);
-});
-
 // ---------------------------------------------------------------------------
 // Refused switches: cleared by every verified completion, kept otherwise
 // ---------------------------------------------------------------------------
+
+/**
+ * Claude Code's item holds T while its config file still shows H: a switch whose process ended
+ * between the item write and the config write, then resumed without the config write.
+ */
+async function itemAheadOfConfig(s: Setup): Promise<void> {
+  expect(await runSwitch(s)).toEqual(["Switched to target."]);
+  const doc = JSON.parse(fs.readFileSync(configPath(s), "utf8"));
+  doc.oauthAccount = H_BLOCK;
+  fs.writeFileSync(configPath(s), JSON.stringify(doc));
+  expect(authStatus(s)).toMatchObject({
+    email: H_BLOCK.emailAddress,
+    storedAccess: T_TOKENS.access,
+  });
+  // That switch completed before the refusals each test records next.
+  await s.state.commitFollow((doc) => ({ ...doc, switchCompletedAt: Date.now() - 10_000 }));
+}
 
 async function refusedBefore(s: Setup): Promise<void> {
   const { recordFollowRefusalAt } = await import("./claude-follow.js");
@@ -291,9 +299,7 @@ test("--resume that undoes a switch keeps the refused switches", async () => {
 
 test("the already-active repair that writes the config file clears the refused switches", async () => {
   const s = await setup();
-  fs.mkdirSync(`${configPath(s)}.lock`);
-  await failure(runSwitch(s));
-  fs.rmdirSync(`${configPath(s)}.lock`);
+  await itemAheadOfConfig(s);
   await refusedBefore(s);
   expect(await runSwitch(s)).toEqual(["Switched to target."]);
   expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
@@ -317,9 +323,7 @@ test("--resume that finishes the item but cannot write the config file keeps the
 
 test("the already-active repair whose item now holds another account writes nothing and clears nothing", async () => {
   const s = await setup();
-  fs.mkdirSync(`${configPath(s)}.lock`);
-  await failure(runSwitch(s));
-  fs.rmdirSync(`${configPath(s)}.lock`);
+  await itemAheadOfConfig(s);
   await refusedBefore(s);
   // Another tool logged Claude Code in to U after the failed config write.
   const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
@@ -333,9 +337,7 @@ test("the already-active repair whose item now holds another account writes noth
 
 test("the already-active repair whose item read under the locks passes its cap writes nothing and releases the locks", async () => {
   const s = await setup();
-  fs.mkdirSync(`${configPath(s)}.lock`);
-  await failure(runSwitch(s));
-  fs.rmdirSync(`${configPath(s)}.lock`);
+  await itemAheadOfConfig(s);
   await refusedBefore(s);
   const { claudeCodeLockPaths } = await import("../claude-code-facts.js");
   const locks = claudeCodeLockPaths(s.fake.grant("read").binding.configDir);

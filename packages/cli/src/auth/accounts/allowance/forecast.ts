@@ -21,7 +21,7 @@
 import { accountViews, strongBetas, windowRates } from "./capacity.js";
 import { forecastKey, seedOf } from "./digest.js";
 import { type Rng, mulberry32, sampleBernoulli, sampleGamma, sampleLognormal } from "./prng.js";
-import { localHourFn, profileFor } from "./profile.js";
+import { localHourFn, profileFor, rateSpans } from "./profile.js";
 import { evidenceOf, hourOf, ledgerDays } from "./state.js";
 import type {
   AccountView,
@@ -87,7 +87,7 @@ function levelFor(
   ledgerLevel: number | null,
   ledgerWeight: number,
   rate: { frac: number; cu: number | null },
-  days: number,
+  _days: number,
   elapsed: number | null
 ): { level: number; weight: number } {
   const windowLevel = 24 * (unit === "cu" ? (rate.cu ?? 0) : rate.frac);
@@ -96,10 +96,10 @@ function levelFor(
   }
   const weight = Math.max(MIN_LEVEL_WEIGHT, ledgerWeight);
   if (unit === "account-fraction") return { level: windowLevel, weight };
-  const hist = ledgerLevel ?? windowLevel;
-  if (evidence === "full" || rate.cu === null) return { level: hist, weight };
-  const w = Math.min(1, days / 7);
-  return { level: w * hist + (1 - w) * windowLevel, weight };
+  // The ledger's own 7-day rate (`rateSpans`), the one the panel shows; the window pace only
+  // while the ledger covers less than a day.
+  if (ledgerLevel !== null) return { level: ledgerLevel, weight };
+  return { level: windowLevel, weight };
 }
 
 /**
@@ -138,10 +138,12 @@ export function demandModel(
   const profile = profileFor(s, now, cal, cfg);
   const raw = windowRates(views, now);
   const rate = { frac: sig3(raw.frac), cu: raw.cu === null ? null : sig3(raw.cu) };
+  // Closed hours only: the open hour moves the displayed rates, never the forecast (keyed by hour).
+  const week = rateSpans(s, hourOf(now)).week;
   const { level, weight } = levelFor(
     evidence,
     unit,
-    profile.level,
+    week === null ? null : 24 * week,
     profile.levelWeight,
     rate,
     ledgerDays(s, nowH),

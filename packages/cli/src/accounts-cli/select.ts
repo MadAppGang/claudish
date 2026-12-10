@@ -7,10 +7,28 @@
  * every path that does not open the selector.
  */
 
-import type { AccountRow, LoginRunner } from "./backend.js";
+import type { HistoryView } from "../allowance-panel/history.js";
+import type { AllowanceView } from "../allowance-panel/view.js";
+import type { HistorySpan } from "../auth/accounts/switch-history.js";
+import type {
+  AccountRow,
+  AutoSwitchAccount,
+  AutoSwitchChoice,
+  AutoSwitchFrameResult,
+  LiveAccounts,
+  LiveFollowState,
+  LoginRunner,
+  PendingSwitch,
+} from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
-import { type TableSegment, accountTable } from "./views/account-table.js";
+import {
+  type CellStyle,
+  LOG_IN_AGAIN,
+  type TableSegment,
+  accountTable,
+} from "./views/account-table.js";
+import { historyViewOf } from "./views/history-view.js";
 
 /** One cell of a row; a dim cell is shown in the subtle colour. */
 export type SelectorCell = string | { text: string; dim: true };
@@ -23,10 +41,20 @@ export interface SelectorSegment {
    * A status the user must act on (`warn`), or the active account (`ok`); a
    * week's reset drawn as a badge (`badge-ok`, `badge-warn`).
    */
-  tone?: "warn" | "ok" | "badge-ok" | "badge-warn";
+  tone?: SelectorTone;
   /** The table column the run belongs to, so a narrow dialog shortens the right one. */
   column?: string;
 }
+
+type SelectorTone = "warn" | "ok" | "badge-ok" | "badge-warn";
+
+/** The table styles a selector run keeps as its tone. */
+const TONES: ReadonlySet<CellStyle> = new Set<SelectorTone>([
+  "warn",
+  "ok",
+  "badge-ok",
+  "badge-warn",
+]);
 
 /** One selector row; the same shape `picker/AccountPicker.tsx` renders. */
 export interface SelectorRow {
@@ -53,9 +81,7 @@ function selectorSegments(segments: readonly TableSegment[]): SelectorSegment[] 
   return segments.map((s) => ({
     text: s.text,
     dim: s.style === "dim",
-    ...(s.style === "warn" || s.style === "ok" || s.style === "badge-ok" || s.style === "badge-warn"
-      ? { tone: s.style }
-      : {}),
+    ...(TONES.has(s.style) ? { tone: s.style as SelectorTone } : {}),
     ...(s.column ? { column: s.column } : {}),
   }));
 }
@@ -107,6 +133,58 @@ function offersNew(verb: AccountVerb): boolean {
   return verb === "login" || verb === "add";
 }
 
+/** One refreshed screen of the live view, the shape `picker/live-refresh.ts` takes. */
+export type LiveSelectorFrame =
+  | {
+      kind: "frame";
+      frame: {
+        header: SelectorSegment[];
+        rows: SelectorRow[];
+        follow: LiveFollowState;
+        event?: string;
+      };
+    }
+  | { kind: "failed"; reason: string };
+
+/**
+ * The selector's live source over the backend's: each refresh drawn as the
+ * accounts table, the last line of what automatic switching did as the frame's
+ * event. `onRows` receives each refresh's rows, so a choice is resolved
+ * against the rows on screen.
+ */
+export function liveSourceFor(
+  verb: AccountVerb,
+  live: LiveAccounts,
+  onRows: (rows: AccountRow[]) => void = () => {}
+): {
+  intervalMs: number;
+  refresh(): Promise<LiveSelectorFrame>;
+  settle(): Promise<void>;
+  switching(): boolean;
+} {
+  return {
+    intervalMs: live.intervalMs,
+    refresh: async () => {
+      const refreshed = await live.refresh();
+      if (refreshed.kind === "failed") return refreshed;
+      onRows(refreshed.rows);
+      const table = accountPickerFor(verb, refreshed.rows);
+      const event = refreshed.events[refreshed.events.length - 1];
+      return {
+        kind: "frame",
+        frame: {
+          header: table.header,
+          rows: table.rows,
+          follow: refreshed.follow,
+          ...(event === undefined ? {} : { event }),
+        },
+      };
+    },
+    settle: () => live.settle(),
+    switching: () => live.switching(),
+  };
+}
+
 export async function selectAccount(
   input: {
     verb: AccountVerb;
@@ -116,6 +194,16 @@ export async function selectAccount(
 ): Promise<AccountChoice> {
   const { runAccountPicker } = await import("../picker/account-picker-run.js");
   const { ACCOUNT_LABEL_PATTERN } = await import("../auth/accounts/account-label.js");
+  // The rows of the latest frame; a choice names a row of what is on screen.
+  let latest: readonly AccountRow[] = input.rows;
+  const live = input.live
+    ? liveSourceFor(input.verb, input.live, (rows) => {
+        latest = rows;
+      })
+    : undefined;
+  const follow = input.live?.followState
+    ? await input.live.followState().catch(() => undefined)
+    : undefined;
   const table = accountPickerFor(input.verb, input.rows);
   const choice = await runAccountPicker({
     title: `${input.verb} ${input.entry.key}`,
@@ -125,6 +213,9 @@ export async function selectAccount(
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.add ? { add: true } : {}),
     ...(input.remove ? { remove: true } : {}),
+    ...(input.reorder ? { reorder: true } : {}),
+    ...(live ? { live } : {}),
+    ...(follow ? { follow } : {}),
     ...(offersNew(input.verb)
       ? {
           newAccount: {
@@ -137,10 +228,153 @@ export async function selectAccount(
       : {}),
   });
   if (choice.kind === "cancel") return choice;
-  if (choice.kind === "new" || choice.kind === "add") return choice;
-  const row = input.rows.find((r) => r.id === choice.id);
+  if (
+    choice.kind === "new" ||
+    choice.kind === "add" ||
+    choice.kind === "auto" ||
+    choice.kind === "priority"
+  )
+    return choice;
+  const byId = (r: AccountRow) => r.id === choice.id;
+  const row =
+    latest.find(byId) ??
+    input.rows.find(byId) ??
+    (input.reread ? (await input.reread().catch((): AccountRow[] => [])).find(byId) : undefined);
   if (!row) return { kind: "cancel" };
   return choice.kind === "remove" ? { kind: "remove", row } : { kind: "row", row };
+}
+
+/** An account as the auto-switch screen's prompts name it: the table's account name. */
+/**
+ * The panel's view with each account whose row says `log in again` marked, as the selector
+ * marks it: the view's accounts are in the order of `ids`.
+ */
+function withRelogin(
+  view: AllowanceView,
+  ids: readonly string[],
+  rows: ReadonlyMap<string, AccountRow>
+): AllowanceView {
+  return {
+    ...view,
+    accounts: view.accounts.map((a, i) => {
+      const { relogin: _, ...rest } = a;
+      const id = ids[i];
+      return id !== undefined && rows.get(id)?.table.status === LOG_IN_AGAIN
+        ? { ...rest, relogin: true }
+        : rest;
+    }),
+  };
+}
+
+function screenAccountOf(row: AccountRow): AutoSwitchAccount {
+  return {
+    id: row.id,
+    label: row.table.account,
+    alias: row.label,
+    ...(row.email ? { email: row.email } : {}),
+    ...(row.orgName ? { orgName: row.orgName } : {}),
+    ...(row.plan ? { plan: row.plan } : {}),
+  };
+}
+
+/**
+ * The auto-switch screen's live source over the backend's: each refresh asks
+ * for the panel too, and its accounts are the view's, in the view's order,
+ * named as the rows name them. A refresh that carries no panel (one asked for
+ * by the selector, still in flight), or a failed one, keeps the last view drawn;
+ * a failed one also says why (`panelFailure`).
+ */
+export function autoSwitchSourceFor(live: LiveAccounts): {
+  intervalMs: number;
+  refresh(): Promise<AutoSwitchFrameResult>;
+  settle(): Promise<void>;
+  switching(): boolean;
+  progress(): string | null;
+  freshForecast(): void;
+  switchSeen(): Promise<boolean>;
+  history(days: HistorySpan): Promise<HistoryView | null>;
+} {
+  let lastView: AllowanceView | null = null;
+  let lastIds: string[] | null = null;
+  let lastAt: number | null = null;
+  return {
+    intervalMs: live.intervalMs,
+    refresh: async () => {
+      const refreshed = await live.refresh({ panel: true });
+      if (refreshed.kind === "failed") return refreshed;
+      const panel = refreshed.panel;
+      // A failed panel keeps the last forecast drawn; the frame says why it was not redrawn.
+      if (panel?.kind === "view") {
+        lastView = panel.view;
+        lastIds = panel.ids;
+        lastAt = panel.computedAt;
+      }
+      const byId = new Map(refreshed.rows.map((row) => [row.id, row]));
+      const accounts: AutoSwitchAccount[] = lastIds
+        ? lastIds.map((id) => {
+            const row = byId.get(id);
+            return row ? screenAccountOf(row) : { id, label: id };
+          })
+        : refreshed.rows.map(screenAccountOf);
+      const event = refreshed.events[refreshed.events.length - 1];
+      return {
+        kind: "frame",
+        frame: {
+          view: lastView && lastIds ? withRelogin(lastView, lastIds, byId) : lastView,
+          accounts,
+          follow: refreshed.follow,
+          ...(event === undefined ? {} : { event }),
+          ...(panel?.kind === "failed" ? { panelFailure: panel.reason } : {}),
+          ...(refreshed.early ? { early: true as const } : {}),
+          ...(refreshed.forecastWanted ? { forecastWanted: true as const } : {}),
+          ...(lastView && lastAt !== null ? { forecastAt: lastAt } : {}),
+        },
+      };
+    },
+    settle: () => live.settle(),
+    switching: () => live.switching(),
+    progress: () => live.progress?.() ?? null,
+    freshForecast: () => live.freshForecast?.(),
+    switchSeen: () => (live.switchSeen ? live.switchSeen() : Promise.resolve(false)),
+    // The history on the panel's numbering: none before the first view, or without a store.
+    history: async (days) => {
+      if (!live.history || !lastView || !lastIds) return null;
+      const history = await live.history(days).catch(() => null);
+      return history ? historyViewOf(history, lastView, lastIds) : null;
+    },
+  };
+}
+
+/**
+ * The auto-switch screen's title: `autoswitch <provider>`, the command that opens it. Never the
+ * selector's `switch <provider>`, so its loading frame does not read as the selector.
+ */
+export function autoSwitchTitle(provider: string): string {
+  return `autoswitch ${provider}`;
+}
+
+/** Opens the auto-switch screen over `live`; reached only with a terminal on both sides. */
+export async function openAutoSwitch(input: {
+  entry: ProviderAccounts;
+  rows: readonly AccountRow[];
+  live: LiveAccounts;
+  notice?: string;
+  focusId?: string;
+  pending?: PendingSwitch;
+}): Promise<AutoSwitchChoice> {
+  const { runAutoSwitchScreen } = await import("../picker/account-picker-run.js");
+  const follow = input.live.followState
+    ? await input.live.followState().catch(() => undefined)
+    : undefined;
+  return runAutoSwitchScreen({
+    title: autoSwitchTitle(input.entry.key),
+    live: autoSwitchSourceFor(input.live),
+    accounts: input.rows.map(screenAccountOf),
+    ...(follow ? { follow } : {}),
+    ...(input.notice === undefined ? {} : { notice: input.notice }),
+    ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
+    ...(input.pending === undefined ? {} : { pending: input.pending }),
+  });
 }
 
 export async function selectProvider(

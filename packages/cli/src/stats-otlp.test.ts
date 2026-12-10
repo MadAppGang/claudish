@@ -294,6 +294,131 @@ const OPTIONAL_WIRE = {
     sample: "advisor",
     value: { stringValue: "advisor" },
   },
+  event_kind: {
+    attribute: "allowance.event",
+    sample: "allowance.forecast",
+    value: { stringValue: "allowance.forecast" },
+  },
+  allowance_provider: {
+    attribute: "allowance.provider",
+    sample: "native-anthropic",
+    value: { stringValue: "native-anthropic" },
+  },
+  allowance_pool_size: {
+    attribute: "allowance.pool_size",
+    sample: 8,
+    value: { intValue: "8" },
+  },
+  allowance_next_position: {
+    attribute: "allowance.next_position",
+    sample: 3,
+    value: { intValue: "3" },
+  },
+  allowance_next_plan: {
+    attribute: "allowance.next_plan",
+    sample: "max",
+    value: { stringValue: "max" },
+  },
+  allowance_switch_usual_min: {
+    attribute: "allowance.switch_usual_min",
+    sample: 600,
+    value: { intValue: "600" },
+  },
+  allowance_switch_soonest_min: {
+    attribute: "allowance.switch_soonest_min",
+    sample: 480,
+    value: { intValue: "480" },
+  },
+  allowance_switch_latest_min: {
+    attribute: "allowance.switch_latest_min",
+    sample: 720,
+    value: { intValue: "720" },
+  },
+  allowance_gap_start_min: {
+    attribute: "allowance.gap_start_min",
+    sample: 1200,
+    value: { intValue: "1200" },
+  },
+  allowance_gap_min: {
+    attribute: "allowance.gap_min",
+    sample: 90,
+    value: { intValue: "90" },
+  },
+  allowance_lost_share: {
+    attribute: "allowance.lost_share",
+    sample: 0.37,
+    value: { doubleValue: 0.37 },
+  },
+  allowance_strategy: {
+    attribute: "allowance.strategy",
+    sample: "sticky",
+    value: { stringValue: "sticky" },
+  },
+  allowance_path_count: {
+    attribute: "allowance.path_count",
+    sample: 200,
+    value: { intValue: "200" },
+  },
+  allowance_changes: {
+    attribute: "allowance.changes",
+    sample: ["next-account", "gap"],
+    value: { arrayValue: { values: [{ stringValue: "next-account" }, { stringValue: "gap" }] } },
+  },
+  allowance_switch_kind: {
+    attribute: "allowance.switch_kind",
+    sample: "auto",
+    value: { stringValue: "auto" },
+  },
+  allowance_from_position: {
+    attribute: "allowance.from_position",
+    sample: 1,
+    value: { intValue: "1" },
+  },
+  allowance_to_position: {
+    attribute: "allowance.to_position",
+    sample: 2,
+    value: { intValue: "2" },
+  },
+  allowance_to_plan: {
+    attribute: "allowance.to_plan",
+    sample: "pro",
+    value: { stringValue: "pro" },
+  },
+  allowance_error_1h_min: {
+    attribute: "allowance.error_1h_min",
+    sample: -10,
+    value: { intValue: "-10" },
+  },
+  allowance_error_6h_min: {
+    attribute: "allowance.error_6h_min",
+    sample: 20,
+    value: { intValue: "20" },
+  },
+  allowance_error_24h_min: {
+    attribute: "allowance.error_24h_min",
+    sample: -120,
+    value: { intValue: "-120" },
+  },
+  allowance_match_1h: {
+    attribute: "allowance.match_1h",
+    sample: true,
+    value: { boolValue: true },
+  },
+  allowance_match_6h: {
+    attribute: "allowance.match_6h",
+    sample: true,
+    value: { boolValue: true },
+  },
+  allowance_match_24h: {
+    attribute: "allowance.match_24h",
+    sample: false,
+    value: { boolValue: false },
+  },
+  allowance_expected_matched: {
+    attribute: "allowance.expected_matched",
+    sample: true,
+    value: { boolValue: true },
+  },
 } satisfies Record<OptionalStatsKey, { attribute: string; sample: unknown; value: unknown }>;
 
 const OPTIONAL_ENTRIES = Object.entries(OPTIONAL_WIRE) as Array<
@@ -303,7 +428,13 @@ const OPTIONAL_ENTRIES = Object.entries(OPTIONAL_WIRE) as Array<
 describe("eventToLogRecord — every optional field reaches the wire", () => {
   for (const [field, spec] of OPTIONAL_ENTRIES) {
     it(`emits ${spec.attribute} when ${field} is set`, () => {
-      const record = eventToLogRecord({ ...SAMPLE_EVENT, [field]: spec.sample } as StatsEvent);
+      // An allowance field rides an allowance event: that record carries no request fields.
+      const kind = field.startsWith("allowance_") ? { event_kind: "allowance.forecast" } : {};
+      const record = eventToLogRecord({
+        ...SAMPLE_EVENT,
+        ...kind,
+        [field]: spec.sample,
+      } as StatsEvent);
       const attr = record.attributes.find((a) => a.key === spec.attribute);
       expect(attr).toBeDefined();
       expect(attr?.value).toEqual(spec.value as any);
@@ -312,7 +443,10 @@ describe("eventToLogRecord — every optional field reaches the wire", () => {
     it(`omits ${spec.attribute} when ${field} is unset`, () => {
       // Deleting rather than assigning undefined: `{ ...e, x: undefined }` leaves
       // the KEY present, and the absent-key shape is the one production emits.
-      const bare = { ...SAMPLE_EVENT } as Record<string, unknown>;
+      const bare = {
+        ...SAMPLE_EVENT,
+        ...(field.startsWith("allowance_") ? { event_kind: "allowance.forecast" } : {}),
+      } as Record<string, unknown>;
       delete bare[field];
       const record = eventToLogRecord(bare as unknown as StatsEvent);
       expect(record.attributes.some((a) => a.key === spec.attribute)).toBe(false);

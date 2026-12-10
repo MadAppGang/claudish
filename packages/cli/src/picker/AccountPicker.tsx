@@ -27,7 +27,7 @@
  * dim on a line of its own for {@link NOTICE_MS}, or until the next key.
  *
  * A table wider than the dialog drops whole columns, PLAN and then
- * ORGANIZATION ({@link DROPPABLE_COLUMNS}). Only a table still too wide after
+ * ORGANIZATION ({@link SELECTOR_FIELDS}, {@link layoutFields}). Only a table still too wide after
  * both is cut from its end.
  *
  * Below the rule under the list, so it never reads as one more row, a status
@@ -42,15 +42,40 @@
  * default `useMouse`) starts a selection on a left-button press over a text
  * node and emits `selection` on release. The selected text goes to the same
  * clipboard writer as `c`, and the next key clears the highlight.
+ *
+ * With `live`, the rows and header are replaced by each refreshed frame
+ * (`live-refresh.ts`, started in an effect, so no key waits on it); the cursor
+ * stays on its account. The status names automatic switching
+ * (` · auto-switch on`), `f` returns `{ kind: "auto" }` to open the
+ * auto-switch screen (`AutoSwitchScreen.tsx`), a switch the view made stays on
+ * the notice line until the next key, and a failed refresh says
+ * `Usage not refreshed: …` until a good one. A choice made while a refresh
+ * runs waits for it to end (`Finishing the automatic switch…` while a switch
+ * runs).
  */
 
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { truncate } from "../tui/viz/text.js";
+import type { LiveFollowState } from "../accounts-cli/backend.js";
+import { displayWidth, padTo as padCells, truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
-import { Centred, Dialog, Hints, Rule } from "./chrome.js";
+import {
+  Centred,
+  DIALOG_FRAME_COLUMNS,
+  DIALOG_SIDE_MARGIN,
+  Dialog,
+  type Hint,
+  Hints,
+  Rule,
+  TextRow,
+  dialogCap,
+  hintsWidth,
+} from "./chrome.js";
 import { writeClipboard } from "./clipboard.js";
 import { markdownTable, tableCells } from "./copy-table.js";
+import { type FieldSpec, columnLabel, field, layoutFields } from "./field-layout.js";
+import { FieldRows, fieldLines } from "./field-lines.js";
+import { type LiveSource, startLiveRefresh } from "./live-refresh.js";
 import { WORDMARK_WIDTH, Wordmark, wordmarkRows } from "./wordmark.js";
 
 /** One cell; a dim cell is drawn in the subtle colour. */
@@ -83,6 +108,13 @@ export type AccountPickerChoice =
   | { kind: "add" }
   /** The `d` key confirmed with `y`, offered by {@link AccountPickerProps.remove}. */
   | { kind: "remove"; id: string }
+  /** The `f` key: open the auto-switch screen, offered with {@link AccountPickerProps.live}. */
+  | { kind: "auto" }
+  /**
+   * `[` / `]`, offered by {@link AccountPickerProps.reorder}: the account under the cursor moved
+   * one place up or down the list shown (the priority order); `focus` is that account.
+   */
+  | { kind: "priority"; order: string[]; focus: string }
   | { kind: "cancel" };
 
 export interface AccountPickerProps {
@@ -107,7 +139,32 @@ export interface AccountPickerProps {
   add?: boolean;
   /** Offers the `d` key, which asks first and then returns `{ kind: "remove" }`. */
   remove?: boolean;
+  /** Offers `[` / `]`: the rows are the priority order, and these move the one under the cursor. */
+  reorder?: boolean;
+  /** The live switch view: rows and header replaced by each refreshed frame. */
+  live?: LiveSource;
+  /** Automatic switching when the view opens; `f` opens the auto-switch screen. */
+  follow?: LiveFollowState;
   onDone: (choice: AccountPickerChoice) => void;
+}
+
+/** The notice while a choice waits for an automatic switch to end. */
+export const LIVE_SETTLING_NOTICE = "Finishing the automatic switch…";
+
+/** The notice while automatic switching is stopped by a switch whose outcome is unknown. */
+export const FOLLOW_STOPPED_NOTICE = "Finish the switch: claudish switch claude --resume";
+
+/** The notice after a refresh that could not read the rows. */
+export function usageNotRefreshed(reason: string): string {
+  return `Usage not refreshed: ${reason}`;
+}
+
+/** What the status says after the account count about automatic switching. */
+export function followStatus(state: LiveFollowState | undefined): string {
+  if (state === "on") return " · auto-switch on";
+  if (state === "off") return " · auto-switch off";
+  if (state === "stopped") return " · auto-switch stopped";
+  return "";
 }
 
 const NEW_ROW = "New account…";
@@ -147,11 +204,24 @@ export function segmentBackground(s: RowSegment): string | undefined {
   return undefined;
 }
 
+/** A line's cell in `column`, its runs joined and its padding trimmed; "" when it has none. */
+function cellOf(line: readonly RowSegment[], column: string): string {
+  return line
+    .filter((x) => x.column === column)
+    .map((x) => x.text)
+    .join("")
+    .trim();
+}
+
 /**
- * The columns a dialog too narrow for the table drops, in the order it drops
- * them: whole columns, the least important first.
+ * The selector's optional columns ({@link layoutFields}): ORGANIZATION and PLAN, each read from a
+ * table line's cell of that column. A dialog too narrow for the table drops PLAN, then
+ * ORGANIZATION; their values then show in the status area.
  */
-export const DROPPABLE_COLUMNS: readonly string[] = ["PLAN", "ORGANIZATION"];
+export const SELECTOR_FIELDS: readonly FieldSpec<readonly RowSegment[]>[] = [
+  field("ORGANIZATION", (line) => cellOf(line, "ORGANIZATION"), { dropOrder: 1, dim: true }),
+  field("PLAN", (line) => cellOf(line, "PLAN"), { dropOrder: 0 }),
+];
 
 /** The run between two cells, in the accounts table and in {@link alignCells}. */
 const CELL_GAP = "  ";
@@ -186,13 +256,14 @@ export function dropColumns(
   });
 }
 
-const lineWidth = (line: readonly RowSegment[]) => line.reduce((n, s) => n + s.text.length, 0);
+const lineWidth = (line: readonly RowSegment[]) =>
+  line.reduce((n, s) => n + displayWidth(s.text), 0);
 
 /**
- * The table fitted to `room` columns: {@link DROPPABLE_COLUMNS} dropped one at
- * a time, each only while the widest line (a row with its `extra` reason
- * width) is still too wide. `dropped` lists the dropped columns in the
- * header's order. A table still too wide is left for the caller to cut.
+ * The table fitted to `room` columns by {@link layoutFields} over {@link SELECTOR_FIELDS}: the
+ * table without them is its widest line (a row with its `extra` reason width, and the header),
+ * and each field adds its own width. `dropped` lists the dropped columns in the header's order.
+ * A table still too wide is left for the caller to cut.
  */
 export function fitTable(
   header: readonly RowSegment[] | undefined,
@@ -200,22 +271,18 @@ export function fitTable(
   extra: readonly number[],
   room: number
 ): { header: RowSegment[] | undefined; lines: RowSegment[][]; dropped: string[] } {
-  const widest = (fitted: readonly (readonly RowSegment[])[]) =>
-    Math.max(0, ...fitted.map((line, i) => lineWidth(line) + (extra[i] ?? 0)));
-  const all = header ? [header, ...lines] : lines;
-  const present = new Set(all.flatMap((line) => line.flatMap((s) => (s.column ? [s.column] : []))));
-  const dropped: string[] = [];
-  let fittedHeader = header ? [...header] : undefined;
-  let fitted = lines.map((line) => [...line]);
-  for (const column of DROPPABLE_COLUMNS) {
-    const tooWide =
-      widest(fitted) > room || (fittedHeader ? lineWidth(fittedHeader) > room : false);
-    if (!tooWide) break;
-    if (!present.has(column)) continue;
-    dropped.push(column);
-    fitted = dropColumns(lines, dropped);
-    fittedHeader = header ? dropColumns([header], dropped)[0] : undefined;
-  }
+  const keys = SELECTOR_FIELDS.map((f) => f.key);
+  const bare = dropColumns(lines, keys);
+  const base = Math.max(
+    0,
+    ...bare.map((line, i) => lineWidth(line) + (extra[i] ?? 0)),
+    ...(header ? dropColumns([header], keys).map(lineWidth) : [])
+  );
+  // The header names each column it has, so a column the table has counts even with no values.
+  const layout = layoutFields(SELECTOR_FIELDS, header ? [header, ...lines] : lines, base, room);
+  const dropped = layout.below.map((f) => f.key);
+  const fitted = dropColumns(lines, dropped);
+  const fittedHeader = header ? dropColumns([header], dropped)[0] : undefined;
   const order = (header ?? lines[0] ?? []).flatMap((s) =>
     s.column && dropped.includes(s.column) ? [s.column] : []
   );
@@ -237,10 +304,6 @@ function cellsOf(line: readonly RowSegment[], columns: readonly string[]): [stri
     .filter(([, text]) => text !== "");
 }
 
-/** A column header as a label: `ORGANIZATION` reads `Organization`. */
-const labelOf = (column: string): string =>
-  column.charAt(0).toUpperCase() + column.slice(1).toLowerCase();
-
 /**
  * The status area for the focused row, one line per item: each value in
  * `dropped` after its label (the label subtle, the value plain), the values
@@ -251,12 +314,9 @@ export function statusLines(
   dropped: readonly string[],
   detail: string | undefined
 ): RowSegment[][] {
-  const cells = cellsOf(line, dropped);
-  const labelWidth = Math.max(0, ...cells.map(([column]) => labelOf(column).length + 2));
-  const lines: RowSegment[][] = cells.map(([column, text]) => [
-    { text: `${labelOf(column)}: `.padEnd(labelWidth), dim: true },
-    { text, dim: false },
-  ]);
+  const lines: RowSegment[][] = fieldLines(
+    cellsOf(line, dropped).map(([column, text]) => [columnLabel(column), text] as const)
+  );
   if (detail) lines.push([{ text: detail, dim: true }]);
   return lines;
 }
@@ -272,7 +332,7 @@ export function alignCells(rows: readonly (readonly PickerCell[])[]): RowSegment
   const widths: number[] = [];
   for (const cells of rows) {
     cells.forEach((cell, i) => {
-      widths[i] = Math.max(widths[i] ?? 0, cellText(cell).length);
+      widths[i] = Math.max(widths[i] ?? 0, displayWidth(cellText(cell)));
     });
   }
   return rows.map((cells) => {
@@ -284,7 +344,7 @@ export function alignCells(rows: readonly (readonly PickerCell[])[]): RowSegment
       if (j > 0) segments.push({ text: "  ", dim: false });
       const text = cellText(cell);
       segments.push({
-        text: j === last ? text : text.padEnd(widths[i] ?? 0),
+        text: j === last ? text : padCells(text, Math.max(widths[i] ?? 0, displayWidth(text))),
         dim: typeof cell !== "string",
       });
     });
@@ -297,17 +357,24 @@ export function alignColumns(rows: readonly (readonly PickerCell[])[]): string[]
   return alignCells(rows).map((segments) => segments.map((s) => s.text).join(""));
 }
 
-/** The runs cut to `max` columns from the end, the cut marked with `…`. */
+/** `text`'s longest start within `room` display cells, never splitting a character. */
+function startWithin(text: string, room: number): string {
+  if (displayWidth(text) <= room) return text;
+  // `truncate` keeps `n - 1` cells and adds `…`; drop the `…`.
+  return truncate(text, room + 1).slice(0, -1);
+}
+
+/** The runs cut to `max` display cells from the end, the cut marked with `…`. */
 export function clipSegments(segments: readonly RowSegment[], max: number): RowSegment[] {
-  const total = segments.reduce((n, s) => n + s.text.length, 0);
+  const total = segments.reduce((n, s) => n + displayWidth(s.text), 0);
   if (total <= max) return [...segments];
   const out: RowSegment[] = [];
   let room = Math.max(0, max - 1);
   for (const s of segments) {
     if (room <= 0) break;
-    const text = s.text.slice(0, room);
+    const text = startWithin(s.text, room);
     out.push({ ...s, text });
-    room -= text.length;
+    room -= displayWidth(text);
   }
   const last = out.at(-1);
   if (max > 0)
@@ -328,10 +395,6 @@ function printable(raw: string | undefined): boolean {
   return raw !== undefined && raw.length === 1 && raw >= " " && raw !== "\u007f";
 }
 
-/** Columns the border and the padding take from the dialog's width. */
-const FRAME_COLUMNS = 4;
-/** Columns left free on each side once the terminal is wide enough to spare them. */
-const SIDE_MARGIN = 2;
 const NEW_ACCOUNT_HINT = "a name for the account; an existing name signs it in";
 
 /**
@@ -344,18 +407,20 @@ export function accountDialogWidth(
   termWidth: number,
   rowWidths: readonly number[],
   title: string,
-  status: string
+  status: string,
+  /** The hint row's cells (`hintsWidth`), so no hint is cut while the terminal has room. */
+  hintCells = 0
 ): number {
-  const term = Number.isFinite(termWidth) ? Math.max(1, Math.floor(termWidth)) : 80;
-  const cap = term >= 60 ? term - 2 * SIDE_MARGIN : term;
+  const cap = dialogCap(termWidth);
   const content = Math.max(
     ...rowWidths.map((w) => w + 2),
-    title.length + status.length + 8,
-    NEW_ACCOUNT_HINT.length,
-    NEW_ROW.length + 2,
+    displayWidth(title) + displayWidth(status) + 8,
+    displayWidth(NEW_ACCOUNT_HINT),
+    displayWidth(NEW_ROW) + 2,
+    hintCells,
     36
   );
-  return Math.min(cap, content + FRAME_COLUMNS);
+  return Math.min(cap, content + DIALOG_FRAME_COLUMNS);
 }
 
 /**
@@ -368,7 +433,7 @@ export function logoFor(
   termHeight: number,
   dialogRows: number
 ): "block" | "compact" | null {
-  const kind = termWidth >= WORDMARK_WIDTH + 2 * SIDE_MARGIN ? "block" : "compact";
+  const kind = termWidth >= WORDMARK_WIDTH + 2 * DIALOG_SIDE_MARGIN ? "block" : "compact";
   return termHeight >= dialogRows + wordmarkRows(kind === "compact") ? kind : null;
 }
 
@@ -383,8 +448,8 @@ export function removalQuestion(row: PickerAccountRow): RowSegment[] {
 
 export function AccountPicker({
   title,
-  header,
-  rows,
+  header: openingHeader,
+  rows: openingRows,
   newAccount,
   copy,
   noticeMs = NOTICE_MS,
@@ -392,10 +457,42 @@ export function AccountPicker({
   focusId,
   add,
   remove,
-  onDone,
+  reorder,
+  live,
+  follow: openingFollow,
+  onDone: done,
 }: AccountPickerProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
   const renderer = useRenderer();
+  // The live view's latest frame; without `live` the rows are the props'.
+  const [frame, setFrame] = useState<{
+    header: readonly RowSegment[] | undefined;
+    rows: readonly PickerAccountRow[];
+  } | null>(null);
+  const [followState, setFollowState] = useState<LiveFollowState | undefined>(openingFollow);
+  // What automatic switching did, until the next key; a refresh that failed, until a good one.
+  const [event, setEvent] = useState<string | null>(null);
+  const [refreshFailure, setRefreshFailure] = useState<string | null>(null);
+  // A choice waiting for the refresh in flight to end; keys are ignored meanwhile.
+  const [settling, setSettling] = useState<string | null>(null);
+  const settlingRef = useRef(false);
+  const rows = live && frame ? frame.rows : openingRows;
+  const header = live && frame ? frame.header : openingHeader;
+  // Every choice of the live view waits for its refresh in flight: a switch
+  // running there finishes before the action chosen here starts.
+  const onDone = (choice: AccountPickerChoice) => {
+    if (!live?.settle) {
+      done(choice);
+      return;
+    }
+    if (settlingRef.current) return;
+    settlingRef.current = true;
+    if (live.switching?.()) setSettling(LIVE_SETTLING_NOTICE);
+    void live.settle().then(
+      () => done(choice),
+      () => done(choice)
+    );
+  };
   const writeText = copy ?? ((text: string) => writeClipboard(renderer, text));
   // The listener is registered once; the ref keeps it on the latest writer.
   const writeRef = useRef(writeText);
@@ -424,6 +521,33 @@ export function AccountPicker({
     const timer = setTimeout(() => setNotice(null), noticeMs);
     return () => clearTimeout(timer);
   }, [notice, noticeMs]);
+
+  // The cursor's row and the rows on screen, for a frame that arrives between renders.
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  useEffect(() => {
+    if (!live) return;
+    return startLiveRefresh(live, (result) => {
+      if (result.kind === "failed") {
+        setRefreshFailure(usageNotRefreshed(result.reason));
+        return;
+      }
+      const next = result.frame;
+      const focusedId = rowsRef.current[cursorRef.current]?.id;
+      const at = next.rows.findIndex((row) => row.id === focusedId);
+      setFrame({ header: next.header, rows: next.rows });
+      setFollowState(next.follow);
+      setRefreshFailure(null);
+      if (next.event) setEvent(next.event);
+      if (cursorRef.current < rowsRef.current.length) {
+        const ok = (i: number) => i >= 0 && i < next.rows.length && !next.rows[i]?.disabledReason;
+        const first = next.rows.findIndex((row) => !row.disabledReason);
+        setCursor(ok(at) ? at : Math.max(0, first));
+      }
+    });
+  }, [live]);
 
   useEffect(() => {
     const onSelection = (selection: { getSelectedText(): string } | null) => {
@@ -463,6 +587,7 @@ export function AccountPicker({
 
   useKeyboard((key) => {
     const name = key.name;
+    if (settlingRef.current) return;
     if (key.ctrl && name === "c") {
       onDone({ kind: "cancel" });
       return;
@@ -502,6 +627,7 @@ export function AccountPicker({
       return;
     }
     setNotice(null);
+    setEvent(null);
     if (renderer.hasSelection) renderer.clearSelection();
     if (confirming) {
       setConfirming(null);
@@ -527,6 +653,21 @@ export function AccountPicker({
       if (row && choosable(cursor)) setConfirming(row);
       return;
     }
+    if (name === "f" && !key.ctrl && !key.meta && !key.shift && live) {
+      onDone({ kind: "auto" });
+      return;
+    }
+    const ch = key.raw ?? name;
+    if ((ch === "[" || ch === "]") && reorder && !key.ctrl && !key.meta) {
+      const to = ch === "[" ? cursor - 1 : cursor + 1;
+      if (cursor >= rows.length || to < 0 || to >= rows.length) return;
+      const order = rows.map((r) => r.id);
+      const moved = order[cursor]!;
+      order[cursor] = order[to]!;
+      order[to] = moved;
+      onDone({ kind: "priority", order, focus: moved });
+      return;
+    }
     if (name === "up" || name === "down") {
       setCursor((c) => step(c, name === "up" ? -1 : 1));
       return;
@@ -545,20 +686,41 @@ export function AccountPicker({
 
   const aligned = alignCells(rows.map((row) => row.columns));
   const tableLines = rows.map((row, i) => row.segments ?? aligned[i] ?? []);
-  const status = view === "new" ? "new account" : accountCount(rows.length);
-  const segmentsWidth = (segments: readonly RowSegment[]) =>
-    segments.reduce((n, s) => n + s.text.length, 0);
+  const status =
+    view === "new"
+      ? "new account"
+      : `${accountCount(rows.length)}${live ? followStatus(followState) : ""}`;
+  // The line under the status area: what waits, what the view did, what failed,
+  // an action's result, then a stopped switch's remedy.
+  const noticeText =
+    settling ??
+    event ??
+    refreshFailure ??
+    notice?.text ??
+    (live && followState === "stopped" ? FOLLOW_STOPPED_NOTICE : undefined);
+  const segmentsWidth = lineWidth;
   const reasonOf = (row: PickerAccountRow) => (row.disabledReason ? `  ${row.disabledReason}` : "");
   const rowWidths = [
-    ...rows.map((row, i) => segmentsWidth(tableLines[i] ?? []) + reasonOf(row).length),
+    ...rows.map((row, i) => segmentsWidth(tableLines[i] ?? []) + displayWidth(reasonOf(row))),
     ...(header ? [segmentsWidth(header)] : []),
   ];
-  const width = accountDialogWidth(termWidth, rowWidths, title, status);
-  const inner = width - FRAME_COLUMNS;
+  const listHints: Hint[] = [
+    { key: "↑↓", label: "move" },
+    { key: "⏎", label: "choose" },
+    ...(add ? [{ key: "a", label: "add" }] : []),
+    ...(remove && rows.length > 0 ? [{ key: "d", label: "remove" }] : []),
+    ...(live ? [{ key: "f", label: "auto-switch" }] : []),
+    ...(header ? [{ key: "c", label: "copy table" }] : []),
+    { key: "esc", label: "cancel" },
+    // Last: a narrow footer cuts it first, never esc.
+    ...(reorder && rows.length > 1 ? [{ key: "[ ]", label: "priority" }] : []),
+  ];
+  const width = accountDialogWidth(termWidth, rowWidths, title, status, hintsWidth(listHints));
+  const inner = width - DIALOG_FRAME_COLUMNS;
   const fit = fitTable(
     header,
     tableLines,
-    rows.map((row) => reasonOf(row).length),
+    rows.map((row) => displayWidth(reasonOf(row))),
     inner - 2
   );
   const fittedHeader = fit.header;
@@ -595,15 +757,11 @@ export function AccountPicker({
               <span fg={tokens.accent}>▍</span>
             </text>
           </box>
-          <box height={1} flexShrink={0}>
-            <text>
-              {problem ? (
-                <span fg={tokens.warn}>{truncate(problem, inner)}</span>
-              ) : (
-                <span fg={tokens.subtle}>{NEW_ACCOUNT_HINT}</span>
-              )}
-            </text>
-          </box>
+          {problem ? (
+            <TextRow text={problem} color={tokens.warn} indent={0} />
+          ) : (
+            <TextRow text={NEW_ACCOUNT_HINT} color={tokens.subtle} indent={0} />
+          )}
           <Rule />
           <Hints
             hints={[
@@ -667,27 +825,11 @@ export function AccountPicker({
           </box>
         ) : null}
         <Rule />
-        {Array.from({ length: statusRows }, (_, row) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: status lines have no identity beyond their place
-          <box key={row} height={1} flexShrink={0}>
-            <text>
-              <span fg={tokens.subtle}>{"  "}</span>
-              {(statusArea[row] ?? []).map((s, k) => (
-                <span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond their place
-                  key={k}
-                  fg={s.dim ? tokens.subtle : tokens.text}
-                >
-                  {s.text}
-                </span>
-              ))}
-            </text>
-          </box>
-        ))}
-        <box height={1} flexShrink={0}>
-          <text>
-            {confirming ? (
-              [
+        <FieldRows lines={statusArea} rows={statusRows} />
+        {confirming ? (
+          <box height={1} flexShrink={0}>
+            <text wrapMode="none">
+              {[
                 { text: "  ", dim: true },
                 ...clipSegments(removalQuestion(confirming), inner - 2),
               ].map((s, k) => (
@@ -698,14 +840,12 @@ export function AccountPicker({
                 >
                   {s.text}
                 </span>
-              ))
-            ) : (
-              <span fg={tokens.subtle}>
-                {notice ? `  ${truncate(notice.text, inner - 2)}` : ""}
-              </span>
-            )}
-          </text>
-        </box>
+              ))}
+            </text>
+          </box>
+        ) : (
+          <TextRow text={noticeText ?? ""} color={tokens.subtle} />
+        )}
         <Hints
           hints={
             confirming
@@ -713,14 +853,7 @@ export function AccountPicker({
                   { key: "y", label: "remove" },
                   { key: "n", label: "keep" },
                 ]
-              : [
-                  { key: "↑↓", label: "move" },
-                  { key: "⏎", label: "choose" },
-                  ...(add ? [{ key: "a", label: "add" }] : []),
-                  ...(remove && rows.length > 0 ? [{ key: "d", label: "remove" }] : []),
-                  ...(header ? [{ key: "c", label: "copy table" }] : []),
-                  { key: "esc", label: "cancel" },
-                ]
+              : listHints
           }
         />
       </Dialog>

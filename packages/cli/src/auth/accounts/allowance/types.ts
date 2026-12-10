@@ -27,6 +27,21 @@ export interface TokenCounts {
   input: number;
   cacheRead: number;
   cacheWrite: number;
+  /**
+   * Of `cacheWrite`, the tokens written with a one-hour lifetime (priced above a
+   * five-minute write). Absent when none or unknown; never above `cacheWrite`.
+   */
+  cacheWrite1h?: number;
+  output: number;
+}
+
+/** Draw per token of each type, relative to one uncached input token (`token-weights.ts`). */
+export interface TokenWeights {
+  input: number;
+  cacheRead: number;
+  /** A five-minute cache write. */
+  cacheWrite: number;
+  cacheWrite1h: number;
   output: number;
 }
 
@@ -68,6 +83,18 @@ export type AllowanceEvent =
   /** A state.json reading. */
   | { kind: "snapshot"; at: Ms; account: AccountId; windows: WindowReading[] }
   /**
+   * Which account a Claude Code login item held at `at` (`item-login` ledger
+   * row; `account` null: a login claudish does not know). Folded into
+   * coverage runs: where all of an account's use was seen.
+   */
+  | {
+      kind: "item-login";
+      at: Ms;
+      item: string;
+      account: AccountId | null;
+      cause: "read" | "switch" | "inbound";
+    }
+  /**
    * A pool-wide block: opens a censored interval (§1.4). With `until` it is a
    * SEALED interval from an hourly file: [at, until) is censored, and
    * `continues` leaves it open from `until` (a day's end) on.
@@ -76,7 +103,27 @@ export type AllowanceEvent =
   | {
       kind: "accounts";
       at: Ms;
-      accounts: { id: AccountId; order: number; enabled: boolean; planClass: PlanClass | null }[];
+      accounts: {
+        id: AccountId;
+        order: number;
+        enabled: boolean;
+        planClass: PlanClass | null;
+        /**
+         * Accounts of one group are the same size (a Claude account's rate tier or
+         * plan, `claude-plan-group.ts`): an unmeasured one takes a measured peer's β.
+         * Absent: the plan class decides, as for Codex.
+         */
+        planGroup?: string;
+        /** state.json's `exhaustedUntil` (a quota rejection): no service before it. */
+        exhaustedUntil?: Ms;
+        /** The account's own switch threshold per window slot; absent = the pool's. */
+        maxUsageByWindow?: Record<string, number>;
+        /**
+         * false: selection may not move to this account (claudish does not hold
+         * it, or it needs a login). Absent = eligible.
+         */
+        eligible?: boolean;
+      }[];
       /** The pool's active account; absent leaves the last one. */
       active?: AccountId | null;
     }
@@ -104,15 +151,8 @@ export type AllowanceEvent =
 /** The deployable selection rules, and the config enum (§2.5). */
 export type StrategyName = "sticky" | "ebr" | "lookahead";
 
-/** The cost-model priors are per vendor, not per claudish provider (§1.5). */
+/** The vendor whose token counts the model reads: its meaning of `input` differs (`cuOf`). */
 export type CostProvider = "openai-codex" | "anthropic";
-
-/** ω_r / ω_w / ω_o: the cu of one cache-read, cache-write and output token, an uncached input token being 1. */
-export interface CostPriors {
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-}
 
 /** Local time, DST-correct: the UTC offset from each `from` on. Resets stay in UTC. */
 export interface Calendar {
@@ -130,6 +170,7 @@ export interface AllowanceConfig {
   strategy: StrategyName;
   provider: CostProvider;
   QUANTUM_CODEX: number;
+  QUANTUM_CLAUDE: number;
   EPOCH_TOL_MS: number;
   CAL_MIN_DELTA: number;
   CAL_FORGET: number;
@@ -137,7 +178,33 @@ export interface AllowanceConfig {
   HARD_MIN_REMAINING: number;
   REQ_CTX_DEFAULT: number;
   REQ_OUTPUT_EST: number;
-  SELECTION_THRESHOLD: number;
+  /**
+   * The pool's switch thresholds as configured (`switchAt`, `switchAtByWindow`);
+   * `sticky` reads them through the real `thresholdFor`, each account's own
+   * value first, `DEFAULT_SWITCH_AT` last.
+   */
+  thresholds: SwitchThresholds;
+  /**
+   * The pool's priority order (`priority.ts`: the pinned order, else the measured one), account
+   * ids best first; absent: config order.
+   */
+  priority?: readonly AccountId[];
+  /**
+   * Weights per token type (anthropic only): cu becomes weighted tokens. Absent: every token
+   * counts once.
+   */
+  tokenWeights?: TokenWeights;
+  /**
+   * The simulator's comparison only: `priority` (the priority order alone), `expiry` (stay, then
+   * the earliest period reset) or `config` (stay, then config order) through the same
+   * `selectAccount`. Absent: the switching order, the rule production runs.
+   */
+  selectionOrder?: "refill" | "priority" | "expiry" | "config";
+  /**
+   * The account the user chose by hand, while Claude Code holds it (`manual-pick.ts`): the fill
+   * stays on it while it serves, as the follow does. Absent: none.
+   */
+  keep?: AccountId;
   LAMBDA_EPS: number;
   UNSERVED_WEIGHT: number;
   SWITCH_HYSTERESIS: number;
@@ -182,6 +249,12 @@ export interface AllowanceConfig {
   SESSIONS_MAX: number;
 }
 
+/** A pool's switch thresholds, fractions per window slot; both absent = the default. */
+export interface SwitchThresholds {
+  switchAt?: number;
+  switchAtByWindow?: Record<string, number>;
+}
+
 /** One reading of one window, as the state keeps it. */
 export interface ReadingPoint {
   at: Ms;
@@ -209,6 +282,14 @@ export interface AccountTrack {
   order: number;
   enabled: boolean;
   planClass: PlanClass | null;
+  /** The plan group from the last `accounts` event; absent = none. */
+  planGroup?: string;
+  /** state.json's `exhaustedUntil` from the last `accounts` event; absent = none. */
+  exhaustedUntil?: Ms;
+  /** The account's own switch threshold per window slot, from the last `accounts` event. */
+  maxUsageByWindow?: Record<string, number>;
+  /** false: selection may not move to it (the last `accounts` event said so). */
+  eligible?: boolean;
   windows: Record<WindowKey, WindowTrack>;
   /** claudish cu this account served, ascending `at` (a rollup lands at its hour's middle). */
   served: { at: Ms; cu: number }[];
@@ -263,6 +344,20 @@ export interface AllowanceState {
    * Absent = unknown.
    */
   poolActive?: AccountId | null;
+  /**
+   * Per login item, its observation runs in time order: one account held from
+   * `from` to `to`, observed at most ITEM_RUN_GAP_MS apart (a `switch` closes
+   * the run at the switch). Claude calibration counts a span only inside a run
+   * of its account. Absent = none observed.
+   */
+  itemRuns?: Record<string, ItemRun[]>;
+}
+
+/** One stretch of time a login item was observed holding one account. */
+export interface ItemRun {
+  account: AccountId | null;
+  from: Ms;
+  to: Ms;
 }
 
 /**
@@ -290,7 +385,13 @@ export type Semantics = "fixed-start" | "sliding" | "unknown";
 export interface Estimate {
   value: number;
   relSd: number;
-  quality: "prior" | "coarse" | "calibrated";
+  /**
+   * `calibrated` / `coarse`: the account's own measurement. `peer`: a measured
+   * account of the same plan group. `assumed`: no measurement of this account
+   * or its plan, so the pool's typical size (`accountViews`). `prior`: a weak
+   * prior that does not size the account.
+   */
+  quality: "prior" | "coarse" | "calibrated" | "peer" | "assumed";
 }
 
 export type Provenance = "observed" | "reset-inferred" | "unknown";
@@ -334,6 +435,22 @@ export interface AccountView {
   externalPerHour: Estimate;
   /** The newest reading behind the view, or null for an unread account (the overlay's freshness test). */
   observedAt: Ms | null;
+  /** The account's own switch threshold per window slot; absent = the pool's. */
+  maxUsageByWindow?: Record<string, number>;
+  /** false: selection may not move to this account; it may keep serving while it is a0. */
+  eligible?: boolean;
+  /**
+   * How its governing window's size is known: its own measurement, a same-plan
+   * peer's, or assumed (the pool's typical size). Absent: no size (account fractions).
+   */
+  sizing?: "measured" | "peer" | "assumed";
+  /** A quota rejection's `exhaustedUntil` (state.json): the simulator serves nothing before it. */
+  exhaustedUntil?: Ms;
+  /**
+   * Never read: its one window is the simulator's assumption (`sizeViews`), so
+   * the report shows no window, history or lost share for it.
+   */
+  unread?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -530,7 +647,7 @@ export interface ChooseResult {
   candidates: Record<AccountId, ChooseCandidate>;
   /** min(ΔJ75, ΔJ90) of a0 over a*, in cu; null without a fresh plan or a0. */
   gainCu: number | null;
-  /** c_s = ctx·(ω_w − ω_r) in cu; null with ctx unknown. */
+  /** c_s = ctx in tokens, the context a switch re-sends (`switchCostCu`); null with ctx unknown. */
   switchCostCu: number | null;
   /** ĉ_req: this request's worst-case cost in cu (§1.8 step 2). */
   requestCostCu: number;
@@ -661,6 +778,14 @@ export interface AlertsResult {
 export interface Trajectory {
   /** `cu` when every β is at least coarse, else `account-fraction` (equal-size accounts). */
   unit: ForecastUnit;
+  /**
+   * The highest multiplier of the drawn path's demand with no gap inside the horizon, on the
+   * same draws (`safeMultiplier`): the safe pace is this × the forecast's demand level. Absent:
+   * no path was simulated.
+   */
+  safeK?: number;
+  /** In `cu`: `safeK` × the drawn path's mean demand per hour, the safe pace in tokens per hour. */
+  safeRate?: number;
   /** One point per hour, oldest first, ending at `now`: Σ deliverable from each account's latest reading then. */
   history: { at: Ms; remaining: number; provenance: "observed" | "reset-inferred" }[];
   /** Per bucket from `floor(now/1h)` inside the horizon: combined remaining at the bucket's start over the paths. */
@@ -684,9 +809,10 @@ export interface Trajectory {
     likelihood: { start: Ms; p: number[] };
   }[];
   /**
-   * Per read account with a fixed governing reset: the governing window's
-   * remaining fraction just before that reset (`SimResult.leftoverAtReset`),
-   * over the paths that reach it (only when ≥ MIN_PATH_SHARE of them do).
+   * Per read account with a fixed governing reset: the share of the whole
+   * window still unused below its switch-at mark just before that reset
+   * (`SimResult.leftoverAtReset`, points of the window, the unit of LEFT), over
+   * the paths that reach it (only when ≥ MIN_PATH_SHARE of them do).
    * `at` is the same on every path: capacity draws vary β, never reset times.
    */
   lostAtReset: Record<AccountId, { at: Ms; q: Quantiles }>;
@@ -702,11 +828,60 @@ export interface Trajectory {
    * above. Not monotone under any strategy: after a short-window reset the two
    * runs can drain different accounts (`allowance.md`, "The slower scenario").
    */
-  slower: {
+  slower?: {
     factor: number;
     switches: Trajectory["switches"];
     blocked: Trajectory["blocked"];
   };
+  /** The representative path's every takeover, returns included, in order; absent when none. */
+  takeovers?: { account: AccountId; at: Ms }[];
+  /**
+   * Where that path has each account out of service: from the end of a stretch it served to the
+   * refill of its most-spent window, with that window's used share then; absent when none.
+   */
+  exhaustedByAccount?: { account: AccountId; from: Ms; to: Ms; usedFraction: number }[];
+  /** The drawn path's gaps (`pathOutlook`), with the share of paths blocked over each; absent: none. */
+  gaps?: TrajectoryGap[];
+  /** The drawn path's week: accounts it uses, and the allowance left unused at each next refill. */
+  weekUnused?: WeekUnused;
+  /** Accounts like the pool's typical one that would serve the drawn path's unserved demand. */
+  accountsNeeded?: { add: number; at: "week" | "5h"; pace: "long" };
+  /** Per hour of the horizon: the drawn path's served tokens by account, and demand across paths. */
+  hourly?: TrajectoryHourly;
+}
+
+export interface TrajectoryHourly {
+  /** The hour the first entry covers. */
+  start: Ms;
+  /** Per hour, the drawn path's parts in serving order; [] for an hour nothing served. */
+  served: { account: AccountId; tokens: number }[][];
+  /** Per hour, demand (served + unserved) across all paths. */
+  demand: { p10: number[]; p50: number[]; p90: number[] };
+}
+
+export interface TrajectoryGap {
+  kind: "7d" | "5h";
+  start: Ms;
+  /** Null: still blocked at the horizon's end. */
+  end: Ms | null;
+  hours: number;
+  /** The share of all paths blocked at some point of [start, end). */
+  probability: number;
+  /** 24 h or longer: critical; shorter: warn. */
+  level: "warn" | "critical";
+  /** The accounts whose windows block it. */
+  accounts: AccountId[];
+}
+
+export interface WeekUnused {
+  /** Accounts the drawn path serves from in the coming week. */
+  accountsInUse: number;
+  /** Read accounts. */
+  accounts: number;
+  /** The allowance (to each switch-at mark) left unused at each account's next refill, 0..1. */
+  unusedShare: number;
+  /** The same in tokens; null in account-fraction. */
+  unusedTokens: number | null;
 }
 
 export interface Contribution {

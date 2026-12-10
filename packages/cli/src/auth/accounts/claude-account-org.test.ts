@@ -70,8 +70,6 @@ function importer(s: Setup, profile: { accountUuid: string; organizationUuid?: s
     state: s.state,
     newStore: () => s.store,
     newId: () => "eeeeeeeeeeee",
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => profile,
     print: () => {},
   });

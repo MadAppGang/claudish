@@ -109,6 +109,10 @@ test("G1: aggregators readers require architecture review", () => {
     "providers/catalog-query.ts",
     "providers/all-models-cache.ts",
     "providers/bundled-list-build.ts", // RB-17: partitions opt-in connections at read time.
+    // Price and weigh Claude API connections of `readAllModelsCache` (opt-in ids already set
+    // aside there); neither ever chooses a wire id to send.
+    "auth/accounts/api-price.ts",
+    "auth/accounts/claude-token-weights.ts",
   ]);
   const unexpected = sources(root)
     .filter((path) => {

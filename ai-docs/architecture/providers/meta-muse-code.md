@@ -388,6 +388,13 @@ an ordinary connection of its provider, and its explanation names the `provider@
 opt in. The transport's effort choice (`chooseModelIdForEffort`) never picks an opt-in id from an
 effort map; the provider's own resolution answers.
 
+Two readers of `aggregators[]` only price and weigh what was used, and choose nothing to send:
+`auth/accounts/api-price.ts` (the Claude API price of the Claude pool's use) and
+`auth/accounts/claude-token-weights.ts` (the token weights from the same connections' prices).
+Both read `readAllModelsCache`, downstream of `splitOptInConnections`, and sit on the reviewed list
+of the `content-use.test.ts` guard (G1) for that reason. A reader that picks a wire id still needs
+the review the guard asks for.
+
 An opt-in id typed with its provider is sent verbatim on every provider, Devin at any effort
 included: `resolveExternalId` never rewrites it to another id. The implicit lookup
 (`resolveImplicitExternalId`) reads only the requested provider's effort maps and resolves to

@@ -53,13 +53,14 @@ import {
   MIN_PATH_SHARE,
   PACE_BISECT_STEPS,
   PACE_MAX_MULT,
+  SLOWER_FACTOR,
   alertStrategy,
   trajPaths,
 } from "./constants.js";
-import { seedOf, viewsDigest } from "./digest.js";
+import { seedOf, thresholdsDigest, viewsDigest } from "./digest.js";
 import { type DemandModel, demandModel, quantilesOf, sampleDemandPath } from "./forecast.js";
 import { fnvHex, mulberry32, sampleLognormal } from "./prng.js";
-import { burnRates, localHourFn, profileFor } from "./profile.js";
+import { burnRates, demandDigest, localHourFn, profileFor } from "./profile.js";
 import { simulate } from "./simulate.js";
 import { evidenceOf } from "./state.js";
 import { hourStart } from "./step.js";
@@ -642,6 +643,128 @@ function* paceScan(
   return { rate: yield* bisect(up.lo, up.hi, clean), basis: "bracket" };
 }
 
+/** The most extra accounts `accountsNeeded` tries; past it the answer is this many, or more. */
+export const ACCOUNTS_NEEDED_MAX = 20;
+
+/** `accountsNeeded`'s answer: `add` accounts close every gap of the `at` window at the `pace` rate. */
+export interface AccountsNeeded {
+  add: number;
+  at: "week" | "5h";
+  pace: "short" | "long";
+}
+
+/** The read view whose governing β is the median of the pool's: the pool's typical account. */
+function typicalView(ctx: GapContext): AccountView | null {
+  const read = ctx.views.filter((v) => isRead(v) && v.governing !== null);
+  if (read.length === 0) return null;
+  const betaOf = (v: AccountView) => (v.governing ? (v.beta[v.governing]?.value ?? 0) : 0);
+  const sorted = [...read].sort((a, b) => betaOf(a) - betaOf(b));
+  return sorted[Math.floor((sorted.length - 1) / 2)] ?? null;
+}
+
+/** `template` as a fresh account: every window full and starting now, no external use. */
+function phantomOf(template: AccountView, i: number, now: Ms, order: number): AccountView {
+  const windows = template.windows.map((w) => ({
+    ...w,
+    remaining: 1,
+    resetAt: w.lengthMinutes !== null ? now + w.lengthMinutes * 60_000 : w.resetAt,
+    provenance: "observed" as const,
+    rejected: false,
+  }));
+  return {
+    ...template,
+    account: `phantom-${i}`,
+    order,
+    windows,
+    deliverable: 1,
+    externalPerHour: { ...template.externalPerHour, value: 0 },
+    observedAt: now,
+    eligible: true,
+  };
+}
+
+/**
+ * The forecast at this week's pace, as ONE deterministic simulation (the alert
+ * model's `gapsOn`, the run the safe-pace scan reads as `ev.long`): the gaps at
+ * the long rate, the gaps at SLOWER_FACTOR × it, and how many more accounts
+ * like the pool's typical one (the read account with the median governing β;
+ * in account-fraction, one account-window each, every window full and starting
+ * now) close every gap. The relay strip's gap, its slower row and the
+ * "needs N more accounts" line all read this, so a gap is drawn exactly when
+ * accounts are needed.
+ *
+ * Gaps count from REMEDY_MIN_GAP_MS (1 h); week gaps first, then 5-hour ones.
+ * `add` 0: the pool keeps up; ACCOUNTS_NEEDED_MAX: that many or more. The long
+ * rate is this week's pace: in account-fraction, each account's used share
+ * over the time since its window started; the 2-hour short rate would size the
+ * pool for a burst. null with no evidence or no read account.
+ */
+export interface PaceForecast {
+  gaps: Gap[];
+  slowerGaps: Gap[];
+  slowerFactor: number;
+  accountsNeeded: AccountsNeeded;
+}
+
+export function paceForecast(
+  s: AllowanceState,
+  now: Ms,
+  cal: Calendar,
+  cfg: AllowanceConfig
+): PaceForecast | null {
+  if (evidenceOf(s, now) === "none") return null;
+  const ctx = gapContext(s, now, cal, cfg);
+  const template = typicalView(ctx);
+  if (template === null) return null;
+  const rates = simRates(s, now, cal, cfg, ctx.unit);
+  const rho = Number.isFinite(rates.long) && rates.long > 0 ? rates.long : 0;
+  const demand = ctx.factors.map((f) => rho * f);
+  const lastOrder = ctx.views.reduce((m, v) => Math.max(m, v.order), -1);
+  const gapsWith = (n: number, d: readonly number[] = demand): Gap[] => {
+    const extra = Array.from({ length: n }, (_, i) =>
+      phantomOf(template, i, now, lastOrder + 1 + i)
+    );
+    return gapsOn(ctx, d, cfg, [...ctx.views, ...extra]);
+  };
+  const real = (gs: readonly Gap[]) => gs.filter((g) => g.lengthMs >= REMEDY_MIN_GAP_MS);
+  const longGap = (gs: readonly Gap[], kind: Gap["kind"]) => real(gs).some((g) => g.kind === kind);
+  const gaps = real(gapsWith(0));
+  const slowerGaps = real(
+    gapsWith(
+      0,
+      demand.map((d) => d * SLOWER_FACTOR)
+    )
+  );
+  const kind: Gap["kind"] | null = longGap(gaps, "7d") ? "7d" : longGap(gaps, "5h") ? "5h" : null;
+  const at = kind === "5h" ? "5h" : "week";
+  let add = 0;
+  if (kind !== null) {
+    add = ACCOUNTS_NEEDED_MAX;
+    for (let n = 1; n <= ACCOUNTS_NEEDED_MAX; n++) {
+      if (!longGap(gapsWith(n), kind)) {
+        add = n;
+        break;
+      }
+    }
+  }
+  return {
+    gaps,
+    slowerGaps,
+    slowerFactor: SLOWER_FACTOR,
+    accountsNeeded: { add, at, pace: "long" },
+  };
+}
+
+/** `paceForecast`'s accountsNeeded, or null. */
+export function accountsNeeded(
+  s: AllowanceState,
+  now: Ms,
+  cal: Calendar,
+  cfg: AllowanceConfig
+): AccountsNeeded | null {
+  return paceForecast(s, now, cal, cfg)?.accountsNeeded ?? null;
+}
+
 /** Double a clean `anchor` up to PACE_MAX_MULT ×: the last clean rate, and the first gapping one or null. */
 function* bracketUp(
   anchor: number,
@@ -678,7 +801,17 @@ function* bisect(lo: number, hi: number, clean: (rho: number) => boolean): Gener
  * is the ledger's. null in account-fraction without a ledger rate: W/h has no
  * cu/h equivalent then.
  */
-export function paceInCuPerHour(pace: PaceResult, burnLong: number): number | null {
+export function paceInCuPerHour(
+  pace: PaceResult,
+  burnLong: number,
+  windowTokens: number | null = null
+): number | null {
+  // In account fractions the scan's rate is in governing windows per hour: with
+  // a learned window size it converts directly. φ × burnLong would carry over
+  // a token rate that misses whatever use was not attributed.
+  if (pace.unit === "account-fraction" && windowTokens !== null && windowTokens > 0) {
+    return Math.max(0, pace.rate * windowTokens);
+  }
   if (pace.phi !== null && Number.isFinite(burnLong) && burnLong > 0) {
     return Math.max(0, pace.phi * burnLong);
   }
@@ -895,14 +1028,17 @@ export function* alertsSliced(
   const read = ctx.views.filter(isRead);
   const blockedNow = read.length > 0 && !read.some(usable);
 
+  const digest = demandDigest(s, now);
   const inputsKey = fnvHex(
     [
       viewsDigest(ctx.views),
-      rateBin(rates.long),
-      rateBin(rates.short),
+      // The demand, not the rate: the rate drifts as time passes on an unchanged ledger.
+      rateBin(digest.long),
+      rateBin(digest.short),
       fc?.key ?? "",
       Math.floor(now / HOUR_MS),
       cfg.strategy,
+      thresholdsDigest(cfg.thresholds),
     ].join("|")
   );
   let ev: GapEval;

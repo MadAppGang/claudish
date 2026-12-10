@@ -21,8 +21,12 @@ import { join } from "node:path";
 import { log } from "../../logger.js";
 import { resolveSelfSpawn } from "../../spawn-claudish.js";
 import type { ItemBinding } from "../claude-code-facts.js";
+import { followEnabled } from "./follow-setting.js";
+import { pickHolds } from "./manual-pick.js";
 import { claudishHome } from "./paths.js";
+import { isUsageOverThreshold, liveWindows, poolSwitchAtFor, ranksAhead } from "./policy.js";
 import type { FollowState } from "./state-store.js";
+import { DEFAULT_SWITCH_AT, type UsageSnapshot } from "./types.js";
 
 /** A claim this old may be replaced, whoever made it; the window ends with it. */
 export const FOLLOW_CLAIM_MS = 60_000;
@@ -52,14 +56,85 @@ export function itemBindingKey(binding: ItemBinding): string {
     .slice(0, 16);
 }
 
-/** Is automatic follow on for this many accounts with this setting? */
-export function followEnabled(follow: "on" | "off" | undefined, accounts: number): boolean {
-  return follow !== "off" && accounts >= 2;
-}
+export { followEnabled };
 
 // ---------------------------------------------------------------------------
 // When to start a child: pure
 // ---------------------------------------------------------------------------
+
+/** What says whether H, the account Claude Code holds, is spent. */
+export interface SpentFacts {
+  exhaustedUntil?: number;
+  usage?: UsageSnapshot | null;
+  /** H's own maximum per window slot, a fraction in (0, 1]. */
+  maxUsageByWindow?: Record<string, number>;
+}
+
+/** The pool's switch thresholds as configured: only the values the user set. */
+export interface Thresholds {
+  switchAt?: number;
+  switchAtByWindow?: Record<string, number>;
+}
+
+/** Why H is spent, and the window that says so when one does. */
+export interface SpentCause {
+  why: "limit" | "maximum" | "threshold";
+  window?: "session" | "week";
+}
+
+function spentWindowName(slot: string): SpentCause["window"] {
+  if (slot === "5h") return "session";
+  if (slot === "7d") return "week";
+  return undefined;
+}
+
+/**
+ * {@link heldSpent} with the window, first match wins: exhausted
+ * (`exhaustedUntil` ahead) is a limit with no window; a live window at or past
+ * its own maximum is a maximum; a live window at 100% with no own value is a
+ * limit, unless a pool value below 100% is set for it; a live window at or
+ * past the pool's value (`switchAtByWindow`, else `switchAt`) is a threshold.
+ * These are the thresholds `thresholdFor` applies, so H is spent exactly where
+ * selection calls it over threshold. With no value set anywhere, the default
+ * is 100%, which reads as a limit.
+ */
+export function heldSpentCause(h: SpentFacts & Thresholds, now: number): SpentCause | null {
+  if (h.exhaustedUntil !== undefined && h.exhaustedUntil > now) return { why: "limit" };
+  const windows = liveWindows(h.usage ?? null, now);
+  const own = h.maxUsageByWindow ?? {};
+  // Whether a window is spent is the rule's (`isUsageOverThreshold`, through `thresholdFor`); with
+  // nothing set, the Claude default (99 %) is the pool's value. What follows only names why.
+  const rule = {
+    switchAt: h.switchAt ?? DEFAULT_SWITCH_AT,
+    ...(h.switchAtByWindow ? { switchAtByWindow: h.switchAtByWindow } : {}),
+  };
+  const spent = windows.filter((w) =>
+    isUsageOverThreshold({ observedAt: now, windows: [w] }, now, {
+      ...rule,
+      ...(own[w.slot] !== undefined ? { maxUsageByWindow: { [w.slot]: own[w.slot]! } } : {}),
+    })
+  );
+  if (spent.length === 0) return null;
+  const cause = (why: SpentCause["why"], slot: string): SpentCause => {
+    const window = spentWindowName(slot);
+    return window ? { why, window } : { why };
+  };
+  // Its own maximum first; then a window at 100 % with no pool value under 100 % is its limit;
+  // else the pool's value.
+  const atMaximum = spent.find((w) => own[w.slot] !== undefined);
+  if (atMaximum) return cause("maximum", atMaximum.slot);
+  const full = spent.find((w) => {
+    const value = poolSwitchAtFor(w.slot, h);
+    return w.usedFraction >= 1 && (value === undefined || value >= 1);
+  });
+  if (full) return cause("limit", full.slot);
+  return cause("threshold", spent[0]!.slot);
+}
+
+/** H is spent: exhausted, or a live window at or past its switch-at ({@link heldSpentCause}). */
+export function heldSpent(h: SpentFacts & Thresholds, now: number): SpentCause["why"] | null {
+  return heldSpentCause(h, now)?.why ?? null;
+}
 
 export interface FollowTriggerFacts {
   now: number;
@@ -68,17 +143,50 @@ export interface FollowTriggerFacts {
   /** The request was signed with claudish's stored token of `to`. */
   storeLease: boolean;
   /** The account Claude Code holds in the request's item, H. */
-  held: { id: string; exhaustedUntil?: number } | null;
+  held: ({ id: string } & SpentFacts) | null;
+  /** The pool's switch-at values as configured; H is spent at them too. */
+  shared?: Thresholds;
   to: string;
+  /** T's latest usage reading: its weekly refill places it in the switching order. */
+  toUsage?: UsageSnapshot | null;
   setting: "on" | "off" | undefined;
   accounts: number;
   state: FollowState;
+  /** The priority order, the switching order's tiebreak (pinned, else measured); absent: no return. */
+  priority?: readonly string[];
 }
 
-/** Start a follow child? Only on a served request of T while H is exhausted. */
+/**
+ * `a` comes before `b` in the switching order (`policy.ts` `switchOrderCompare`: the sooner weekly
+ * refill, then the priority order). With no priority order known there is no return.
+ */
+export function ranksBefore(
+  priority: readonly string[] | undefined,
+  a: { id: string; usage?: UsageSnapshot | null },
+  b: { id: string; usage?: UsageSnapshot | null },
+  now: number
+): boolean {
+  if (!priority) return false;
+  return ranksAhead(a, b, priority, now);
+}
+
+/**
+ * Start a follow child? Only on a served request of T while H is spent ({@link heldSpent}), or
+ * while T comes before H in the priority order (priority fill's return: the proxy already signs
+ * the higher account, so Claude Code's login goes back to it).
+ */
 export function followTriggerDecision(f: FollowTriggerFacts): boolean {
   if (f.rejected || !f.storeLease || !f.held || f.held.id === f.to) return false;
-  if (f.held.exhaustedUntil === undefined || f.held.exhaustedUntil <= f.now) return false;
+  const spent = heldSpent({ ...f.shared, ...f.held }, f.now) !== null;
+  // No return away from the account the user chose by hand while it serves.
+  const mayReturn =
+    ranksBefore(
+      f.priority,
+      { id: f.to, ...(f.toUsage !== undefined ? { usage: f.toUsage } : {}) },
+      { id: f.held.id, ...(f.held.usage !== undefined ? { usage: f.held.usage } : {}) },
+      f.now
+    ) && !pickHolds(f.state.manualPick, f.held.id);
+  if (!spent && !mayReturn) return false;
   if (!followEnabled(f.setting, f.accounts) || f.state.followSuspended) return false;
   if (f.state.follow && f.now - f.state.follow.startedAt < FOLLOW_CLAIM_MS) return false;
   if (f.state.lastFollow && f.now - f.state.lastFollow.at < FOLLOW_SPACING_MS) return false;
@@ -248,6 +356,26 @@ export function spawnFollowChild(
   env: NodeJS.ProcessEnv = process.env,
   deps: FollowChildDeps = realChildDeps()
 ): Promise<number | null> {
+  return spawnSwitchChild(
+    `follow ${args.from} -> ${args.to}`,
+    ["--id", args.to, "--if-exhausted", args.from, "--item", args.item],
+    env,
+    deps
+  );
+}
+
+/**
+ * `claudish switch claude <switchArgs>` as {@link spawnFollowChild} starts it:
+ * detached, logged to the follow log, never the terminal. `label` names it in
+ * the log. Resolves with the exit code, null for a signal; 1 when it could not
+ * start.
+ */
+export function spawnSwitchChild(
+  label: string,
+  switchArgs: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  deps: FollowChildDeps = realChildDeps()
+): Promise<number | null> {
   const dir = join(claudishHome(env), "logs");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const day = new Date().toISOString().slice(0, 10);
@@ -255,7 +383,7 @@ export function spawnFollowChild(
   const target = resolveSelfSpawn(env, { execPath: deps.execPath, entry: deps.entry });
   const noteFailure = (err: unknown): void => {
     const line =
-      `${new Date().toISOString()} follow ${args.from} -> ${args.to}: ` +
+      `${new Date().toISOString()} ${label}: ` +
       `the child could not be started (${target.command}): ${errorText(err)}`;
     try {
       appendFileSync(logPath, `${line}\n`, { mode: 0o600 });
@@ -268,17 +396,7 @@ export function spawnFollowChild(
   try {
     const child = deps.spawn(
       target.command,
-      [
-        ...target.prefixArgs,
-        "switch",
-        "claude",
-        "--id",
-        args.to,
-        "--if-exhausted",
-        args.from,
-        "--item",
-        args.item,
-      ],
+      [...target.prefixArgs, "switch", "claude", ...switchArgs],
       { detached: true, stdio: ["ignore", fd, fd], env, shell: false }
     );
     child.unref();

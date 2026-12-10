@@ -39,6 +39,7 @@ const CAPABILITIES = [
   "transcript",
   "replay",
   "view",
+  "allowance-render",
 ];
 
 // REQ-15: literal sorted sets from architecture-contracts.md, not from implementation.

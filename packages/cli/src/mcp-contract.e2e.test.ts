@@ -116,8 +116,9 @@ function expectContractMeta(body: Json): void {
   expect(body.contract_version).toBe(1);
   expect(body.capabilities).toEqual([...CAPABILITIES]);
   // Contract v1 appends view ownership without changing the existing capabilities.
-  expect(CAPABILITIES.at(-2)).toBe("replay");
-  expect(CAPABILITIES.at(-1)).toBe("view");
+  expect(CAPABILITIES.at(-3)).toBe("replay");
+  expect(CAPABILITIES.at(-2)).toBe("view");
+  expect(CAPABILITIES.at(-1)).toBe("allowance-render");
 }
 
 function expectSlotRow(

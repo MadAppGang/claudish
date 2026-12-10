@@ -18,16 +18,16 @@ const ROWS: TableRow[] = [
     account: "c@example.com",
     windows: [],
     usageNote: "usage not available",
-    status: "relogin required",
+    status: "log in again",
   },
 ];
 
 test("one column per window: the percent and the reset in parentheses, aligned across rows", () => {
   expect(accountTable(ROWS).map(segmentsText)).toEqual([
-    "ACCOUNT        5H            7D           STATUS",
+    "ACCOUNT        5H USED       7D USED      STATUS",
     "a@example.com  16% (4h 34m)  61% (4d 3h)",
     "b@example.com  ∞             9% (6d 1h)",
-    "c@example.com  usage not available        relogin required",
+    "c@example.com  usage not available        log in again",
   ]);
 });
 
@@ -45,7 +45,7 @@ test("the percent keeps its style and the reset is dim, both in the window's col
     },
   ];
   const line = accountTable(rows)[1] ?? [];
-  const runs = line.filter((s) => s.column === "5H" && s.text.trim() !== "");
+  const runs = line.filter((s) => s.column === "5H USED" && s.text.trim() !== "");
   expect(runs.map((s) => [s.text.trim(), s.style])).toEqual([
     ["92%", "warn"],
     ["(1h 5m)", "dim"],
@@ -53,7 +53,7 @@ test("the percent keeps its style and the reset is dim, both in the window's col
   // The space between the two runs and the padding after them stay in the column.
   expect(
     line
-      .filter((s) => s.column === "5H")
+      .filter((s) => s.column === "5H USED")
       .map((s) => s.text)
       .join("")
   ).toBe("92% (1h 5m)");
@@ -64,13 +64,17 @@ test("a window with no reset time shows only the percent", () => {
     { account: "a@example.com", windows: [{ name: "week", usedPercent: 14 }] },
     { account: "b@example.com", windows: [{ name: "week", usedPercent: 7, resetsIn: "2d 1h" }] },
   ]).map(segmentsText);
-  expect(lines).toEqual(["ACCOUNT        7D", "a@example.com  14%", "b@example.com  7% (2d 1h)"]);
+  expect(lines).toEqual([
+    "ACCOUNT        7D USED",
+    "a@example.com  14%",
+    "b@example.com  7% (2d 1h)",
+  ]);
 });
 
-test("a row whose usage was read but has no open window shows ∞: nothing used", () => {
+test("a row with only a 7-day window shows a dim ∞ in its 5H cell, never a blank", () => {
   const line = accountTable(ROWS)[2] ?? [];
-  const free = line.find((s) => s.column === "5H" && s.text.trim() === "∞");
-  expect(free?.style).toBe("plain");
+  const free = line.find((s) => s.column === "5H USED" && s.text.trim() === "∞");
+  expect(free?.style).toBe("dim");
 });
 
 test("a row with no usage read at all shows a dim dash", () => {
@@ -79,14 +83,14 @@ test("a row with no usage read at all shows a dim dash", () => {
       { account: "a@example.com", windows: [{ name: "session", usedPercent: 4 }] },
       { account: "b@example.com", windows: [] },
     ])[2] ?? [];
-  const dash = line.find((s) => s.column === "5H" && s.text.trim() === "-");
+  const dash = line.find((s) => s.column === "5H USED" && s.text.trim() === "-");
   expect(dash?.style).toBe("dim");
 });
 
 const HOUR = 3_600_000;
 
 /** The non-blank runs of a row's 7D (or 5H) cell, as [text, style]. */
-function cellRuns(window: TableRow["windows"][number], column = "7D"): [string, string][] {
+function cellRuns(window: TableRow["windows"][number], column = "7D USED"): [string, string][] {
   const line = accountTable([{ account: "a@example.com", windows: [window] }])[1] ?? [];
   return line
     .filter((s) => s.column === column && s.text.trim() !== "")
@@ -146,13 +150,13 @@ test("exactly 48 h to the reset is within 48 h: green at 20%, no amber at 80%", 
 
 test("the 5H window is never badged", () => {
   expect(
-    cellRuns({ name: "session", usedPercent: 5, resetsIn: "1h", resetsInMs: HOUR }, "5H")
+    cellRuns({ name: "session", usedPercent: 5, resetsIn: "1h", resetsInMs: HOUR }, "5H USED")
   ).toEqual([
     ["5%", "plain"],
     ["(1h)", "dim"],
   ]);
   expect(
-    cellRuns({ name: "session", usedPercent: 90, resetsIn: "4h", resetsInMs: 4 * HOUR }, "5H")
+    cellRuns({ name: "session", usedPercent: 90, resetsIn: "4h", resetsInMs: 4 * HOUR }, "5H USED")
   ).toEqual([
     ["90%", "plain"],
     ["(4h)", "dim"],
@@ -173,7 +177,7 @@ test("a badged cell keeps the column aligned with a plain one", () => {
     },
   ]).map(segmentsText);
   expect(lines).toEqual([
-    "ACCOUNT        7D           STATUS",
+    "ACCOUNT        7D USED      STATUS",
     "a@example.com  20%  1d 6h   active",
     "b@example.com  50% (1d 6h)  active",
   ]);

@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
+import { migratePreferred } from "../../config-schema.js";
 import { atomicWriteFileSync } from "./atomic-write.js";
 import { isConfigObject, validateRawConfig } from "./config-validation.js";
 import { AccountListInvalidError, AccountListUnavailableError } from "./errors.js";
@@ -120,8 +121,9 @@ export function mutateAccountsConfig(
 ): boolean {
   return withRawConfigTransaction(configPath, (raw) => {
     const block = isConfigObject(raw.subscriptionAccounts) ? raw.subscriptionAccounts : {};
-    const entry = (block[provider] ?? { generation: 0, accounts: [] }) as SubscriptionAccountsEntry;
-    const before = JSON.stringify(entry);
+    const stored = block[provider] ?? { generation: 0, accounts: [] };
+    const before = JSON.stringify(stored);
+    const entry = migratePreferred(structuredClone(stored)) as SubscriptionAccountsEntry;
     const generation = entry.generation;
     const result: unknown = update(entry);
     if (result !== null && typeof result === "object" && "then" in result) {

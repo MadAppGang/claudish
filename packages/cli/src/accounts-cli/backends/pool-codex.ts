@@ -1,6 +1,6 @@
 /**
  * The Codex pool behind the account verbs: transactional management
- * (`management.ts`) for sign-in and rows, `preferred` for `switch`, and the
+ * (`management.ts`) for sign-in and rows, the priority order's head for `switch`, and the
  * allowance service for `usage --forecast`.
  */
 

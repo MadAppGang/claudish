@@ -75,6 +75,183 @@ Three structural rules follow, and each removes a class of defect:
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
    left is the credential sweep's `done/total`, which is real progress over countable work.
 
+   The live switch selector (`claudish switch claude`, `live` on `AccountPicker`) keeps this
+   rule: plain `5H`/`7D` columns (`34% (2h 10m)`), the status column marks the account the
+   automatic switch would move to as `next`, and `c` copies every column. Its usage view is a
+   separate screen, below.
+
+   The selector refreshes in `picker/live-refresh.ts`, started in an effect: one refresh at
+   once, then one per `LIVE_REFRESH_MS` (60 s), never two in flight, nothing delivered after the
+   stop. No key handler awaits it. Each frame replaces the rows and header and keeps the cursor
+   on its account. The status adds ` · auto-switch on`, ` · auto-switch off` or
+   ` · auto-switch stopped`. The notice line shows, in this order: `Finishing the automatic
+   switch…` while a choice waits for a switch in flight, the line of a switch the view made
+   (until the next key, not the 2 s timer), `Usage not refreshed: <reason>` until a good
+   refresh, an action's result, and `Finish the switch: claudish switch claude --resume` while
+   switching is stopped. Keys in the live list: `↑` `↓`, `⏎`, `esc`, Ctrl+C, `a`, `d`, `f`,
+   `c`. `f` opens the auto-switch screen.
+
+   **The auto-switch screen** (`picker/AutoSwitchScreen.tsx`, opened with `f` in the selector or
+   `claudish autoswitch`) is the allowance panel, not a new design: it draws
+   `forecastLines` from `allowance-panel/` (the same lines the MCP `allowance_status` `render`
+   answer and the Codex panel draw), through `AllowancePanelView`, with the colours of
+   `tokens.allowance` (`ALLOWANCE_DARK` or `ALLOWANCE_LIGHT`, read at render time). The view is
+   `autoSwitchViewOf` (`accounts-cli/views/auto-switch-view.ts`): the Claude pool's report,
+   the follow's next account, the default threshold in force and each account's own usage
+   threshold (own values bold, values that follow the default dim, in the account list's
+   `THRESHOLD` column as `90·100`; the panel draws no line of its own for the default). It refreshes on the same 60 s loop,
+   reading the panel only while the screen is open (`refresh({ panel: true })`). The cursor
+   marks a row of the account list (the panel's LEFT NOW section, headed `ACCOUNT`; the screen
+   draws no separate account key) with `▶`. Under the list, after a rule, the selected account's
+   fields (`Email`, `Name`, `Organization`, `Plan`; a missing one left out, the name when it is
+   the email) in the selector's field block: `fieldLines` and `FieldRows` (`picker/field-lines.tsx`),
+   which the selector's status area draws too. The ACCOUNT table fits like the selector's table,
+   by one layout both call (`picker/field-layout.ts`): each screen holds a list of fields
+   (`FieldSpec`: heading, label `columnLabel(heading)` for both the heading and the block, the
+   value read from a row, dim or plain, `dropOrder`), and `layoutFields(fields, rows, baseWidth,
+   maxWidth)` measures each from its real values (heading or widest value, plus the gap), keeps
+   what fits, drops the lowest `dropOrder` first, and returns `columns` and `below` in list order.
+   The selector's list is `SELECTOR_FIELDS` (ORGANIZATION, PLAN; PLAN drops first); the screen's is
+   `AUTO_SWITCH_FIELDS`: EMAIL, NAME (the account's own name, headed as the selector heads it; a
+   dim `–` where it has none), ORGANIZATION (dim) and PLAN, after the name and state, before 5H
+   (`AccountColumn`, `accountColumns` of the panel input), dropping PLAN, ORGANIZATION, NAME, then
+   EMAIL, last because the account column shows an account's own name when it has one. A new
+   field is one more entry in a list. The field block lists only `below`; with nothing below it
+   takes no rows. The table keeps its natural column
+   widths; it is never spread to the panel's width. A value longer than the room left is cut with
+   `…` (`cutFieldLine`), never wrapped. Under the table, a short terminal shows the fields that
+   fit, the first ones first, and none (no rule) when not even one does. Keys (hints `↑↓ account`, `⏎ use now`, `s usage
+   threshold`, `t default threshold`, `f auto-switch off` or `f auto-switch on`, `esc back`):
+   `↑` `↓` choose the account, `⏎` switches Claude Code's login to it now through the
+   selector's own switch (the screen opens again; on the active account it says `<name> is
+   already active.`), `s` asks that account's usage threshold, `t` the default threshold, `f`
+   turns automatic switching off or on and the screen stays (it opens again with the setting:
+   title, hint and, while off, the notice `Auto-switch is off: no account is switched
+   automatically.`), only `esc` goes back (to the selector when the selector's `f` opened it; out of the command when `claudish autoswitch` did, which opens the screen alone, titled `autoswitch <provider>` so its loading frame never reads as the selector), Ctrl+C leaves. A threshold question asks the 5-hour window, then
+   the 7 days, on the notice line (`Default threshold, 5 hours %:`, `Usage threshold for
+   <label>, 7 days %:`); an empty answer clears the window, a whole percent 1 to 100 sets it,
+   anything else ends the question with `A threshold is a whole percent from 1 to 100` and
+   writes nothing. Keys typed while one screen hands the terminal to the next (selector →
+   screen → selector) are held in raw mode and given to the next screen
+   (`tui/runtime/screen-handover.ts`); a `⏎` answer is not held, since its switch may run
+   Claude Code's login in this terminal. The title's status ends with `· run by <session>`
+   (`· run by this session`) while a session owns the switching for every session
+   (accounts.md § One switcher); a `⏎` or `f` that another session must run is asked of it,
+   and the notice line shows the request, then its answer. After that comes a freshness
+   mark: `· refreshing…` while a refresh is in flight (`startLiveRefresh`'s `onStart`), else
+   `· updated 12s ago` from the last good refresh. The screen redraws every `SCREEN_TICK_MS`
+   (1 s) between refreshes, and the panel is recomputed from the screen's clock on each draw,
+   so the mark, the NEXT SWITCH range and `usual: switch in` all move. The mark is added only
+   when the title fits with it, so it is the first thing the title drops. The border title is
+   one string in one colour, so the mark takes the status's colour. Until the first refresh lands the panel is
+   a moving skeleton (`loadingLines`): a spinner and the refresh's step (`LiveSource.progress`,
+   else `Reading usage and building the forecast`), one lane per account sweeping in its colour,
+   and the ACCOUNT rows as shimmering placeholders; its frame timer (`LOADING_FRAME_MS`) runs only
+   while loading; narrower than `COMPACT_COLUMNS` it is the spinner line alone. The same frame
+   counter and the same effect then drive the active sweep (`allowance-panel/active-sweep.ts`):
+   the loading lanes' light (a bold head, a tail tinted 0.25/0.5/0.68 toward the page, from
+   `sweepHead` and `sweepTintAt`, the one copy of that math) laid over the whole block of the
+   account in use, its week chart lane and its ACCOUNT row. The head is one panel column for both
+   lines, so they are lit in the same cells on the same frame. Under the light a cell keeps its
+   glyph and only its colour moves (toward the light, the head toward the text colour as well, and
+   bold); only an idle `·` on the lane is drawn as the light itself (`━`). The label and the now
+   line are never lit, and a lit cell never adds a legend entry (`adoptMarks`). The light is the
+   account's colour up to the safe pace and the pace verdict's colour (`paceVerdict`,
+   `verdictColor`) above it; it moves `spendStep` cells per frame, in proportion to the
+   `last 2 hours` rate against the safe pace (1.4 at safe, within 0.3..4). The timer
+   (`SPEND_FRAME_MS`, 80 ms) runs only while that rate is above zero and the history view is
+   closed, and stops when the screen goes. Idle, nothing is lit and the block is drawn exactly as
+   without a frame. The frame reaches the panel as `ForecastInput.spend`; the lines drawn for the
+   mod pass none and never carry the light. The earlier five-cell `▁▂▃▅▇` ripple after the now
+   mark is gone: the sweep replaces it. The first panel refresh also starts an early forecast from the stored readings,
+   beside the usage reads (`early` on the refresh, never acted on: no switch, no line); it is
+   drawn as soon as it is ready, titled `· last readings, refreshing…`, and the full refresh on fresh
+   reads is asked for at once (`startLiveRefresh`'s `again`) and drawn over it. The full refresh
+   builds its report only after the early one has ended, so the two never run at once. The live selector
+   opens at once with the rows it has (also after a login) and reads usage in its own refresh,
+   never first over an empty screen. A panel that
+   cannot be built shows `Forecast not drawn: <reason>` and keeps the last panel.
+
+   The panel's figures (the screen and the mod draw the same lines) follow these rules:
+   - **LEFT is the real share left** of the window (100 − used), in LEFT NOW's gauges, the cards'
+     badges and the mod's mini meters: at 80 % used with an own maximum of 80 it reads 20 % left,
+     and outside use taking it to 85 % reads 15 %. What is left past the switch-at is the reserve.
+   - **The reds are relative to the switch-at** (`allowance-panel/switch-at-scale.ts` reads them):
+     at or past it, the strongest; within 5 points, medium; within 10, light: 99 / 94 / 89 at the
+     default switch-at of 99 %. The switching rule computes them (`switchAtNearness` in `policy.ts`, filled in by
+     `withSwitchAtScale`, `auth/accounts/switch-at-view.ts`, where the screen's backend and the MCP
+     render build the view); the panel imports no switching module (`switch-rule-guard.test.ts`).
+     The selector's `USED` columns keep Anthropic's raw percentages.
+   - **THRESHOLD** shows `--` for 5H on an account with no 5-hour window open (`--·99`), as its
+     gauge shows `∞`; a window with no value of its own reads the pool's value in force, the default
+     switch-at (99) when none is set (`switchAtOptionsOf` resolves it through `thresholdFor`).
+   - **NEXT SWITCH** labels its big number `switch in`, never "usual" (also `switch in 17h 1m`). Its
+     chart, where the run sends `trajectory.hourly`, is the predicted tokens per hour for the next 7
+     days, each column as tall as its busiest hour and in the colour of the account the drawn path
+     serves from then, so a switch is a colour change; the real past use stays on the left, on the
+     same height scale; no likelihood hill and no soonest / latest marks. Without it, the range
+     chart as before. On a wide card, a big speedometer sits at the top right (`bigSpeedometer`:
+     the small gauge's cells, colours and lit cells three rows tall and three columns per cell, the
+     rate in big digits, `safe <rate>` under it), only where the block beside it keeps its room;
+     the small gauge then gives way. Narrower, the small gauge.
+   - **Priority fill.** The accounts are listed in the order the switching rule uses them
+     (`accounts[].priority`, sorted in `view-of-report.ts`; the screen's ids follow it,
+     `viewAccountIds`); the selector lists them in the pinned order (`inPinnedOrder`, the account
+     list's `priority`). In both, `[` / `]` move the account under the cursor one place and pin the
+     new order (`setPriority` → `setClaudePriority`); on the screen `r` goes back to the measured
+     order while one is pinned. The keys come last in the footer, so a narrow one cuts them first,
+     never `esc`. LEFT NOW's WEEKLY column is each account's measured allowance per week
+     (`weeklyTokens`, weighted tokens, `2.4G/wk`): why the order is what it is. After it, `API $/WK`
+     is what the account's last 7 days would cost on the metered Claude API (`apiPriceWeek`), the
+     first column a narrow screen drops. No summary line sits
+     under the chart: the LOST column already says which accounts the week leaves unused.
+   - **A switch while the screen is open.** The screen reads the follow state's last switch every
+     `SWITCH_POLL_MS` (2 s, a stat of `state.json`); a new one, or a change of the held account a
+     refresh sees (a switch by hand), refreshes at once: the rows, the card, the band, the lanes and
+     the `next` line are drawn from the new account in the next frame (the stored forecast under
+     `view.realSwitch`), and that frame (`forecastWanted`) asks for the next refresh at once, which
+     builds a fresh forecast.
+   - **The latest forecast.** The panel draws the forecast the switcher builds every five minutes
+     (`usage/latest-forecast.json`, `background-forecast.ts`) and the title says its age
+     (` · forecast 3m ago`); `u` builds a fresh one (` · forecast updating…` until it lands). A
+     latest file older than 11 minutes, or none, and the screen builds its own. While the rule
+     fills by soonest reset (`trajectory.mode`), a dim line under the headline:
+     `gap forecast this week · filling by soonest reset`.
+   - **The switch history.** `h` replaces the panel with the last 7 days (`historyLines`): an
+     `active` row, a `switch` row of cause letters (L limit, M maximum, T threshold, R return,
+     A automatic, U by hand, S by claudish with no cause recorded, ? no claudish record, ✕ refused,
+     in the colour of the account switched to), one lane per account in the week chart's colours,
+     then each account's weighted tokens per day. `d` toggles 14 days; `esc` returns to the panel,
+     never out of the screen. Data: `allowance.md` § The switch history.
+   - **The legend** (`legendLines`, `LEGEND` in `allowance-panel/forecast.ts`) sits under the
+     section it explains, one blank line below it, with a dim `key` in the label column of its
+     first line; the screen and the mod draw the same lines. It explains only the marks drawn, in
+     groups: the lane's state (`▓ predicted`, `░ no data`, `╳ nothing left`, `━ exhausted until
+     refill`), refills (`┃ weekly refill`, `◆ 5-hour refill`, `↻ refills in`), switching (`├─┼─┤
+     will switch, likely between`), and the card's bare hill (`▲ soonest · switch · latest`). An
+     entry is its sample, one space, its words; 3 spaces between entries, 6 between groups. Whole
+     groups share a line where they fit; a group too wide for a line wraps at an entry onto lines
+     of its own, and an entry wider than a line is left out, never cut. Each sample is the chart's
+     own segment (glyph, colour, bold), never a background: the switch window is the switch row's
+     dim `├─┼─┤` with a bold `┼`, one segment per cell, and `↻` is the lost tag's colour. `▓` and
+     `┃`, drawn in each account's colour, take the same rule on the neutral text colour.
+     `legend.test.ts` checks each sample against the segments the strip draws.
+   - **One prediction.** Every graph comes from the report's trajectory, and every drawing starts
+     from ONE account in use (`currentAccount`): the latest takeover at or before now (the forecast
+     drawn may be minutes old), a real switch after the report was built instead (`view.realSwitch`:
+     the follow state's last switch, or a change of Claude Code's login the screen saw), else
+     `trajectory.startAccountId` (`view.pathStart`), never the held flag. The NEXT SWITCH card's
+     hand-off, the `next` line and the week chart's band and lanes all read it. No line says the
+     forecast and Claude Code's login differ, and none says where the last switch went against the
+     forecast: a difference that lasts is a state the switch resolves (the outcome rows keep the
+     record); gaps from `trajectory.gaps`; the
+     `+N accounts` tag from `trajectory.accountsNeeded`; the line under the chart (`this week: 4
+     of 8 accounts in use · about NN% (N.NG tokens) of the allowance goes unused`) from
+     `trajectory.weekUnused`. An idle account whose next refill is past the strip ends its lane
+     with `−NN% lost ↻ in Nd`. `paceForecast`, the alerts' own gap runs and the slower scenario
+     draw nothing (the `⅓ slower` row is gone); `one-prediction.guard.test.ts` names any other
+     source `view-of-report.ts` reads.
+
 **Centred.** `main-screen` gives the renderer the whole terminal (`CliRendererConfig` has no
 `height` key), so a dialog drawn at row one leaves the rest blank. Every dialog sits inside
 `Centred` (`chrome.tsx`): a full-size column box with `justifyContent` and `alignItems` set to
@@ -83,7 +260,7 @@ a resize with no code. The model picker and the account selector (`AccountPicker
 The account selector's width is what its widest line needs (`accountDialogWidth`: a row with its
 cursor and reason, the title and status, the hints), capped at the terminal less two columns on
 each side; under 60 columns it takes the whole width. A table wider than the dialog drops whole
-columns, PLAN first and then ORGANIZATION (`fitTable`, `DROPPABLE_COLUMNS`), and the focused row's
+columns, PLAN first and then ORGANIZATION (`fitTable`, `SELECTOR_FIELDS`, `layoutFields`), and the focused row's
 dropped values move to the line under the list (`Jack Rudenko · Ultra`). A cell is never shortened
 with `…`: a usage cell cut to `5…` or a status cut to `R…` reads as a different value, while a
 missing column reads as missing. Only a table still too wide after both drops is cut from its end,

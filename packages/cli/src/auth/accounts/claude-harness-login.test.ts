@@ -60,8 +60,6 @@ interface Options {
   askLabel?: (defaultLabel: string) => Promise<string>;
   /** The item's other top-level keys after the login. */
   otherAfter?: Record<string, unknown>;
-  /** The installed Claude Code fails the facts check on this fact (as 2.1.336 on account-bound keys). */
-  factsMismatch?: boolean;
 }
 
 async function harness(opts: Options = {}) {
@@ -83,13 +81,6 @@ async function harness(opts: Options = {}) {
       return profile;
     },
     interactive: opts.interactive ?? true,
-    ...(opts.factsMismatch
-      ? {
-          checkFacts: () => [
-            { group: "item" as const, name: "account-bound keys", expected: "a, b" },
-          ],
-        }
-      : {}),
     findClaude: async () => (opts.binary === undefined ? "/opt/claude/bin/claude" : opts.binary),
     runLogin: async (binary, args) => {
       runs.push({ binary, args });
@@ -277,19 +268,6 @@ test("an open switch refuses before Claude Code's login runs", async () => {
   });
   await expect(login.run({ label: "side" })).rejects.toThrow(/resume/);
   expect(runs).toEqual([]);
-});
-
-test("a Claude Code that fails the facts check refuses BEFORE its login runs: the item is untouched", async () => {
-  const { s, login, runs, rows } = await harness({ factsMismatch: true });
-  const before = s.fake.raw();
-  await expect(login.run({ label: "side" })).rejects.toThrow(
-    /does not match what claudish relies on: item account-bound keys\. Nothing changed\./
-  );
-  // Claude Code's login never ran, so the item, the rows and the owners are as they were.
-  expect(runs).toEqual([]);
-  expect(s.fake.raw()).toBe(before);
-  expect(rows().map((row) => row.id)).toEqual([H, T]);
-  expect(s.state.ownershipSnapshot({ force: true }).accounts[H]?.owner).toBe("claude-code");
 });
 
 test("no Claude Code binary: refused before anything is saved", async () => {

@@ -18,7 +18,9 @@
  * `cu_j` in a span: the state keeps a session's cu per (hour, account), so each
  * hour's cell is the session's share of that hour, applied to the account's
  * served cu (exact times) that falls inside the span. With one session in an
- * hour this is exact.
+ * hour this is exact. Read through `servedIndexOf`, built once per call: prefix
+ * sums over `served` and the session cells of each account sorted by hour, so a
+ * span costs its own cells, not every session.
  *
  * Rows are summed per session and ranked by `usedFraction`, then cu; the last
  * row is always `unattributed`. Conservation: `Σ rows + unattributed = Σ d`
@@ -31,6 +33,7 @@
 
 import { calibration, isStrong } from "./calibrate.js";
 import { accountViews } from "./capacity.js";
+import { type ServedIndex, servedIndexOf } from "./served-index.js";
 import type {
   AccountId,
   AccountView,
@@ -44,8 +47,6 @@ import type {
 } from "./types.js";
 
 const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-const EPS = 1e-12;
 
 interface Row {
   session: SessionKey;
@@ -72,44 +73,6 @@ interface Spent {
   etaIdentified: boolean;
 }
 
-/** cu served by the account in (t0, t1]. */
-function servedIn(s: AllowanceState, account: AccountId, t0: Ms, t1: Ms): number {
-  let cu = 0;
-  for (const x of s.accounts[account]?.served ?? []) if (x.at > t0 && x.at <= t1) cu += x.cu;
-  return cu;
-}
-
-/** Each session's cu on `account` in (t0, t1]. */
-function sessionsIn(
-  s: AllowanceState,
-  account: AccountId,
-  t0: Ms,
-  t1: Ms
-): Map<SessionKey, number> {
-  const out = new Map<SessionKey, number>();
-  const hourTotals = new Map<Ms, number>();
-  for (const [key, track] of Object.entries(s.sessions)) {
-    for (const cell of track.hours) {
-      if (cell.account !== account || cell.hour + HOUR_MS <= t0 || cell.hour > t1) continue;
-      let total = hourTotals.get(cell.hour);
-      if (total === undefined) {
-        total = servedIn(s, account, cell.hour - 1, cell.hour + HOUR_MS - 1);
-        hourTotals.set(cell.hour, total);
-      }
-      if (!(total > 0)) continue;
-      const inside = servedIn(
-        s,
-        account,
-        Math.max(t0, cell.hour - 1),
-        Math.min(t1, cell.hour + HOUR_MS - 1)
-      );
-      const cu = (cell.cu / total) * inside;
-      if (cu > EPS) out.set(key, (out.get(key) ?? 0) + cu);
-    }
-  }
-  return out;
-}
-
 function windowFor(view: AccountView, q: WindowKey | "binding" | undefined): WindowKey | null {
   if (q === undefined) return view.governing;
   if (q === "binding") return view.binding;
@@ -127,6 +90,7 @@ function epochStart(view: AccountView, key: WindowKey, now: Ms): Ms | null {
 
 function spend(
   s: AllowanceState,
+  index: ServedIndex,
   view: AccountView,
   key: WindowKey,
   now: Ms,
@@ -156,7 +120,7 @@ function spend(
     const b = readings[i];
     if (!a || !b || b.at <= a.at) continue;
     const d = Math.max(0, b.usedFraction - a.usedFraction);
-    const sessions = sessionsIn(s, view.account, a.at, b.at);
+    const sessions = index.sessionsIn(view.account, a.at, b.at);
     if (d <= 0 && sessions.size === 0) continue;
     spent.observed += d;
     spent.firstAt = spent.firstAt === null ? a.at : Math.min(spent.firstAt, a.at);
@@ -207,10 +171,11 @@ export function contributions(
   );
   const rows = new Map<SessionKey, Row>();
   const spent: Spent[] = [];
+  const index = servedIndexOf(s);
   for (const v of views) {
     const key = windowFor(v, q.window);
     if (key === null) continue;
-    spent.push(spend(s, v, key, q.now, rows, cfg));
+    spent.push(spend(s, index, v, key, q.now, rows, cfg));
   }
   if (spent.length === 0) return [];
 

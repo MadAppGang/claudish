@@ -27,6 +27,9 @@
  */
 export type CellStyle = "plain" | "dim" | "strong" | "warn" | "ok" | "badge-ok" | "badge-warn";
 
+/** The status of the account the live view's automatic switch would move to. */
+export const NEXT_STATUS = "next";
+
 /** Below this percent of the week used, a week resetting soon is left to waste. */
 export const WEEK_UNDERUSED_PERCENT = 30;
 /** Above this percent of the week used, a week far from its reset will run out first. */
@@ -34,11 +37,17 @@ export const WEEK_OVERUSED_PERCENT = 70;
 /** A week's reset within this many milliseconds (48 h) is soon; beyond it, far. */
 export const WEEK_RESET_SOON_MS = 48 * 3_600_000;
 
-/** The status of an account whose stored login the vendor rejected; painted as a warning. */
-export const RELOGIN_REQUIRED = "relogin required";
+/** The status of an account whose own stored login the vendor rejected; painted as a warning. */
+export const LOG_IN_AGAIN = "log in again";
+
+/**
+ * The status of a Claude account where Claude Code's login item and its config file name
+ * different accounts: the next read of the item settles it. Never a reason to log in.
+ */
+export const CHECKING_LOGIN = "checking Claude Code's login";
 
 /** The statuses that ask the user to act. */
-const WARNED_STATUSES = new Set([RELOGIN_REQUIRED]);
+const WARNED_STATUSES = new Set([LOG_IN_AGAIN]);
 
 function statusStyle(status: string | undefined): CellStyle {
   if (status === "active") return "ok";
@@ -73,7 +82,7 @@ export interface TableRow {
   usageNote?: string;
   /** The label, only when it is not the email. */
   name?: string;
-  /** `active`, `relogin required`, `disabled`. */
+  /** `active`, `log in again`, `checking Claude Code's login`, `disabled`, `next`. */
   status?: string;
 }
 
@@ -103,14 +112,21 @@ function windowNames(rows: readonly TableRow[]): string[] {
   const names: string[] = [];
   for (const row of rows)
     for (const w of row.windows) if (!names.includes(w.name)) names.push(w.name);
+  // With no reading for any row, the session and week columns still stand, and
+  // each row's note spans them: there is never a column of notes alone.
+  if (names.length === 0 && rows.some((r) => r.usageNote !== undefined)) return ["session", "week"];
   const rank = (n: string) => (n === "session" ? 0 : n === "week" ? 1 : 2);
   return names.sort((a, b) => rank(a) - rank(b));
 }
 
 /** A window's column, named by its length: `5H` for the session, `7D` for the week. */
+/**
+ * A window's column heading, saying which way its percent counts: the share USED (the auto-switch
+ * panel's LEFT NOW says `5H LEFT` / `7D LEFT` for the share left).
+ */
 function windowHeader(window: string): string {
-  if (window === "session") return "5H";
-  if (window === "week") return "7D";
+  if (window === "session") return "5H USED";
+  if (window === "week") return "7D USED";
   return window.toUpperCase();
 }
 
@@ -139,7 +155,7 @@ function weekBadge(w: TableWindow): "badge-ok" | "badge-warn" | undefined {
 const UNUSED = "∞";
 
 function windowCell(w: TableWindow | undefined, usageRead: boolean): Run[] {
-  if (!w) return usageRead ? [{ text: UNUSED, style: "plain" }] : [{ text: NONE, style: "dim" }];
+  if (!w) return usageRead ? [{ text: UNUSED, style: "dim" }] : [{ text: NONE, style: "dim" }];
   const used: Run = { text: `${w.usedPercent}%`, style: w.overThreshold ? "warn" : "plain" };
   if (!w.resetsIn) return [used];
   const badge = weekBadge(w);
@@ -169,10 +185,6 @@ function columnsFor(rows: readonly TableRow[]): Column[] {
       usage: true,
       cell: (r) => windowCell(windowOf(r, name), r.windows.length > 0),
     });
-  }
-  if (columns.every((c) => !c.usage) && rows.some((r) => r.usageNote)) {
-    // No row has a window: the notes get a column of their own.
-    columns.push({ header: "USAGE", usage: true, cell: () => [{ text: "", style: "dim" }] });
   }
   columns.push(
     { header: "NAME", usage: false, cell: (r) => [{ text: r.name ?? "", style: "dim" }] },

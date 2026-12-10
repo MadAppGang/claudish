@@ -13,11 +13,24 @@
 import { shellWord } from "./account-label.js";
 import type { Holder } from "./claude-ownership.js";
 import { claudePlanName } from "./claude-plan.js";
-import { liveWindows } from "./policy.js";
+import { isUsageOverThreshold, liveWindows } from "./policy.js";
 import type { AccountDescription, PoolDescription } from "./pool.js";
-import { type AccountProvider, formatReset, printable } from "./types.js";
+import {
+  ACCOUNT_MAXIMUM_SLOTS,
+  type AccountMaximum,
+  type AccountProvider,
+  formatReset,
+  printable,
+} from "./types.js";
 
 /** One status per account; a blocker outranks "in use". */
+/** An account's 1-based place in `priority`; one the order does not name comes after it. */
+function priorityPlace(priority: readonly string[] | undefined, id: string): { priority?: number } {
+  if (!priority) return {};
+  const i = priority.indexOf(id);
+  return { priority: i < 0 ? priority.length + 1 : i + 1 };
+}
+
 export type AccountStatus =
   | "active"
   | "ready"
@@ -54,8 +67,8 @@ export interface AccountView {
   legacyFile: boolean;
   enabled: boolean;
   active: boolean;
-  /** The account selection tries first (`claudish switch`). */
-  preferred: boolean;
+  /** 1-based place in the order selection fills accounts in; absent: no order (config order). */
+  priority?: number;
   status: AccountStatus;
   /** Email, else the ChatGPT account id — omitted when the label already says it. */
   identity: string | null;
@@ -78,6 +91,21 @@ export interface AccountView {
   ownership?: { text: string; command?: string };
   /** `last used 5 min ago`, or `not used yet`. */
   lastSeen: string;
+  /** The account's own maximum, percent per window; absent when it has none. */
+  maximum?: AccountMaximum;
+}
+
+/** An account's own maximum as percentages; undefined when it has none. */
+export function accountMaximumOf(
+  fractions: Record<string, number> | undefined
+): AccountMaximum | undefined {
+  if (!fractions) return undefined;
+  const maximum: AccountMaximum = {};
+  for (const slot of ACCOUNT_MAXIMUM_SLOTS) {
+    const value = fractions[slot];
+    if (value !== undefined) maximum[slot] = Math.round(value * 100);
+  }
+  return Object.keys(maximum).length > 0 ? maximum : undefined;
 }
 
 /** Vendor label as the user names it on a command line. */
@@ -194,7 +222,17 @@ function usageOf(row: AccountDescription, pool: PoolDescription, now: number): A
           : {}),
         text: windowDetail(w, now),
         detail: windowDetail(w, now, { detailed: true }),
-        overThreshold: w.usedFraction >= (pool.switchAtByWindow[w.slot] ?? pool.switchAt),
+        // The rule's own test, one window at a time.
+        overThreshold: isUsageOverThreshold(
+          { observedAt: usage?.observedAt ?? now, windows: [w] },
+          now,
+          {
+            ...pool,
+            ...(row.record.maxUsageByWindow
+              ? { maxUsageByWindow: row.record.maxUsageByWindow }
+              : {}),
+          }
+        ),
       };
     }),
   };
@@ -274,6 +312,7 @@ export function accountView(
     record.identity.email ?? record.identity.accountUuid ?? record.identity.chatgptAccountId;
   const blocker = row.blocker;
   const ownership = ownershipOf(row, pool);
+  const maximum = accountMaximumOf(record.maxUsageByWindow);
   const minutes = row.state.lastSeenAt
     ? Math.max(0, Math.round((now - row.state.lastSeenAt) / 60_000))
     : null;
@@ -283,7 +322,7 @@ export function accountView(
     legacyFile: record.legacy || record.store === "legacy-codex-file",
     enabled: record.enabled,
     active: row.isActive,
-    preferred: pool.preferred !== undefined && pool.preferred === row.ref.id,
+    ...priorityPlace(pool.priority, row.ref.id),
     status: statusOf(row),
     identity: who && who.toLowerCase() !== record.label.toLowerCase() ? printable(who) : null,
     ...(record.identity.email ? { email: printable(record.identity.email) } : {}),
@@ -300,5 +339,6 @@ export function accountView(
     loginCommand: `claudish login ${accountVendorOf(row.ref.provider)} ${shellWord(record.label)}`,
     ...(ownership ? { ownership } : {}),
     lastSeen: minutes !== null ? `last used ${minutes} min ago` : "not used yet",
+    ...(maximum ? { maximum } : {}),
   };
 }

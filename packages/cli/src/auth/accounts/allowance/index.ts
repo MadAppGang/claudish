@@ -38,13 +38,11 @@ export {
   type FreshReading,
 } from "./capacity.js";
 export {
-  costPriorsFor,
   cuOf,
   alertModelConfig,
   alertStrategy,
   DEFAULT_ALLOWANCE_CONFIG,
   LOOKAHEAD_TRAJ_PATHS,
-  PROVIDER_COST_PRIORS,
   trajPaths,
   USAGE_HOURS,
 } from "./constants.js";

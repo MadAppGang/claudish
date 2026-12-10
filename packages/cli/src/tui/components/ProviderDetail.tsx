@@ -256,7 +256,7 @@ export function AccountDetail({
         <span fg={statusFg} attributes={A.bold}>
           {status.text}
         </span>
-        {account.preferred && <span fg={C.green}>{" · used first"}</span>}
+        {account.priority === 1 && <span fg={C.green}>{" · used first"}</span>}
         <span fg={C.dim}>{`   ${account.lastSeen}`}</span>
       </text>
       {account.usage.kind === "unknown" ? (

@@ -91,9 +91,9 @@ import {
   type AccountRecord,
   type AccountSourceFailure,
   type AccountSourceFailureType,
-  DEFAULT_SWITCH_AT,
   LEGACY_CODEX_ACCOUNT_ID,
   type SubscriptionAccountsConfig,
+  defaultSwitchAtFor,
 } from "./types.js";
 
 /**
@@ -522,6 +522,7 @@ export class AccountRegistry {
           enabled: entry.enabled !== false && a.enabled !== false,
           addedAt: a.addedAt,
           legacy: false,
+          ...(a.maxUsageByWindow ? { maxUsageByWindow: { ...a.maxUsageByWindow } } : {}),
         });
       }
     }
@@ -585,16 +586,17 @@ export class AccountRegistry {
     noticeAcceptedAt?: string;
     generation: number;
     strategy: StrategyName;
-    preferred?: string;
+    /** The pinned priority order; absent: none pinned (`priority.ts` reads the measured one). */
+    priority?: string[];
   } {
     const entry = this.snapshot(provider).settings[provider];
     return {
-      switchAt: entry?.switchAt ?? DEFAULT_SWITCH_AT,
+      switchAt: entry?.switchAt ?? defaultSwitchAtFor(provider),
       switchAtByWindow: entry?.switchAtByWindow ?? {},
       enabled: entry?.enabled !== false,
       generation: entry?.generation ?? 0,
       strategy: entry?.strategy ?? "sticky",
-      ...(entry?.preferred ? { preferred: entry.preferred } : {}),
+      ...(entry?.priority && entry.priority.length > 0 ? { priority: [...entry.priority] } : {}),
       ...(entry?.noticeAcceptedAt ? { noticeAcceptedAt: entry.noticeAcceptedAt } : {}),
     };
   }

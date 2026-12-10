@@ -6,6 +6,7 @@
  *   login|add [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
  *   remove    [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
  *   switch    [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
+ *   autoswitch [claude]   (the auto-switch screen; claude when no provider is named)
  *   usage     [<provider>] [<account>] [--id <id>] [--json] [--verbose] [--refresh] [--forecast [--horizon <h|d>]]
  *   stats     [<provider>] [<account>] [--id <id>] [--json] [--since <h|d>]
  *
@@ -37,6 +38,11 @@ export interface AccountCommand {
   deleteFile: boolean;
   resume: boolean;
   follow?: "on" | "off";
+  /**
+   * Open the auto-switch screen first: set by the dispatcher for `autoswitch`, which it runs as
+   * `switch claude` opened on that screen. Never read from argv.
+   */
+  auto?: boolean;
   ifExhausted?: string;
   item?: string;
   json: boolean;
@@ -54,12 +60,16 @@ export type ParsedAccountArgv =
 
 const HOUR_MS = 3_600_000;
 
+/** The refusal for `autoswitch` on a provider other than claude. */
+export const AUTOSWITCH_ONLY = "autoswitch works only with claude for now";
+
 /** Flags that take a value, per verb. */
 const VALUE_FLAGS: Record<AccountVerb, readonly string[]> = {
   login: ["--id", "--rename"],
   add: ["--id", "--rename"],
   remove: ["--id"],
   switch: ["--id", "--follow", "--if-exhausted", "--item"],
+  autoswitch: [],
   usage: ["--id", "--horizon"],
   stats: ["--id", "--since"],
 };
@@ -70,6 +80,7 @@ const SWITCH_FLAGS: Record<AccountVerb, readonly string[]> = {
   add: ["--enable", "--from-claude-code"],
   remove: ["--yes", "--disable", "--delete-file"],
   switch: ["--yes", "--resume"],
+  autoswitch: [],
   usage: ["--json", "--verbose", "--refresh", "--forecast"],
   stats: ["--json"],
 };
@@ -258,6 +269,15 @@ export function parseAccountArgv(argv: readonly string[]): ParsedAccountArgv {
         if (entry?.key !== "claude") return refuse("--if-exhausted applies to claude only.");
         command.ifExhausted = ifExhausted;
         command.item = item;
+      }
+      return { ok: true, command };
+    }
+    case "autoswitch": {
+      if (entry !== undefined && entry.key !== "claude") return refuse(AUTOSWITCH_ONLY);
+      if (named) return refuse("takes no account.");
+      if (entry === undefined) {
+        const claude = resolveProvider("claude");
+        if (claude) command.provider = { typed: "claude", entry: claude };
       }
       return { ok: true, command };
     }

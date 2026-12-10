@@ -2,9 +2,16 @@
  * What the account selector shows for a verb: pure, with no renderer.
  */
 import { describe, expect, test } from "bun:test";
-import type { AccountRow } from "./backend.js";
+import type { AllowanceView } from "../allowance-panel/view.js";
+import type { AccountRow, LiveRefresh } from "./backend.js";
 import { resolveProvider } from "./capabilities.js";
-import { accountPickerFor, pickerRowsFor, providerRowsFor } from "./select.js";
+import {
+  accountPickerFor,
+  autoSwitchSourceFor,
+  autoSwitchTitle,
+  pickerRowsFor,
+  providerRowsFor,
+} from "./select.js";
 
 const claude = resolveProvider("claude");
 if (!claude) throw new Error("the claude row is missing from the table");
@@ -51,7 +58,7 @@ describe("accountPickerFor", () => {
   test("the same table as claudish usage: one header, then aligned rows", () => {
     const table = accountPickerFor("login", ROWS);
     expect(textOf(table.header)).toBe(
-      "ACCOUNT        ORGANIZATION  PLAN        5H            7D           NAME  STATUS"
+      "ACCOUNT        ORGANIZATION  PLAN        5H USED       7D USED      NAME  STATUS"
     );
     expect(table.rows.map((row) => textOf(row.segments))).toEqual([
       "w@example.com  Passflow      Claude Max  40% (2h 10m)  61% (4d 3h)  work",
@@ -93,7 +100,7 @@ describe("providerRowsFor", () => {
   });
 });
 
-test("the selector keeps the STATUS colours: active ok, relogin required warn", () => {
+test("the selector keeps the STATUS colours: active ok, log in again warn", () => {
   const rows: AccountRow[] = [
     {
       id: "aaaaaaaaaaaa",
@@ -105,15 +112,74 @@ test("the selector keeps the STATUS colours: active ok, relogin required warn", 
       id: "bbbbbbbbbbbb",
       label: "side",
       enabled: true,
-      table: { account: "b@example.com", windows: [], status: "relogin required" },
+      table: { account: "b@example.com", windows: [], status: "log in again" },
     },
   ] as AccountRow[];
   const picker = accountPickerFor("login", rows);
   const toneOf = (i: number, text: string) =>
     picker.rows[i]?.segments?.find((s) => s.text.trim() === text)?.tone;
   expect(toneOf(0, "active")).toBe("ok");
-  expect(toneOf(1, "relogin required")).toBe("warn");
+  expect(toneOf(1, "log in again")).toBe("warn");
   expect(picker.rows[0]?.segments?.find((s) => s.text.trim() === "a@example.com")?.column).toBe(
     "ACCOUNT"
   );
+});
+
+test("the auto-switch screen has a title of its own, never the selector's `switch <provider>`", () => {
+  expect(autoSwitchTitle("claude")).toBe("autoswitch claude");
+  expect(autoSwitchTitle("claude")).not.toBe("switch claude");
+});
+
+test("the auto-switch screen's source passes on the step the live view's refresh is at", () => {
+  const base = {
+    intervalMs: 60_000,
+    refresh: async () => ({ kind: "failed" as const, reason: "x" }),
+    settle: async () => {},
+    switching: () => false,
+    drain: () => [],
+  };
+  let step: string | null = "Reading usage · 3 of 8 accounts";
+  expect(autoSwitchSourceFor({ ...base, progress: () => step }).progress()).toBe(
+    "Reading usage · 3 of 8 accounts"
+  );
+  step = null;
+  expect(autoSwitchSourceFor({ ...base, progress: () => step }).progress()).toBeNull();
+  // A live view that does not say: unknown, never a made-up step.
+  expect(autoSwitchSourceFor(base).progress()).toBeNull();
+});
+
+test("a failed panel refresh keeps the last forecast and says why it was not redrawn", async () => {
+  const rows = [
+    { id: "aaaaaaaaaaaa", label: "work", enabled: true, table: { account: "work", windows: [] } },
+  ] as AccountRow[];
+  const view = { accounts: [{ number: 1 }] } as unknown as AllowanceView;
+  const answers: LiveRefresh[] = [
+    {
+      kind: "rows",
+      rows,
+      follow: "on",
+      events: [],
+      panel: { kind: "view", view, ids: ["aaaaaaaaaaaa"], computedAt: 0 },
+    },
+    {
+      kind: "rows",
+      rows,
+      follow: "on",
+      events: [],
+      panel: { kind: "failed", reason: "the report failed" },
+    },
+  ];
+  const source = autoSwitchSourceFor({
+    intervalMs: 60_000,
+    refresh: async () => answers.shift()!,
+    settle: async () => {},
+    switching: () => false,
+    drain: () => [],
+  });
+  const first = await source.refresh();
+  const second = await source.refresh();
+  if (first.kind !== "frame" || second.kind !== "frame") throw new Error("expected frames");
+  expect(second.frame.view).not.toBeNull();
+  expect(second.frame.panelFailure).toBe("the report failed");
+  expect(second.frame.accounts.map((a) => a.id)).toEqual(["aaaaaaaaaaaa"]);
 });

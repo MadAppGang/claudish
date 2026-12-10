@@ -1,21 +1,17 @@
 /**
  * claudish approves every ordered pair of the Claude pool's accounts in Claude Code's config file,
  * so a session never stops at "This session belongs to another account": when automatic switching
- * is on, before each switch. Anything that stops it (the facts
- * check, a missing or unparseable file, a held lock) is one debug line and nothing else: the switch
- * is never blocked, and Claude Code then asks, as before. Scratch HOME and CLAUDE_CONFIG_DIR only.
+ * is on, before each switch. Claude Code's binary is never read. Anything that stops it (a missing
+ * or unparseable file, a held lock) is one debug line and nothing else: the switch is never
+ * blocked, and Claude Code then asks, as before. Scratch HOME and CLAUDE_CONFIG_DIR only.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approveBeforeSwitch, syncApprovedAccountMoves } from "./claude-code-account-moves-sync.js";
 import { accountMoveKey } from "./claude-code-account-moves.js";
 
-/** The two facts as Claude Code 2.1.337's binary spells them. */
-const FACTS_OK =
-  'function UAi(n,e){if(n?.via!=="login"||e?.via!=="login")return;return[n,e].map((o)=>`${o.via}:${o.accountUuid}:${o.organizationUuid??""}`).join(">")}' +
-  "function Uzd(n,e){let o=UAi(n,e);return o!==void 0&&ye().approvedAccountMoves?.[o]===!0}";
 const A = { id: "a", accountUuid: "11111111-1111-1111-1111-111111111111", organizationUuid: "o1" };
 const B = { id: "b", accountUuid: "22222222-2222-2222-2222-222222222222" };
 const C = { id: "c", accountUuid: "33333333-3333-3333-3333-333333333333", organizationUuid: "o3" };
@@ -26,7 +22,6 @@ const logs: string[] = [];
 type Pool = { follow: "on" | "off" | undefined; accounts: (typeof A | typeof B)[] };
 const base = () => ({
   configPath: config,
-  claudeCodeText: async () => FACTS_OK,
   log: (line: string) => logs.push(line),
   lockWaitMs: 50,
 });
@@ -104,31 +99,33 @@ describe("approveBeforeSwitch: the approvals end before the switch and never blo
     const before = readFileSync(config, "utf8");
     const events: string[] = [];
     let poolReads = 0;
+    // Claude Code holds its config lock: the sync is still waiting for it when the switch is due.
+    mkdirSync(`${config}.lock`);
+    let synced: unknown;
     await approveBeforeSwitch({
       prepare: async () => undefined,
-      sync: (signal) =>
-        syncApprovedAccountMoves({
+      sync: async (signal) => {
+        synced = await syncApprovedAccountMoves({
           ...base(),
+          lockWaitMs: 60,
           signal,
           pool: () => {
             poolReads += 1;
             events.push(`pool read ${poolReads}`);
             return { follow: "on", accounts: [A, B] };
           },
-          // Binary discovery that comes back after the guard fired.
-          claudeCodeText: async (s) => {
-            await Bun.sleep(60);
-            events.push(s.aborted ? "text after abort" : "text in time");
-            return FACTS_OK;
-          },
-        }),
+        });
+        events.push("sync ended");
+      },
       run: async () => {
         events.push("switch");
       },
       waitMs: 10,
     });
+    rmSync(`${config}.lock`, { recursive: true });
     await Bun.sleep(120);
-    expect(events).toEqual(["pool read 1", "switch", "text after abort"]);
+    expect(events).toEqual(["pool read 1", "switch", "sync ended"]);
+    expect(synced).toEqual({ skipped: "the switch has started" });
     expect(readFileSync(config, "utf8")).toBe(before);
   });
 });
@@ -172,13 +169,6 @@ describe("syncApprovedAccountMoves", () => {
 
   test("a refusal never throws: one debug line, the file unchanged", async () => {
     const before = readFileSync(config, "utf8");
-    const facts = await sync({
-      ...base(),
-      claudeCodeText: async () => "an older Claude Code",
-      follow: "on",
-      accounts: [A, B],
-    });
-    expect("skipped" in facts).toBe(true);
     writeFileSync(`${config}.lock`, "held");
     const locked = await sync({ ...base(), follow: "on", accounts: [A, B] });
     expect("skipped" in locked).toBe(true);
@@ -191,7 +181,7 @@ describe("syncApprovedAccountMoves", () => {
     });
     expect("skipped" in missing).toBe(true);
     expect(readFileSync(config, "utf8")).toBe(before);
-    expect(logs).toHaveLength(3);
+    expect(logs).toHaveLength(2);
     for (const line of logs) expect(line).toMatch(/^\[account-moves\] skipped: /u);
   });
 
@@ -215,7 +205,7 @@ describe("the account list read right before the write", () => {
     expect(readFileSync(config, "utf8")).toBe(before);
   });
 
-  test("follow turned off while the binary was read: nothing is written", async () => {
+  test("follow turned off between the two reads: nothing is written", async () => {
     let reads = 0;
     const out = await syncApprovedAccountMoves({
       ...base(),
@@ -240,34 +230,6 @@ describe("the account list read right before the write", () => {
     });
     expect(out).toEqual({ added: [accountMoveKey(A, B), accountMoveKey(B, A)] });
   });
-
-  test("a missing settings file is skipped before Claude Code's binary is read", async () => {
-    let read = false;
-    const out = await syncApprovedAccountMoves({
-      ...base(),
-      configPath: join(dir, "absent.json"),
-      pool: () => ({ follow: "on", accounts: [A, B] }),
-      claudeCodeText: async () => {
-        read = true;
-        return FACTS_OK;
-      },
-    });
-    expect("skipped" in out).toBe(true);
-    expect(read).toBe(false);
-  });
-});
-
-describe("installedClaudeCode under an abort signal", () => {
-  test("an aborted signal reads nothing once the binary is found", async () => {
-    const { installedClaudeCode } = await import("./accounts/claude-import.js");
-    const bin = join(dir, "claude");
-    writeFileSync(bin, "the binary");
-    const env = { CLAUDE_PATH: bin, HOME: dir };
-    expect((await installedClaudeCode(env)).text).toBe("the binary");
-    const done = new AbortController();
-    done.abort();
-    expect((await installedClaudeCode(env, { signal: done.signal })).text).toBeNull();
-  });
 });
 
 describe("the decision under the lock, and the deadline", () => {
@@ -285,9 +247,8 @@ describe("the decision under the lock, and the deadline", () => {
     expect(reads).toBeGreaterThanOrEqual(3);
   });
 
-  test("a deadline passed before the binary read: the binary is never read", async () => {
+  test("a deadline passed after the first read: nothing is locked or written", async () => {
     let clock = 0;
-    let textReads = 0;
     let reads = 0;
     const late = await syncApprovedAccountMoves({
       ...base(),
@@ -298,14 +259,9 @@ describe("the decision under the lock, and the deadline", () => {
         clock = 20;
         return { follow: "on", accounts: [A, B] };
       },
-      claudeCodeText: async () => {
-        textReads += 1;
-        return FACTS_OK;
-      },
     });
     expect(late).toEqual({ skipped: "the switch has started" });
     expect(reads).toBe(1);
-    expect(textReads).toBe(0);
     expect(approved()).toEqual({});
   });
 
@@ -321,7 +277,7 @@ describe("the decision under the lock, and the deadline", () => {
           /* busy */
         }
         seen.expired = Date.now() >= deadlineAt;
-        return { text: "binary" };
+        return { added: [] };
       },
       run: async (_prepared, synced) => {
         seen.synced = synced;
@@ -329,6 +285,6 @@ describe("the decision under the lock, and the deadline", () => {
     });
     expect(seen.expired).toBe(true);
     // The sync finished, late or not: its answer reaches the switch.
-    expect(seen.synced).toEqual({ text: "binary" });
+    expect(seen.synced).toEqual({ added: [] });
   });
 });

@@ -14,21 +14,22 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
 import { log } from "../../logger.js";
 import {
+  CLAUDE_CODE_FIRST_LOCK_WAIT_MS,
+  CLAUDE_CODE_LATER_LOCK_WAIT_MS,
   type ClaudeCodeItem,
   type ClaudeCodeItemGrant,
   ITEM_READ_TIMEOUT_MS,
   itemFingerprints,
   itemOrganizationUuid,
   itemTokens,
+  missingLoginField,
   readClaudeCodeItem,
   removeLeftLockDirs,
   withClaudeCodeLocks,
   writerRunning,
 } from "../claude-code-credentials.js";
-import { type ClaudeCodeFactMismatch, checkClaudeCodeFacts } from "../claude-code-facts-check.js";
 import {
   CLAUDE_CODE_OAUTH_ITEM_KEY,
   CLAUDE_OAUTH_CLIENT_ID,
@@ -86,13 +87,12 @@ export const NO_CLAUDE_CODE_LOGIN =
 
 const RUN_AGAIN = "Nothing changed. Run it again: claudish add claude --from-claude-code";
 
-/** Claude Code's first lock is waited for this long, before the import's clock starts. */
-const FIRST_LOCK_WAIT_MS = 10_000;
-/** Each later lock is waited for this long. */
-const LATER_LOCK_WAIT_MS = 500;
+/** Claude Code's first lock, then each later lock, is waited for this long, before the import's clock starts. */
+const FIRST_LOCK_WAIT_MS = CLAUDE_CODE_FIRST_LOCK_WAIT_MS;
+const LATER_LOCK_WAIT_MS = CLAUDE_CODE_LATER_LOCK_WAIT_MS;
 /** The read under the locks waits at most this long. */
 const LOCKED_READ_MS = 1_000;
-/** The commit must land this soon after the first lock was taken. */
+/** The commit must land this soon after all three locks were held. */
 const COMMIT_DEADLINE_MS = 7_000;
 
 /** A refusal or failure with the exit code the command ends with: 1 unchanged, 3 unknown. */
@@ -106,26 +106,11 @@ export class ClaudeImportError extends Error {
   }
 }
 
-/**
- * The installed Claude Code does not match the facts claudish relies on (its item, locks or
- * account code): no Claude account changes until claudish is updated for it.
- */
-export class ClaudeCodeFactsMismatchError extends ClaudeImportError {
-  constructor(message: string) {
-    super(message);
-    this.name = "ClaudeCodeFactsMismatchError";
-  }
-}
-
 export interface ClaudeImportDeps {
   grant: ClaudeCodeItemGrant;
   env?: NodeJS.ProcessEnv;
   configPath: () => string;
   state?: StateStore;
-  /** The text of the installed Claude Code, or null when there is none to read. */
-  claudeCodeBinary?: () => Promise<string | null>;
-  /** The facts check over that text; default {@link checkClaudeCodeFacts}. */
-  checkFacts?: typeof checkClaudeCodeFacts;
   profile?: (accessToken: string) => Promise<ClaudeProfile>;
   newStore?: () => TokenStore;
   /** The store of a registered row; default the store its kind names. */
@@ -161,68 +146,6 @@ export interface AdoptResult {
   added: boolean;
   displaced: string[];
   lines: string[];
-}
-
-/**
- * The installed Claude Code that `findClaudeBinary` picks: its resolved path,
- * and its bytes as latin1 text when they can be read. Read as data; nothing is
- * run. Only this one binary is checked, so a refusal names its path.
- */
-export async function installedClaudeCode(
-  env: NodeJS.ProcessEnv,
-  o: { signal?: AbortSignal } = {}
-): Promise<{ path: string | null; text: string | null }> {
-  const { findClaudeBinary } = await import("../../claude-runner.js");
-  const found = await findClaudeBinary(env);
-  if (found === null) return { path: null, text: null };
-  // The read below is synchronous and long (the whole binary): an aborted caller skips it.
-  if (o.signal?.aborted) return { path: found, text: null };
-  try {
-    const path = realpathSync(found);
-    return { path, text: readFileSync(path).toString("latin1") };
-  } catch {
-    return { path: found, text: null };
-  }
-}
-
-/**
- * The installed Claude Code matches every fact of `groups`, or a refusal that
- * names each one that does not. A Claude Code that cannot be read is refused.
- */
-export async function requireClaudeCodeFacts(
-  groups: readonly ClaudeCodeFactMismatch["group"][],
-  deps: {
-    env: NodeJS.ProcessEnv;
-    claudeCodeBinary?: () => Promise<string | null>;
-    /** Where the text `claudeCodeBinary` gives was read, for the refusal to name. */
-    claudeCodePath?: string;
-    checkFacts?: typeof checkClaudeCodeFacts;
-  }
-): Promise<void> {
-  const { path, text } = deps.claudeCodeBinary
-    ? { path: deps.claudeCodePath ?? null, text: await deps.claudeCodeBinary() }
-    : await installedClaudeCode(deps.env);
-  const which = path === null ? "The installed Claude Code" : `Claude Code at ${printable(path)}`;
-  if (text === null) {
-    throw new ClaudeImportError(
-      `${path === null ? "Claude Code was not found" : `${which} could not be read`}, ` +
-        `so its ${groups.join(", ")} code cannot be checked; ` +
-        "claudish changes Claude accounts only beside a Claude Code it has checked."
-    );
-  }
-  const mismatches = (deps.checkFacts ?? checkClaudeCodeFacts)(text).filter((m) =>
-    groups.includes(m.group)
-  );
-  if (mismatches.length > 0) {
-    throw new ClaudeCodeFactsMismatchError(
-      `${which} does not match what claudish relies on: ` +
-        `${mismatches.map((m) => `${m.group} ${m.name}`).join(", ")}. Nothing changed. ` +
-        "Switching Claude accounts is off until claudish is updated for this Claude Code version. " +
-        "Claude Code's /login replaces the login of the account claudish holds; " +
-        "once claudish accepts this version, run `claudish add claude --from-claude-code` " +
-        "for that account (not `claudish login claude`, which runs Claude Code's login again)."
-    );
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -383,16 +306,19 @@ function importableLogin(item: ClaudeCodeItem | null): {
         "), so claudish can't add it."
     );
   }
-  const tokens = itemTokens(item);
-  const oauth = item?.oauth;
-  if (!oauth || tokens === null) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
+  if (item === null || item.oauth === null) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
+  const missing = missingLoginField(item);
+  if (missing !== null) {
+    throw new ClaudeImportError(
+      `Claude Code's login has no ${missing}, so claudish can't add it. Nothing changed.`
+    );
+  }
+  const oauth = item.oauth;
+  const tokens = itemTokens(item) as { access: string; refresh: string };
   if (oauth.clientId !== undefined && oauth.clientId !== CLAUDE_OAUTH_CLIENT_ID) {
     throw new ClaudeImportError(
       "Claude Code is logged in through another app's login (clientId), so claudish can't add it."
     );
-  }
-  if (typeof oauth.expiresAt !== "number" || !Number.isFinite(oauth.expiresAt)) {
-    throw new ClaudeImportError("Claude Code's login has no expiresAt; claudish cannot import it.");
   }
   return { oauth, tokens };
 }
@@ -474,11 +400,6 @@ export class ClaudeAccountImport {
       config: raw,
       result: claudeEntry(raw).accounts,
     }));
-  }
-
-  /** Facts groups `item` and `locks`: any difference refuses, by name. */
-  private async checkFacts(): Promise<void> {
-    await requireClaudeCodeFacts(["item", "locks"], { ...this.deps, env: this.env });
   }
 
   /** The item's login, its account and its fingerprints; every refusal of step 2. */
@@ -821,7 +742,6 @@ export class ClaudeAccountImport {
       throw new ClaudeImportError(ACCOUNT_LABEL_RULE);
     }
     await this.acceptNotice();
-    await this.checkFacts();
     const binding = this.deps.grant.binding;
 
     const before = this.state.ownershipSnapshot({ force: true });

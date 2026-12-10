@@ -130,6 +130,44 @@ export interface StatsEvent {
    */
   request_role?: "advisor";
 
+  // ── Allowance forecast history ───────────────────────────────────────────────
+  // Set only on an allowance event (`event_kind`), never on a request's record.
+  // Numbers and closed sets only: an account is its position in the pool and its
+  // plan's bucket (`forecast-history.ts`), never an id, a label or an email.
+
+  /**
+   * What the record is: absent on a request's record (`llm.request`); an
+   * allowance forecast that changed materially, or a real switch measured
+   * against the forecasts before it. One field for both, so both ride one
+   * consent check, one buffer and one branch of `eventToLogRecord`.
+   */
+  event_kind?: "allowance.forecast" | "allowance.outcome";
+  /** minutes are whole minutes from the event's time; positions are 1-based in pool order */
+  allowance_provider?: "native-anthropic" | "openai-codex";
+  allowance_pool_size?: number;
+  allowance_next_position?: number;
+  allowance_next_plan?: string;
+  allowance_switch_usual_min?: number;
+  allowance_switch_soonest_min?: number;
+  allowance_switch_latest_min?: number;
+  allowance_gap_start_min?: number;
+  allowance_gap_min?: number;
+  allowance_lost_share?: number;
+  allowance_strategy?: string;
+  allowance_path_count?: number;
+  allowance_changes?: string[];
+  allowance_switch_kind?: "auto" | "manual";
+  allowance_from_position?: number;
+  allowance_to_position?: number;
+  allowance_to_plan?: string;
+  allowance_error_1h_min?: number;
+  allowance_error_6h_min?: number;
+  allowance_error_24h_min?: number;
+  allowance_match_1h?: boolean;
+  allowance_match_6h?: boolean;
+  allowance_match_24h?: boolean;
+  allowance_expected_matched?: boolean;
+
   // Invocation
   invocation_mode: string; // "profile" | "explicit-model" | "auto-route" | "env-var" | "model-map"
 
@@ -269,6 +307,9 @@ export function eventToLogRecord(event: StatsEvent): OtlpLogRecord {
   const tsMs = new Date(event.timestamp).getTime();
   const timeUnixNano = String(tsMs * 1_000_000);
 
+  // An allowance event carries its own attributes only: no request fields.
+  if (event.event_kind !== undefined) return allowanceLogRecord(event, timeUnixNano);
+
   const attributes: OtlpAttr[] = [
     stringAttr("llm.model", event.model_id),
     stringAttr("llm.provider", event.provider_name),
@@ -333,6 +374,71 @@ export function eventToLogRecord(event: StatsEvent): OtlpLogRecord {
     severityNumber: 9, // INFO
     severityText: "INFO",
     body: { stringValue: "llm.request" },
+    attributes,
+  };
+}
+
+/**
+ * An allowance event's record: body `allowance.forecast` or `allowance.outcome`, the
+ * `allowance.event` attribute, then each allowance field that is set. The same hand-written
+ * allowlist rule as above: a new `allowance_*` field is pushed here too.
+ */
+function allowanceLogRecord(event: StatsEvent, timeUnixNano: string): OtlpLogRecord {
+  const kind = event.event_kind ?? "allowance.forecast";
+  const attributes: OtlpAttr[] = [stringAttr("allowance.event", kind)];
+  if (event.allowance_provider !== undefined)
+    attributes.push(stringAttr("allowance.provider", event.allowance_provider));
+  if (event.allowance_pool_size !== undefined)
+    attributes.push(intAttr("allowance.pool_size", event.allowance_pool_size));
+  if (event.allowance_next_position !== undefined)
+    attributes.push(intAttr("allowance.next_position", event.allowance_next_position));
+  if (event.allowance_next_plan !== undefined)
+    attributes.push(stringAttr("allowance.next_plan", event.allowance_next_plan));
+  if (event.allowance_switch_usual_min !== undefined)
+    attributes.push(intAttr("allowance.switch_usual_min", event.allowance_switch_usual_min));
+  if (event.allowance_switch_soonest_min !== undefined)
+    attributes.push(intAttr("allowance.switch_soonest_min", event.allowance_switch_soonest_min));
+  if (event.allowance_switch_latest_min !== undefined)
+    attributes.push(intAttr("allowance.switch_latest_min", event.allowance_switch_latest_min));
+  if (event.allowance_gap_start_min !== undefined)
+    attributes.push(intAttr("allowance.gap_start_min", event.allowance_gap_start_min));
+  if (event.allowance_gap_min !== undefined)
+    attributes.push(intAttr("allowance.gap_min", event.allowance_gap_min));
+  if (event.allowance_lost_share !== undefined)
+    attributes.push(doubleAttr("allowance.lost_share", event.allowance_lost_share));
+  if (event.allowance_strategy !== undefined)
+    attributes.push(stringAttr("allowance.strategy", event.allowance_strategy));
+  if (event.allowance_path_count !== undefined)
+    attributes.push(intAttr("allowance.path_count", event.allowance_path_count));
+  if (event.allowance_changes !== undefined)
+    attributes.push(arrayAttr("allowance.changes", event.allowance_changes));
+  if (event.allowance_switch_kind !== undefined)
+    attributes.push(stringAttr("allowance.switch_kind", event.allowance_switch_kind));
+  if (event.allowance_from_position !== undefined)
+    attributes.push(intAttr("allowance.from_position", event.allowance_from_position));
+  if (event.allowance_to_position !== undefined)
+    attributes.push(intAttr("allowance.to_position", event.allowance_to_position));
+  if (event.allowance_to_plan !== undefined)
+    attributes.push(stringAttr("allowance.to_plan", event.allowance_to_plan));
+  if (event.allowance_error_1h_min !== undefined)
+    attributes.push(intAttr("allowance.error_1h_min", event.allowance_error_1h_min));
+  if (event.allowance_error_6h_min !== undefined)
+    attributes.push(intAttr("allowance.error_6h_min", event.allowance_error_6h_min));
+  if (event.allowance_error_24h_min !== undefined)
+    attributes.push(intAttr("allowance.error_24h_min", event.allowance_error_24h_min));
+  if (event.allowance_match_1h !== undefined)
+    attributes.push(boolAttr("allowance.match_1h", event.allowance_match_1h));
+  if (event.allowance_match_6h !== undefined)
+    attributes.push(boolAttr("allowance.match_6h", event.allowance_match_6h));
+  if (event.allowance_match_24h !== undefined)
+    attributes.push(boolAttr("allowance.match_24h", event.allowance_match_24h));
+  if (event.allowance_expected_matched !== undefined)
+    attributes.push(boolAttr("allowance.expected_matched", event.allowance_expected_matched));
+  return {
+    timeUnixNano,
+    severityNumber: 9, // INFO
+    severityText: "INFO",
+    body: { stringValue: kind },
     attributes,
   };
 }

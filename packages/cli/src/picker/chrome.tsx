@@ -35,6 +35,43 @@ import { tokens } from "../tui/viz/tokens.js";
  * border. Six columns of slack, and the status half is truncated before the name
  * half is, because "choose a model" is the thing the dialog is FOR.
  */
+/** Columns a {@link Dialog}'s border and padding take from its width. */
+export const DIALOG_FRAME_COLUMNS = 4;
+/** Columns left free on each side of a dialog once the terminal is wide enough to spare them. */
+export const DIALOG_SIDE_MARGIN = 2;
+/** Below this many terminal columns a dialog takes the whole width, no margin. */
+const DIALOG_MARGIN_FROM = 60;
+/** The cursor's cells before every line of a list drawn with a gutter (`▶ `). */
+export const LIST_GUTTER = 2;
+
+/** The widest a dialog may be in a terminal `termWidth` columns wide. */
+export function dialogCap(termWidth: number): number {
+  const term = Number.isFinite(termWidth) ? Math.max(1, Math.floor(termWidth)) : 80;
+  return term >= DIALOG_MARGIN_FROM ? term - 2 * DIALOG_SIDE_MARGIN : term;
+}
+
+/**
+ * One plain-text row of a dialog, indented by `indent` cells: OpenTUI cuts it to the row's width
+ * with `…` (`truncate`), and never wraps it.
+ */
+export function TextRow({
+  text,
+  color,
+  indent = 2,
+}: {
+  text: string;
+  color: string;
+  indent?: number;
+}): ReactNode {
+  return (
+    <box height={1} flexShrink={0} paddingLeft={indent}>
+      <text wrapMode="none" truncate flexShrink={1} fg={color}>
+        {text}
+      </text>
+    </box>
+  );
+}
+
 export function Dialog({
   title,
   status,

@@ -3,9 +3,8 @@
  * login made by Claude Code itself (`claude auth login --claudeai`), which
  * claudish then reads. claudish never writes Claude Code's item here.
  *
- * 0. The installed Claude Code passes the facts check the adoption of step 3
- *    makes (`item`, `locks`), before anything runs: a refusal after Claude
- *    Code's login would leave the item replaced and claudish's records not.
+ * Claude Code is a black box here: its binary is found and run, never read.
+ *
  * 1. The account the item holds now (H) is saved to claudish first, so its
  *    tokens survive the login that replaces them: a registered H gets the item's
  *    login in its store; an unregistered H is adopted as a row.
@@ -38,7 +37,6 @@ import {
   ClaudeAccountImport,
   type ClaudeImportDeps,
   fillClaudeIdentity,
-  requireClaudeCodeFacts,
   saveProfileIdentity,
 } from "./claude-import.js";
 import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
@@ -214,15 +212,6 @@ export class ClaudeHarnessLogin {
       throw new ClaudeHarnessLoginError(
         "Claude Code wasn't found. Install it, or set CLAUDE_PATH. Nothing changed."
       );
-    }
-
-    // The facts the adoption of step 3 checks, checked here: Claude Code's login
-    // replaces the item, so a refusal after it would leave the item changed and
-    // claudish's records not, with both accounts reading "relogin required".
-    try {
-      await requireClaudeCodeFacts(["item", "locks"], { ...this.deps, env: this.env });
-    } catch (err) {
-      throw new ClaudeHarnessLoginError(errorText(err));
     }
 
     // Step 1: H saved before Claude Code's login replaces it. The item's other

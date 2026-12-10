@@ -25,7 +25,6 @@ const { H, H_TOKENS, switchSetup } = await import("./claude-handoff.test-helper.
 const { claudeCodeItemFor } = await import("../claude-code-item.test-helper.js");
 const { ClaudeAccountImport } = await import("./claude-import.js");
 const { fetchClaudeProfile } = await import("../claude-oauth.js");
-const { checkClaudeCodeFacts } = await import("../claude-code-facts-check.js");
 
 type Setup = Awaited<ReturnType<typeof switchSetup>>;
 const setups: Setup[] = [];
@@ -66,11 +65,6 @@ describe("the profile read's organization name", () => {
       expect(profile.orgName).toBeUndefined();
     }
   });
-
-  test("the facts name the profile's organization name", () => {
-    const names = checkClaudeCodeFacts("// @bun\nvar x=1;\0").map((m) => m.name);
-    expect(names).toContain("profile organization name");
-  });
 });
 
 function rowsOf(s: Setup) {
@@ -86,8 +80,6 @@ function importer(s: Setup) {
     state: s.state,
     newStore: () => s.store,
     newId: () => "eeeeeeeeeeee",
-    claudeCodeBinary: async () => "claude code",
-    checkFacts: () => [],
     profile: async () => ({
       accountUuid: ACCOUNT,
       organizationUuid: ORG,

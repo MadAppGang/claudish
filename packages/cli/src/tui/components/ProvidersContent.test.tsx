@@ -25,7 +25,6 @@ function view(label: string, extra: Partial<AccountView> = {}): AccountView {
     legacyFile: false,
     enabled: true,
     active: false,
-    preferred: false,
     status: "ready",
     identity: null,
     plan: null,
@@ -126,7 +125,7 @@ describe("ProvidersContent account rows", () => {
   test("the account used first has the filled bullet, whichever account is active", async () => {
     const lines = await render(
       {
-        pooled: [view("work", { active: true }), view("home", { preferred: true })],
+        pooled: [view("work", { active: true }), view("home", { priority: 1 })],
       },
       null
     );

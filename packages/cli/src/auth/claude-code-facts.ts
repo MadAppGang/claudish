@@ -1,10 +1,14 @@
 /**
- * Facts about the INSTALLED Claude Code binary that claudish has to agree with.
+ * Facts about Claude Code's DATA that claudish has to agree with: where its login
+ * item and config file are, the JSON keys inside them, and the lock folders it
+ * takes around a change of its login.
  *
- * These are measured from the binary's strings, not documented anywhere, so each
- * one carries the version it was measured against. A claudish that guesses wrong
- * here does not error — it silently looks in the wrong place and reports "no
- * login", which is the failure mode this file exists to make visible.
+ * They describe data, not code: claudish never reads Claude Code's binary. Each
+ * carries the version it was measured on. The nightly black-box probe
+ * (`scripts/claude-facts-latest.ts`) runs the newest Claude Code against a scratch
+ * HOME and watches it use them. A claudish that guesses wrong here does not error:
+ * it silently looks in the wrong place and reports "no login", which is the
+ * failure mode this file exists to make visible.
  *
  * Measured against **Claude Code 2.1.268**, except the `CLAUDE_CONFIG_DIR`
  * rule ({@link claudeCodeConfigDir}), measured on **Claude Code 2.1.325**.
@@ -93,9 +97,8 @@ export function claudeCodeSecureStorageServices(
  * Code 2.1.325, the empty value included: it moves the config dir to the working
  * directory but leaves `.claude.json` under `HOME`.
  *
- * Two more rules, read from Claude Code 2.1.333 (`nE`, `Rln`, `SD`; the
- * `account` facts): a non-empty legacy `<config dir>/.config.json` is the file
- * instead, and a custom OAuth URL (`CLAUDE_CODE_CUSTOM_OAUTH_URL`) names it
+ * Two more rules, measured on Claude Code 2.1.333: a non-empty legacy
+ * `<config dir>/.config.json` is the file instead, and a custom OAuth URL (`CLAUDE_CODE_CUSTOM_OAUTH_URL`) names it
  * `.claude-custom-oauth.json`.
  */
 export function claudeCodeGlobalConfigPath(
@@ -123,12 +126,9 @@ export function claudeCodeGlobalConfigPath(
  * How each fact below was established:
  *
  * - **live**: observed on a running Claude Code, version 2.1.332.
- * - **static**: read in the binary's JavaScript, no request sent. Version 2.1.332
- *   unless the fact says otherwise.
- *
- * `claude-code-facts-check.ts` compares an installed binary with them.
+ * - **static**: measured on Claude Code 2.1.332 unless the fact says otherwise,
+ *   with no request sent.
  */
-export const CLAUDE_CODE_STATIC_FACTS_VERSION = "2.1.332";
 
 /** Claude Code's production OAuth client id. Static. */
 export const CLAUDE_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -177,7 +177,7 @@ export const CLAUDE_OAUTH_USAGE_TIMEOUT_MS = 5000;
 /**
  * The plan name Claude Code shows: the profile's `organization.plan_display_name`,
  * kept only when it matches this pattern, is shown as `Claude <name>`. Static,
- * from Claude Code's own code (the `plan display name` facts).
+ * measured on Claude Code 2.1.333.
  */
 export const CLAUDE_PLAN_DISPLAY_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} .+-]{0,38}[\p{L}\p{N}+])?$/u;
 
@@ -398,8 +398,8 @@ function realpathOrNull(path: string, realpath: (path: string) => string): strin
  * The lock directories Claude Code takes around a change of its login, in its
  * order: the refresh lock, the older refresh lock beside the directory, the lock
  * around every write of the item. Live: it waits on each of them and writes the
- * item never while one is younger than its stale time. A directory nobody renews
- * is replaced after 60 s (both refresh locks) or 15 s (the write lock).
+ * item never while one is younger than its stale time. claudish writes the item
+ * on Claude Code's behalf, so it takes the same ones, in the same order.
  */
 export function claudeCodeLockPaths(configDir: string): [string, string, string] {
   return [
@@ -410,59 +410,19 @@ export function claudeCodeLockPaths(configDir: string): [string, string, string]
   ];
 }
 
-/** The code that decides how the locks behave; `claude-code-facts-check.ts` cuts it. */
-export type ClaudeCodeLockWindow =
-  | "refresh lock options"
-  | "refresh lock taker"
-  | "write lock"
-  | "write lock caller"
-  | "write lines";
-
-export interface ClaudeCodeLockFacts {
-  /** The version whose lock behaviour was observed on a running Claude Code. */
-  liveVersion: string;
-  /** The version the hashes were read from. */
-  hashedVersion: string;
-  /** Each window's accepted hashes: one per version whose change was read and found harmless. */
-  windows: Record<ClaudeCodeLockWindow, string | readonly string[]>;
-  counts: Record<string, number>;
-}
-
 /**
- * SHA-256 of each window's normalized text with the normalized code of every
- * helper it calls and the declaration of every literal constant it reads, and
- * how often each literal occurs in the binary's JavaScript. Static, and of the
- * version whose lock behaviour was observed.
+ * How long a lock directory nobody renews stands before Claude Code replaces it,
+ * in the order of {@link claudeCodeLockPaths}: 60 s for both refresh locks, 15 s
+ * for the write lock. Live, 2.1.332.
  */
-export const CLAUDE_CODE_LOCK_FACTS: ClaudeCodeLockFacts = {
-  liveVersion: "2.1.332",
-  hashedVersion: CLAUDE_CODE_STATIC_FACTS_VERSION,
-  windows: {
-    // 2.1.337 reads the lock file name from a constant, hashed with the window
-    // (still ".oauth_refresh.lock", stale 60000, update 5000), and adds
-    // `parentPid` to the owner record, which claudish never reads.
-    "refresh lock options": [
-      "28651da91ca1d46111721a67db089ceeba02fef23fc9d1178dc5f448e8731181",
-      "ecf2a7fcc6712dd224fd558318b1aa5a68656dff0fd1855e07e81718148f658d",
-    ],
-    "refresh lock taker": [
-      "bf3982f3299d1fe0e3e702cb7e178adf33005c3a2d517e9313bfee9014b51bdf",
-      "b85dfe3b0f0940b6838553ffbcbfb13d6762733a17e0b1f867bc714e0ab19eac",
-    ],
-    "write lock": "2cbebe4ac067a26d5eaaccb6c6a7b7e0dd1dad272bf640afeef6339c41ce9fa6",
-    "write lock caller": "85142557cab21c7adc9c2a3f7a2033c04cc2ff90b679eb36549b45cd70fb184a",
-    "write lines": "a5068f4b87e4a06234f330d972fe177ff6f4a57ef9692cfc0a532e6ac808dbde",
-  },
-  counts: {
-    "add-generic-password": 8,
-    ".storage-write": 2,
-  },
-};
+export const CLAUDE_CODE_LOCK_STALE_MS: readonly [number, number, number] = [
+  60_000, 60_000, 15_000,
+];
 
 /**
  * The fields Claude Code's own sign-in writes into `oauthAccount`, in its
  * order; `displayName`, `fullName` and `profileFetchedAt` follow only when set.
- * Read from Claude Code 2.1.333 (facts group `account`).
+ * Measured on Claude Code 2.1.333.
  */
 export const CLAUDE_CODE_CONFIG_ACCOUNT_FIELDS = [
   "accountUuid",

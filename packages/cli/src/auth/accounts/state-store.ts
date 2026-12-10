@@ -19,7 +19,8 @@
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
  * | `owner`, `heldItem`, `boundAccess`, `storedLoginVerified`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
- * | `follow`, `lastFollow`, `followSuspended`, `followRefusals`, `switchCompletedAt`, `loginSavedAt` | only {@link StateStore.commitFollow}, never the overlay |
+ * | `follow`, `lastFollow`, `followSuspended`, `followRefusals`, `switchCompletedAt`, `loginSavedAt`, `manualPick` | only {@link StateStore.commitFollow}, never the overlay |
+ * | `switcher`, `switchRequests`, `requestOutcomes` | only {@link StateStore.commitSwitcher}, never the overlay |
  * | `active` | compare-and-set, with reload-and-reapply, and the target must still exist in the account list |
  *
  * ## The pending overlay: what this process knows that the document does not
@@ -97,7 +98,13 @@ import type { FileLockOptions, LockHandle } from "./file-lock.js";
 import { stateLockFilePath, statePath } from "./paths.js";
 import { getAccountRegistry } from "./registry.js";
 import { withStateLock } from "./state-lock.js";
-import type { AccountProvider, AccountRef, NeedsReauthRecord, UsageSnapshot } from "./types.js";
+import {
+  ACCOUNT_ID_PATTERN,
+  type AccountProvider,
+  type AccountRef,
+  type NeedsReauthRecord,
+  type UsageSnapshot,
+} from "./types.js";
 
 export interface QuotaObservation {
   at: number;
@@ -148,6 +155,11 @@ export interface AccountState {
 export interface ProviderState {
   /** The sticky account id. Compare-and-set; validated against the account list. */
   active?: string;
+  /**
+   * When `active` last served a request claudish signed (set when it became active, stamped
+   * again by each lease on it): how fresh the sticky account is (`stickyAccountOf`).
+   */
+  activeAt?: number;
   accounts: Record<string, AccountState>;
 }
 
@@ -241,8 +253,20 @@ export interface LastFollow {
   to: string;
   outcome: FollowOutcome;
   reason?: string;
+  /**
+   * Why the follow moved: the held account's limit, its own maximum or the pool's switch-at; or
+   * `return`, back to an account higher in the priority order while the held one still served.
+   */
+  why?: "limit" | "maximum" | "threshold" | "return";
+  /** The window that said so, when one did. */
+  window?: "session" | "week";
   /** The item binding key the follow was for. */
   item?: string;
+  /**
+   * The account the latest forecast expected next when this switch was made; null: it expected
+   * no switch. Absent: no forecast was fresh enough to say (`forecast-expectation.ts`).
+   */
+  expected?: string | null;
 }
 
 /** Set by any switch whose outcome is unknown; automatic follow stays off until `--resume` settles. */
@@ -252,7 +276,12 @@ export interface FollowSuspended {
 }
 
 export { FOLLOW_REFUSAL_KINDS, type FollowRefusalKind } from "./follow-refusal-kinds.js";
-import { FOLLOW_REFUSAL_KINDS, type FollowRefusalKind } from "./follow-refusal-kinds.js";
+import {
+  FOLLOW_REFUSAL_KINDS,
+  type FollowRefusalKind,
+  isBlockingRefusalKind,
+} from "./follow-refusal-kinds.js";
+import type { ManualPick } from "./manual-pick.js";
 
 /** The refusals kept, newest last; the oldest goes first. */
 export const FOLLOW_REFUSALS_MAX = 5;
@@ -274,8 +303,7 @@ export interface FollowState {
   lastFollow?: LastFollow;
   followSuspended?: FollowSuspended;
   /**
-   * Refused switches (every automatic one, and one by hand the facts check refused) since the last
-   * switch that went through, oldest first; at most FOLLOW_REFUSALS_MAX.
+   * Refused automatic switches since the last switch that went through, oldest first; at most FOLLOW_REFUSALS_MAX.
    */
   followRefusals?: FollowRefusal[];
   /**
@@ -289,6 +317,11 @@ export interface FollowState {
    * dropped when it reaches the lock later; one decided after it stays.
    */
   loginSavedAt?: Record<string, number>;
+  /**
+   * The account the user chose by hand (`manual-pick.ts`). While Claude Code holds it, no switch
+   * returns to a higher account; any switch claudish makes on its own clears it.
+   */
+  manualPick?: ManualPick;
 }
 
 /** The follow fields as the file has them; `readable` false when it could not be read. */
@@ -330,7 +363,7 @@ function parseFollowClaim(raw: unknown): FollowClaim | undefined {
 
 function parseLastFollow(raw: unknown): LastFollow | undefined {
   if (!isRecord(raw)) return undefined;
-  const { at, from, to, outcome, reason, item } = raw;
+  const { at, from, to, outcome, reason, why, window, item, expected } = raw;
   if (
     typeof at !== "number" ||
     !Number.isFinite(at) ||
@@ -347,7 +380,14 @@ function parseLastFollow(raw: unknown): LastFollow | undefined {
     to,
     outcome: outcome as FollowOutcome,
     ...(typeof reason === "string" ? { reason } : {}),
+    ...(why === "limit" || why === "maximum" || why === "threshold" || why === "return"
+      ? { why }
+      : {}),
+    ...(window === "session" || window === "week" ? { window } : {}),
     ...(typeof item === "string" ? { item } : {}),
+    ...(expected === null || (typeof expected === "string" && ACCOUNT_ID_PATTERN.test(expected))
+      ? { expected }
+      : {}),
   };
 }
 
@@ -367,10 +407,32 @@ function parseFollowRefusal(raw: unknown): FollowRefusal[] {
     typeof from === "string" &&
     typeof to === "string" &&
     typeof kind === "string" &&
-    (FOLLOW_REFUSAL_KINDS as readonly string[]).includes(kind) &&
+    // A retired kind (an older claudish still running may append one) reads as absent.
+    isBlockingRefusalKind(kind) &&
     typeof reason === "string"
-    ? [{ at, from, to, kind: kind as FollowRefusalKind, reason }]
+    ? [{ at, from, to, kind, reason }]
     : [];
+}
+
+/**
+ * Removes from a raw document every refusal of a retired kind, so the next write of `state.json`,
+ * whichever writes it, leaves none behind. Entries this build cannot read are left as they are.
+ */
+function dropRetiredRefusals(doc: Record<string, unknown>): void {
+  const providers = isRecord(doc.providers) ? doc.providers : undefined;
+  const node =
+    providers && isRecord(providers[CLAUDE_PROVIDER]) ? providers[CLAUDE_PROVIDER] : undefined;
+  if (!node || !Array.isArray(node.followRefusals)) return;
+  const kept = node.followRefusals.filter(
+    (r: unknown) =>
+      !isRecord(r) ||
+      typeof r.kind !== "string" ||
+      !(FOLLOW_REFUSAL_KINDS as readonly string[]).includes(r.kind) ||
+      isBlockingRefusalKind(r.kind)
+  );
+  if (kept.length === node.followRefusals.length) return;
+  if (kept.length === 0) delete node.followRefusals;
+  else node.followRefusals = kept;
 }
 
 /** The follow fields of a raw document; a malformed field (or refusal entry) reads as absent. */
@@ -384,6 +446,7 @@ export function followOfDocument(raw: Record<string, unknown>): FollowState {
     ? node.followRefusals.flatMap(parseFollowRefusal).slice(-FOLLOW_REFUSALS_MAX)
     : [];
   const loginSavedAt = parseLoginSavedAt(node.loginSavedAt);
+  const manualPick = parseManualPick(node.manualPick);
   return {
     ...(follow ? { follow } : {}),
     ...(lastFollow ? { lastFollow } : {}),
@@ -393,7 +456,17 @@ export function followOfDocument(raw: Record<string, unknown>): FollowState {
       ? { switchCompletedAt: node.switchCompletedAt }
       : {}),
     ...(loginSavedAt ? { loginSavedAt } : {}),
+    ...(manualPick ? { manualPick } : {}),
   };
+}
+
+/** `manualPick` as the file has it: an account id and a finite time; undefined otherwise. */
+function parseManualPick(value: unknown): ManualPick | undefined {
+  if (!isRecord(value)) return undefined;
+  const { id, at } = value;
+  return typeof id === "string" && id !== "" && typeof at === "number" && Number.isFinite(at)
+    ? { id, at }
+    : undefined;
 }
 
 /** `loginSavedAt` as the file has it: finite times by account id; undefined when none. */
@@ -411,13 +484,134 @@ function parseLoginSavedAt(value: unknown): Record<string, number> | undefined {
  * go, and the completion time only moves forward. Applied under `state.lock` (`commitFollow`), so
  * a completion and a refusal are one ordered transition whichever reaches the lock first.
  */
-export function withSwitchCompleted(current: FollowState, at: number): FollowState {
-  const { followRefusals, switchCompletedAt, ...rest } = current;
+export function withSwitchCompleted(current: FollowState, at: number, pick?: string): FollowState {
+  const { followRefusals, switchCompletedAt, manualPick: _previous, ...rest } = current;
   const kept = (followRefusals ?? []).filter((r) => r.at > at);
   return {
     ...rest,
     switchCompletedAt: Math.max(switchCompletedAt ?? at, at),
     ...(kept.length > 0 ? { followRefusals: kept } : {}),
+    // A switch the user made sets their pick; one claudish made on its own leaves none.
+    ...(pick !== undefined ? { manualPick: { id: pick, at } } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The one switcher (`switcher.ts`): its lease, the requests to it, their outcomes
+// ---------------------------------------------------------------------------
+
+/** The one process that switches Claude Code's login for every session (`switcher.ts`). */
+export interface SwitcherLease {
+  pid: number;
+  /** The owner's start time as `ps -o lstart=` prints it; with `pid`, its identity. */
+  lstart: string;
+  kind: "launch" | "autoswitch";
+  /** A name a person recognises: the terminal pane or tab, else `claudish <pid>`. */
+  session: string;
+  since: number;
+  renewedAt: number;
+}
+
+export type SwitchRequestKind = "use" | "follow-on" | "follow-off";
+
+/** An action a session asks the switcher to run for it. */
+export interface SwitchRequest {
+  id: string;
+  kind: SwitchRequestKind;
+  /** The account to switch Claude Code's login to; `use` only. */
+  accountId?: string;
+  from: { pid: number; session: string };
+  at: number;
+}
+
+export type SwitchRequestOutcomeKind = "done" | "refused" | "skipped" | "unknown" | "expired";
+
+/** What the switcher did with a request, for the session that asked. */
+export interface SwitchRequestOutcome {
+  id: string;
+  outcome: SwitchRequestOutcomeKind;
+  reason?: string;
+  at: number;
+}
+
+export interface SwitcherState {
+  switcher?: SwitcherLease;
+  switchRequests?: SwitchRequest[];
+  requestOutcomes?: SwitchRequestOutcome[];
+}
+
+export type SwitcherSnapshot = SwitcherState & { readable: boolean };
+
+const SESSION_TEXT_MAX = 80;
+const REQUEST_KINDS: readonly string[] = ["use", "follow-on", "follow-off"];
+const OUTCOME_KINDS: readonly string[] = ["done", "refused", "skipped", "unknown", "expired"];
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const shortText = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= SESSION_TEXT_MAX;
+
+function parseSwitcherLease(raw: unknown): SwitcherLease | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { pid, lstart, kind, session, since, renewedAt } = raw;
+  return typeof pid === "number" &&
+    Number.isInteger(pid) &&
+    typeof lstart === "string" &&
+    (kind === "launch" || kind === "autoswitch") &&
+    shortText(session) &&
+    finite(since) &&
+    finite(renewedAt)
+    ? { pid, lstart, kind, session, since, renewedAt }
+    : undefined;
+}
+
+function parseSwitchRequest(raw: unknown): SwitchRequest | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { id, kind, accountId, from, at } = raw;
+  if (typeof id !== "string" || typeof kind !== "string" || !REQUEST_KINDS.includes(kind)) {
+    return undefined;
+  }
+  if (!isRecord(from) || typeof from.pid !== "number" || !shortText(from.session) || !finite(at)) {
+    return undefined;
+  }
+  if (accountId !== undefined && typeof accountId !== "string") return undefined;
+  return {
+    id,
+    kind: kind as SwitchRequestKind,
+    ...(typeof accountId === "string" ? { accountId } : {}),
+    from: { pid: from.pid, session: from.session },
+    at,
+  };
+}
+
+function parseRequestOutcome(raw: unknown): SwitchRequestOutcome | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { id, outcome, reason, at } = raw;
+  return typeof id === "string" &&
+    typeof outcome === "string" &&
+    OUTCOME_KINDS.includes(outcome) &&
+    finite(at)
+    ? {
+        id,
+        outcome: outcome as SwitchRequestOutcomeKind,
+        ...(typeof reason === "string" ? { reason } : {}),
+        at,
+      }
+    : undefined;
+}
+
+/** The switcher fields of a raw document; a malformed entry reads as absent. */
+export function switcherOfDocument(raw: Record<string, unknown>): SwitcherState {
+  const providers = isRecord(raw.providers) ? raw.providers : {};
+  const node = isRecord(providers[CLAUDE_PROVIDER]) ? providers[CLAUDE_PROVIDER] : {};
+  const switcher = parseSwitcherLease(node.switcher);
+  const list = <T>(value: unknown, parse: (v: unknown) => T | undefined): T[] =>
+    Array.isArray(value) ? value.map(parse).filter((v): v is T => v !== undefined) : [];
+  const switchRequests = list(node.switchRequests, parseSwitchRequest);
+  const requestOutcomes = list(node.requestOutcomes, parseRequestOutcome);
+  return {
+    ...(switcher ? { switcher } : {}),
+    ...(switchRequests.length > 0 ? { switchRequests } : {}),
+    ...(requestOutcomes.length > 0 ? { requestOutcomes } : {}),
   };
 }
 
@@ -463,6 +657,9 @@ function viewOf(raw: Record<string, unknown>): AccountsState {
     out.providers[provider as AccountProvider] = {
       accounts,
       ...(typeof value.active === "string" ? { active: value.active } : {}),
+      ...(typeof value.activeAt === "number" && Number.isFinite(value.activeAt)
+        ? { activeAt: value.activeAt }
+        : {}),
     };
   }
   if (isRecord(raw.handoff)) out.handoff = raw.handoff;
@@ -581,6 +778,8 @@ interface PendingAccount {
 interface PendingActive {
   accountId: string;
   expectedPrevious?: string;
+  /** When it became active (`activeAt`). */
+  at?: number;
 }
 
 function accountKey(ref: AccountRef): string {
@@ -811,6 +1010,8 @@ export class StateStore {
   /** Marks not yet known to be on disk. Cleared only by a write that landed. */
   private readonly pendingAccounts = new Map<string, PendingAccount>();
   private readonly pendingActive = new Map<AccountProvider, PendingActive>();
+  /** A lease on the active account: its `activeAt`, carried by the next write (never one of its own). */
+  private readonly pendingActiveAt = new Map<AccountProvider, { accountId: string; at: number }>();
   private pendingVersion = 0;
 
   /** The merged view, memoized on (disk version, pending version). */
@@ -923,6 +1124,19 @@ export class StateStore {
     }
   }
 
+  /** The switcher fields, from the file alone, as {@link followSnapshot} reads the follow ones. */
+  switcherSnapshot(opts: { force: boolean }): SwitcherSnapshot {
+    const disk = this.diskState(opts.force);
+    switch (disk.kind) {
+      case "ok":
+        return { readable: true, ...switcherOfDocument(disk.raw) };
+      case "absent":
+        return { readable: true };
+      default:
+        return { readable: false };
+    }
+  }
+
   /** The file this store reads and writes, for a message that names it. */
   path(): string {
     return this.file;
@@ -955,7 +1169,9 @@ export class StateStore {
   }
 
   private hasPending(): boolean {
-    return this.pendingAccounts.size > 0 || this.pendingActive.size > 0;
+    return (
+      this.pendingAccounts.size > 0 || this.pendingActive.size > 0 || this.pendingActiveAt.size > 0
+    );
   }
 
   /**
@@ -970,6 +1186,12 @@ export class StateStore {
     }
     for (const [provider, pending] of this.pendingActive) {
       this.mergeActive(providerNode(doc, provider), provider, pending, forDisk);
+    }
+    for (const [provider, touch] of this.pendingActiveAt) {
+      const node = providerNode(doc, provider);
+      if (node.active !== touch.accountId) continue;
+      const prior = typeof node.activeAt === "number" ? node.activeAt : 0;
+      node.activeAt = Math.max(prior, touch.at);
     }
   }
 
@@ -999,6 +1221,7 @@ export class StateStore {
       return;
     }
     node.active = pending.accountId;
+    if (pending.at !== undefined) node.activeAt = pending.at;
   }
 
   // -- write ---------------------------------------------------------------
@@ -1081,6 +1304,7 @@ export class StateStore {
     }
 
     this.applyPending(doc, true);
+    dropRetiredRefusals(doc);
 
     // The FENCE, immediately before the commit. `state.lock` has no heartbeat
     // and a 10 s stale TTL; a holder suspended past it may have been stolen
@@ -1112,6 +1336,7 @@ export class StateStore {
     // Everything pending was merged into what just landed.
     this.pendingAccounts.clear();
     this.pendingActive.clear();
+    this.pendingActiveAt.clear();
     this.drops.clear();
     this.touched();
     // Re-read on the next answer rather than trusting our own copy: another
@@ -1184,9 +1409,46 @@ export class StateStore {
         else node.switchCompletedAt = written.switchCompletedAt;
         if (written.loginSavedAt === undefined) delete node.loginSavedAt;
         else node.loginSavedAt = { ...written.loginSavedAt };
+        if (written.manualPick === undefined) delete node.manualPick;
+        else node.manualPick = { ...written.manualPick };
       }, opts);
     } catch (err) {
       if (err instanceof FollowConflictError) throw err;
+      const detail =
+        err instanceof OwnershipNotPersistedError
+          ? err.message.replace(/^The account ownership change was not saved: /, "")
+          : errorText(err);
+      throw new FollowNotPersistedError(detail, { cause: err });
+    }
+    return written;
+  }
+
+  /**
+   * The only way the switcher fields change, built like {@link commitFollow}:
+   * `change` gets them as they are on disk, under `state.lock`, and returns
+   * them as they should be; a field it leaves out is removed. This is the
+   * compare-and-set the lease rests on: two processes deciding at once are
+   * serialised by the lock, and the second sees what the first wrote. Throws
+   * {@link FollowNotPersistedError} when nothing was written.
+   */
+  async commitSwitcher(
+    change: (current: SwitcherState) => SwitcherState,
+    opts: { deadline?: number } = {}
+  ): Promise<SwitcherState> {
+    let written: SwitcherState = {};
+    try {
+      await this.commitOwnership((doc) => {
+        written = change(switcherOfDocument(doc));
+        const node = providerNode(doc, CLAUDE_PROVIDER);
+        if (written.switcher === undefined) delete node.switcher;
+        else node.switcher = { ...written.switcher };
+        for (const key of ["switchRequests", "requestOutcomes"] as const) {
+          const value = written[key];
+          if (value === undefined || value.length === 0) delete node[key];
+          else node[key] = value.map((entry) => ({ ...entry }));
+        }
+      }, opts);
+    } catch (err) {
       const detail =
         err instanceof OwnershipNotPersistedError
           ? err.message.replace(/^The account ownership change was not saved: /, "")
@@ -1216,6 +1478,7 @@ export class StateStore {
     }
     const doc: StateDoc = disk.kind === "ok" ? disk.raw : { version: 1, providers: {} };
     this.applyPending(doc, true);
+    dropRetiredRefusals(doc);
     mutate(doc);
     // The lock and the deadline are checked again once the file is flushed,
     // right before the rename: a write that stalled may have outlived either.
@@ -1479,9 +1742,22 @@ export class StateStore {
     this.pendingActive.set(provider, {
       accountId,
       ...(expectedPrevious === undefined ? {} : { expectedPrevious }),
+      at: this.now(),
     });
     this.touched();
     return this.persist("active", accountId, false);
+  }
+
+  /**
+   * The active account served another request: its `activeAt` moves to `at`. No write of its
+   * own; the next write (the response's usage reading, or the exit flush) carries it, and it
+   * lands only while that account is still `active`.
+   */
+  touchActive(provider: AccountProvider, accountId: string, at: number): void {
+    const prior = this.pendingActiveAt.get(provider);
+    if (prior && prior.accountId === accountId && prior.at >= at) return;
+    this.pendingActiveAt.set(provider, { accountId, at });
+    this.touched();
   }
 
   /**

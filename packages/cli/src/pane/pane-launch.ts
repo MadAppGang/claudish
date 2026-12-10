@@ -580,6 +580,7 @@ export const SUBCOMMAND_WORDS = [
   "add",
   "remove",
   "switch",
+  "autoswitch",
   "usage",
   "view",
   "herdr",

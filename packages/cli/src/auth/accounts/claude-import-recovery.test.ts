@@ -2,7 +2,7 @@
  * Recovery of an account claudish holds after Claude Code's own `/login`
  * replaced its login: the login in Claude Code's item is now that account's,
  * claudish's stored copy is stale and marked for a new login, so the account
- * reads `relogin required`. `add claude --from-claude-code` adopts the item's
+ * reads `log in again`. `add claude --from-claude-code` adopts the item's
  * login for that same row: Claude Code holds it from then on, the mark is gone,
  * and the account reads `active` again. The item is only read.
  */
@@ -150,7 +150,7 @@ const T_SHOWN = {
 test("a relogin-required row whose account Claude Code logged in again reads active after the import, on the same row", async () => {
   const { s, itemBefore } = await staleHeldRow(T_NEW, T_SHOWN);
   const rowsBefore = configRows(s);
-  expect(statusOf(s, T, T_SHOWN)).toBe("relogin required");
+  expect(statusOf(s, T, T_SHOWN)).toBe("log in again");
 
   const lines = await importer(s).run();
 
@@ -215,6 +215,6 @@ test("an item holding another account adopts that account as a new row and leave
   expect(await s.store.read(REF, { uncached: true })).toEqual(stored);
   expect(claudeOwnership(snap, REF).kind).toBe("claudish");
   expect(accountState(s, T).needsReauth).toEqual(markBefore);
-  expect(statusOf(s, T, shown)).toBe("relogin required");
+  expect(statusOf(s, T, shown)).toBe("log in again");
   expect(s.fake.raw()).toBe(itemBefore);
 });

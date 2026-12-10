@@ -32,7 +32,8 @@ import type { AccountDescription, PoolDescription } from "../../auth/accounts/po
 import type { AccountProvider } from "../../auth/accounts/types.js";
 import { cliAnsi } from "../../theme/ansi.js";
 import {
-  RELOGIN_REQUIRED,
+  CHECKING_LOGIN,
+  LOG_IN_AGAIN,
   type TableRow,
   type TableSegment,
   accountTable,
@@ -126,27 +127,28 @@ function shownRow(row: AccountDescription, shown: ConfigAccountIdentity | null):
  * Who uses the account now: Claude Code for a Claude account, the selection
  * for Codex. A Claude account is `active` only when Claude Code's login item
  * holds it and its config file names it too; when only one of the two names
- * it, `relogin required`: a new Claude Code login writes both again.
+ * it, `checking Claude Code's login`: the next read of the item adopts what
+ * Claude Code holds. A disagreement alone never asks for a login.
  */
 function claudeStatus(
   row: AccountDescription,
   view: AccountView,
   shown: ClaudeCodeShown
-): "active" | typeof RELOGIN_REQUIRED | undefined {
+): "active" | typeof CHECKING_LOGIN | undefined {
   if (row.ref.provider !== "native-anthropic") return view.active ? "active" : undefined;
   const held = row.holder?.kind === "claude-code";
   if (shown === undefined) return held ? "active" : undefined;
   const named = shownRow(row, shown);
   if (held && named) return "active";
-  return held || named ? RELOGIN_REQUIRED : undefined;
+  return held || named ? CHECKING_LOGIN : undefined;
 }
 
 /**
  * What the user must do about a row, as a line under it: {@link problemOf},
- * unless the row's status already names the action.
+ * unless the row's status already names the action or says claudish is settling it.
  */
 export function rowProblem(view: AccountView, row: TableRow): string | undefined {
-  return row.status === RELOGIN_REQUIRED ? undefined : problemOf(view);
+  return row.status === LOG_IN_AGAIN || row.status === CHECKING_LOGIN ? undefined : problemOf(view);
 }
 
 /** One account as a table row; `unavailable` set when its usage read just failed. */
@@ -159,12 +161,18 @@ export function tableRowOf(
   // The email, else a Codex account's ChatGPT id, else the label.
   const account = view.email ?? row.record.identity.chatgptAccountId ?? view.label;
   const named = view.label.toLowerCase() !== account.toLowerCase();
-  // Who uses the account outranks the state of claudish's own copy of its login.
+  // The account Claude Code uses outranks the state of claudish's own copy of its login, and a
+  // rejected stored login outranks a disagreement between Claude Code's item and config file.
   // A rejected login stays a rejected login while the pool lets one retry through.
   const loginRejected = view.status === "needs-login" || row.state?.needsReauth != null;
+  const claude = claudeStatus(row, view, shown);
   const status = !view.enabled
     ? "disabled"
-    : (claudeStatus(row, view, shown) ?? (loginRejected ? RELOGIN_REQUIRED : undefined));
+    : claude === "active"
+      ? "active"
+      : loginRejected
+        ? LOG_IN_AGAIN
+        : claude;
   return {
     account,
     ...(view.orgName ? { org: view.orgName } : {}),

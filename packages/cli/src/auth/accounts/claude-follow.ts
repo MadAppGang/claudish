@@ -1,5 +1,6 @@
 /**
- * Automatic follow: when the account Claude Code holds (H) is exhausted and a
+ * Automatic follow: when the account Claude Code holds (H) is spent (exhausted,
+ * or at its switch-at, its own or the pool's: `heldSpent`) and a
  * request was served by another Claude account claudish holds (T), Claude
  * Code's login is switched to T, unattended.
  *
@@ -19,8 +20,14 @@ import { type ClaudeCodeItemGrant, writerRunning } from "../claude-code-credenti
 import {
   FOLLOW_CLAIM_MS,
   FOLLOW_SPACING_MS,
+  type SpentCause,
+  type SpentFacts,
+  type Thresholds,
   followEnabled,
+  heldSpent,
+  heldSpentCause,
   itemBindingKey,
+  ranksBefore,
 } from "./claude-follow-trigger.js";
 import {
   ClaudeConfigBehindItemError,
@@ -29,10 +36,21 @@ import {
   ClaudeHandoffError,
   ClaudeHandoffSkipped,
 } from "./claude-handoff.js";
-import { ClaudeCodeFactsMismatchError } from "./claude-import.js";
 import { claudeOwnership, sameItemBinding } from "./claude-ownership.js";
 import { withRawConfigTransaction } from "./config-lock.js";
-import { isUsageOverThreshold } from "./policy.js";
+import { printableReason } from "./follow-setting.js";
+import { readExpectedNext } from "./forecast-expectation.js";
+import { recordSwitchOutcome, recordSwitchRefused } from "./forecast-history-record.js";
+import { pickHolds } from "./manual-pick.js";
+import {
+  type AccountCandidate,
+  type AllowanceRank,
+  type SelectOptions,
+  isUsageOverThreshold,
+  selectAccount,
+} from "./policy.js";
+import type { AccountDescription } from "./pool.js";
+import { readMeasuredPriority, resolvePriority } from "./priority.js";
 import {
   FOLLOW_REFUSALS_MAX,
   type FollowClaim,
@@ -45,13 +63,20 @@ import {
   type StateStore,
   getStateStore,
 } from "./state-store.js";
-import type { AccountRef, SubscriptionAccountsEntry } from "./types.js";
+import { type ProcessIdentity, otherSwitcher, realProcessIdentity } from "./switcher.js";
+import {
+  type AccountRef,
+  DEFAULT_SWITCH_AT,
+  type SubscriptionAccountsEntry,
+  type UsageSnapshot,
+} from "./types.js";
 
 const PROVIDER = "native-anthropic";
 
 const RESUME = "claudish switch claude --resume";
 
-export { followEnabled, itemBindingKey };
+export { followEnabled, heldSpent, heldSpentCause, itemBindingKey, printableReason };
+export type { SpentCause, SpentFacts, Thresholds };
 
 // ---------------------------------------------------------------------------
 // The decision: pure
@@ -64,6 +89,8 @@ export interface FollowTargetFacts {
   needsReauth: boolean;
   exhaustedUntil?: number;
   overThreshold: boolean;
+  /** T's latest usage reading: its weekly refill places it in the switching order. */
+  usage?: UsageSnapshot | null;
 }
 
 /** Everything a follow is decided on, read with forced reads. */
@@ -78,11 +105,16 @@ export interface FollowFacts {
   state: FollowState & { readable: boolean; handoffOpen: boolean };
   /** H, as the proxy named it. */
   from: string;
-  /** The one account Claude Code holds in the item; null when none or several. */
-  held: { id: string; exhaustedUntil?: number } | null;
+  /** The one account Claude Code holds in the item, with the pool's switch-at; null when none or several. */
+  held: ({ id: string } & SpentFacts & Thresholds) | null;
   target: FollowTargetFacts | null;
   /** The claim on disk belongs to a process that still runs, and is not this one's. */
   claimLive: boolean;
+  /**
+   * The priority order (pinned, else measured): a target before H in it may take over while H
+   * still serves, priority fill's one preemption. Absent: only a spent H is left.
+   */
+  priority?: readonly string[];
 }
 
 export type FollowDecision = { kind: "follow" } | { kind: "skip"; reason: string };
@@ -103,21 +135,37 @@ function settingReason(f: FollowFacts): string | null {
   return null;
 }
 
-/** Why H or T stop a follow; null when neither does. */
-function accountReason(f: FollowFacts): string | null {
-  const { held, target: t, now } = f;
-  if (!held || held.id !== f.from) return `${f.from} is not the account Claude Code holds`;
-  if (held.exhaustedUntil === undefined || held.exhaustedUntil <= now) {
-    return `${f.from} is not exhausted`;
-  }
-  if (!t) return "no Claude account has that id";
-  if (t.id === held.id) return `${t.id} is already the account Claude Code holds`;
+/**
+ * Why T may not be the account a follow moves Claude Code's login to; null
+ * when it may. `overThreshold` already reads T's own maximum, so a T at its
+ * own maximum is over its switch threshold.
+ */
+export function targetReason(t: FollowTargetFacts, heldId: string, now: number): string | null {
+  if (t.id === heldId) return `${t.id} is already the account Claude Code holds`;
   if (t.holder !== "claudish") return `${t.id} is not an account claudish holds`;
   if (!t.enabled) return `${t.id} is disabled`;
   if (t.needsReauth) return `${t.id} needs a login`;
   if (t.exhaustedUntil !== undefined && t.exhaustedUntil > now) return `${t.id} is exhausted`;
   if (t.overThreshold) return `${t.id} is over its switch threshold`;
   return null;
+}
+
+/** Why H or T stop a follow; null when neither does. */
+function accountReason(f: FollowFacts): string | null {
+  const { held, target: t, now } = f;
+  if (!held || held.id !== f.from) return `${f.from} is not the account Claude Code holds`;
+  if (!t) return "no Claude account has that id";
+  const mayReturn =
+    ranksBefore(
+      f.priority,
+      { id: t.id, ...(t.usage !== undefined ? { usage: t.usage } : {}) },
+      { id: held.id, ...(held.usage !== undefined ? { usage: held.usage } : {}) },
+      now
+    ) && !pickHolds(f.state.manualPick, held.id);
+  if (heldSpent(held, now) === null && !mayReturn) {
+    return `${f.from} is neither exhausted nor at its maximum`;
+  }
+  return targetReason(t, held.id, now);
 }
 
 /** Why another follow, finished or running, stops this one; null when none does. */
@@ -136,6 +184,185 @@ function spacingReason(f: FollowFacts): string | null {
 export function followDecision(f: FollowFacts): FollowDecision {
   const reason = settingReason(f) ?? accountReason(f) ?? spacingReason(f);
   return reason === null ? { kind: "follow" } : skip(reason);
+}
+
+// ---------------------------------------------------------------------------
+// The live switch view's step: pure
+// ---------------------------------------------------------------------------
+
+/** One Claude account as the live view weighs it as a place to switch to. */
+export interface FollowCandidate extends SpentFacts {
+  id: string;
+  holder: "claudish" | "claude-code" | "unknown";
+  enabled: boolean;
+  needsReauth: boolean;
+}
+
+/** The pool row fields a follow candidate reads. */
+export type FollowRow = Pick<AccountDescription, "ref" | "record" | "state" | "holder">;
+
+/** What says whether a row is spent: its exhaustion, its reading and its own maximum. */
+export function spentFactsOfRow(row: FollowRow): SpentFacts {
+  return {
+    ...(row.state.exhaustedUntil !== undefined ? { exhaustedUntil: row.state.exhaustedUntil } : {}),
+    ...(row.state.usage ? { usage: row.state.usage } : {}),
+    ...(row.record.maxUsageByWindow ? { maxUsageByWindow: row.record.maxUsageByWindow } : {}),
+  };
+}
+
+/** The pool's rows, in config order, as {@link nextFollowTarget} reads them. */
+export function followCandidatesOf(rows: readonly FollowRow[]): FollowCandidate[] {
+  return rows.map((row) => ({
+    id: row.ref.id,
+    holder: row.holder?.kind ?? "unknown",
+    enabled: row.record.enabled !== false,
+    needsReauth: row.state.needsReauth !== undefined,
+    ...spentFactsOfRow(row),
+  }));
+}
+
+/**
+ * Where the one switching rule moves when the held account is spent
+ * (`selectAccount`, as the proxy and the simulator's `sticky` run it, with the
+ * held account no longer a candidate): the highest account in the priority
+ * order (`priority`, the pinned or measured order; config order without one)
+ * under its switch-at. With `keepHeld`, the held account stays a candidate: the
+ * answer is then where the rule wants Claude Code's login now, a higher account
+ * whose short window refilled included. Null when none is usable: the follow
+ * does not move (never the least full). Rows claudish does not hold, disabled rows, rows that need a login and
+ * exhausted rows are blocked as selection blocks them; thresholds are
+ * `thresholdFor`'s, each row's own maximum first, the default 99 % when none is
+ * set. The screen shows it as "next" while the held account still serves
+ * (`liveFollowStep` waits). `rankFor` gives the configured strategy's ranker
+ * (`ebr`); its choice wins as it does in the proxy's selection.
+ */
+export function nextFollowTarget(
+  rows: readonly FollowCandidate[],
+  heldId: string | null,
+  now: number,
+  shared: Thresholds,
+  priority?: readonly string[],
+  active?: string | null,
+  rankFor?: (options: SelectOptions) => AllowanceRank | undefined,
+  keepHeld = false
+): string | null {
+  const candidates = rows.map(
+    (row, order): AccountCandidate => ({
+      ref: { provider: PROVIDER, id: row.id, label: row.id },
+      order,
+      enabled: row.enabled,
+      usage: row.usage ?? null,
+      usageFailed: false,
+      // The pool's active account (state.json), sticky as the proxy keeps it.
+      isActive: active !== undefined && active !== null && row.id === active,
+      ...(row.exhaustedUntil !== undefined ? { exhaustedUntil: row.exhaustedUntil } : {}),
+      ...(row.needsReauth
+        ? { needsReauth: { since: now, attempts: 1, lastReason: "needs a new login" } }
+        : {}),
+      ...(row.holder === "claude-code" ? { heldByClaudeCode: true } : {}),
+      ...(row.holder === "unknown" ? { ownershipUnknown: "not known" } : {}),
+      ...(row.maxUsageByWindow ? { maxUsageByWindow: row.maxUsageByWindow } : {}),
+      // Kept, the held account serves on Claude Code's own login.
+      ...(keepHeld && row.id === heldId ? { servableByInbound: true } : {}),
+    })
+  );
+  const options: SelectOptions = {
+    now,
+    switchAt: shared.switchAt ?? DEFAULT_SWITCH_AT,
+    ...(shared.switchAtByWindow ? { switchAtByWindow: shared.switchAtByWindow } : {}),
+    ...(priority ? { priority } : {}),
+    ...(heldId !== null && !keepHeld
+      ? { exclude: [{ provider: PROVIDER, id: heldId, label: heldId }] }
+      : {}),
+    stayWhenAllOver: true,
+  };
+  // `ebr` / `lookahead`: the strategy's choice, as the proxy's selection takes it; a declined
+  // ranker leaves the sticky rule below.
+  const rank = rankFor?.(options);
+  const result = selectAccount(candidates, rank ? { ...options, rank } : options);
+  if (rank && result.kind === "selected" && result.reverted === undefined) {
+    return result.candidate.ref.id;
+  }
+  return result.kind === "selected" &&
+    (result.reason === "first-under-threshold" || result.reason === "sticky")
+    ? result.candidate.ref.id
+    : null;
+}
+
+/** What the live view decides a switch on, read at each refresh. */
+export interface LiveFollowFacts {
+  now: number;
+  setting: "on" | "off" | undefined;
+  /** Configured Claude accounts. */
+  accounts: number;
+  /** A switch's outcome is unknown: `followSuspended` is on disk. */
+  suspended: boolean;
+  /** When the last follow, of any process, was recorded. */
+  lastFollowAt?: number;
+  /** The one account Claude Code holds in the item; null when none or several. */
+  held: ({ id: string } & SpentFacts) | null;
+  /** The pool's switch-at values as configured; H is spent at them too. */
+  shared?: Thresholds;
+  /** {@link nextFollowTarget}'s answer. */
+  target: string | null;
+  /**
+   * {@link nextFollowTarget} with the held account kept a candidate: where the rule wants the
+   * login now. Another account than the held one while the held one still serves is a return
+   * to a higher account. Absent: no return is considered.
+   */
+  wanted?: string | null;
+  /** The account the user chose by hand (`state.json` `manualPick`); absent or null: none. */
+  manualPick?: string | null;
+}
+
+export type LiveFollowStep =
+  | {
+      kind: "switch";
+      from: string;
+      to: string;
+      /** `return`: the held account still serves, and a higher one in the priority order can. */
+      why: SpentCause["why"] | "return";
+      window?: SpentCause["window"];
+    }
+  | { kind: "wait"; reason: string };
+
+/**
+ * Switch now? Only with follow on, no suspension, no follow in the last
+ * {@link FOLLOW_SPACING_MS}, one account held, that account spent
+ * ({@link heldSpentCause}, at its own value or the pool's `shared` one) and a
+ * target other than it.
+ */
+export function liveFollowStep(f: LiveFollowFacts): LiveFollowStep {
+  const wait = (reason: string): LiveFollowStep => ({ kind: "wait", reason });
+  if (f.setting === "off") return wait("automatic follow is off");
+  if (!followEnabled(f.setting, f.accounts)) {
+    return wait("fewer than two Claude accounts are configured");
+  }
+  if (f.suspended) return wait(`automatic follow is suspended until \`${RESUME}\``);
+  if (f.lastFollowAt !== undefined && f.now - f.lastFollowAt < FOLLOW_SPACING_MS) {
+    return wait("Claude Code's login followed less than 60 s ago");
+  }
+  if (!f.held) return wait("Claude Code holds no one claudish account");
+  const cause = heldSpentCause({ ...f.shared, ...f.held }, f.now);
+  if (!cause) {
+    // Priority fill's one preemption: back to a higher account that can serve again. Never away
+    // from the account the user chose by hand while it serves.
+    if (pickHolds(f.manualPick, f.held.id)) {
+      return wait(`${f.held.id} was chosen by hand and still serves`);
+    }
+    if (f.wanted && f.wanted !== f.held.id) {
+      return { kind: "switch", from: f.held.id, to: f.wanted, why: "return" };
+    }
+    return wait(`${f.held.id} is neither exhausted nor at its maximum`);
+  }
+  if (f.target === null || f.target === f.held.id) return wait("no Claude account can take over");
+  return {
+    kind: "switch",
+    from: f.held.id,
+    to: f.target,
+    why: cause.why,
+    ...(cause.window ? { window: cause.window } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +401,19 @@ export function claimLive(
   return writerRunning(grant, { pid: claim.pid, started: claim.lstart });
 }
 
-function heldFacts(id: string, exhaustedUntil: number | undefined): FollowFacts["held"] {
-  return exhaustedUntil === undefined ? { id } : { id, exhaustedUntil };
+function heldFacts(
+  row: SubscriptionAccountsEntry["accounts"][number],
+  state: { exhaustedUntil?: number; usage?: UsageSnapshot } | undefined,
+  entry: SubscriptionAccountsEntry
+): FollowFacts["held"] {
+  return {
+    id: row.id,
+    ...(entry.switchAt !== undefined ? { switchAt: entry.switchAt } : {}),
+    ...(entry.switchAtByWindow ? { switchAtByWindow: entry.switchAtByWindow } : {}),
+    ...(state?.exhaustedUntil !== undefined ? { exhaustedUntil: state.exhaustedUntil } : {}),
+    ...(state?.usage ? { usage: state.usage } : {}),
+    ...(row.maxUsageByWindow ? { maxUsageByWindow: row.maxUsageByWindow } : {}),
+  };
 }
 
 export interface FollowRequest {
@@ -188,7 +426,12 @@ export interface FollowRequest {
 /** The facts as they are now: the account list, the state file and the item, all forced. */
 export function readFollowFacts(
   request: FollowRequest,
-  deps: { configPath: () => string; state: StateStore; now: () => number },
+  deps: {
+    configPath: () => string;
+    state: StateStore;
+    now: () => number;
+    env?: NodeJS.ProcessEnv;
+  },
   ownClaimId?: string
 ): FollowFacts {
   const now = deps.now();
@@ -218,23 +461,29 @@ export function readFollowFacts(
       ...followState,
     },
     from: request.from,
-    held: heldRow ? heldFacts(heldRow.id, accounts[heldRow.id]?.exhaustedUntil) : null,
+    held: heldRow ? heldFacts(heldRow, accounts[heldRow.id], entry) : null,
     target: targetRow
       ? {
           id: targetRow.id,
           holder: claudeOwnership(snapshot, refOf(targetRow)).kind,
           enabled: targetRow.enabled !== false,
           needsReauth: targetState?.needsReauth !== undefined,
+          ...(targetState?.usage ? { usage: targetState.usage } : {}),
           ...(targetState?.exhaustedUntil !== undefined
             ? { exhaustedUntil: targetState.exhaustedUntil }
             : {}),
           overThreshold: isUsageOverThreshold(targetState?.usage, now, {
-            ...(entry.switchAt !== undefined ? { switchAt: entry.switchAt } : {}),
+            switchAt: entry.switchAt ?? DEFAULT_SWITCH_AT,
             ...(entry.switchAtByWindow ? { switchAtByWindow: entry.switchAtByWindow } : {}),
+            ...(targetRow.maxUsageByWindow ? { maxUsageByWindow: targetRow.maxUsageByWindow } : {}),
           }),
         }
       : null,
     claimLive: claimLive(request.grant, followed.follow, ownClaimId),
+    // The order the rule fills: pinned, else measured, else config order.
+    priority:
+      resolvePriority(entry.priority, readMeasuredPriority(deps.env ?? process.env, PROVIDER)) ??
+      rows.map((row) => row.id),
   };
 }
 
@@ -249,6 +498,13 @@ export interface FollowResult {
   reason?: string;
   /** A refused follow's closed reason; present only when `outcome` is `refused`. */
   refusal?: FollowRefusalKind;
+  /** Why H was spent when the follow was decided: its limit, its own maximum or the pool's switch-at. */
+  /** `return`: H still served, and T comes before it in the priority order. */
+  why?: SpentCause["why"] | "return";
+  /** The window that said so, when one did. */
+  window?: SpentCause["window"];
+  /** What the latest forecast expected next (`readExpectedNext`); absent: none fresh. */
+  expected?: string | null;
 }
 
 function errorText(err: unknown): string {
@@ -282,15 +538,8 @@ async function takeClaim(
 
 /** A refused switch's closed reason: what its error says the remedy is. */
 export function refusalKindOf(err: unknown): FollowRefusalKind {
-  if (err instanceof ClaudeCodeFactsMismatchError) return "facts-mismatch";
   if (err instanceof ClaudeHandoffError && err.refusal !== undefined) return err.refusal;
   return "other";
-}
-
-/** C0 and C1 control characters removed (tab, newline and carriage return become a space). */
-export function printableReason(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are the target
-  return text.replace(/[\t\n\r]/gu, " ").replace(/[\u0000-\u001f\u007f-\u009f]/gu, "");
 }
 
 /** The same refusal: kind, accounts and text. */
@@ -455,24 +704,6 @@ export async function refuseFollowBeforeStart(
 }
 
 /**
- * A switch by hand refused for a reason that blocks every switch (the facts check: the installed
- * Claude Code does not match): recorded as a refused switch, so the views say switching is
- * blocked until a switch goes through. A refusal about the target alone (its login, already
- * active) is the switch's own answer and is not recorded. Never throws.
- */
-export async function recordSwitchRefusal(
-  state: StateStore,
-  o: { from: string; to: string; err: unknown; at: number }
-): Promise<void> {
-  if (refusalKindOf(o.err) !== "facts-mismatch") return;
-  await recordFollowRefusal(
-    state,
-    { at: o.at, from: o.from, to: o.to, kind: "facts-mismatch", reason: errorText(o.err) },
-    log
-  );
-}
-
-/**
  * Release the claim and record the outcome; an unknown outcome suspends the follow. A refusal is
  * recorded beside it. A switch that went through was already recorded by the handoff's completion
  * (`completeSwitch`, which clears only older refusals), so nothing is cleared here.
@@ -523,7 +754,10 @@ async function settleClaim(
               to: result.to,
               outcome: result.outcome,
               ...(result.reason ? { reason: result.reason } : {}),
+              ...(result.why ? { why: result.why } : {}),
+              ...(result.window ? { window: result.window } : {}),
               item: claim.item,
+              ...(result.expected !== undefined ? { expected: result.expected } : {}),
             },
         ...(result.outcome === "unknown"
           ? { followSuspended: current.followSuspended ?? { at, reason: result.reason ?? "" } }
@@ -570,13 +804,15 @@ export async function runClaudeFollow(
   request: FollowRequest,
   deps: ClaudeHandoffDeps & {
     pid?: number;
+    ppid?: number;
+    /** How the switcher lease's process is checked; tests inject it. */
+    switcherIdentity?: ProcessIdentity;
     /** Where a refusal's one line goes; the debug log by default (tests count the lines). */
     logLine?: (line: string) => void;
     /**
      * Runs once the claim is taken and the follow will switch, before the switch: the approvals of
-     * Claude Code's account moves, so a follow that is skipped never reads Claude Code's binary.
-     * What it returns is added to the switch's dependencies (the binary text it read). Never
-     * throws into the follow.
+     * Claude Code's account moves, so a follow that is skipped writes nothing. What it returns is
+     * added to the switch's dependencies. Never throws into the follow.
      */
     beforeSwitch?: () => Promise<Partial<ClaudeHandoffDeps>>;
   }
@@ -624,17 +860,34 @@ export async function runClaudeFollow(
   };
   if (request.grant.mode !== "write")
     return refused(new Error("Claude Code's login can only be read here"));
-  const readDeps = { configPath: deps.configPath, state, now };
+  const readDeps = {
+    configPath: deps.configPath,
+    state,
+    now,
+    ...(deps.env ? { env: deps.env } : {}),
+  };
 
   let decision: FollowDecision;
+  let cause: SpentCause | null = null;
   try {
-    decision = followDecision(readFollowFacts(request, readDeps));
+    const facts = readFollowFacts(request, readDeps);
+    decision = followDecision(facts);
+    cause = facts.held ? heldSpentCause(facts.held, facts.now) : null;
   } catch (err) {
     return refused(err);
   }
   if (decision.kind === "skip") return done("skipped", decision.reason);
 
   const pid = deps.pid ?? process.pid;
+  // One switcher for every session: another live owner switches, this one does not.
+  const owner = otherSwitcher(
+    state,
+    now(),
+    deps.switcherIdentity ?? realProcessIdentity,
+    pid,
+    deps.ppid ?? process.ppid
+  );
+  if (owner) return done("skipped", `${owner.session} switches accounts`);
   const claim: FollowClaim = {
     id: randomBytes(8).toString("hex"),
     ...base,
@@ -651,12 +904,26 @@ export async function runClaudeFollow(
   }
 
   const recheck = () => {
+    // Under the handoff's locks, just before the write: another session may have taken the
+    // switching since the claim (the screen's lease).
+    const other = otherSwitcher(
+      state,
+      now(),
+      deps.switcherIdentity ?? realProcessIdentity,
+      pid,
+      deps.ppid ?? process.ppid
+    );
+    if (other) return `${other.session} switches accounts`;
     const facts = readFollowFacts(request, readDeps, claim.id);
     // The spacing was checked when the claim was taken; the claim is this follow's own.
     const { lastFollow: _checked, ...followState } = facts.state;
     const again = followDecision({ ...facts, state: followState });
     return again.kind === "skip" ? again.reason : null;
   };
+  // What the forecast expected next, read before the switch (a report drawn after it starts
+  // from the new account), and only when it started from the account this follow moves off.
+  const read = readExpectedNext(deps.env ?? process.env, now());
+  const expectation = read && read.from === request.from ? read : undefined;
   let ended: {
     outcome: FollowOutcome;
     reason?: string;
@@ -680,8 +947,38 @@ export async function runClaudeFollow(
     decidedAt = now();
     ended = outcomeOf(err);
   }
-  const result = done(ended.outcome, ended.reason, ended.refusal);
+  const result: FollowResult = {
+    ...done(ended.outcome, ended.reason, ended.refusal),
+    ...(cause ? { why: cause.why } : { why: "return" as const }),
+    ...(cause?.window ? { window: cause.window } : {}),
+    ...(expectation ? { expected: expectation.next } : {}),
+  };
+  if (result.outcome === "switched" && expectation) {
+    logLine(
+      `[accounts] native-anthropic: switched to ${result.to}; the forecast expected ${expectation.next ?? "no switch"}`
+    );
+  }
   await settleClaim(state, claim, result, { decidedAt, record: ended.record !== false }, logLine);
+  if (result.outcome === "switched") {
+    await recordSwitchOutcome({
+      at: now(),
+      from: result.from,
+      to: result.to,
+      kind: "auto",
+      expected: expectation?.next ?? null,
+      env: deps.env ?? process.env,
+      ...(result.why ? { why: result.why } : {}),
+    });
+  } else if (result.outcome === "refused") {
+    recordSwitchRefused({
+      at: decidedAt,
+      from: result.from,
+      to: result.to,
+      refusal: ended.refusal,
+      why: result.why ?? null,
+      env: deps.env ?? process.env,
+    });
+  }
   return result;
 }
 

@@ -102,8 +102,12 @@ every file it discovers from it and from `ci-test-times.json`:
 - **A macOS-only file** (`macOnly` in `test-tiers.json`) takes its tier by the rules above, and
   `ci-tests.ts` drops it from every tier when it runs off darwin (`forPlatform`). The list holds
   the four Antigravity files that exercise the shared Antigravity token store, which refuses on
-  Linux by design; the first Linux `rest` run failed 57 tests in exactly those files. On a Mac
-  nothing is dropped.
+  Linux by design; the first Linux `rest` run failed 57 tests in exactly those files. It also
+  holds `auth/claude-code-lock-waits.test.ts`: it tells claudish's own lock folder from one
+  another writer made at the same path by device, inode and birth time, which holds on APFS and
+  not on Linux, where a folder removed and made again within one millisecond keeps both (the
+  Linux job failed it once in two runs); claudish takes Claude Code's locks only for the macOS
+  Keychain item. On a Mac nothing is dropped.
 
 On the timing table of 2026-11-19, on darwin, the essential tier is 640 files (idle 4, pane 16,
 rest 620), the full tier 819 and the weekly tier 179; on Linux the four macOS-only files leave
@@ -153,13 +157,15 @@ not hold it yet: pass that junit first, then a local junit of each such file, si
 report wins. Until its entry exists the file weighs 1 s and its slice runs long. The next
 github-tier junit replaces the local figure.
 
-**The `rest` job is 6 jobs of 3 slices each, 18 slices in all** (`test.yml`, and
+**The `rest` job is 8 jobs of up to 3 slices each, 22 slices in all** (`test.yml`, and
 `weekly-tests.yml` with the same matrix). Each job runs its 3 slices as concurrent `bun test`
 processes. A test file runs in one process, on one core, and the public repository's
 `ubuntu-latest` runner has 4 vCPUs, so 3 slices take about as long as 1. More jobs were the
 other way, and a worse one: the org's free plan runs 20 Linux jobs at once across every repo,
-and a pull request already started 16, so extra jobs queue and the run gets longer. Job k runs
-slices k, k+6 and k+12. The planner gives slices 1-3 the heaviest files first (the pinned
+and a pull request started 16 with 6 rest jobs (18 with 8), so jobs past 20 queue and the run
+gets longer. Job k runs slices k, k+8 and k+16; jobs 7 and 8 run two. 18 slices became 22 on
+2026-12-06: 155 new files not yet in the timing table, each weighed at 1 s, put every
+github-tier slice at 26.5 s; 22 slices weigh 21.7 s. The planner gives slices 1-3 the heaviest files first (the pinned
 `composed-handler-accounts-2a-*` tests, 17.7-20.6 s), so no job holds two of them.
 
 On the timing table of 2026-11-19 the essential `rest` files weigh 151 s and the github-tier ones
@@ -218,13 +224,16 @@ carries it; like the weekly run, it updates an existing clone to `origin/main` f
 refused before the merge succeeds when run again after it. A Mac asleep at 03:00 runs the job when it wakes. A clone directory with no `.git` (a clone killed partway) is renamed to `repo.broken-<ms>` beside it, kept for inspection and never deleted, and the repository is cloned again; remove old `repo.broken-*` directories by hand. A cache directory whose real path is outside the home (a symlink out of it) makes the run red and the install refuse, before anything is renamed or cloned. A second red run of one part on one day keeps the first RED marker and writes `RED-<UTC date>-part<k>-2.json`, then `-3`, and on. Before its first command a run writes `part<k>.json` as red with `"finished": false` and replaces it when it ends, so a run killed partway (SIGTERM, a reboot) leaves a red part that `--check` reports as "did not finish", never the previous green. The clone itself must also resolve inside the home: a `repo` symlink to a checkout elsewhere makes the run red before any `git reset` or `git clean`.
 
 Every nightly part also runs the advisory step `Claude Code facts check, npm latest`
-(`scripts/claude-facts-latest.ts`): it fetches the Claude Code npm's `latest` tag names, the way
-the boot canary on npm's latest does, and reads that binary as data with `checkClaudeCodeFacts`.
-Exit 1 means a mismatch in `login`, `item`, `locks` or `account`, the facts `switch claude` and
-the account commands refuse on; `usage` mismatches alone exit 0, because every current version
-already mismatches them; a fetch or read failure exits 2. When the step's report says `"code": 1` the run writes a RED
-marker with `"kind": "claude-code-facts"`, the Claude Code version and the alerting mismatch
-lines, and shows a notification, the same night, whether the part is green or red. The report is
+(`scripts/claude-facts-latest.ts`), the black-box probe: it fetches the Claude Code npm's
+`latest` tag names, the way the boot canary on npm's latest does, and RUNS it, never reads it. In
+a scratch HOME with a throwaway keychain file it switches two made-up accounts through claudish's
+own switch, asks the real binary which account it shows and which item it read, and watches
+which of claudish's lock folders it creates while it refreshes (`accounts.md`, *Claude Code as a
+black box*). Exit 1 means an alerting check failed (the switch, the account shown, the item read,
+the refresh lock); the older refresh lock and the write lock are reported only; a fetch or setup
+failure exits 2. When the step's report says `"code": 1` the run writes a RED
+marker with `"kind": "claude-code-facts"`, the Claude Code version and the failed alerting
+checks' lines, and shows a notification, the same night, whether the part is green or red. The report is
 the evidence, never the exit code: the step's exit 1 alone is also the guard's (a signal, a
 tripwire) or Bun's, and with no report it alerts nothing; a report with `"code": 1` alerts even
 when the wrapper then times out or is killed after writing it. The part's result and
@@ -234,7 +243,7 @@ included) writes no marker and is recorded only in the part's `advisory` results
 `FACTS_UNREADABLE_STREAK` (2) nightly runs in a row, of any parts, writes one RED marker of
 `"kind": "claude-code-facts-unreadable"` (the count, the dates, part, commit, the scan's last
 log lines, the log path) and one notification, once per streak, so a changed npm package layout
-cannot fail the check silently every night; an exit 0, or an exit 1 with a report, ends the
+cannot fail the probe silently every night; an exit 0, or an exit 1 with a report, ends the
 streak (`facts-unreadable-streak.json` in the log directory; unreadable, it counts as none). Claude Code 2.1.336 and 2.1.337
 both broke `switch claude` before anyone saw it; this step reports such a release the morning
 after it is published.
@@ -253,8 +262,12 @@ The step's accepted limits:
 - Only a signal to the gate itself, or one that ends a required step, stops the run. When the
   gate is signalled during the step, its advisory result keeps the step's own `code`, `signal`
   and `timedOut` and adds `"interrupted": true`; the gate still exits 128 + n.
-- An exit 1 always comes with a report when the scan is given `--out`, which the nightly run
-  always passes. Run by hand without `--out`, it prints the mismatches and writes nothing.
+- An exit 1 always comes with a report when the probe is given `--out`, which the nightly run
+  always passes. Run by hand without `--out`, it prints its checks and writes nothing.
+- Its tokens are made up, so it cannot see a refresh that succeeds: the write lock Claude Code
+  takes around the item write after one, and a real refresh of a switched item, are not observed.
+  It creates a keychain file under its run directory and never runs on a Mac a test must not
+  touch: it is a nightly step on m1 only.
 - When the deadline escalates to SIGKILL, neither the scan nor the guard runs its cleanup: the
   scan's temporary download directory in `$TMPDIR` (the npm tarball and the extracted binary)
   and the guard's restore and run home can be left behind.

@@ -6,18 +6,13 @@
  *
  * Keys only, through the one writer (`addClaudeCodeApprovedAccountMoves`, under `<file>.lock`): a
  * key is never removed or changed. A new account's pairs are added at the next run. Anything that
- * stops it — the installed Claude Code does not read the key that way (`accountMovesFact`), the
- * file is missing or does not parse, the lock is held, the account list cannot be read, the switch
+ * stops it — the file is missing or does not parse, the lock is held, the account list cannot be read, the switch
  * has started — is one debug line (or none): the switch is never
  * blocked by it, and Claude Code then asks, as before.
  */
 
 import { existsSync } from "node:fs";
-import {
-  type MoveAccount,
-  accountMovesFact,
-  unapprovedMoves,
-} from "./claude-code-account-moves.js";
+import { type MoveAccount, unapprovedMoves } from "./claude-code-account-moves.js";
 import {
   ClaudeCodeApprovalsWithdrawnError,
   ClaudeCodeConfigWriteAbortedError,
@@ -44,17 +39,14 @@ export interface SyncAccountMovesInput {
   pool: () => AccountMovesPool | null;
   /** Claude Code's config file; null when not known here (never the user's file under a test). */
   configPath: string | null;
-  /** The installed Claude Code's text, for the facts check; reads nothing once `signal` aborted. */
-  claudeCodeText: (signal: AbortSignal) => Promise<string | null>;
   /** The debug log. */
   log: (line: string) => void;
   lockWaitMs?: number;
   /** Aborted when the switch starts: nothing is read, locked or written after that. */
   signal?: AbortSignal;
   /**
-   * When the switch starts (by `now`). The binary read and the facts check are synchronous, so a
-   * timer cannot interrupt them: the clock is read before the binary read and again right before
-   * the rename.
+   * When the switch starts (by `now`). Synchronous work outlasts a timer, so the clock is read
+   * before the write and again right before the rename.
    */
   deadlineAt?: number;
   now?: () => number;
@@ -70,8 +62,8 @@ export const BEFORE_SWITCH_WAIT_MS = 5_000;
  * `prepare` (adopting Claude Code's current login, so its pairs are written now), then `sync` (the
  * approvals), then `run` (a switch, handed what `prepare` returned and what the sync answered, or
  * undefined when it did not answer in time). The approvals finish before the switch begins, never
- * beside it: a run that needs the facts check reads Claude Code's binary synchronously, which
- * would stall the switch's capped steps under Claude Code's locks. The sync is handed the deadline
+ * beside it: the config lock they take would stall the switch's capped steps under Claude Code's
+ * locks. The sync is handed the deadline
  * as a time as well as a signal: synchronous work outlasts the timer, so the sync reads the clock
  * before each slow step and before its rename. When `waitMs` passes first, the signal is aborted
  * before the switch starts, so a sync that resumes later reads, locks and writes nothing. A sync
@@ -136,12 +128,7 @@ export async function syncApprovedAccountMoves(
     if (!existsSync(i.configPath)) {
       return skip("Claude Code's settings file does not exist yet", true);
     }
-    // The binary read below is synchronous and long: never started once the switch is due.
     if (stopped()) return skip(ABORTED);
-    const text = await i.claudeCodeText(signal);
-    if (stopped()) return skip(ABORTED);
-    const fact = accountMovesFact(text);
-    if (!fact.ok) return skip(fact.reason, true);
     // Decided under the config lock from the account list read there, and again before the rename:
     // follow turned off or an account changed while the lock was awaited withdraws the write.
     let withdrawn: { skipped: string } | undefined;

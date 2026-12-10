@@ -20,6 +20,7 @@ import { EFFORT_LEVELS, type EffortLevel, isEffortLevel } from "./adapters/base-
 import { searchCatalogModels } from "./adapters/model-catalog.js";
 import {
   ALLOWANCE_REPORT_SECTIONS,
+  type AllowanceReport,
   type AllowanceReportSection,
   type AllowanceStatusAnswer,
 } from "./auth/accounts/allowance-report-schema.js";
@@ -34,6 +35,16 @@ import { initLogger, log } from "./logger.js";
 import { ReplayManager, SessionManager } from "./mcp-session/index.js";
 import { resolveSetupFrom } from "./mcp-session/inherited-settings.js";
 import { parentSessionForCall } from "./mcp-session/parent-session.js";
+import {
+  NO_POOL_SESSION_REASON,
+  type RenderArg,
+  poolForSession,
+  renderArg,
+  renderedAnswer,
+  reportHeader,
+  switchViewOptions,
+  vendorOf,
+} from "./mcp/allowance-render.js";
 import { NESTED_INSTRUCTIONS, NESTED_MCP_TOOL_NAMES } from "./mcp/nested-mode.js";
 import {
   type HeartbeatHandle,
@@ -1435,6 +1446,36 @@ async function allowanceStatus(
     const message = e instanceof Error ? e.message : String(e);
     return { ...meta, allowance: null, reason: `the allowance report failed: ${message}` };
   }
+}
+
+/**
+ * `allowance_status` with `render`: the pool the session spends (none: `allowance: null` with a
+ * reason), its report's header, and the row or the panel drawn by claudish as styled lines
+ * (`mcp/allowance-render.ts`). The report sections are not sent.
+ */
+async function allowanceRendered(horizonMs: number, render: RenderArg): Promise<object> {
+  const provider = poolForSession(render.session);
+  if (provider === null)
+    return { ...contractMeta(), allowance: null, reason: NO_POOL_SESSION_REASON };
+  const answer = await allowanceStatus(horizonMs, provider);
+  if (answer.allowance === null) return answer;
+  const report = answer.allowance as AllowanceReport;
+  const { viewOfReport } = await import("./allowance-panel/view-of-report.js");
+  const { withSwitchAtScale } = await import("./auth/accounts/switch-at-view.js");
+  // The switch-at facts come from the switching rule; the panel only draws them.
+  const view = withSwitchAtScale(
+    viewOfReport(report, {
+      vendor: vendorOf(provider),
+      ...(await switchViewOptions(provider)),
+    })
+  );
+  const { contract_version, capabilities } = answer;
+  const base = {
+    contract_version,
+    capabilities,
+    allowance: reportHeader(report, ALLOWANCE_REPORT_SECTIONS),
+  };
+  return renderedAnswer(base, view, render, Date.now());
 }
 
 /**
@@ -3015,6 +3056,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "trajectory, sessions, usage) beside its header, and the answer then lists them in `sections`; " +
       'a frequent poll should pass ["accounts","burn","alerts"]. ' +
       "`switchBlocked` names the Claude pool's last refused switch of Claude Code's login, or null. " +
+      "`render` answers `rendered` (the row or the forecast panel as styled lines) in place of " +
+      "the report sections, for the pool the given session spends. " +
       "Read-only; it sends nothing to any vendor.",
     inputSchema: {
       type: "object",
@@ -3038,6 +3081,23 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           description:
             'Report only these parts beside the header (default: all). Poll with ["accounts","burn","alerts"]; the trajectory, sessions and usage are most of the bytes.',
         },
+        render: {
+          type: "object",
+          description:
+            "Draw the allowance row or the forecast panel as styled lines instead of sending the " +
+            "report sections. Not with `sections`. The pool is chosen by `session`: cx@/codex@ " +
+            "the Codex pool; none or a Claude model the Claude pool.",
+          properties: {
+            part: { type: "string", enum: ["row", "panel"] },
+            columns: { type: "integer", minimum: 20, maximum: 400 },
+            appearance: { type: "string", enum: ["light", "dark"] },
+            session: {
+              type: "string",
+              description: "The session's model spec (CLAUDISH_ACTIVE_MODEL_NAME), for the pool",
+            },
+          },
+          required: ["part", "columns", "appearance"],
+        },
       },
     },
     group: "agentic",
@@ -3056,6 +3116,14 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "invalid_args",
             "'horizon_hours' must be a number from 1 to 168"
           );
+        const render = renderArg(args.render);
+        if (render !== undefined && args.sections !== undefined)
+          throw new ContractErrorException(
+            "invalid_args",
+            "'render' and 'sections' cannot be used together"
+          );
+        if (render !== undefined)
+          return compactAnswer(await allowanceRendered(hours * 3_600_000, render));
         const sections = allowanceSectionsArg(args.sections);
         // The report is built in full either way; only the answer is cut.
         return compactAnswer(
@@ -4059,6 +4127,10 @@ export function startMcpServer() {
   // An MCP server never opens a credential dialog: its host is a program, and
   // its panes are pane children (`auth/credentials/prompt-role.ts`).
   setCredentialPromptRole("never");
+  // The stats consent, read once: the allowance forecast events its reports record are kept.
+  void import("./stats.js").then(({ initStats }) =>
+    initStats({} as Parameters<typeof initStats>[0])
+  );
   main().catch((error) => {
     console.error("[claudish] MCP fatal error:", error);
     process.exit(1);

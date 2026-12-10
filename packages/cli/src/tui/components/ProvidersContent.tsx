@@ -132,7 +132,7 @@ export function ProvidersContent({
   const getAccountRow = (p: ProviderDef, account: AccountView, row: ProviderListRow) => {
     if (row.kind !== "account") return null;
     const selected = row.providerIndex === providerIndex && row.accountIndex === accountIndex;
-    const filled = account.preferred;
+    const filled = account.priority === 1;
     const status = accountStatusLabel(account.status);
     const usable = status.tone === "good";
     const extra = [account.identity, account.plan].filter((s): s is string => !!s).join(" ");

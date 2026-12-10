@@ -53,13 +53,18 @@ import {
   usageRawPath,
 } from "../paths.js";
 import {
+  type HarnessRollupRow,
+  type HarnessUsageRow,
   LEDGER_ROW_VERSION,
   type LedgerRow,
   type NoEligibleRow,
   type ResponseRow,
   type RollupRow,
+  type SnapshotRow,
   dayStart,
-  parseRow,
+  ledgerRowTime,
+  oneHourWrites,
+  parseLedgerRow,
   serializeRow,
   utcDay,
 } from "./ledger-row.js";
@@ -158,8 +163,7 @@ export function appendUsageRow(row: LedgerRow, env: NodeJS.ProcessEnv = process.
       safeLog("[ledger] row over 4 KB dropped");
       return;
     }
-    const at = row.kind === "rollup" ? row.hour : row.at;
-    queue.push({ line, day: utcDay(at), env });
+    queue.push({ line, day: utcDay(ledgerRowTime(row)), env });
     while (queue.length > LEDGER_QUEUE_MAX) {
       queue.shift();
       dropped++;
@@ -514,7 +518,7 @@ function* parseTextSteps(text: string): Generator<void, LedgerRow[]> {
   let n = 0;
   for (const line of text.split("\n")) {
     if (line.length > 0) {
-      const row = parseRow(line);
+      const row = parseLedgerRow(line);
       if (row) rows.push(row);
     }
     if (++n % COMPACT_SLICE_ROWS === 0) yield;
@@ -679,6 +683,13 @@ function* rollupDaySteps(
         input: group.reduce((s, r) => s + r.inTok, 0),
         cacheRead: group.reduce((s, r) => s + r.cacheReadTok, 0),
         cacheWrite: group.reduce((s, r) => s + r.cacheWriteTok, 0),
+        ...oneHourWrites({
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: group.reduce((s, r) => s + r.cacheWriteTok, 0),
+          cacheWrite1h: group.reduce((s, r) => s + (r.cacheWrite1hTok ?? 0), 0),
+          output: 0,
+        }),
         output: group.reduce((s, r) => s + r.outTok, 0),
       },
       first: first.size > 0 ? [...first.values()] : null,
@@ -688,6 +699,8 @@ function* rollupDaySteps(
     };
     lines.push(JSON.stringify(rollup));
   }
+  lines.push(...(yield* harnessRollupLines(day, rows)));
+  lines.push(...(yield* lastSnapshotLines(rows)));
   // One SEALED row per interval (both endpoints), never the raw opening rows:
   // a replay of the hourly file then censors exactly what the raw day did.
   for (const interval of intervals) {
@@ -703,6 +716,78 @@ function* rollupDaySteps(
   }
   const openAtEnd = new Set(intervals.filter((i) => i.continues).map((i) => i.provider));
   return { text: lines.length > 0 ? `${lines.join("\n")}\n` : "", openAtEnd };
+}
+
+/**
+ * The day's `harness-usage` rows as one `harness-rollup` per (hour, account,
+ * session, model), tokens summed. The fold reads a rollup at its hour's
+ * middle, as it reads a `rollup`.
+ */
+function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, string[]> {
+  const groups = new Map<
+    string,
+    { head: HarnessUsageRow; hour: number; rows: HarnessUsageRow[] }
+  >();
+  let n = 0;
+  for (const row of rows) {
+    if (row.kind !== "harness-usage") continue;
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
+    const hour = Math.floor(row.at / HOUR_MS) * HOUR_MS;
+    const key = [hour, row.accountId, row.session ?? "-", row.model].join("\u0000");
+    const group = groups.get(key);
+    if (group) group.rows.push(row);
+    else groups.set(key, { head: row, hour, rows: [row] });
+  }
+  const lines: string[] = [];
+  for (const { head, hour, rows: group } of [...groups.values()].sort((a, b) => a.hour - b.hour)) {
+    const hh = String(new Date(hour).getUTCHours()).padStart(2, "0");
+    const rollup: HarnessRollupRow = {
+      v: LEDGER_ROW_VERSION,
+      kind: "harness-rollup",
+      id: `harness:${day}:${hh}:${head.accountId}:${head.session ?? "-"}:${head.model}`,
+      hour,
+      provider: "native-anthropic",
+      accountId: head.accountId,
+      session: head.session,
+      model: head.model,
+      n: group.length,
+      tokens: {
+        input: group.reduce((s, r) => s + r.tokens.input, 0),
+        cacheRead: group.reduce((s, r) => s + r.tokens.cacheRead, 0),
+        cacheWrite: group.reduce((s, r) => s + r.tokens.cacheWrite, 0),
+        ...oneHourWrites({
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: group.reduce((s, r) => s + r.tokens.cacheWrite, 0),
+          cacheWrite1h: group.reduce((s, r) => s + (r.tokens.cacheWrite1h ?? 0), 0),
+          output: 0,
+        }),
+        output: group.reduce((s, r) => s + r.tokens.output, 0),
+      },
+    };
+    lines.push(JSON.stringify(rollup));
+  }
+  return lines;
+}
+
+/**
+ * The day's `snapshot` rows, the last of each (hour, provider, account) kept
+ * as it was: the readings' history at an hour's resolution. `item-login`
+ * rows are not kept: the transcript feeder reads them from the raw segments,
+ * which stay for {@link RAW_RETENTION_DAYS}, and only for the last two days.
+ */
+function* lastSnapshotLines(rows: LedgerRow[]): Generator<void, string[]> {
+  const last = new Map<string, SnapshotRow>();
+  let n = 0;
+  for (const row of rows) {
+    if (row.kind !== "snapshot") continue;
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
+    const hour = Math.floor(row.at / HOUR_MS) * HOUR_MS;
+    const key = [hour, row.provider, row.accountId].join("\u0000");
+    const kept = last.get(key);
+    if (!kept || row.at >= kept.at) last.set(key, row);
+  }
+  return [...last.values()].sort((a, b) => a.at - b.at).map((row) => JSON.stringify(row));
 }
 
 /** Test seam: forget the per-process compaction and size-cap memory. */

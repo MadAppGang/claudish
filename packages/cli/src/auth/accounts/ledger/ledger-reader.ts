@@ -20,7 +20,7 @@
 
 import { open, readFile, readdir } from "node:fs/promises";
 import { usageHourlyDir, usageHourlyPath, usageRawDir, usageRawPath } from "../paths.js";
-import { type LedgerRow, dayStart, parseRow, utcDay } from "./ledger-row.js";
+import { type LedgerRow, dayStart, ledgerRowTime, parseLedgerRow, utcDay } from "./ledger-row.js";
 
 const DAY_MS = 86_400_000;
 const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
@@ -43,7 +43,7 @@ async function listDays(dir: string): Promise<string[]> {
 }
 
 function rowTime(row: LedgerRow): number {
-  return row.kind === "rollup" ? row.hour : row.at;
+  return ledgerRowTime(row);
 }
 
 /** Complete lines of `text`, parsed; the count of complete lines that were not rows. */
@@ -52,7 +52,7 @@ function parseLines(text: string): LedgerRead {
   let skipped = 0;
   for (const line of text.split("\n")) {
     if (line.length === 0) continue;
-    const row = parseRow(line);
+    const row = parseLedgerRow(line);
     if (row) rows.push(row);
     else skipped++;
   }

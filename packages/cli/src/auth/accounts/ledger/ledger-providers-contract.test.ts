@@ -18,7 +18,7 @@ const {
   SINGLE_LOGIN_ACCOUNT_ID,
   SINGLE_LOGIN_LEDGER_PROVIDERS,
   buildResponseRow,
-  parseRow,
+  parseLedgerRow,
   serializeRow,
 } = await import("./ledger-row.js");
 type ResponseRowInput = import("./ledger-row.js").ResponseRowInput;
@@ -71,7 +71,7 @@ describe("ledger providers follow the account verb table", () => {
       });
       const line = serializeRow(row!);
       expect(line).not.toBeNull();
-      expect(parseRow(line!)).toEqual(row);
+      expect(parseLedgerRow(line!)).toEqual(row);
     });
 
     test(`${provider}: a pooled account id is refused`, () => {
@@ -79,7 +79,7 @@ describe("ledger providers follow the account verb table", () => {
       const forged = { ...buildResponseRow(input(provider, SINGLE_LOGIN_ACCOUNT_ID))! };
       forged.accountId = "a1b2c3d4e5f6";
       forged.id = "request-123:0:a1b2c3d4e5f6";
-      expect(parseRow(JSON.stringify(forged))).toBeNull();
+      expect(parseLedgerRow(JSON.stringify(forged))).toBeNull();
     });
   }
 
@@ -89,18 +89,18 @@ describe("ledger providers follow the account verb table", () => {
       const forged = { ...buildResponseRow(input(provider, "a1b2c3d4e5f6"))! };
       forged.accountId = SINGLE_LOGIN_ACCOUNT_ID;
       forged.id = "request-123:0:default";
-      expect(parseRow(JSON.stringify(forged))).toBeNull();
+      expect(parseLedgerRow(JSON.stringify(forged))).toBeNull();
     });
   }
 
   test("native-anthropic: a Claude account row with no label parses", () => {
     const row = buildResponseRow(input("native-anthropic", "a1b2c3d4e5f6"));
     expect(row).toMatchObject({ provider: "native-anthropic", label: null });
-    expect(parseRow(serializeRow(row!)!)).toEqual(row);
+    expect(parseLedgerRow(serializeRow(row!)!)).toEqual(row);
   });
 
   test("a provider outside the table is never parsed", () => {
     const row = { ...buildResponseRow(input("grok-subscription", SINGLE_LOGIN_ACCOUNT_ID))! };
-    expect(parseRow(JSON.stringify({ ...row, provider: "x-ai" }))).toBeNull();
+    expect(parseLedgerRow(JSON.stringify({ ...row, provider: "x-ai" }))).toBeNull();
   });
 });

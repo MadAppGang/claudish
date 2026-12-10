@@ -26,7 +26,7 @@ const ENV_KEYS = [
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const { afterAll, afterEach, describe, expect, test } = await import("bun:test");
-const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, rmSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const scratch = mkdtempSync(join(tmpdir(), "claudish-follow-refusal-"));
@@ -44,7 +44,7 @@ const { runClaudeFollow, itemBindingKey, refusalKindOf, withFollowRefusal } = aw
   "./claude-follow.js"
 );
 const { ClaudeHandoffError } = await import("./claude-handoff.js");
-const { ClaudeCodeFactsMismatchError } = await import("./claude-import.js");
+const { claudeCodeLockPaths } = await import("../claude-code-facts.js");
 const { getAccountRegistry } = await import("./registry.js");
 const { resetAccountPoolsForTests } = await import("./pool.js");
 const { FOLLOW_REFUSALS_MAX, setStateStoreForTests } = await import("./state-store.js");
@@ -80,13 +80,17 @@ async function setup(): Promise<Setup> {
   return s;
 }
 
-/** Claude Code no longer carries one of the item facts claudish relies on. */
-const mismatch = () => [
-  { group: "item" as const, name: "service", expected: "Claude Code-credentials" },
-];
+/** Claude Code holds its refresh lock (made just now), or has released it. */
+function refreshLock(s: Setup, held: boolean): void {
+  const [lock] = claudeCodeLockPaths(s.fake.grant("read").binding.configDir);
+  if (!lock) throw new Error("no refresh lock path");
+  if (held) mkdirSync(lock, { recursive: true });
+  else rmSync(lock, { recursive: true, force: true });
+}
 
 /** One automatic follow H → T at `clock`, its refusal lines collected in `lines`. */
-function followAt(s: Setup, clock: number, lines: string[], facts = mismatch) {
+function followAt(s: Setup, clock: number, lines: string[], held = true) {
+  refreshLock(s, held);
   return runClaudeFollow(
     {
       grant: s.fake.grant("write"),
@@ -94,23 +98,37 @@ function followAt(s: Setup, clock: number, lines: string[], facts = mismatch) {
       to: T,
       item: itemBindingKey(s.fake.grant("read").binding),
     },
-    { ...s.deps, checkFacts: facts, now: () => clock, logLine: (l) => lines.push(l) }
+    { ...s.deps, now: () => clock, logLine: (l) => lines.push(l) }
   );
 }
 
 describe("a refused automatic switch", () => {
-  test("a facts mismatch is refused, recorded with its kind, and logged once", async () => {
+  test("a held Claude Code lock is refused, recorded with its kind, and logged once", async () => {
     const s = await setup();
     const lines: string[] = [];
     const at = Date.now();
     const result = await followAt(s, at, lines);
-    expect(result).toMatchObject({ outcome: "refused", refusal: "facts-mismatch", from: H, to: T });
+    expect(result).toMatchObject({ outcome: "refused", refusal: "locked", from: H, to: T });
     const recorded = s.state.followSnapshot({ force: true }).followRefusals;
     expect(recorded).toHaveLength(1);
-    expect(recorded?.[0]).toMatchObject({ at, from: H, to: T, kind: "facts-mismatch" });
-    expect(recorded?.[0]?.reason).toContain("item service");
+    expect(recorded?.[0]).toMatchObject({ at, from: H, to: T, kind: "locked" });
+    expect(recorded?.[0]?.reason).toContain("saving its login");
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("refused (facts-mismatch)");
+    expect(lines[0]).toContain("refused (locked)");
+    // The switch history's row: in the raw ledger, with the refusal's kind.
+    const { flushUsageLedger } = await import("./ledger/ledger-writer.js");
+    const { parseLedgerRow, utcDay } = await import("./ledger/ledger-row.js");
+    const { usageRawPath } = await import("./paths.js");
+    await flushUsageLedger();
+    const rows = readFileSync(usageRawPath(utcDay(at), s.env), "utf8")
+      .split("\n")
+      .map((l) => (l ? parseLedgerRow(l) : null));
+    expect(rows.find((r) => r?.kind === "switch-refused")).toMatchObject({
+      at,
+      from: H,
+      to: T,
+      refusal: "locked",
+    });
   });
 
   test("the same refusal again writes no second log line and keeps one entry, its time moved", async () => {
@@ -134,7 +152,7 @@ describe("a refused automatic switch", () => {
     const first = Date.now();
     await followAt(s, first, lines);
     expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
-    const result = await followAt(s, first + 61_000, lines, () => []);
+    const result = await followAt(s, first + 61_000, lines, false);
     expect(result.outcome).toBe("switched");
     expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
   });
@@ -143,25 +161,13 @@ describe("a refused automatic switch", () => {
     const s = await setup();
     await followAt(s, Date.now(), []);
     expect(s.state.followSnapshot({ force: true }).followRefusals).toHaveLength(1);
+    refreshLock(s, false);
     await runSwitch(s);
     expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
   });
 });
 
-describe("a switch by hand that the facts check refuses", () => {
-  test("is recorded as facts-mismatch, so usage claude says switching is blocked", async () => {
-    const s = await setup();
-    const { claudeBackend } = await import("../../accounts-cli/backends/pool-claude.js");
-    const backend = claudeBackend({
-      grantAccess: (_env, mode) => s.fake.grant(mode),
-      handoff: { ...s.deps, checkFacts: mismatch },
-    });
-    await expect(backend.switchTo!({ id: T }, { yes: true })).rejects.toThrow(/does not match/u);
-    const recorded = s.state.followSnapshot({ force: true }).followRefusals;
-    expect(recorded).toHaveLength(1);
-    expect(recorded?.[0]).toMatchObject({ to: T, kind: "facts-mismatch" });
-  });
-
+describe("a switch by hand", () => {
   test("a refusal about the target alone (its login) is not recorded as switching blocked", async () => {
     const s = await setup();
     const { claudeBackend } = await import("../../accounts-cli/backends/pool-claude.js");
@@ -208,7 +214,6 @@ describe("the record", () => {
   });
 
   test("each refusal's kind comes from its error", () => {
-    expect(refusalKindOf(new ClaudeCodeFactsMismatchError("x"))).toBe("facts-mismatch");
     expect(refusalKindOf(new ClaudeHandoffError("x", 1, "relogin-required"))).toBe(
       "relogin-required"
     );
@@ -258,7 +263,7 @@ describe("one ordered transition: a verified completion and refusals", () => {
     const lines: string[] = [];
     const first = Date.now();
     await followAt(s, first, lines);
-    const result = await followAt(s, first + 61_000, lines, () => []);
+    const result = await followAt(s, first + 61_000, lines, false);
     expect(result.outcome).toBe("switched");
     const snap = s.state.followSnapshot({ force: true });
     expect(snap.followRefusals).toBeUndefined();
@@ -331,43 +336,6 @@ describe("refusals cleared or kept by the other completion paths", () => {
   });
 });
 
-describe("a manual facts-mismatch refusal names accounts by id", () => {
-  test("switching by email records the resolved id as `to` and the held row as `from`", async () => {
-    const s = await setup();
-    const doc = JSON.parse(readFileSync(s.config, "utf8"));
-    const rows = doc.subscriptionAccounts["native-anthropic"].accounts;
-    for (const row of rows) row.identity.email = `${row.label}@example.invalid`;
-    writeFileSync(s.config, JSON.stringify(doc));
-    getAccountRegistry().invalidate();
-    // claudish's sticky `active` names T, which is not the account in Claude Code's login.
-    await s.state.setActive("native-anthropic", T);
-    const { runClaudeHandoff } = await import("./claude-handoff.js");
-    await expect(
-      runClaudeHandoff({
-        to: { selector: "target@example.invalid", yes: true },
-        grant: s.fake.grant("write"),
-        deps: { ...s.deps, checkFacts: mismatch },
-      })
-    ).rejects.toThrow(/does not match/u);
-    const recorded = s.state.followSnapshot({ force: true }).followRefusals;
-    expect(recorded?.[0]).toMatchObject({ from: H, to: T, kind: "facts-mismatch" });
-  });
-
-  test("a selector that names no single account records `to` as empty", async () => {
-    const s = await setup();
-    const { runClaudeHandoff } = await import("./claude-handoff.js");
-    await expect(
-      runClaudeHandoff({
-        to: { selector: "nobody@example.invalid", yes: true },
-        grant: s.fake.grant("write"),
-        deps: { ...s.deps, checkFacts: mismatch },
-      })
-    ).rejects.toThrow();
-    const recorded = s.state.followSnapshot({ force: true }).followRefusals;
-    expect(recorded?.[0]).toMatchObject({ from: H, to: "", kind: "facts-mismatch" });
-  });
-});
-
 describe("the stored and printed reason", () => {
   test("C0 and C1 control characters are removed before the reason is stored", () => {
     const out = withFollowRefusal(
@@ -433,6 +401,7 @@ describe("a refusal ordered by when it was decided", () => {
       }
       return real(fn);
     }) as typeof s.state.commitFollow;
+    refreshLock(s, true);
     const result = await runClaudeFollow(
       {
         grant: s.fake.grant("write"),
@@ -440,7 +409,7 @@ describe("a refusal ordered by when it was decided", () => {
         to: T,
         item: itemBindingKey(s.fake.grant("read").binding),
       },
-      { ...s.deps, checkFacts: mismatch, now: () => clock, logLine: () => {} }
+      { ...s.deps, now: () => clock, logLine: () => {} }
     );
     expect(fired).toBe(true);
     expect(result.outcome).toBe("refused");
@@ -515,19 +484,21 @@ describe("what an early refusal records and logs", () => {
 });
 
 describe("a switch whose config write failed after Claude Code's item took T", () => {
-  test("is not recorded as switching blocked; the result says the next switch repairs it", async () => {
+  test("the item is written back, and the refusal is recorded like any other", async () => {
     const s = await setup();
     const { claudeCodeGlobalConfigPath } = await import("../claude-code-facts.js");
     const lock = `${claudeCodeGlobalConfigPath(s.env)}.lock`;
     mkdirSync(lock);
     try {
-      const result = await followAt(s, Date.now(), [], () => []);
+      const result = await followAt(s, Date.now(), [], false);
       expect(result.outcome).toBe("refused");
-      expect(result.reason).toMatch(/^Claude Code still shows .*Run this again/u);
+      expect(result.reason).toContain("the login from before was written back");
     } finally {
       rmSync(lock, { recursive: true, force: true });
     }
-    expect(s.state.followSnapshot({ force: true }).followRefusals).toBeUndefined();
+    const recorded = s.state.followSnapshot({ force: true }).followRefusals;
+    expect(recorded).toHaveLength(1);
+    expect(recorded?.[0]).toMatchObject({ from: H, to: T, kind: "other" });
   });
 });
 
@@ -581,7 +552,6 @@ describe("round three: decision times on every path", () => {
         },
         {
           ...s.deps,
-          checkFacts: mismatch,
           now: () => clock,
           logLine: () => {},
           beforeSwitch: async () => {

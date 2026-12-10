@@ -3,11 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setConfigFileOverride } from "../../config-override.js";
-import {
-  type AllowanceReport,
-  allowanceReportSchema,
-  allowanceStatusAnswerSchema,
-} from "./allowance-report-schema.js";
+import { allowanceReportSchema } from "./allowance-report-schema.js";
 import { AllowanceService, _setAllowanceServiceForTests } from "./allowance-service.js";
 import baseline from "./allowance-slower-scenario.baseline.json";
 import { DEFAULT_ALLOWANCE_CONFIG, SLOWER_FACTOR } from "./allowance/constants.js";
@@ -15,6 +11,7 @@ import { simulate } from "./allowance/simulate.js";
 import { sticky } from "./allowance/strategies/sticky.js";
 import type { AccountView, ViewWindow } from "./allowance/types.js";
 import { _resetLedgerWriterForTests, flushUsageLedger } from "./ledger/ledger-writer.js";
+import { readMeasuredPriority } from "./priority.js";
 import { AccountRegistry, setAccountRegistryForTests } from "./registry.js";
 
 const H = 3_600_000;
@@ -130,18 +127,8 @@ async function report() {
   expect(allowanceReportSchema.safeParse(raw).success).toBe(true);
   return allowanceReportSchema.parse(raw);
 }
-function slower(r: AllowanceReport) {
-  expect(r.trajectory.slower).toBeDefined();
-  return r.trajectory.slower!;
-}
-function assertBlocked(r: AllowanceReport) {
-  const current = r.trajectory.blocked;
-  const reduced = slower(r).blocked;
-  expect(reduced.reduce((sum, b) => sum + b.probability, 0)).toBeLessThanOrEqual(
-    current.reduce((sum, b) => sum + b.probability, 0) + 0.05
-  );
-  if (current.length === 0) expect(reduced).toEqual([]);
-}
+/** The `slower` block an older claudish emitted; current reports no longer carry it. */
+const OLDER_SLOWER = { factor: 0.667, switches: [], blocked: [] };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "allowance-slower-scenario-"));
@@ -198,111 +185,69 @@ afterEach(async () => {
 });
 
 describe("MTL-298 slower scenario black-box contract", () => {
-  test("C1 current reports include slower and older v1 reports may omit it", async () => {
+  test("C1 current reports carry no slower rerun; an older v1 report that does still parses", async () => {
     seed();
     const r = await report();
-    slower(r);
-    delete r.trajectory.slower;
-    expect(allowanceReportSchema.safeParse(r).success).toBe(true);
+    expect(r.trajectory.slower).toBeUndefined();
+    const older = structuredClone(r);
+    older.trajectory.slower = OLDER_SLOWER;
+    expect(allowanceReportSchema.safeParse(older).success).toBe(true);
   }, 30000);
 
-  test("C2 slower factor equals 0.667 and is strictly between zero and one", async () => {
+  test("C2 an older report's slower factor must lie strictly between zero and one", async () => {
     seed();
     const r = await report();
-    expect(slower(r).factor).toBe(0.667);
-    expect(slower(r).factor).toBeGreaterThan(0);
-    expect(slower(r).factor).toBeLessThan(1);
     for (const factor of [0, 1, -0.1, 1.1]) {
       const changed = structuredClone(r);
-      slower(changed).factor = factor;
+      changed.trajectory.slower = { ...OLDER_SLOWER, factor };
       expect(allowanceReportSchema.safeParse(changed).success).toBe(false);
     }
   }, 30000);
 
-  test("C3 both scenarios share element schemas and switches are ordered by usual", async () => {
+  test("C3 switches are ordered by usual, and an invalid switch or run is refused", async () => {
     seed();
     const r = await report();
     expect(r.trajectory.switches!.some((s) => s.accountId === B)).toBe(true);
-    for (const scenario of [r.trajectory, slower(r)]) {
-      const switches = scenario.switches!;
-      expect(switches.map((s) => s.usual)).toEqual(switches.map((s) => s.usual).sort());
-      for (const s of switches) {
-        expect(Date.parse(s.soonest)).toBeLessThanOrEqual(Date.parse(s.usual));
-        expect(Date.parse(s.usual)).toBeLessThanOrEqual(Date.parse(s.latest));
-      }
+    const switches = r.trajectory.switches!;
+    expect(switches.map((s) => s.usual)).toEqual(switches.map((s) => s.usual).sort());
+    for (const s of switches) {
+      expect(Date.parse(s.soonest)).toBeLessThanOrEqual(Date.parse(s.usual));
+      expect(Date.parse(s.usual)).toBeLessThanOrEqual(Date.parse(s.latest));
     }
-    const exchanged = structuredClone(r);
-    exchanged.trajectory.switches = slower(r).switches;
-    exchanged.trajectory.blocked = slower(r).blocked;
-    slower(exchanged).switches = r.trajectory.switches!;
-    slower(exchanged).blocked = r.trajectory.blocked;
-    expect(allowanceReportSchema.safeParse(exchanged).success).toBe(true);
-    for (const target of ["current", "slower"]) {
-      for (const field of ["switches", "blocked"]) {
-        const changed = structuredClone(r);
-        const scenario = target === "current" ? changed.trajectory : slower(changed);
-        if (field === "switches")
-          scenario.switches = [{ ...r.trajectory.switches![0]!, probability: 1.01 }];
-        else
-          scenario.blocked = [
-            { from: r.generatedAt, to: r.generatedAt, kind: "invalid", probability: 1.01 },
-          ] as unknown as typeof scenario.blocked;
-        expect(allowanceReportSchema.safeParse(changed).success).toBe(false);
-      }
-    }
+    const badSwitch = structuredClone(r);
+    badSwitch.trajectory.switches = [{ ...r.trajectory.switches![0]!, probability: 1.01 }];
+    expect(allowanceReportSchema.safeParse(badSwitch).success).toBe(false);
+    const badRun = structuredClone(r);
+    badRun.trajectory.blocked = [
+      { from: r.generatedAt, to: r.generatedAt, kind: "invalid", probability: 1.01 },
+    ] as unknown as typeof badRun.trajectory.blocked;
+    expect(allowanceReportSchema.safeParse(badRun).success).toBe(false);
   }, 30000);
 
-  // allowance.md, "Not monotone, under any strategy": this seeded pool has no reset divergence.
-  test("C4 this seeded pool preserves shared takeover timing and probability within tolerance", async () => {
-    seed();
-    const r = await report();
-    expect(r.trajectory.switches!.some((s) => s.accountId === B)).toBe(true);
-    for (const reduced of slower(r).switches) {
-      const current = r.trajectory.switches!.find((s) => s.accountId === reduced.accountId);
-      if (!current) continue;
-      expect(Date.parse(reduced.usual)).toBeGreaterThanOrEqual(Date.parse(current.usual) - H);
-      expect(reduced.probability).toBeLessThanOrEqual(current.probability + 0.05);
-    }
-  }, 30000);
-
-  // allowance.md, "Not monotone, under any strategy": these seeded pools have no reset divergence.
-  test("C5 these seeded pools preserve blocked probability and gap regression checks", async () => {
+  test("C5 these seeded pools keep their blocked-run regression checks", async () => {
     seed([0.8, 0.8], [100, 120], 1e6);
     const blocked = await report();
     expect(blocked.trajectory.blocked.length).toBeGreaterThan(0);
-    assertBlocked(blocked);
     seed([0.1, 0.1], [72, 96], 100);
     const clear = await report();
     expect(clear.trajectory.blocked).toEqual([]);
-    assertBlocked(clear);
   }, 30000);
 
-  test("C6 C27 the report except slower matches the rounded additive v1 baseline", async () => {
+  test("C6 C27 the report matches the rounded additive v1 baseline", async () => {
     seed();
     const current = await report();
-    delete current.trajectory.slower;
     expect(roundFloats(current)).toEqual(roundFloats(baseline));
   }, 30000);
 
-  test("C7 no evidence produces empty slower switches and blocked runs", async () => {
-    const r = await report();
-    expect(r.evidence).toBe("none");
-    expect(slower(r).switches).toEqual([]);
-    expect(slower(r).blocked).toEqual([]);
-  });
-
-  test("C8 trajectory-only MCP answers preserve slower", async () => {
+  test("C10 a report writes the measured priority order: weekly allowance, most first", async () => {
     seed();
-    const r = await report();
-    slower(r);
-    const { accounts, alerts, burn, combined, sessions, ...partial } = r;
-    const answer = allowanceStatusAnswerSchema.parse({
-      contract_version: 1,
-      capabilities: ["allowance"],
-      sections: ["trajectory"],
-      allowance: partial,
-    });
-    expect(answer.allowance!.trajectory!.slower).toEqual(r.trajectory.slower);
+    await report();
+    const measured = readMeasuredPriority({ CLAUDISH_ACCOUNTS_DIR: accountsDir }, "openai-codex");
+    expect(measured?.at).toBe(T);
+    // The two accounts are the same size: within the uncertainty the list order stands.
+    expect(measured?.order).toEqual([A, B]);
+    expect(measured?.weeklyTokens[A]).toBeGreaterThan(0);
+    expect(measured?.weeklyTokens[B]).toBeGreaterThan(0);
   }, 30000);
 
   test("C9 sticky reset divergence creates a 7d gap only in the slower scenario", () => {
@@ -338,8 +283,10 @@ describe("MTL-298 slower scenario black-box contract", () => {
       };
     }
     const views = [account(A, 0, 300, 0.2, 2), account(B, 1, 10080, 1, 6)];
+    // Each account stops at its switch-at inside the hour, so A leaves its last 10% at every
+    // refill; this demand keeps the current path whole and the slower one short.
     const demand = Array.from({ length: 24 }, (_, hour) =>
-      hour >= 18 ? 0 : hour === 12 ? 1.5 : 0.5
+      hour >= 18 ? 0 : hour === 12 ? 2 : 0.4
     );
     const options = {
       now: T,
@@ -347,17 +294,25 @@ describe("MTL-298 slower scenario black-box contract", () => {
       thread: { account: A, lastSwitchAt: null, contextTokens: 0 },
       poolActive: A,
     };
-    const current = simulate(views, demand, DEFAULT_ALLOWANCE_CONFIG, options);
+    // A pool switch-at of 90%: sticky leaves A while it still holds 10%.
+    // A stay-then-move rule (`expiry`): priority fill returns to A at each refill and never leaves
+    // its 10 % behind, so the divergence this pins exists only under a rule that stays.
+    const config = {
+      ...DEFAULT_ALLOWANCE_CONFIG,
+      thresholds: { switchAt: 0.9 },
+      selectionOrder: "expiry" as const,
+    };
+    const current = simulate(views, demand, config, options);
     const reduced = simulate(
       views,
       demand.map((cu) => cu * SLOWER_FACTOR),
-      DEFAULT_ALLOWANCE_CONFIG,
+      config,
       options
     );
     expect(current.gaps).toEqual([]);
     expect(current.unserved.every((cu) => cu === 0)).toBe(true);
     expect(reduced.gaps.map((gap) => gap.kind)).toEqual(["7d"]);
     expect(reduced.unserved.flatMap((cu, hour) => (cu > 0 ? [hour] : []))).toEqual([16]);
-    expect(reduced.unserved[16]).toBeCloseTo(1 / 3, 8);
+    expect(reduced.unserved[16]).toBeCloseTo(1 / 5, 8);
   });
 });

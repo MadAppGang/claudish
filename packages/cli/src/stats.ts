@@ -143,6 +143,11 @@ export function initStats(_config: ClaudishConfig): void {
  * `__resetPredefinedStateForTests`: exported, `__`-prefixed, never called by
  * production code.
  */
+/** Initialized with the user's consent on: an event recorded now is kept. */
+export function statsReady(): boolean {
+  return initialized && statsEnabled;
+}
+
 export function __resetStatsForTests(): void {
   initialized = false;
   statsEnabled = false;
@@ -221,6 +226,14 @@ export function recordStats(partial: Partial<StatsEvent>): void {
     if (partial.leg_retries !== undefined) event.leg_retries = partial.leg_retries;
     // Same rule again: `request_role` is pushed in `eventToLogRecord` too.
     if (partial.request_role !== undefined) event.request_role = partial.request_role;
+    // An allowance event (`forecast-history.ts`): its kind and every `allowance_*` field set.
+    // Same rule: each is pushed in `eventToLogRecord`'s allowance branch too.
+    if (partial.event_kind !== undefined) {
+      event.event_kind = partial.event_kind;
+      const fields = event as unknown as Record<string, unknown>;
+      for (const [key, value] of Object.entries(partial))
+        if (key.startsWith("allowance_") && value !== undefined) fields[key] = value;
+    }
 
     appendEvent(event);
 

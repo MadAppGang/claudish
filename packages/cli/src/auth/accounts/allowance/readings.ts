@@ -26,19 +26,26 @@ export function windowKey(provider: AccountProvider, window: UsageWindow): Windo
   return window.slot;
 }
 
+function quantumOf(provider: AccountProvider, codex: number, claude: number): number {
+  if (provider === "openai-codex") return codex;
+  if (provider === "native-anthropic") return claude;
+  return 0;
+}
+
 /**
  * A snapshot's windows as readings, or null when it has none (no usable
  * snapshot, which is no information, §1.4). A window whose slot fails the name
- * pattern is dropped. `quantum` defaults to Codex's whole percent; Anthropic's
- * readings are exact.
+ * pattern is dropped. `quantum` is the whole percent both Codex and Claude
+ * report; any other provider's readings are taken as exact.
  */
 export function readingsFromSnapshot(
   provider: AccountProvider,
   usage: UsageSnapshot | null | undefined,
-  quantumCodex: number = DEFAULT_ALLOWANCE_CONFIG.QUANTUM_CODEX
+  quantumCodex: number = DEFAULT_ALLOWANCE_CONFIG.QUANTUM_CODEX,
+  quantumClaude: number = DEFAULT_ALLOWANCE_CONFIG.QUANTUM_CLAUDE
 ): WindowReading[] | null {
   if (!usage || usage.windows.length === 0) return null;
-  const quantum = provider === "openai-codex" ? quantumCodex : 0;
+  const quantum = quantumOf(provider, quantumCodex, quantumClaude);
   const readings: WindowReading[] = [];
   for (const window of usage.windows) {
     if (!WINDOW_NAME_PATTERN.test(window.slot)) continue;

@@ -40,11 +40,25 @@ const quantilesOf = <T extends z.ZodType>(t: T) =>
 const alertLevel = z.enum(["warn", "critical"]);
 const strategyName = z.enum(["sticky", "ebr", "lookahead"]);
 const evidence = z.enum(["none", "window-only", "partial", "full"]);
-const unit = z.enum(["cu", "account-fraction"]);
+const unit = z.enum(["tok", "account-fraction"]);
+
+const paceGapSchema = z.object({ kind: z.enum(["7d", "5h"]), start: iso, end: iso }).strict();
 const provenance = z.enum(["observed", "reset-inferred", "unknown"]);
 const semantics = z.enum(["fixed-start", "sliding", "unknown"]);
 const gapKind = z.enum(["7d", "5h"]);
 const exactness = z.enum(["single-session", "pro-rata", "external-unidentified", "uncalibrated"]);
+
+/**
+ * One span of the Claude API price (`apiPrice`, `accounts[].apiPriceWeek`): dollars to the cent
+ * (null: nothing priced), tokens, unpriced tokens.
+ */
+const apiPriceSpanSchema = z
+  .object({
+    usd: nonNegative.nullable(),
+    tokens: z.number().int().nonnegative(),
+    unpricedTokens: z.number().int().nonnegative(),
+  })
+  .strict();
 
 const accountSchema = z.object({
   label: z.string(),
@@ -72,6 +86,13 @@ const accountSchema = z.object({
   /** The quality of each estimate: `prior`, `coarse` or `calibrated`. */
   calibration: z.object({ beta: z.string(), kappa: z.string().nullable() }),
   /**
+   * How the account's size is known: `measured` (its own readings), `peer` (a
+   * measured account of the same plan), `assumed` (neither: the pool's typical
+   * size, an explicit assumption). Absent: no size (the report is in account
+   * fractions), or an older claudish.
+   */
+  sizing: z.enum(["measured", "peer", "assumed"]).optional(),
+  /**
    * The account the pool is on: `state.json` `active` read at report time, the
    * same predicate as `usage`. At most one is true; all are false when
    * no account is active or the active one is disabled or removed (it is then
@@ -89,7 +110,9 @@ const accountSchema = z.object({
   /**
    * The share of the account's GOVERNING window expected to expire unused at
    * its next governing reset `at`, as p10 / p50 / p90 over the trajectory's
-   * paths (a fraction of the window, the same in both units). Independent of
+   * paths: points of the whole window, the unit of the window's remaining
+   * share, so remaining − lost is the reserve above the switch-at mark plus the
+   * drain before `at` (the same in both units). Independent of
    * `horizonHours`: the simulation always reaches that reset. Resets apply at
    * hour starts, so demand between `at` and the next hour counts as spent (a
    * slight under-statement). Null for an unread account, a sliding governing
@@ -100,6 +123,27 @@ const accountSchema = z.object({
     .object({ at: iso, p10: fraction, p50: fraction, p90: fraction })
     .nullable()
     .optional(),
+  /**
+   * The allowance the account gives per week, in tokens (weighted by token type when the pool
+   * weighs them): its governing window's measured size, or a same-plan peer's, scaled to seven
+   * days. The measured priority order sorts by it. Absent: not measured.
+   */
+  weeklyTokens: nonNegative.optional(),
+  /** 1-based place in the order the switching rule fills accounts in. */
+  priority: z.number().int().min(1).optional(),
+  /** The order is the user's pin (every row carries it then); absent: measured or config order. */
+  priorityPinned: z.literal(true).optional(),
+  /**
+   * Whole days since the account last served a request claudish recorded; for an account that
+   * served none in the ledger, the ledger's age (unused at least that long). Absent: no ledger.
+   */
+  unusedDays: z.number().int().nonnegative().optional(),
+  /**
+   * What the account's own last 7 days of use would cost on the metered Claude API, at the cloud
+   * models catalog's prices (the same rule as `apiPrice`, grouped by the account that served each
+   * row). Absent: a Codex pool, nothing priced in the catalog, or an older claudish.
+   */
+  apiPriceWeek: apiPriceSpanSchema.optional(),
 });
 
 const remedySchema = z.object({
@@ -196,6 +240,25 @@ const trajectorySchema = z.object({
    */
   switches: z.array(switchSchema).optional(),
   /**
+   * The representative path's every takeover (the one future `switches` draws),
+   * returns included, in time order. Absent when none, or from an older claudish.
+   */
+  takeovers: z.array(z.object({ accountId: z.string(), at: iso }).strict()).optional(),
+  /**
+   * The account the paths start on (`accounts[].id`), the one the panel draws first: for the
+   * Claude pool the account being spent now by evidence. Null when it is no read account.
+   * Absent with no evidence, or from an older claudish.
+   */
+  startAccountId: z.string().nullable().optional(),
+  /**
+   * Where that path has each account out of service: from the end of a stretch
+   * it served to the refill of its most-spent window, with that window's
+   * simulated used share when it stopped. Absent when none.
+   */
+  exhaustedByAccount: z
+    .array(z.object({ accountId: z.string(), from: iso, to: iso, usedFraction: fraction }).strict())
+    .optional(),
+  /**
    * The same simulated paths again with every hour's demand × `factor` (0.667,
    * "a third less busy"), each on its own capacity draw: `switches` and
    * `blocked` by exactly the rules above. The forecast panel draws its `slower`
@@ -214,6 +277,73 @@ const trajectorySchema = z.object({
       blocked: z.array(blockedSchema),
     })
     .optional(),
+  /**
+   * The drawn path's gaps (the same path as `takeovers`): each blocked stretch, open-ended
+   * (`end` null) when still blocked at the horizon, with the share of all paths blocked over it,
+   * a level (24 h or more: critical) and the accounts whose windows block it. Absent: no gap.
+   */
+  gaps: z
+    .array(
+      z
+        .object({
+          start: iso,
+          end: iso.nullable(),
+          hours: nonNegative,
+          probability: fraction,
+          level: z.enum(["warn", "critical"]),
+          accountIds: z.array(z.string()),
+        })
+        .strict()
+    )
+    .optional(),
+  /**
+   * The drawn path's coming week: the accounts it serves from, of the read accounts, and the
+   * allowance (to each account's switch-at) left unused at each account's next refill, as a
+   * share and in tokens (absent in account-fraction).
+   */
+  weekUnused: z
+    .object({
+      accountsInUse: z.number().int().nonnegative(),
+      accounts: z.number().int().nonnegative(),
+      unusedShare: fraction,
+      unusedTokens: nonNegative.optional(),
+    })
+    .strict()
+    .optional(),
+  /**
+   * Accounts like the pool's typical one that would serve the drawn path's unserved demand:
+   * 0 keeps up, 20 means 20 or more; `at` the window of its first gap.
+   */
+  /**
+   * Per hour of the horizon (at most 168 entries, from `start`): the drawn path's served tokens
+   * by the account serving them, in serving order ([] for an hour nothing served; more than one
+   * part for an hour split at a switch), and demand (served + unserved) across all paths. In
+   * tokens; absent in account-fraction.
+   */
+  hourly: z
+    .object({
+      start: iso,
+      stepHours: z.literal(1),
+      served: z.array(z.array(z.object({ accountId: z.string(), tokens: nonNegative }).strict())),
+      demand: z
+        .object({
+          p10: z.array(nonNegative),
+          p50: z.array(nonNegative),
+          p90: z.array(nonNegative),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict()
+    .optional(),
+  accountsNeeded: z
+    .object({
+      add: z.number().int().nonnegative(),
+      at: z.enum(["week", "5h"]),
+      pace: z.enum(["short", "long"]),
+    })
+    .strict()
+    .optional(),
   /** The server-rendered sparkline: only the closed glyph set, so a reader can draw it verbatim. */
   spark48: z.string().regex(/^[▁▂▃▄▅▆▇█▒▓┊ ]*$/u),
 });
@@ -224,7 +354,7 @@ const trajectorySchema = z.object({
  * cell is the current, partial hour. Every `accounts[]` entry comes first, in
  * that order and all zeros when unused, then any other account (disabled or
  * removed) that served in the span. A positive cell is at least 1, so an hour
- * an account served never reads as idle. `unit` is always cu, whatever the
+ * an account served never reads as idle. `unit` is always tok, whatever the
  * report's `unit`. `censored` lists `[cell, minutes]` (ascending, minutes
  * 1–60) when the POOL had no eligible account: such a cell's cu is what was
  * served, so a zero there means blocked, not idle; a blockage still in
@@ -237,7 +367,7 @@ const usageSchema = z.object({
   start: iso,
   stepHours: z.literal(1),
   hours: z.literal(336),
-  unit: z.literal("cu"),
+  unit: z.literal("tok"),
   coveredFrom: iso.nullable(),
   accounts: z.array(
     z.object({
@@ -307,7 +437,19 @@ export const allowanceReportSchema = z.object({
     long: nonNegative.nullable(),
     short: nonNegative.nullable(),
     /**
-     * The safe pace in `unit` (cu/h): the highest burn rate at which no 7d gap
+     * Tokens per hour over the last 7 days, a plain mean over the hours the
+     * ledger covers in them (`weekRate`); null under a day of ledger. Absent
+     * from an older claudish.
+     */
+    week: nonNegative.nullable().optional(),
+    /**
+     * The hours `week` covers: 168, or fewer while the ledger is younger than a week. Label
+     * the figure with this span ("since Dec 2", "last 3.4 days"), never "last 7 days" when it
+     * is under 168. Null under a day of ledger. Absent from an older claudish.
+     */
+    weekHours: nonNegative.nullable().optional(),
+    /**
+     * The safe pace in tokens per hour (tok/h): the highest burn rate at which no 7d gap
      * of 1 h or more is projected over the alert simulation horizon (to the
      * latest governing reset + 24 h, at least 96 h; NOT `horizonHours`), with
      * the forecast's hour-of-week profile and the alert model. Under an active
@@ -326,11 +468,60 @@ export const allowanceReportSchema = z.object({
   alerts: z.array(alertSchema),
   blockedNow: z.boolean(),
   /**
-   * The last refused switch of the Claude pool (every refused automatic switch, and a switch by
-   * hand refused by the facts check), while none has gone through since (`state.json`
-   * `followRefusals`, newest): when, from the account in Claude Code's login to the
-   * one it was to move to (`accounts[].id`), the closed reason, and the refusal's own text (paths
-   * and fact names, never token material). Absent (or null): not blocked, a Codex pool, or an
+   * The fewest extra accounts like the pool's typical one (its median W; in
+   * account-fraction, one account-window) that leave the alert model's own
+   * simulation with no `at` gap (week first, then 5h) at the `pace` rate
+   * through the horizon. 0: the pool keeps up. 20 means 20 or more. null: no
+   * evidence or no read account, so no capacity to copy. Absent: an older
+   * claudish.
+   */
+  accountsNeeded: z
+    .object({
+      add: z.number().int().min(0).max(20),
+      at: z.enum(["week", "5h"]),
+      pace: z.enum(["short", "long"]),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  /**
+   * The forecast at this week's pace as one deterministic simulation (the run
+   * `accountsNeeded` and the safe-pace scan read): its gaps of an hour or more,
+   * and the same simulation at `slowerFactor` × the pace. A gap is listed
+   * exactly when `accountsNeeded.add` > 0. null with no evidence; absent from
+   * an older claudish.
+   */
+  paceForecast: z
+    .object({
+      slowerFactor: z.number().gt(0).lt(1),
+      gaps: z.array(paceGapSchema),
+      slowerGaps: z.array(paceGapSchema),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  /**
+   * The one process that switches Claude Code's login for every session (the
+   * lease in `state.json`): its session name, whether it is a launch or the
+   * auto-switch screen, since when, and whether it is the process that wrote
+   * this report. null: no session switches now (the next eligible one takes
+   * over at its next check), or a Codex pool. Absent: an older claudish.
+   */
+  switcher: z
+    .object({
+      session: z.string().min(1).max(80),
+      kind: z.enum(["launch", "autoswitch"]),
+      since: iso,
+      self: z.boolean(),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  /**
+   * The last refused automatic switch of the Claude pool, while none has gone through since
+   * (`state.json` `followRefusals`, newest): when, from the account in Claude Code's login to the
+   * one it was to move to (`accounts[].id`), the closed reason, and the refusal's own text (never
+   * token material). Absent (or null): not blocked, a Codex pool, or an
    * older claudish.
    */
   switchBlocked: z
@@ -340,6 +531,21 @@ export const allowanceReportSchema = z.object({
       to: z.string(),
       kind: z.enum(FOLLOW_REFUSAL_KINDS),
       reason: z.string().max(600),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  /**
+   * What the Claude pool's use in the last 7 and 30 days would cost on the metered Claude API,
+   * priced from the cloud models catalog per model and token type (`api-price.ts`): per span the
+   * dollars (null when no token in it is priced), the tokens used, and those no price covered.
+   * Null: a Codex pool, the catalog prices no Claude API connection, or the ledger could not be
+   * read. Absent: an older claudish.
+   */
+  apiPrice: z
+    .object({
+      lastWeek: apiPriceSpanSchema,
+      lastMonth: apiPriceSpanSchema,
     })
     .strict()
     .nullable()
@@ -412,9 +618,31 @@ export const allowanceStatusAnswerSchema = z
     sections: z.array(z.enum(ALLOWANCE_REPORT_SECTIONS)).min(1).optional(),
     allowance: partialReport.nullable(),
     reason: z.string().optional(),
+    /** With `render`: the header only, and the panel or band row as styled lines. */
+    rendered: z
+      .object({
+        part: z.enum(["row", "panel"]),
+        columns: z.number().int().min(20).max(400),
+        renderedAt: iso,
+        styles: z.array(
+          z
+            .object({
+              fg: z.string().optional(),
+              bg: z.string().optional(),
+              bold: z.literal(true).optional(),
+            })
+            .strict()
+        ),
+        lines: z.array(
+          z.array(z.union([z.string(), z.tuple([z.string(), z.number().int().nonnegative()])]))
+        ),
+      })
+      .optional(),
   })
   .superRefine((answer, ctx) => {
     if (answer.allowance === null) return;
+    // A rendered answer carries the report's header and no section.
+    if (answer.rendered !== undefined && answer.sections === undefined) return;
     const wanted: readonly AllowanceReportSection[] =
       answer.sections ?? ALLOWANCE_REPORT_SECTIONS_V1_BASE;
     for (const section of wanted) {

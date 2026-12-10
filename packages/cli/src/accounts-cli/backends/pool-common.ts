@@ -70,6 +70,7 @@ export function poolRows(
         ? { notSwitchable: "can't switch to it now" }
         : {}),
       enabled: row.record.enabled,
+      ...(view.maximum ? { maximum: view.maximum } : {}),
     };
   });
 }

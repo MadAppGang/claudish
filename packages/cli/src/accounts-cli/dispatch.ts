@@ -8,13 +8,23 @@
  * is unknown.
  */
 
-import type { AccountBackend, AccountRef, AccountRow, LoginRunner } from "./backend.js";
+import type {
+  AccountBackend,
+  AccountRef,
+  AccountRow,
+  AutoSwitchChoice,
+  LiveAccounts,
+  LoginRunner,
+  PendingSwitch,
+  ScreenSwitchAsk,
+  ScreenSwitchKind,
+} from "./backend.js";
 import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./capabilities.js";
 import { AccountCancelled, AccountCommandError } from "./errors.js";
 import type { AccountCommand } from "./grammar.js";
 import { accountHelp } from "./help.js";
 import { openAccountSelector } from "./selector-gate.js";
-import { RELOGIN_REQUIRED } from "./views/account-table.js";
+import { LOG_IN_AGAIN } from "./views/account-table.js";
 
 export interface AccountCommandResult {
   stdout: string[];
@@ -30,7 +40,14 @@ export type AccountChoice =
   | { kind: "add" }
   /** The `remove` key, confirmed in the selector. */
   | { kind: "remove"; row: AccountRow }
+  /** The `f` key of the live view: open the auto-switch screen. */
+  | { kind: "auto" }
+  /** `[` / `]`: the priority order with one account moved; `focus` is that account. */
+  | { kind: "priority"; order: string[]; focus: string }
   | { kind: "cancel" };
+
+/** The refusal of `autoswitch` with no terminal to draw on. */
+export const AUTOSWITCH_NEEDS_TERMINAL = "autoswitch needs a terminal";
 
 /** What the selector shows besides the rows. */
 export interface SelectorExtras {
@@ -42,6 +59,12 @@ export interface SelectorExtras {
   add?: boolean;
   /** Offers the `remove` key. */
   remove?: boolean;
+  /** Offers `[` / `]`: the rows are the priority order, and a moved one is pinned. */
+  reorder?: boolean;
+  /** The live switch view's source: usage refreshed, automatic switching, the `f` key. */
+  live?: LiveAccounts;
+  /** Reads the rows again, for a choice whose row the selector's rows no longer list. */
+  reread?: () => Promise<AccountRow[]>;
 }
 
 export interface AccountDispatchDeps {
@@ -57,6 +80,16 @@ export interface AccountDispatchDeps {
       rows: AccountRow[];
     } & SelectorExtras
   ): Promise<AccountChoice>;
+  /** Opens the auto-switch screen; reached only with a terminal on both sides. */
+  autoSwitch?(input: {
+    entry: ProviderAccounts;
+    rows: AccountRow[];
+    live: LiveAccounts;
+    notice?: string;
+    focusId?: string;
+    /** A request this screen waits on the owner for; it shows the answer when it comes. */
+    pending?: PendingSwitch;
+  }): Promise<AutoSwitchChoice>;
   /**
    * The runner that shows a provider's own login inside a dialog titled
    * `title`; used for a login started from a selector.
@@ -136,6 +169,9 @@ export async function runAccountCommand(
   deps: AccountDispatchDeps
 ): Promise<AccountCommandResult> {
   if (command.help) return ok([accountHelp(command.verb)]);
+  // `autoswitch` is `switch claude` opened on the auto-switch screen.
+  if (command.verb === "autoswitch")
+    return runAccountCommand({ ...command, verb: "switch", auto: true }, deps);
   try {
     if (!command.provider) return await withoutProvider(command, deps);
     return await withProvider(command, command.provider.entry, deps);
@@ -224,6 +260,17 @@ async function withProvider(
     return ok(await need(backend.setFollow).call(backend, command.follow));
   }
 
+  // The selector and the auto-switch screen open on the account the harness holds now: its login
+  // is adopted before the rows their first frame draws are read. A named switch adopts in itself.
+  if (
+    command.verb === "switch" &&
+    command.account === undefined &&
+    command.id === undefined &&
+    backend.adoptLogin &&
+    openAccountSelector({ ...deps.terminal, accountGiven: false })
+  ) {
+    await backend.adoptLogin();
+  }
   let rows: AccountRow[];
   try {
     rows = await backend.rows();
@@ -284,6 +331,12 @@ async function withProvider(
 
   // remove, switch: an existing account, named or chosen.
   if (named && !row) return fail(1, `${head(command)}: ${noSuchAccount(entry, command)}`);
+  if (command.verb === "switch" && command.auto) {
+    const terminal = openAccountSelector({ ...deps.terminal, accountGiven: false });
+    if (!terminal || !deps.autoSwitch || !deps.selectAccount || !backend.live) {
+      return fail(2, AUTOSWITCH_NEEDS_TERMINAL);
+    }
+  }
   if (command.verb === "switch") {
     if (row) return ok(await switchOrLogin(command, backend, row));
     return inSelector(command, entry, rows, deps, backend, async (choice) => {
@@ -327,9 +380,10 @@ async function switchOrLogin(
   const ref = { id: target.id };
   // An automatic switch (`--if-exhausted`, a detached child) always runs the follow, which answers
   // with its one JSON line; it never starts an interactive login.
-  // An account whose login was rejected cannot be switched to by hand: log it in,
-  // and the login makes it the active one.
-  if (command.ifExhausted === undefined && target.table.status === RELOGIN_REQUIRED) {
+  // An account whose own stored login was rejected cannot be switched to by hand: log it in,
+  // and the login makes it the active one. Only that: a row whose Claude Code login item and
+  // config file disagree is switched, which settles it, and never logged in.
+  if (command.ifExhausted === undefined && target.table.status === LOG_IN_AGAIN) {
     return backend.signIn({ ref }, signIn);
   }
   return need(backend.switchTo).call(backend, ref, {
@@ -391,8 +445,11 @@ function neighbourOf(
   return (next ?? previous ?? after[0])?.id;
 }
 
-/** A chosen action other than a removal, which the selector runs itself. */
-type SelectorAction = Exclude<AccountChoice, { kind: "cancel" } | { kind: "remove" }>;
+/** A chosen action other than a removal or the auto-switch screen, which the selector runs itself. */
+type SelectorAction = Exclude<
+  AccountChoice,
+  { kind: "cancel" } | { kind: "remove" } | { kind: "auto" } | { kind: "priority" }
+>;
 
 /** One chosen action's outcome, and the line the reopened selector shows for it. */
 async function runChosen(
@@ -426,6 +483,15 @@ async function runChosen(
  *
  * In `switch`, a removal confirmed in the selector runs what `remove <account>
  * --yes` runs, and the cursor comes back on the row next to the removed one.
+ *
+ * In `switch` on a backend with a live view (Claude), the selector refreshes
+ * usage and switches automatically while open (`LiveAccounts`). The refresh in
+ * flight ends before any chosen action runs and before esc returns, and the
+ * lines of the switches it made are printed with the actions' lines.
+ *
+ * `f` there opens the auto-switch screen ({@link inScreen}); esc there comes
+ * back to the selector, Ctrl+C leaves the command. `claudish autoswitch` opens
+ * the screen alone: no selector before or after it, and esc ends the command.
  */
 async function inSelector(
   command: AccountCommand,
@@ -437,22 +503,85 @@ async function inSelector(
 ): Promise<AccountCommandResult> {
   const add = command.verb === "switch" && backend.loginDecidesAccount === true;
   const remove = command.verb === "switch";
+  // Built only when the selector can open: without a terminal nothing is read or switched.
+  const live =
+    command.verb === "switch" &&
+    backend.live !== undefined &&
+    openAccountSelector({ ...deps.terminal, accountGiven: false })
+      ? backend.live()
+      : undefined;
   const offered: SelectorExtras = {
     ...(add ? { add } : {}),
     ...(remove ? { remove } : {}),
+    ...(live ? { live, reread: () => backend.rows() } : {}),
+    ...(live && backend.setPriority ? { reorder: true } : {}),
   };
   const stdout: string[] = [];
   const stderr: string[] = [];
   let last: AccountCommandResult | undefined;
   let current = rows;
   let extras: SelectorExtras = offered;
+  // The automatic switches the live view made, printed in the order they happened.
+  const drained = async (): Promise<string[]> => {
+    if (!live) return [];
+    await live.settle();
+    return live.drain();
+  };
+  const finished = (): AccountCommandResult =>
+    stdout.length === 0 && stderr.length === 0 && !last
+      ? LEFT
+      : { stdout, stderr, exitCode: last?.exitCode ?? 0 };
+  // The auto-switch screen until it is left; false when Ctrl+C leaves the command.
+  const screen = async (): Promise<boolean> => {
+    if (!live || !deps.autoSwitch) return true;
+    const left = await inScreen(command, entry, current, deps, backend, live, act);
+    stdout.push(...left.stdout);
+    stderr.push(...left.stderr);
+    if (left.last) last = left.last;
+    try {
+      current = await backend.rows();
+    } catch {
+      /* the selector shows the rows it had */
+    }
+    extras = { ...offered, ...(left.notice === undefined ? {} : { notice: left.notice }) };
+    return left.kind === "back";
+  };
+  // `claudish autoswitch` is a screen of its own: no selector before it, and leaving it ends the
+  // command. Only the selector's `f` comes back to the selector.
+  if (command.auto) {
+    await screen();
+    return finished();
+  }
   for (;;) {
     const choice = await choose(command, entry, current, deps, backend, extras);
     if ("result" in choice) {
-      if (!last) return choice.result;
-      return { stdout, stderr, exitCode: last.exitCode };
+      stdout.push(...(await drained()));
+      if (!last && stdout.length === 0) return choice.result;
+      return { stdout, stderr, exitCode: last?.exitCode ?? choice.result.exitCode };
     }
     if (choice.kind === "cancel") return LEFT;
+    stdout.push(...(await drained()));
+    if (choice.kind === "auto") {
+      if (!(await screen())) return finished();
+      continue;
+    }
+    if (choice.kind === "priority") {
+      const order = choice.order;
+      const ran = await runChosen(command, () => need(backend.setPriority).call(backend, order));
+      last = ran.result;
+      stderr.push(...last.stderr);
+      try {
+        current = await backend.rows();
+      } catch {
+        /* the selector shows the rows it had */
+      }
+      extras = {
+        ...offered,
+        ...(ran.notice === undefined ? {} : { notice: ran.notice }),
+        focusId: choice.focus,
+      };
+      continue;
+    }
     const ran = await runChosen(command, () =>
       choice.kind === "remove"
         ? backend.remove({ id: choice.row.id }, { yes: true, disable: false, deleteFile: false })
@@ -486,6 +615,272 @@ async function inSelector(
   }
 }
 
+/** How the auto-switch screen was left, and what its changes printed. */
+interface ScreenLeft {
+  kind: "back" | "cancel";
+  /** The line the selector shows when it opens again. */
+  notice?: string;
+  stdout: string[];
+  stderr: string[];
+  last?: AccountCommandResult;
+}
+
+/**
+ * The auto-switch screen, kept open across the switch-at changes made in it:
+ * automatic switching is turned on first when it is off; each change runs
+ * with the screen closed, then the screen opens again at once with the
+ * change's line and a fresh refresh. `f` turns switching off or on and the
+ * screen stays open; esc goes back with the setting unchanged, Ctrl+C leaves
+ * the command. The
+ * lines of the automatic switches made while it was open are printed with
+ * the changes' lines.
+ */
+async function inScreen(
+  command: AccountCommand,
+  entry: ProviderAccounts,
+  rows: AccountRow[],
+  deps: AccountDispatchDeps,
+  backend: AccountBackend,
+  live: LiveAccounts,
+  act: (choice: SelectorAction) => Promise<string[]>
+): Promise<ScreenLeft> {
+  const out: ScreenLeft = { kind: "back", stdout: [], stderr: [] };
+  const record = (ran: { result: AccountCommandResult; cancelled: boolean }) => {
+    // The screen ran and closed normally: a refused action inside it is said on its notice line
+    // (and in the amber lines) and printed when it closes, but the command exits 0.
+    out.last = { ...ran.result, exitCode: 0 };
+    if (!ran.cancelled) out.stdout.push(...ran.result.stdout);
+    out.stderr.push(...ran.result.stderr);
+  };
+  const drain = async () => {
+    await live.settle();
+    out.stdout.push(...live.drain());
+  };
+  let notice: string | undefined;
+  const state = live.followState ? await live.followState().catch(() => undefined) : undefined;
+  if (state === "off") {
+    const ran = await runChosen(command, () => need(backend.setFollow).call(backend, "on"));
+    record(ran);
+    if (ran.result.exitCode !== 0) notice = ran.notice;
+  }
+  let current = rows;
+  let focusId: string | undefined;
+  // The one switcher: this screen switches for every session while it is open and no other
+  // session does; otherwise it asks the session that does.
+  const switcher = live.switcher;
+  await switcher?.claim().catch(() => false);
+  let pending: PendingSwitch | undefined;
+  /** Ask the owner to run `kind`; the request this screen then waits on, or undefined to run it here. */
+  const ask = async (
+    kind: ScreenSwitchKind,
+    accountId?: string,
+    name?: string
+  ): Promise<PendingSwitch | undefined> => {
+    if (!switcher) return undefined;
+    let asked: ScreenSwitchAsk;
+    try {
+      asked = await switcher.request(kind, accountId);
+    } catch (err) {
+      // Fail closed: the session that switches could not be asked, so nothing runs here either.
+      const reason = `the switching session could not be asked: ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        id: "unreachable",
+        owner: "the switching session",
+        kind,
+        ...(name === undefined ? {} : { name }),
+        outcome: async () => ({ outcome: "refused", reason }),
+      };
+    }
+    if (asked.kind === "run-here") return undefined;
+    return {
+      id: asked.id,
+      owner: asked.owner,
+      kind,
+      ...(name === undefined ? {} : { name }),
+      outcome: (id) => switcher.outcome(id),
+    };
+  };
+  // An action run with the screen open (a switch by hand, automatic switching on or off): the
+  // screen opens again at once with it as a local pending, says it is running, and shows its
+  // result line when it settles. Its lines are recorded, and the rows read again, as before.
+  let running: Promise<void> | undefined;
+  const runOpen = (
+    o: { kind: ScreenSwitchKind; name?: string; running: string },
+    action: () => Promise<string[]>,
+    after: (ran: Awaited<ReturnType<typeof runChosen>>) => Promise<void>
+  ) => {
+    const settled = runChosen(command, action).then(async (ran) => {
+      record(ran);
+      notice = ran.notice;
+      await after(ran);
+      try {
+        current = await backend.rows();
+      } catch {
+        /* the screen keeps the rows it had until its refresh reads them */
+      }
+      return ran;
+    });
+    running = settled.then(() => undefined);
+    live.acting?.(running);
+    notice = o.running;
+    pending = {
+      id: "here",
+      owner: "this session",
+      kind: o.kind,
+      ...(o.name === undefined ? {} : { name: o.name }),
+      local: true,
+      outcome: async () => {
+        const ran = await settled;
+        return {
+          outcome: ran.result.exitCode === 0 ? "done" : "refused",
+          ...(ran.notice === undefined ? {} : { notice: ran.notice }),
+        };
+      },
+    };
+  };
+  try {
+    for (;;) {
+      // At each opening, while automatic switching is on: an account added since gets its pairs
+      // approved. Never awaited by the screen: a refusal only means Claude Code asks.
+      void backend.syncAccountMoves?.().catch(() => undefined);
+      const choice = await need(deps.autoSwitch).call(deps, {
+        entry,
+        rows: current,
+        live,
+        ...(notice === undefined ? {} : { notice }),
+        ...(focusId === undefined ? {} : { focusId }),
+        ...(pending === undefined ? {} : { pending }),
+      });
+      // A wait goes with the screen that showed it. An action run here has settled before the
+      // screen answered; it is awaited again so its lines are recorded before the next one.
+      pending = undefined;
+      if (running) {
+        await running;
+        running = undefined;
+      }
+      await drain();
+      if (choice.kind === "cancel") return { ...out, kind: "cancel" };
+      if (choice.kind === "back") return out;
+      if (choice.kind === "stop" || choice.kind === "start") {
+        const on = choice.kind === "start";
+        const queued = await ask(on ? "follow-on" : "follow-off");
+        if (queued) {
+          pending = queued;
+          notice = askedNotice(queued);
+          continue;
+        }
+        runOpen(
+          {
+            kind: on ? "follow-on" : "follow-off",
+            running: `Turning auto-switch ${on ? "on" : "off"}…`,
+          },
+          () => need(backend.setFollow).call(backend, on ? "on" : "off"),
+          async (ran) => {
+            // The screen stays open either way. Off gives the switching back, so another session
+            // may take it; on takes it again when nobody holds it. A refused change keeps what was held.
+            if (ran.result.exitCode === 0) {
+              if (on) await switcher?.claim().catch(() => false);
+              else await switcher?.stop().catch(() => {});
+            }
+          }
+        );
+        continue;
+      }
+      if (choice.kind === "priority") {
+        // `[` / `]` pin the order shown; `r` goes back to the measured one.
+        const order = choice.order;
+        const ran = await runChosen(command, async () => {
+          if (!backend.setPriority) {
+            throw new AccountCommandError(1, `a priority order is not supported for ${entry.key}.`);
+          }
+          return backend.setPriority(order);
+        });
+        record(ran);
+        notice = ran.notice;
+        if (choice.focus !== undefined) focusId = choice.focus;
+        try {
+          current = await backend.rows();
+        } catch {
+          /* the screen keeps the rows it had until its refresh reads them */
+        }
+        continue;
+      }
+      if (choice.kind === "use") {
+        // The selector's own switch: the same path, grant, result lines and refusals as its ⏎.
+        // Resolved against the rows as they are now (another session may have switched since the
+        // screen opened); a failed read keeps the rows it had.
+        try {
+          current = await backend.rows();
+        } catch {
+          /* the rows it had */
+        }
+        const row = current.find((r) => r.id === choice.id);
+        focusId = choice.id;
+        if (!row) {
+          notice = `no ${entry.key} account has the id ${choice.id}.`;
+          continue;
+        }
+        if (row.table.status === "active") {
+          notice = `${row.table.account} is already active.`;
+          continue;
+        }
+        const queued = await ask("use", row.id, row.table.account);
+        if (queued) {
+          pending = queued;
+          notice = askedNotice(queued);
+          continue;
+        }
+        // A login (a row to log in again) or a question runs in this terminal: the screen closes
+        // for it, as before. Any other switch runs with the screen open.
+        const asks =
+          row.table.status === LOG_IN_AGAIN ||
+          (await backend.switchAsks?.().catch(() => true)) === true;
+        if (!asks) {
+          runOpen(
+            { kind: "use", name: row.table.account, running: `Switching to ${row.table.account}…` },
+            () => act({ kind: "row", row }),
+            async () => {}
+          );
+          continue;
+        }
+        const ran = await runChosen(command, () => act({ kind: "row", row }));
+        record(ran);
+        notice = ran.notice;
+        try {
+          current = await backend.rows();
+        } catch {
+          /* the screen keeps the rows it had until its refresh reads them */
+        }
+        continue;
+      }
+      const ran = await runChosen(command, () =>
+        choice.scope === "all"
+          ? need(backend.setSwitchAt).call(backend, choice.change)
+          : need(backend.setMaximum).call(backend, { id: choice.id }, choice.change)
+      );
+      record(ran);
+      notice = ran.notice;
+      focusId = choice.scope === "account" ? choice.id : focusId;
+      try {
+        current = await backend.rows();
+      } catch {
+        /* the screen keeps the rows it had until its refresh reads them */
+      }
+    }
+  } finally {
+    // An action still running ends before the screen gives the switching back.
+    if (running) await running.catch(() => {});
+    // Every way out of the screen, Ctrl+C included, gives the switching back.
+    await switcher?.stop().catch(() => {});
+  }
+}
+
+/** The notice while the screen waits on the owner: `Asked <owner> to switch to <name>.` */
+export function askedNotice(p: Pick<PendingSwitch, "owner" | "kind" | "name">): string {
+  if (p.kind === "use") return `Asked ${p.owner} to switch to ${p.name ?? "the account"}.`;
+  return `Asked ${p.owner} to turn auto-switch ${p.kind === "follow-on" ? "on" : "off"}.`;
+}
+
 /** `--id` narrows the rows first, so a name is matched only against that row. */
 function lookup(
   rows: AccountRow[],
@@ -515,8 +910,11 @@ async function choose(
   if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectAccount) {
     return { result: fail(2, refusalWithoutAccount(command, entry, rows)) };
   }
-  // The selector's rows may carry a usage read; a failed read shows the plain rows.
-  const shown = backend.selectorRows ? await backend.selectorRows().catch(() => rows) : rows;
+  // The selector's rows may carry a usage read; a failed read shows the plain rows. A live
+  // selector reads usage itself as soon as it is open, so it opens at once (at start and after an
+  // action such as a login) instead of over an empty screen while the same read runs first.
+  const shown =
+    backend.selectorRows && !extras.live ? await backend.selectorRows().catch(() => rows) : rows;
   const choice = await deps.selectAccount({ verb: command.verb, entry, rows: shown, ...extras });
   if (choice.kind === "cancel") return { result: LEFT };
   return choice;

@@ -134,20 +134,6 @@ export function closedHours(s: AllowanceState, now: Ms, cal: Calendar): HourPoin
   return out;
 }
 
-/** The open hour so far: its cu, its elapsed share e and its uncensored weight. */
-function openHour(s: AllowanceState, now: Ms, cal: Calendar): HourPoint & { elapsed: number } {
-  const hour = hourOf(now);
-  const b = s.demand.find((x) => x.hour === hour);
-  const minutes = Math.min(60, Math.max(b?.censoredMinutes ?? 0, openCensorMinutes(s, hour, now)));
-  return {
-    hour,
-    cu: b?.cu ?? 0,
-    weight: censorWeight(minutes),
-    elapsed: (now - hour) / HOUR_MS,
-    ...localHourFn(cal)(hour),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // The profile
 
@@ -296,8 +282,9 @@ export function demandProfile(
 
 /**
  * σ² = (ν0·σ0² + Σ_d log²((D_d + c)/(E_d + c))) / (ν0 + n_d), c = 0.05·ℓ, over
- * complete days with at least half their expected share uncensored. `E_d` is
- * the level BEFORE day d times its expected share: an out-of-sample error.
+ * complete days with at least half their expected share uncensored and at
+ * least one day's expected share read before them. `E_d` is the level BEFORE
+ * day d times its expected share: an out-of-sample error.
  */
 function dayVarianceOf(
   days: readonly DayTotal[],
@@ -310,8 +297,15 @@ function dayVarianceOf(
   const c = 0.05 * level;
   let sum = 0;
   let n = 0;
+  // The expected share read before day d. A level built on less than one day (a ledger that
+  // began late on its first day) is no forecast to judge a day by: two light hours made the
+  // next full day read as 27× its expectation, and σ² 2.0 drew hours of 3.7G tokens.
+  let seen = 0;
   for (const [i, d] of days.entries()) {
+    const seenBefore = seen;
+    seen += d.expected;
     if (d.hours < 24 || d.full <= 0 || d.expected / d.full < 0.5) continue;
+    if (i > 0 && seenBefore < 1) continue;
     const before = (i > 0 ? levels[i - 1] : levels[i]) ?? null;
     if (before === null) continue;
     const expected = before * d.expected;
@@ -373,42 +367,97 @@ export function profileFor(
 // ---------------------------------------------------------------------------
 // Burn rates
 
+const WEEK_H = 168;
+
 /**
- * ρ_L and ρ_S in claudish cu per hour. Each hour counts in proportion to its
- * expected demand, so an empty night (d ≈ 0 where f ≈ 0) moves neither rate.
- * Never memoized (§1.1).
+ * Plain tokens per hour over the `spanH` hours before `now`, the ledger's demand
+ * summed and divided by the hours it covers: the span, or less when the ledger
+ * began inside it (`recordedFrom`). Null when it covers under `minH` hours.
+ */
+function spanRate(
+  s: AllowanceState,
+  now: Ms,
+  spanH: number,
+  minH: number
+): { rate: number; hours: number } | null {
+  const from = now - spanH * HOUR_MS;
+  const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+  if (first === null) return null;
+  const covered = Math.min(spanH, (now - Math.max(first, from)) / HOUR_MS);
+  if (!(covered >= minH)) return null;
+  // The ledger keeps hours. An hour that began before the span counts for the part of it inside
+  // the span, as if spread evenly over the hour; counted whole, the 2-hour rate would carry up
+  // to a whole extra hour and fall by it in one step at the next hour. The current hour's tokens
+  // all came before `now`, so it counts whole.
+  let total = 0;
+  for (const b of s.demand) {
+    if (!(b.hour + HOUR_MS > from && b.hour < now)) continue;
+    total += b.hour < from ? b.cu * ((b.hour + HOUR_MS - from) / HOUR_MS) : b.cu;
+  }
+  return { rate: total / covered, hours: covered };
+}
+
+export interface RateSpans {
+  /** The last 2 hours. */
+  short: number | null;
+  /** The last day. */
+  long: number | null;
+  /** The last 7 days, or since the ledger began when that is shorter (`weekHours`). */
+  week: number | null;
+  /** The hours `week` covers: 168, or fewer while the ledger is younger than a week. */
+  weekHours: number | null;
+}
+
+/**
+ * The one rate computation (tokens per hour, plain, each over its named span):
+ * the card, the SPEED rows, the safe pace's anchor, the alerts and the
+ * simulator's demand level all read it, so no two numbers on the screen claim
+ * to be the rate now with different values. A span the ledger does not yet
+ * cover is measured over what it does, and says so (`weekHours`).
+ */
+export function rateSpans(s: AllowanceState, now: Ms): RateSpans {
+  const short = spanRate(s, now, 2, 0.25);
+  const long = spanRate(s, now, 24, 2);
+  const week = spanRate(s, now, WEEK_H, 24);
+  return {
+    short: short?.rate ?? null,
+    long: long?.rate ?? null,
+    week: week?.rate ?? null,
+    weekHours: week?.hours ?? null,
+  };
+}
+
+/**
+ * The ledger's tokens in the hours touching the last 2 hours and the last day, each hour whole:
+ * not a rate (an hour partly inside a span counts in full), but a digest that holds while no
+ * tokens arrive, for a cache key. The rate itself drifts minute by minute on an unchanged ledger
+ * as the span's start moves through its oldest hour.
+ */
+export function demandDigest(s: AllowanceState, now: Ms): { short: number; long: number } {
+  const sum = (spanH: number) => {
+    const from = now - spanH * HOUR_MS;
+    let total = 0;
+    for (const b of s.demand) if (b.hour + HOUR_MS > from && b.hour < now) total += b.cu;
+    return total;
+  };
+  return { short: sum(2), long: sum(24) };
+}
+
+/** Plain tokens per hour over the last 7 days, or since the ledger began (`rateSpans`). */
+export function weekRate(s: AllowanceState, now: Ms): number | null {
+  return rateSpans(s, now).week;
+}
+
+/**
+ * ρ_L and ρ_S in tokens per hour: the plain last day and last 2 hours of
+ * `rateSpans`, 0 where the ledger covers too little. Never memoized (§1.1).
  */
 export function burnRates(
   s: AllowanceState,
   now: Ms,
-  cal: Calendar,
-  cfg: AllowanceConfig
+  _cal: Calendar,
+  _cfg: AllowanceConfig
 ): BurnRates {
-  const { factors } = profileFor(s, now, cal, cfg);
-  const points = closedHours(s, now, cal);
-  let longNum = 0;
-  let longDen = 0;
-  let shortNum = 0;
-  let shortDen = 0;
-  for (const p of points) {
-    if (p.weight <= 0) continue;
-    const age = (now - (p.hour + HOUR_MS)) / HOUR_MS;
-    const f = factors[p.how] ?? 1;
-    const wl = 2 ** (-age / cfg.BURN_LONG_HL_H) * p.weight;
-    const ws = 2 ** (-age / cfg.BURN_SHORT_HL_H) * p.weight;
-    longNum += wl * p.cu;
-    longDen += wl * f;
-    shortNum += ws * p.cu;
-    shortDen += ws * f;
-  }
-  const open = openHour(s, now, cal);
-  if (open.weight > 0) {
-    // Age 0; the observed d so far over its elapsed share of the expected f.
-    shortNum += open.weight * open.cu;
-    shortDen += open.weight * open.elapsed * (factors[open.how] ?? 1);
-  }
-  return {
-    long: longDen > 0 ? longNum / longDen : 0,
-    short: shortDen > 0 ? shortNum / shortDen : 0,
-  };
+  const r = rateSpans(s, now);
+  return { long: r.long ?? 0, short: r.short ?? 0 };
 }

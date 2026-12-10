@@ -151,13 +151,13 @@ describe("pooled providers", () => {
     ]);
   });
 
-  test("switch to a relogin required account logs it in instead of switching", async () => {
+  test("switch to a log in again account logs it in instead of switching", async () => {
     const f = fakeBackend([WORK, SIDE], {
       rows: async () => [
         { ...WORK, table: { account: WORK.email as string, windows: [] } },
         {
           ...SIDE,
-          table: { account: SIDE.email as string, windows: [], status: "relogin required" },
+          table: { account: SIDE.email as string, windows: [], status: "log in again" },
         },
       ],
     });
@@ -168,13 +168,31 @@ describe("pooled providers", () => {
     ]);
   });
 
-  test("an automatic switch to a relogin required account still runs the follow, never a login", async () => {
+  test("switch to a row checking Claude Code's login switches, never starts a login", async () => {
     const f = fakeBackend([WORK, SIDE], {
       rows: async () => [
         { ...WORK, table: { account: WORK.email as string, windows: [] } },
         {
           ...SIDE,
-          table: { account: SIDE.email as string, windows: [], status: "relogin required" },
+          table: {
+            account: SIDE.email as string,
+            windows: [],
+            status: "checking Claude Code's login",
+          },
+        },
+      ],
+    });
+    await run(["switch", "claude", "side"], f.backend);
+    expect(f.calls).toEqual([{ method: "switchTo", args: [{ id: SIDE.id }, { yes: false }] }]);
+  });
+
+  test("an automatic switch to a log in again account still runs the follow, never a login", async () => {
+    const f = fakeBackend([WORK, SIDE], {
+      rows: async () => [
+        { ...WORK, table: { account: WORK.email as string, windows: [] } },
+        {
+          ...SIDE,
+          table: { account: SIDE.email as string, windows: [], status: "log in again" },
         },
       ],
     });
@@ -283,13 +301,13 @@ describe("an action chosen in the selector returns to the selector", () => {
       rows: async () => {
         reads++;
         return reads === 1
-          ? [tableOf(WORK), tableOf(SIDE, "relogin required")]
+          ? [tableOf(WORK), tableOf(SIDE, "log in again")]
           : [tableOf(WORK), tableOf(SIDE, "active")];
       },
       signIn: async () => ["Logged in again as side@example.com."],
     });
     const { result, opened } = await runSelecting(["switch", "claude"], f.backend, [
-      { kind: "row", row: tableOf(SIDE, "relogin required") },
+      { kind: "row", row: tableOf(SIDE, "log in again") },
     ]);
     expect(opened[1]?.rows.find((r) => r.id === SIDE.id)?.table.status).toBe("active");
     expect(opened[1]?.notice).toBe("Logged in again as side@example.com.");
@@ -298,12 +316,12 @@ describe("an action chosen in the selector returns to the selector", () => {
     expect(result.stdout).toEqual(["Logged in again as side@example.com."]);
   });
 
-  test("a relogin required row runs the login, then the selector again", async () => {
+  test("a log in again row runs the login, then the selector again", async () => {
     const f = fakeBackend([WORK, SIDE], {
-      rows: async () => [tableOf(WORK), tableOf(SIDE, "relogin required")],
+      rows: async () => [tableOf(WORK), tableOf(SIDE, "log in again")],
     });
     const { opened } = await runSelecting(["switch", "claude"], f.backend, [
-      { kind: "row", row: tableOf(SIDE, "relogin required") },
+      { kind: "row", row: tableOf(SIDE, "log in again") },
     ]);
     expect(f.calls).toEqual([
       { method: "signIn", args: [{ ref: { id: SIDE.id } }, { fromHarness: false }] },
@@ -600,13 +618,13 @@ describe("a login started from a selector runs in the login dialog", () => {
   const signInOptions = (calls: { method: string; args: unknown[] }[]) =>
     calls.filter((c) => c.method === "signIn").map((c) => c.args[1]);
 
-  test("a relogin required row chosen in switch hands the dialog's runner to signIn", async () => {
+  test("a log in again row chosen in switch hands the dialog's runner to signIn", async () => {
     titles.length = 0;
     const f = fakeBackend([WORK, SIDE], {
-      rows: async () => [tableOf(WORK), tableOf(SIDE, "relogin required")],
+      rows: async () => [tableOf(WORK), tableOf(SIDE, "log in again")],
     });
     await dispatch(["switch", "claude"], f.backend, [
-      { kind: "row", row: tableOf(SIDE, "relogin required") },
+      { kind: "row", row: tableOf(SIDE, "log in again") },
     ]);
     expect(signInOptions(f.calls)).toEqual([{ fromHarness: false, runLogin: runner }]);
     expect(titles).toEqual(["login claude"]);

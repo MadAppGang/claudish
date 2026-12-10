@@ -125,6 +125,7 @@ function runUnit(
 ): RunSummary[] {
   const trace = generateTrace(seed, scenario.profile, args.days, scenario.accounts(START), {
     start: START,
+    ...(scenario.load !== undefined ? { load: scenario.load } : {}),
   });
   const out: RunSummary[] = [];
   for (const contestant of CONTESTANTS.filter((c) => args.contestants.includes(c.name))) {

@@ -18,7 +18,6 @@ setKeychainTestDeps({
 
 const { afterAll, beforeAll, describe, expect, test } = await import("bun:test");
 const { fetchClaudeUsage } = await import("./claude-oauth.js");
-const { checkClaudeCodeFacts } = await import("./claude-code-facts-check.js");
 
 const TOKEN = "sk-ant-oat-usage-secret-0123456789";
 
@@ -143,21 +142,5 @@ describe("fetchClaudeUsage", () => {
     serve(200, { five_hour: { utilization: 5, resets_at: TOKEN } });
     const read = await fetchClaudeUsage(TOKEN);
     expect(JSON.stringify(read)).not.toContain(TOKEN);
-  });
-});
-
-describe("the usage facts", () => {
-  test("a binary without the usage read names each usage fact", () => {
-    const names = checkClaudeCodeFacts("// @bun\nvar x=1;\0")
-      .filter((m) => m.group === "usage")
-      .map((m) => m.name);
-    expect(names).toEqual([
-      "usage URL",
-      "usage request",
-      "usage bearer and beta",
-      "OAuth beta",
-      "usage window fields",
-      "usage window names",
-    ]);
   });
 });

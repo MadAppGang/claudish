@@ -23,6 +23,7 @@ import {
 import { reportAccountOutcome } from "../../auth/accounts/outcomes.js";
 import { type InboundFor, type NativeLease, getAccountPool } from "../../auth/accounts/pool.js";
 import { OwnershipNotPersistedError } from "../../auth/accounts/state-store.js";
+import { launchOwnsSwitching } from "../../auth/accounts/switcher-launch.js";
 import { fingerprintOf } from "../../auth/accounts/token-store.js";
 import { type AccountsError, isAccountsError } from "../../auth/accounts/types.js";
 import { anthropicOutcome } from "../../auth/accounts/usage/anthropic.js";
@@ -132,7 +133,8 @@ export function followWindowRetry(c: Context, forward: ForwardRequest): boolean 
 
 /**
  * Start automatic follow when a request signed with claudish's stored token
- * for T was served while the account Claude Code holds is exhausted. Never
+ * for T was served while the account Claude Code holds is spent: exhausted,
+ * or at its own maximum (`heldSpent`). Never
  * waits, never throws: the child is the trigger's to watch.
  */
 export function followClaudeCodeLogin(
@@ -151,16 +153,31 @@ export function followClaudeCodeLogin(
       // A unified quota rejection, a per-minute 429 and a 401 all say T did not serve.
       rejected: response.status === 401 || response.status === 429,
       storeLease: true,
-      held:
-        facts.heldExhaustedUntil === undefined
-          ? { id: held.id }
-          : { id: held.id, exhaustedUntil: facts.heldExhaustedUntil },
+      held: {
+        id: held.id,
+        ...(facts.heldExhaustedUntil !== undefined
+          ? { exhaustedUntil: facts.heldExhaustedUntil }
+          : {}),
+        usage: facts.heldUsage,
+        ...(facts.heldMaxUsageByWindow ? { maxUsageByWindow: facts.heldMaxUsageByWindow } : {}),
+      },
       to: use.lease.account.id,
+      toUsage: facts.usageOf(use.lease.account.id),
       setting: facts.setting,
       accounts: facts.accounts,
       state: facts.state,
+      shared: facts.shared,
+      priority: facts.priority,
     });
     if (!fire) return;
+    // One switcher for every session: a launch that does not own it never switches.
+    if (!launchOwnsSwitching()) {
+      log(
+        "[accounts] native-anthropic: follow not started: this launch does not hold the switching " +
+          "(another session holds it, or its lease could not be written)"
+      );
+      return;
+    }
     trigger.fire({
       to: use.lease.account.id,
       from: held.id,
@@ -204,6 +221,8 @@ export async function selectNativeAccount(
   }
   applyLease(c, forward, lease);
   const follow = readCallVar<NativePoolScope>(c, POOL_SCOPE_KEY)?.follow === true;
+  // A launch that may switch offers itself as the one switcher early, not at its first limit.
+  if (follow) launchOwnsSwitching();
   return { kind: "use", use: { lease, inboundFor, arm: "oauth", follow } };
 }
 

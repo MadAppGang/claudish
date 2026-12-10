@@ -26,6 +26,7 @@
 
 import { alertStep, gaps, initialAlertMemory, remedy } from "../alerts.js";
 import { accountViews, deliverable, feasible, finishView, isRead } from "../capacity.js";
+import { eligibleOfView } from "../request.js";
 import { simulate } from "../simulate.js";
 import { initialState, observeAll } from "../state.js";
 import { STRATEGIES } from "../strategies/strategy.js";
@@ -257,7 +258,7 @@ function traceCfg(trace: Pick<ServedTrace, "params">, cfg: AllowanceConfig): All
   };
 }
 
-/** The context that makes c_s the trace's switch cost at the cfg's priors (ω_w − ω_r = 0.9 for Codex). */
+/** The context behind the trace's switch cost: the traces state c_s at 0.9 per context token. */
 function contextFor(switchCostCu: number): number {
   return switchCostCu / 0.9;
 }
@@ -513,16 +514,7 @@ function runDecisionTrace(trace: DecisionTrace, cfg: AllowanceConfig): CheckResu
       views,
       thread: { account: trace.threadAccount, lastSwitchAt: null, contextTokens: ctx },
       poolActive: trace.threadAccount,
-      eligible: views.map((v) => ({
-        id: v.account,
-        order: v.order,
-        usageFailed: false,
-        overThreshold: v.windows.some(
-          (w) => w.remaining !== null && 1 - w.remaining >= c.SELECTION_THRESHOLD
-        ),
-        snapshot: null,
-        snapshotAt: null,
-      })),
+      eligible: views.map((v) => eligibleOfView(v, c.thresholds)),
     };
     const flat = new Array(c.SIM_MAX_STEPS).fill(trace.demandCuPerHour);
     const plan = strategy.plan

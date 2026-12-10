@@ -11,13 +11,14 @@
  * costs no module load.
  */
 
-export type AccountVerb = "login" | "add" | "remove" | "switch" | "usage" | "stats";
+export type AccountVerb = "login" | "add" | "remove" | "switch" | "autoswitch" | "usage" | "stats";
 
 export const ACCOUNT_VERBS: readonly AccountVerb[] = [
   "login",
   "add",
   "remove",
   "switch",
+  "autoswitch",
   "usage",
   "stats",
 ];
@@ -32,8 +33,8 @@ export interface ProviderAccounts {
   displayName: string;
   accounts: "pool" | "single";
   verbs: ReadonlySet<AccountVerb>;
-  /** What `switch` changes: the pool's first position, or the harness's own login. */
-  switchEffect: "preferred" | "harness-login" | null;
+  /** What `switch` changes: the head of the pool's priority order, or the harness's own login. */
+  switchEffect: "priority" | "harness-login" | null;
   /** Where `usage` reads from; null when the provider publishes no usage surface. */
   usage: { stateWindows: boolean; quotaAdapter: string | null } | null;
 }
@@ -58,7 +59,7 @@ export const ACCOUNT_PROVIDERS_TABLE: readonly ProviderAccounts[] = [
     displayName: "OpenAI Codex (ChatGPT Plus/Pro)",
     accounts: "pool",
     verbs: POOL_VERBS,
-    switchEffect: "preferred",
+    switchEffect: "priority",
     usage: { stateWindows: true, quotaAdapter: "openai-codex" },
   },
   {

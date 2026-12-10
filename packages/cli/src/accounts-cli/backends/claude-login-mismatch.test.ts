@@ -2,7 +2,7 @@
  * `usage claude` and the account selector mark a Claude row `active` only when
  * both places Claude Code takes its account from name it: the login item and
  * `oauthAccount` in its config file. When they disagree, both rows involved say
- * `relogin required`. Scratch HOME and CLAUDE_CONFIG_DIR; FakeClaudeCodeItem.
+ * `checking Claude Code's login`: never a reason to log in. Scratch HOME and CLAUDE_CONFIG_DIR; FakeClaudeCodeItem.
  */
 
 import { setKeychainTestDeps } from "../../providers/keychain.js";
@@ -89,10 +89,11 @@ test("the active row can be picked: a switch to it changes nothing", async () =>
   expect(rows.find((row) => row.id === H)?.notSwitchable).toBeUndefined();
 });
 
-test("the config file names T while the item holds H: both rows say relogin required", async () => {
+test("the config file names T while the item holds H: both rows say checking, never log in again", async () => {
   const s = await setup();
   writeFileSync(claudeCodeGlobalConfigPath(s.env), JSON.stringify({ oauthAccount: T_BLOCK }));
-  expect(await statuses(s)).toEqual({ [H]: "relogin required", [T]: "relogin required" });
+  const checking = "checking Claude Code's login";
+  expect(await statuses(s)).toEqual({ [H]: checking, [T]: checking });
   const rows = await claudeBackend({ env: s.env, handoff: s.deps }).rows();
   // The status is the action; no line under the row repeats it.
   for (const id of [H, T]) expect(rows.find((row) => row.id === id)?.problem).toBeUndefined();
