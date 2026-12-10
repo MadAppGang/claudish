@@ -2,6 +2,21 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.1.0] - 2026-12-10
+
+### Bug Fixes
+
+- check the Keychain login when .credentials.json has none *(release)* ([`400a1d0`](https://github.com/MadAppGang/claudish/commit/400a1d0fec28c0a9e516737face25a7aaf121c71))
+- build the switch screen's forecast on the fresh usage reads *(accounts)* ([`6b93328`](https://github.com/MadAppGang/claudish/commit/6b933285917bac3aab9b92c96244621982b2ed1f))
+
+### Documentation
+
+- update CHANGELOG.md for v15.0.0([`783c30c`](https://github.com/MadAppGang/claudish/commit/783c30c8f5b39e9e1e24cdb376ff465dfb80395f))
+
+### New Features
+
+- show the switch claude screen's sections and history as tabs *(accounts)* ([`c1f7699`](https://github.com/MadAppGang/claudish/commit/c1f769968e9eb6c362f27ecff724040e013d2999))
+
 ## [15.0.0] - 2026-12-10
 
 ### ⚠ BREAKING CHANGES
