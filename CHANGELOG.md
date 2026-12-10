@@ -2,6 +2,21 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.0.0] - 2026-12-10
+
+### ⚠ BREAKING CHANGES
+
+- the default switch-at for every pool is now 100%. Codex accounts previously switched at 90%. To keep that, set *(accounts)* ([`f243ee3`](https://github.com/MadAppGang/claudish/commit/f243ee3511495d689d5e29dc977410c4fcd570f5))
+
+### Documentation
+
+- update CHANGELOG.md for v14.32.6([`173d636`](https://github.com/MadAppGang/claudish/commit/173d636ab8e9ad16fd650c77d8842a3744970a09))
+
+### New Features
+
+- add the auto-switch screen to switch claude *(accounts)* ([`f243ee3`](https://github.com/MadAppGang/claudish/commit/f243ee3511495d689d5e29dc977410c4fcd570f5))
+- add a per-window usage maximum to each Claude account *(accounts)* ([`3a6475d`](https://github.com/MadAppGang/claudish/commit/3a6475d51a2c9108eccec029fe98ef3f26ee905d))
+
 ## [14.32.6] - 2026-12-06
 
 ### Bug Fixes
