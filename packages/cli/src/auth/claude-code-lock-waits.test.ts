@@ -77,7 +77,6 @@ test("a folder nobody renewed for its stale time is replaced", async () => {
     const { grant, paths } = setup();
     const path = paths[i];
     folderAged(path, CLAUDE_CODE_LOCK_STALE_MS[i] + 5_000);
-    const before = lstatSync(path).ino;
     let ran = false;
     await withClaudeCodeLocks(
       grant,
@@ -85,8 +84,9 @@ test("a folder nobody renewed for its stale time is replaced", async () => {
       { firstWaitMs: 0, laterWaitMs: 0 },
       async () => {
         ran = true;
-        // claudish's own folder now stands at the path.
-        expect(lstatSync(path).ino).not.toBe(before);
+        // claudish's own folder now stands at the path: a fresh one, not the aged one. The age,
+        // not the inode, tells them apart: Linux hands a freed inode straight back.
+        expect(Date.now() - lstatSync(path).mtimeMs).toBeLessThan(CLAUDE_CODE_LOCK_STALE_MS[i]);
       }
     );
     expect(ran).toBe(true);
