@@ -85,11 +85,14 @@ async function mount(report: AllowanceReport) {
   };
   /** Draws until the screen shows `text`, so a slow machine waits for it rather than racing it. */
   const until = async (text: string) => {
-    for (let i = 0; i < 200; i++) {
+    const started = performance.now();
+    let frames = 0;
+    while (performance.now() - started < 1_500) {
       const screen = await draw(10);
+      frames++;
       if (screen.includes(text)) return screen;
     }
-    throw new Error(`the screen never showed ${text}`);
+    throw new Error(`the screen never showed ${text} (${frames} frames)`);
   };
   /** The colours and attributes of the screen row whose text matches `re`. */
   const style = (re: RegExp) => {
@@ -117,8 +120,16 @@ test("while tokens are spent, a light sweeps the account in use's lane and row o
     expect(firstRow).not.toBe("null");
     let moved = first;
     let rowMoved = false;
-    for (let i = 0; i < 80 && !(activeLane(moved).includes("━") && rowMoved); i++) {
+    const started = performance.now();
+    let frames = 0;
+    while (!(activeLane(moved).includes("━") && rowMoved)) {
+      if (performance.now() - started > 2_500) {
+        throw new Error(
+          `the light never reached the lane and the row in ${frames} frames (lane ${activeLane(moved).includes("━")}, row ${rowMoved})`
+        );
+      }
       moved = await draw(SPEND_MS);
+      frames++;
       rowMoved ||= style(ROW) !== firstRow;
     }
     // The light shows on the lane as `━` over its idle cells, and moves the row's colours.
