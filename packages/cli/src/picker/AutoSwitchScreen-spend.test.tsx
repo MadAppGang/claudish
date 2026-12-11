@@ -113,6 +113,7 @@ function activeLane(screen: string): string {
 test("while tokens are spent, a light sweeps the account in use's lane and row on the screen's timer, which stops on exit", async () => {
   const timers = watchIntervals(SPEND_MS);
   const { ui, draw, until, style } = await mount(warnReport());
+  const mountedAt = performance.now();
   try {
     const first = await until("THIS WEEK");
     expect(timers.live.size).toBe(1);
@@ -132,6 +133,9 @@ test("while tokens are spent, a light sweeps the account in use's lane and row o
       frames++;
       rowMoved ||= style(ROW) !== firstRow;
     }
+    console.log(
+      `SWEEP-TIMING first-frame-ms=${Math.round(started - mountedAt)} sweep-ms=${Math.round(performance.now() - started)} frames=${frames}`
+    );
     // The light shows on the lane as `━` over its idle cells, and moves the row's colours.
     expect(activeLane(moved)).toContain("━");
     expect(rowMoved).toBe(true);
