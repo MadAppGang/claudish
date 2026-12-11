@@ -629,21 +629,27 @@ function importDepsOf(handoff: ClaudeHandoffDeps): CheckImportDeps {
  * they differ is the item's login adopted (`ClaudeAccountImport.adopt`, one
  * profile read): an account no row is becomes a new row Claude Code holds, a
  * registered one becomes the held row and the row held before becomes
- * claudish's. An unreadable state, an open switch, no Claude rows or any
- * failure changes nothing. Returns the line naming a row it added.
+ * claudish's. An unreadable state, an open switch or any failure changes
+ * nothing; so do no Claude rows, unless `first`: the selector and the
+ * auto-switch screen, opened in a terminal, register the item's login as the
+ * first row, asking the owned-accounts notice there when it is not accepted.
+ * Returns the line naming a row it added.
  *
  * Each read of the item is also an observation for the ledger
  * (`recordItemLogin`, cause `read`): the row the item's login is, or none when
  * it is a login claudish does not know.
  */
-async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
+async function followItemLogin(
+  deps: ClaudeBackendDeps,
+  o: { first?: boolean } = {}
+): Promise<string[]> {
   try {
     const handoff = await handoffDeps(deps);
     const snapshot = (await stateOf(handoff)).ownershipSnapshot({ force: true });
     if (!snapshot.readable || snapshot.handoff) return [];
     const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
     const rows = getAccountRegistry().snapshot("native-anthropic").accounts["native-anthropic"];
-    if (rows.length === 0) return [];
+    if (rows.length === 0 && !o.first) return [];
     const credentials = await import("../../auth/claude-code-credentials.js");
     const { CLAUDE_USAGE_DEADLINE_MS } = await import("./claude-usage-read.js");
     const grant = await grantFor(deps, "read");
@@ -692,7 +698,8 @@ async function followItemLogin(deps: ClaudeBackendDeps): Promise<string[]> {
         handoff.profile ??
         ((token) => fetchClaudeProfile(token, { timeoutMs: CLAUDE_USAGE_DEADLINE_MS })),
       grant,
-      interactive: false,
+      interactive: rows.length === 0,
+      ...(handoff.confirm ? { confirm: handoff.confirm } : {}),
       print: () => {},
     })
       .adopt({})
@@ -1477,7 +1484,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       );
     },
     adoptLogin: async () => {
-      await followItemLogin(deps);
+      await followItemLogin(deps, { first: true });
     },
     // The owned-accounts notice not accepted yet: the first switch asks it in the terminal.
     switchAsks: async () => {

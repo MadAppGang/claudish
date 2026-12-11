@@ -257,3 +257,81 @@ test("switch claude follows the item first, then says the row it added", async (
   expect(lines?.[0]).toBe(ADDED);
   expect(owners(s)[T]).toBe("claude-code");
 });
+
+/** claudish with no Claude rows yet: the account list is empty and no state names a row. */
+function noRows(s: Setup, notice: boolean): void {
+  writeFileSync(
+    s.config,
+    JSON.stringify({
+      subscriptionAccounts: {
+        "native-anthropic": {
+          generation: 1,
+          ...(notice ? { noticeAcceptedAt: "2026-12-01T00:00:00.000Z" } : {}),
+          accounts: [],
+        },
+      },
+    })
+  );
+  rmSync(s.state.path(), { force: true });
+  getAccountRegistry().invalidate();
+}
+
+function noRowsBackend(s: Setup, answer: boolean) {
+  const asked: string[] = [];
+  const { profile } = profileFake(() => NEW_PROFILE);
+  const b = claudeBackend({
+    env: s.env,
+    grantAccess: (_env, mode) => s.fake.grant(mode),
+    readUsage: async () => new Map(),
+    handoff: {
+      ...s.deps,
+      profile,
+      confirm: async (message: string) => {
+        asked.push(message);
+        return answer;
+      },
+    },
+    check: { settleMs: 0, claudeSwapPresent: async () => false },
+  });
+  return { asked, b };
+}
+
+test("no Claude rows: the selector's adoption asks the notice, then adds Claude Code's login", async () => {
+  const s = await setup();
+  swapTo(s, NEW_TOKENS, NEW_BLOCK);
+  noRows(s, false);
+  const { asked, b } = noRowsBackend(s, true);
+  await b.adoptLogin?.();
+  expect(asked).toHaveLength(1);
+  expect(await statuses(s)).toEqual({ [NEW_PROFILE.email as string]: "active" });
+});
+
+test("no Claude rows and the notice declined: nothing is added", async () => {
+  const s = await setup();
+  swapTo(s, NEW_TOKENS, NEW_BLOCK);
+  noRows(s, false);
+  const { asked, b } = noRowsBackend(s, false);
+  await b.adoptLogin?.();
+  expect(asked).toHaveLength(1);
+  expect(await statuses(s)).toEqual({});
+});
+
+test("no Claude rows, the notice accepted before: added without asking", async () => {
+  const s = await setup();
+  swapTo(s, NEW_TOKENS, NEW_BLOCK);
+  noRows(s, true);
+  const { asked, b } = noRowsBackend(s, true);
+  await b.adoptLogin?.();
+  expect(asked).toEqual([]);
+  expect(await statuses(s)).toEqual({ [NEW_PROFILE.email as string]: "active" });
+});
+
+test("no Claude rows: usage claude still adds nothing", async () => {
+  const s = await setup();
+  swapTo(s, NEW_TOKENS, NEW_BLOCK);
+  noRows(s, true);
+  const { asked, b } = noRowsBackend(s, true);
+  await b.usage?.(undefined, { refresh: false, json: false });
+  expect(asked).toEqual([]);
+  expect(await statuses(s)).toEqual({});
+});

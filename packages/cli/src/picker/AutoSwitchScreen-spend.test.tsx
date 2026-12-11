@@ -21,7 +21,7 @@ const { autoSwitchViewOf } = await import("../accounts-cli/views/auto-switch-vie
 const { switchAtOptionsOf } = await import("../auth/accounts/switch-at-view.js");
 afterAll(() => setKeychainTestDeps(null));
 
-const SPEND_MS = 9;
+const SPEND_MS = 20;
 
 /** Intervals started with `ms`, and whether each is still running. */
 function watchIntervals(ms: number) {
@@ -74,19 +74,32 @@ async function mount(report: AllowanceReport) {
     />,
     { width: 140, height: 70 }
   );
+  // The wait runs outside act: the screen's animation keeps scheduling updates, and act would
+  // flush them for as long as they keep coming.
   const draw = async (ms = 0) => {
+    await new Promise((r) => setTimeout(r, ms));
     await act(async () => {
-      await new Promise((r) => setTimeout(r, ms));
       await ui.renderOnce();
     });
     return ui.captureCharFrame();
+  };
+  /** Draws until the screen shows `text`, so a slow machine waits for it rather than racing it. */
+  const until = async (text: string) => {
+    const started = performance.now();
+    let frames = 0;
+    while (performance.now() - started < 1_500) {
+      const screen = await draw(10);
+      frames++;
+      if (screen.includes(text)) return screen;
+    }
+    throw new Error(`the screen never showed ${text} (${frames} frames)`);
   };
   /** The colours and attributes of the screen row whose text matches `re`. */
   const style = (re: RegExp) => {
     const line = ui.captureSpans().lines.find((l) => re.test(l.spans.map((s) => s.text).join("")));
     return JSON.stringify(line?.spans.map((s) => [s.text, s.fg.toInts(), s.attributes]) ?? null);
   };
-  return { ui, draw, style };
+  return { ui, draw, until, style };
 }
 
 /** The week chart's lane of the account in use (account 1, `work`): its chip, label and now mark. */
@@ -99,18 +112,24 @@ function activeLane(screen: string): string {
 
 test("while tokens are spent, a light sweeps the account in use's lane and row on the screen's timer, which stops on exit", async () => {
   const timers = watchIntervals(SPEND_MS);
-  const { ui, draw, style } = await mount(warnReport());
+  const { ui, draw, until, style } = await mount(warnReport());
   try {
-    await draw();
-    const first = await draw();
-    expect(first).toContain("THIS WEEK");
+    const first = await until("THIS WEEK");
     expect(timers.live.size).toBe(1);
     const firstRow = style(ROW);
     expect(firstRow).not.toBe("null");
     let moved = first;
     let rowMoved = false;
-    for (let i = 0; i < 80 && !(activeLane(moved).includes("━") && rowMoved); i++) {
+    const started = performance.now();
+    let frames = 0;
+    while (!(activeLane(moved).includes("━") && rowMoved)) {
+      if (performance.now() - started > 2_500) {
+        throw new Error(
+          `the light never reached the lane and the row in ${frames} frames (lane ${activeLane(moved).includes("━")}, row ${rowMoved})`
+        );
+      }
       moved = await draw(SPEND_MS);
+      frames++;
       rowMoved ||= style(ROW) !== firstRow;
     }
     // The light shows on the lane as `━` over its idle cells, and moves the row's colours.
@@ -131,10 +150,9 @@ test("idle (no tokens in the last 2 hours): the block stands still, unlit, and n
   const timers = watchIntervals(SPEND_MS);
   const report = warnReport();
   report.burn.short = 0;
-  const { ui, draw, style } = await mount(report);
+  const { ui, draw, until, style } = await mount(report);
   try {
-    await draw();
-    const first = await draw();
+    const first = await until("THIS WEEK");
     const row = style(ROW);
     expect(activeLane(first)).not.toContain("━");
     expect(timers.live.size).toBe(0);
