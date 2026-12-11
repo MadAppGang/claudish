@@ -156,8 +156,11 @@ test("the screen draws the panel, the title words and the hints", async () => {
     // The pool's own line above LEFT NOW is gone: the column says each account's value.
     expect(screen).not.toMatch(/default threshold +\d|SWITCH AT|all accounts/);
     // The last hint (`c copy`) is the first a footer this narrow cuts.
-    for (const hint of AUTO_SWITCH_HINTS.slice(0, -1)) expect(screen).toContain(hint.label);
-    expect(screen).toContain("⏎  use now");
+    // The cursor opens on the account in use: `use now` is not offered there.
+    for (const hint of AUTO_SWITCH_HINTS.slice(0, -1)) {
+      if (hint.key !== "⏎") expect(screen).toContain(hint.label);
+    }
+    expect(screen).not.toContain("use now");
     expect(screen).toContain("s  usage threshold");
     expect(screen).toContain("t  default threshold");
     expect(screen).toContain("f  auto-switch off");
@@ -564,7 +567,15 @@ describe("height", () => {
         AutoSwitchChoice,
       ][] = [
         ["f", async (ui) => void (await ui.press("f")), { kind: "stop" }],
-        ["⏎", async (ui) => void (await ui.press("enter")), { kind: "use", id: ids[0] }],
+        [
+          "⏎",
+          async (ui) => {
+            // The account after the one in use: ⏎ on the account in use does nothing.
+            await ui.press("down");
+            await ui.press("enter");
+          },
+          { kind: "use", id: ids[1] },
+        ],
       ];
       for (const [, act, choice] of keys) {
         const ui = await mount(frame(), { width: 120, height: 30 });
