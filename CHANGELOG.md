@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.1.2] - 2026-12-11
+
+### Bug Fixes
+
+- add Claude Code's login when autoswitch opens with no Claude rows *(accounts)* ([`24840d8`](https://github.com/MadAppGang/claudish/commit/24840d8b4df42c42ea171a612983f2c3c45621f0))
+
+### Documentation
+
+- update CHANGELOG.md for v15.1.1([`3852297`](https://github.com/MadAppGang/claudish/commit/385229716030290df6d736fe23e3a43632db6bfe))
+
 ## [15.1.1] - 2026-12-11
 
 ### Bug Fixes
