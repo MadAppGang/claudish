@@ -1427,7 +1427,11 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
   grant (one profile read, bounded by the usage deadline). An account no row is becomes a new row
   Claude Code holds (`Added <email> from Claude Code.` before the table); a registered one becomes
   the held row and the row held before becomes `claudish`, with nothing printed. An unreadable
-  state, an open handoff, no Claude rows or a failed read changes nothing. Neither the item nor the
+  state, an open handoff or a failed read changes nothing. So do no Claude rows, except before the
+  selector's or the auto-switch screen's first frame (`adoptLogin`, run only with a terminal):
+  there the item's login becomes the first row, after the owned-accounts notice is asked in that
+  terminal when it is not accepted yet. A declined notice adds nothing. Without that, a user whose
+  only Claude login is Claude Code's own opened the screen on `0 accounts`. Neither the item nor the
   config file is written and no token is refreshed. A change to `oauthAccount` alone is still only
   shown as `checking Claude Code's login`. The selector and the auto-switch screen adopt before
   their first frame: the dispatcher runs `adoptLogin` before it reads the rows they open on, and
