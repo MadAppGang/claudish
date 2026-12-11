@@ -361,6 +361,7 @@ export async function openAutoSwitch(input: {
   notice?: string;
   focusId?: string;
   pending?: PendingSwitch;
+  add?: boolean;
 }): Promise<AutoSwitchChoice> {
   const { runAutoSwitchScreen } = await import("../picker/account-picker-run.js");
   const follow = input.live.followState
@@ -374,6 +375,7 @@ export async function openAutoSwitch(input: {
     ...(input.notice === undefined ? {} : { notice: input.notice }),
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.pending === undefined ? {} : { pending: input.pending }),
+    ...(input.add === true ? { add: true } : {}),
   });
 }
 

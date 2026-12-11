@@ -125,6 +125,8 @@ export type AutoSwitchChoice =
   | { kind: "start" }
   /** `⏎`: switch Claude Code's login to the selected account now; the screen stays open. */
   | { kind: "use"; id: string }
+  /** `a`, offered when a login decides the account: log in to an account; the screen opens again. */
+  | { kind: "add" }
   /** `t` answered: the switch-at for all accounts. */
   | { kind: "switch-at"; scope: "all"; change: SwitchAtAnswer }
   /** `s` answered: the selected account's own switch-at. */
