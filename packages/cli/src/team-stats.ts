@@ -131,6 +131,8 @@ function fmtState(state: ModelStatus["state"]): string {
       return "ask ";
     case "AWAITING_PERMISSION":
       return "perm";
+    case "AWAITING_DIALOG":
+      return "dlg ";
     case "CANCELLED":
       return "CANC";
     default:

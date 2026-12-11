@@ -137,8 +137,11 @@ import { renderEffortTableMarkdown, renderRecommendedMarkdown } from "./recommen
 import { sanitizeForReport } from "./redact.js";
 import {
   type ModelStatus,
+  type TeamCall,
   type TeamRunOutcome,
   type TeamStatus,
+  answerTeamSlotDialog,
+  beginTeamCall,
   cancelTeamRun,
   captureTeamSlot,
   getStatus,
@@ -210,6 +213,7 @@ Each session is an interactive Claude Code running the model in its own headless
    - RUNNING: a turn is in progress (activity names the tool in use).
    - AWAITING_INPUT: waiting for send_input — an interactive session between turns, or a turn stopped on a question (activity "AskUserQuestion"). A send declines a question and becomes the next prompt.
    - AWAITING_PERMISSION: a permission or plan-approval dialog is open. A send declines it and becomes the next prompt.
+   - AWAITING_DIALOG: boot is held by a Claude Code dialog (workspace trust, an MCP server, any dialog claudish does not answer itself). The row's dialog holds its id, text and options; answer with send_input {session_id, option: "<label>", dialog_id: "<dialog.id>"}. Nothing ends this wait on a timer; text sent meanwhile stays queued for the first prompt.
    - COMPLETED, FAILED, TIMEOUT, CANCELLED, EMPTY: finished.
 3. send_input may be called at any time; it is queued until the session is idle.
 4. COMPLETED: call get_output for the answer.
@@ -586,11 +590,16 @@ export const NEXT_STEP: Record<FailureReason, string> = {
     "screen: an empty one means Claude Code drew nothing (a stalled machine or a hung " +
     "start); one that kept changing is usually a slow MCP server start",
   boot_blocked:
-    "a screen claudish does not know stopped boot — its text is in `what`; answer it once " +
-    "interactively in that directory",
+    "a screen claudish does not know stopped boot (vim editing mode, an unnamed dialog in a " +
+    "run nobody can answer, or a dialog whose options it cannot read) — its text is in " +
+    "`what`; turn vim mode off, or answer it once interactively in that directory. " +
+    "create_session and team mode 'run' wait in AWAITING_DIALOG for a readable dialog instead",
   first_run_dialog:
-    "run claude (or claudish --model X) once interactively in that directory and answer the " +
-    "dialog named in `what`; claudish never accepts it for you. For an `Adding a new " +
+    "a first-run dialog stopped a run nobody can answer during boot (team 'judge', " +
+    "'run-and-judge', the CLI), or a prompt's admission. Run claude (or claudish --model X) " +
+    "once interactively in that directory and answer the dialog named in `what`, or start the " +
+    "work with create_session or team mode 'run', which wait in AWAITING_DIALOG for your " +
+    "answer; claudish never accepts it for you. For an `Adding a new " +
     "directory` dialog, trust the pane root above its `launch-…` folder " +
     "(`/tmp/claudish-mux-<uid>` unless CLAUDISH_PANE_ROOT is set), never the launch folder",
   agent_rejected: "fix the agent name; the available agents are listed in `what`",
@@ -1715,12 +1724,21 @@ export function teamStatusAnswer(path: string, runId?: string): Record<string, u
 const replays = new ReplayManager();
 
 /**
- * `list` / `status` / `cancel` / `capture` / `resize` / `scroll` / `transcript` / `replay`:
- * memory reads, the pane verbs, the transcript reader and the replay open, JSON answers,
- * ContractError errors.
+ * `list` / `status` / `cancel` / `capture` / `resize` / `scroll` / `transcript` / `replay` /
+ * `answer`: memory reads, the pane verbs, the transcript reader and the replay open, JSON
+ * answers, ContractError errors.
  */
 export async function teamContractVerb(
-  mode: "list" | "status" | "cancel" | "capture" | "resize" | "scroll" | "transcript" | "replay",
+  mode:
+    | "list"
+    | "status"
+    | "cancel"
+    | "capture"
+    | "resize"
+    | "scroll"
+    | "transcript"
+    | "replay"
+    | "answer",
   args: Record<string, unknown>
 ): Promise<ToolAnswer> {
   try {
@@ -1751,6 +1769,8 @@ export async function teamContractVerb(
     const scroll = mode === "scroll" ? scrollArgs(args) : undefined;
     // `since` belongs to 'transcript' only (capture's integer is `since_seq`)
     const since = mode === "transcript" ? transcriptSince(args.since) : undefined;
+    const option = mode === "answer" ? optionalString(args.option, "option") : undefined;
+    const dialogId = mode === "answer" ? optionalString(args.dialog_id, "dialog_id") : undefined;
     switch (mode) {
       case "status":
         return contractAnswer(teamStatusAnswer(path, runId));
@@ -1796,6 +1816,21 @@ export async function teamContractVerb(
         return contractAnswer(
           await replays.open(replayTargetOfTeamSlot(path, slot, runId), { cols, rows })
         );
+      }
+      case "answer": {
+        if (slot === undefined)
+          throw new ContractErrorException("invalid_args", "'slot' is required for mode 'answer'");
+        if (option === undefined)
+          throw new ContractErrorException(
+            "invalid_args",
+            "'option' is required for mode 'answer'"
+          );
+        if (dialogId === undefined)
+          throw new ContractErrorException(
+            "invalid_args",
+            "'dialog_id' is required for mode 'answer': pass the slot row's dialog.id"
+          );
+        return contractAnswer(await answerTeamSlotDialog(path, slot, option, runId, dialogId));
       }
     }
   } catch (e) {
@@ -2350,8 +2385,13 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "NOT wait for answers), 'status' (per-slot state; read `run.slots`), 'list' (every " +
       "run this server holds), 'capture' (one slot's screen), 'resize' (set one slot's " +
       "terminal size), 'scroll' (scroll one slot's transcript view), 'transcript' (one " +
-      "slot's conversation as text lines), 'cancel' (stop one slot or the whole run), 'judge'(blind-vote on existing outputs), 'run-and-judge' (the " +
+      "slot's conversation as text lines), 'answer' (choose an option of the boot dialog one " +
+      "slot waits on), 'cancel' (stop one slot or the whole run), 'judge'(blind-vote on existing outputs), 'run-and-judge' (the " +
       "blocking pipeline). Poll 'status' (read run.slots) or 'list'. " +
+      "A slot in AWAITING_DIALOG is held at boot by a Claude Code dialog (its row's `dialog` " +
+      "holds its id, text and options); no timer ends it, and 'answer' with `slot`, `option` " +
+      "(an option label) and `dialog_id` (the row's dialog.id) answers it. Only 'run' waits: " +
+      "under 'judge' and 'run-and-judge' such a slot fails at once. " +
       "NO SLOT IS EVER KILLED ON A TIMER once its prompt is accepted. A team slot is a full " +
       "Claude Code session and may work for a long time; a slot inside a build or test " +
       "suite emits nothing for minutes and is working, not stuck. Judge the silence " +
@@ -2380,6 +2420,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "scroll",
             "transcript",
             "replay",
+            "answer",
           ],
           description:
             "Operation mode. 'run' STARTS the models and returns once every slot has taken " +
@@ -2392,15 +2433,16 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "reordered or lost). " +
             "'replay' opens one finished slot's real interface read only and answers " +
             "{replay_id, seq}; read it with capture_session, end it with close_replay. " +
+            "'answer' chooses `option` on the boot dialog one AWAITING_DIALOG slot waits on. " +
             "'run-and-judge' is the blocking pipeline and holds the call open for the whole run. 'cancel' stops one slot or " +
             "the whole run.",
         },
         slot: {
           type: "string",
           description:
-            "For 'cancel', 'capture', 'resize', 'scroll', 'transcript' and 'replay': the anonymised " +
-            "slot id (e.g. '02') from the slot map 'run' returned. 'capture', 'resize', 'scroll', " +
-            "'transcript' and 'replay' require it; for " +
+            "For 'cancel', 'capture', 'resize', 'scroll', 'transcript', 'replay' and 'answer': the " +
+            "anonymised slot id (e.g. '02') from the slot map 'run' returned. 'capture', 'resize', " +
+            "'scroll', 'transcript', 'replay' and 'answer' require it; for " +
             "'cancel', omit it " +
             "to stop every slot in the run.",
         },
@@ -2413,11 +2455,26 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         run_id: {
           type: "string",
           description:
-            "For 'status', 'cancel', 'capture', 'resize', 'scroll', 'transcript' and 'replay': the " +
-            "run_id a 'run' answer " +
+            "For 'status', 'cancel', 'capture', 'resize', 'scroll', 'transcript', 'replay' and " +
+            "'answer': the run_id a 'run' answer " +
             "returned. It " +
             "addresses THAT run while this server retains it, even after a newer run reused " +
             "the path. Omit it to address the newest run at 'path'.",
+        },
+        option: {
+          type: "string",
+          description:
+            "For 'answer' (required): the label of the dialog option to choose, one of the " +
+            "slot row's dialog.options (case is ignored when no label matches exactly). The " +
+            "answer is {run_id, path, slot, ok, chosen} or {run_id, path, slot, ok:false, " +
+            "reason, options?, dialog?}.",
+        },
+        dialog_id: {
+          type: "string",
+          description:
+            "For 'answer' (required): the slot row's dialog.id. When the dialog waiting now has " +
+            "another id, no key is written and the answer is reason dialog_changed with the new " +
+            "dialog.",
         },
         since_seq: {
           type: "number",
@@ -2604,13 +2661,18 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         mode === "resize" ||
         mode === "scroll" ||
         mode === "transcript" ||
-        mode === "replay"
+        mode === "replay" ||
+        mode === "answer"
       ) {
         return teamContractVerb(mode, args);
       }
+      // Visible to shutdown from the first await: a shutdown that begins while the call
+      // is in its checks makes `handOff` throw, so no pane starts after it.
+      let call: TeamCall | undefined;
       try {
         if (mode !== "run" && mode !== "judge" && mode !== "run-and-judge")
           throw new Error(`Unknown mode: ${mode}`);
+        if (mode !== "judge") call = beginTeamCall();
         // Refused before anything is read or started, like a malformed flag.
         const taskType = taskTypeArg(args.task_type) ?? undefined;
         const path = args.path;
@@ -2746,6 +2808,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
               input: promptText(),
               requirePattern,
             });
+            call?.handOff();
             setupSession(resolved, models, input);
 
             // The run's record in the sessions directory, for observers outside
@@ -2776,6 +2839,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             try {
               handle = await startModels(resolved, {
                 ...runOpts,
+                // The caller polls `status` and answers a slot's boot dialog (mode "answer").
+                dialogAnswerable: true,
                 onSettled: (status) => settleRecord(summarise(status)),
               });
             } catch (err) {
@@ -2844,6 +2909,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
               input: promptText(),
               requirePattern,
             });
+            call?.handOff();
             setupSession(resolved, models, input);
             const handle = await startModels(resolved, runOpts);
             await handle.done;
@@ -2888,6 +2954,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           ],
           isError: true,
         };
+      } finally {
+        call?.end();
       }
     },
   });
@@ -3357,14 +3425,39 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "session is idle: STARTING and RUNNING queue it; AWAITING_INPUT delivers it at once; during " +
       "a question or a permission dialog the dialog is declined (Esc) and the text becomes the next " +
       "prompt. Any accepted send makes a one-shot session interactive. Returns {success, queued} or " +
-      "{success:false, reason, state}.",
+      "{success:false, reason, state}. AWAITING_DIALOG (boot held on a Claude Code dialog, the " +
+      "row's `dialog` lists its options): pass `option` instead of `text` to choose one by its " +
+      "label, with `dialog_id` (the row's dialog.id, required) so a dialog that changed since " +
+      "you read it is refused; returns {success, chosen, state} or {success:false, reason, " +
+      "state, options?, dialog?} (reason dialog_changed: read the new `dialog` and answer again; " +
+      "not_ready or key_unconfirmed: poll and answer again once the row shows the dialog). Text " +
+      "sent then " +
+      "stays queued for the first prompt and never closes the dialog. Exactly one of `text` and " +
+      "`option` is required.",
     inputSchema: {
       type: "object",
       properties: {
         session_id: { type: "string", description: "Session ID from create_session" },
-        text: { type: "string", description: "Text to send to the session" },
+        text: {
+          type: "string",
+          description:
+            "Text to send to the session. Exactly one of `text` and `option` is required.",
+        },
+        option: {
+          type: "string",
+          description:
+            "AWAITING_DIALOG only, instead of text: the label of the dialog option to choose " +
+            "(one of the row's dialog.options; case is ignored when no label matches exactly). " +
+            "Exactly one of `text` and `option` is required.",
+        },
+        dialog_id: {
+          type: "string",
+          description:
+            "Required with `option`: the row's dialog.id. When the dialog waiting now has " +
+            "another id, no key is written and the answer is reason dialog_changed.",
+        },
       },
-      required: ["session_id", "text"],
+      required: ["session_id"],
     },
     group: "session",
     handler: async (args) => {
@@ -3374,6 +3467,29 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         return contractErrorAnswer(
           new ContractErrorException("replay_read_only", "a replay is read only")
         );
+      const hasOption = args.option !== undefined && args.option !== null;
+      if ((args.text !== undefined && args.text !== null) === hasOption)
+        return contractErrorAnswer(
+          new ContractErrorException(
+            "invalid_args",
+            "send_input takes exactly one of 'text' (a prompt) and 'option' (a dialog answer)"
+          )
+        );
+      if (hasOption) {
+        if (args.dialog_id === undefined || args.dialog_id === null)
+          return contractErrorAnswer(
+            new ContractErrorException(
+              "invalid_args",
+              "'dialog_id' is required with 'option': pass the row's dialog.id"
+            )
+          );
+        const answer = await sessionManager.answerDialog(
+          sessionId,
+          requiredString(args.option, "option"),
+          requiredString(args.dialog_id, "dialog_id")
+        );
+        return { content: [{ type: "text" as const, text: JSON.stringify(answer) }] };
+      }
       const result = sessionManager.sendInput(sessionId, requiredString(args.text, "text"));
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],

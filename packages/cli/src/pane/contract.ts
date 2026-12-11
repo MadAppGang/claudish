@@ -67,7 +67,7 @@ export interface ViewHolder {
 }
 
 /**
- * Closed set of ten; SHAPE_MISMATCH is terminal. The mod colours by it. Readers decide
+ * Closed set of eleven; SHAPE_MISMATCH is terminal. The mod colours by it. Readers decide
  * "finished" from explicit lists of terminal states, so a value a reader does not know reads
  * as not finished: a new terminal state ships after the readers know it (reader first),
  * within v1 and with no `CONTRACT_VERSION` bump.
@@ -88,6 +88,12 @@ export type SlotState =
   /** A permission / plan-approval dialog is showing (only when caller flags override -y). A send_input
    * declines it the same way. Same team rule as above. Non-terminal. */
   | "AWAITING_PERMISSION"
+  /** Boot is held on a Claude Code dialog outside claudish's closed safe list (workspace trust,
+   * bypass permissions, an MCP server, any unknown one). The row's `dialog` carries its text and
+   * options; only the caller answers it, by label (`send_input {option}`, `team mode:"answer"`).
+   * A plain send_input text stays queued for the first prompt and never presses Esc on it. No timer
+   * ends it; once answered the session goes back to STARTING with a fresh boot bound. Non-terminal. */
+  | "AWAITING_DIALOG"
   /** Turn settled with a usable answer (team: passed require_pattern / min_output_bytes), or an
    * interactive session whose child exited 0 while idle after /exit or after ≥ 1 settled turn. Terminal. */
   | "COMPLETED"
@@ -109,6 +115,7 @@ export const SLOT_STATES: readonly SlotState[] = [
   "RUNNING",
   "AWAITING_INPUT",
   "AWAITING_PERMISSION",
+  "AWAITING_DIALOG",
   "COMPLETED",
   "FAILED",
   "CANCELLED",
@@ -223,6 +230,31 @@ export interface SlotRow {
   /** [additive] who holds the active view; null when nobody does, and on rows built from disk.
    * Every row claudish builds carries it; the type leaves it optional so an older row still reads. */
   view?: ViewHolder | null;
+  /** [additive] AWAITING_DIALOG: the boot dialog the session waits on (its id, its header, its
+   * non-blank rows, its option labels and the index of the highlighted default), secrets
+   * redacted; absent in every other state and on rows built from disk. Answer it with one of
+   * `options`, naming `id`. */
+  dialog?: SlotDialog | null;
+  /** [additive] the boot dialogs on claudish's closed safe list that claudish answered with their
+   * default, oldest first; absent when none. */
+  dialogs_driven?: DrivenDialog[];
+}
+
+/** A boot dialog waiting for the caller's answer. */
+export interface SlotDialog {
+  /** changes whenever the dialog's words change; an answer may name it (`dialog_id`) */
+  id: string;
+  header: string;
+  text: string;
+  options: string[];
+  default: number;
+}
+
+/** A safe-list boot dialog claudish answered with its default. */
+export interface DrivenDialog {
+  name: string;
+  header: string;
+  chosen: string;
 }
 
 /** One step of a slot's turn: an assistant text, thinking or tool_use block. */

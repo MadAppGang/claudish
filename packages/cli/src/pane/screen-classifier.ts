@@ -13,6 +13,7 @@
 
 import { locateBox } from "./box-locate.js";
 import type { SpanRun } from "./contract.js";
+import type { GateDialogKind } from "./input-gate.js";
 import { type ScreenState, boxTopRow, isBoxRule } from "./screen-model.js";
 
 export type NamedDialog = "onboarding" | "trust" | "bypass" | "api_key";
@@ -489,6 +490,161 @@ export function nameBootScreen(s: ScreenState): Exclude<BootReading, { kind: "re
   if (named) return { kind: "dialog", name: named, text: screenText(s) };
   if (isUnnamedChoice(s.lines)) return { kind: "choice", text: screenText(s) };
   return { kind: "booting" };
+}
+
+/** Gate reasons that carry no dialog kind: a static screen under one is named from its words. */
+export const GATE_KINDLESS_REASONS: ReadonlySet<string> = new Set([
+  "starting",
+  "terminal_not_ready",
+  "no_input_box",
+]);
+
+/** A dialog drawn at boot in place of the input box, as read from its rows. */
+export interface BootDialog {
+  /** the first non-blank row of the dialog region, trimmed */
+  header: string;
+  /** the dialog region's non-blank rows, right-trimmed, joined by "\n" */
+  text: string;
+  /** the labels of the option block holding the one `❯` row */
+  options: string[];
+  /** index in `options` of the `❯` row: the option Enter picks now */
+  defaultIndex: number;
+}
+
+/**
+ * The boot dialogs claudish answers with their default, a CLOSED list. An entry is the dialog's
+ * header and its option labels as captured; it is added only with its captured screen in
+ * `test-fixtures/screens/`. Every option on screen must match one of `options`, and the `❯`
+ * row must match the first: the default claudish presses is the one that was read. Every
+ * other boot dialog is a question for the caller: an access decision (workspace trust, bypass
+ * permissions, an API key, an MCP server) must never be answered by claudish, and a dialog
+ * nobody has read is treated as one.
+ */
+export const SAFE_BOOT_DIALOGS: ReadonlyArray<{
+  name: string;
+  header: RegExp;
+  options: readonly RegExp[];
+}> = [
+  // An announcement of a new default; its `❯` row applies the announced default.
+  {
+    name: "autocompact_default",
+    header: /^Autocompact now defaults to \d+k tokens\b/,
+    options: [/^Apply \(all models\)$/, /^Apply \(.+ only\)$/, /^Keep \d+k$/],
+  },
+];
+
+/** The one label of a dialog whose only choice is the footer `Press Enter to continue`. */
+export const ENTER_ONLY_OPTION = "Enter";
+const ENTER_FOOTER = /^\s*Press Enter to continue\b/;
+
+/** An option row under the cursor: `❯ Apply`, ` ❯ No, exit`, never the box prompt (`❯` + NBSP). */
+const SELECTED_ROW = /^\s*❯(?! )(\s|$)/;
+
+/** An option label: the row with its cursor, its check mark and a leading `N.` removed. */
+function optionLabel(row: string): string {
+  return row
+    .replace(/^\s*❯/, "")
+    .replace(/^\s*✔/, "")
+    .replace(/^\s*\d+\.\s+/, "")
+    .replace(/\s*✔\s*$/, "")
+    .trim();
+}
+
+/** The row after the leading `[claudish]` banner block, or 0 when the screen has none. */
+function afterBanner(lines: readonly string[]): number {
+  let i = 0;
+  while (i < lines.length && !lines[i]?.trim()) i++;
+  if (!lines[i]?.startsWith("[claudish]")) return 0;
+  i++;
+  while (i < lines.length && /^\s+\S/.test(lines[i] ?? "")) i++;
+  return i;
+}
+
+/**
+ * The boot dialog on screen: the region below the last full-width rule above its `❯` row
+ * (else below the `[claudish]` banner), its header, and the option block that holds the ONE
+ * `❯` row. A screen with no `❯` row whose choice is the footer `Press Enter to continue` reads
+ * as a dialog with the one option `Enter`. null when no input-box-free screen shows either.
+ */
+export function readBootDialog(s: ScreenState): BootDialog | null {
+  if (inputBox(s)) return null;
+  const lines = s.lines;
+  const selected: number[] = [];
+  for (let i = 0; i < lines.length; i++) if (SELECTED_ROW.test(lines[i] ?? "")) selected.push(i);
+  if (selected.length === 0) return readEnterOnlyDialog(lines);
+  if (selected.length !== 1) return null;
+  const cursor = selected[0] as number;
+  let start = afterBanner(lines);
+  for (let i = cursor - 1; i >= start; i--)
+    if (isBoxRule(lines[i], s.cols)) {
+      start = i + 1;
+      break;
+    }
+  const region = lines.slice(start).map((l) => l.replace(/\s+$/, ""));
+  const header = region.find((l) => l.trim())?.trim();
+  if (!header) return null;
+  let first = cursor;
+  while (first - 1 >= start && lines[first - 1]?.trim()) first--;
+  let last = cursor;
+  while (last + 1 < lines.length && lines[last + 1]?.trim()) last++;
+  const options = lines.slice(first, last + 1).map(optionLabel);
+  if (options.some((o) => o === "")) return null;
+  return {
+    header,
+    text: region.filter((l) => l.trim()).join("\n"),
+    options,
+    defaultIndex: cursor - first,
+  };
+}
+
+/** A screen whose only choice marker is the `Press Enter to continue` footer. */
+function readEnterOnlyDialog(lines: readonly string[]): BootDialog | null {
+  if (!lines.some((l) => ENTER_FOOTER.test(l))) return null;
+  const region = lines.slice(afterBanner(lines)).map((l) => l.replace(/\s+$/, ""));
+  const header = region.find((l) => l.trim())?.trim();
+  if (!header) return null;
+  return {
+    header,
+    text: region.filter((l) => l.trim()).join("\n"),
+    options: [ENTER_ONLY_OPTION],
+    defaultIndex: 0,
+  };
+}
+
+/** Every option matches one of the entry's patterns, and the `❯` row matches the first. */
+function optionsMatch(dialog: BootDialog, patterns: readonly RegExp[]): boolean {
+  const first = patterns[0];
+  const chosen = dialog.options[dialog.defaultIndex];
+  if (!first || chosen === undefined || !first.test(chosen)) return false;
+  return dialog.options.every((o) => patterns.some((p) => p.test(o)));
+}
+
+/** `dialog` is null only on `proxy`, when no option block could be read. */
+export type BootDialogClass =
+  | { class: "safe"; name: string; dialog: BootDialog }
+  | { class: "proxy"; dialog: BootDialog | null };
+
+/**
+ * Whether claudish may answer a static boot dialog with its default. Safe only when ALL hold:
+ * the gate files it under `select` or under no dialog kind at all; no named first-run marker
+ * is on screen; its header is on `SAFE_BOOT_DIALOGS`; and its options were read with one `❯`
+ * default and match that entry's options. Anything else is the caller's to answer (`proxy`):
+ * unknown is dangerous.
+ */
+export function classifyBootDialog(
+  g: { reason: string | null; dialog: GateDialogKind | null },
+  s: ScreenState
+): BootDialogClass {
+  const dialog = readBootDialog(s);
+  const kindOk =
+    g.dialog === "select" ||
+    (g.dialog === null && (g.reason === null || GATE_KINDLESS_REASONS.has(g.reason)));
+  if (!dialog || !kindOk || namedDialog(flatText(s.lines)) !== null)
+    return { class: "proxy", dialog };
+  const safe = SAFE_BOOT_DIALOGS.find(
+    (d) => d.header.test(dialog.header) && optionsMatch(dialog, d.options)
+  );
+  return safe ? { class: "safe", name: safe.name, dialog } : { class: "proxy", dialog };
 }
 
 /**

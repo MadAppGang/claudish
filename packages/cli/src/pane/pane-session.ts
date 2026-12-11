@@ -144,8 +144,11 @@ import {
 } from "./process-identity.js";
 import { type Delivery, deliveryRefusal, planDelivery, writeTurnFile } from "./prompt-delivery.js";
 import {
+  type BootDialog,
+  GATE_KINDLESS_REASONS,
   agentRejectedLine,
   choiceDialog,
+  classifyBootDialog,
   dialogText,
   flatText,
   hasChoiceDialog,
@@ -154,6 +157,7 @@ import {
   isWorking,
   menuAbove,
   nameBootScreen,
+  readBootDialog,
   screenAnswer,
   screenErrorRows,
   screenText,
@@ -200,7 +204,7 @@ import {
   type TurnView,
   type Witness,
 } from "./transcript-follower.js";
-import type { FinalVerdict, PaneSnapshot, SettledTurn } from "./types.js";
+import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
 import { type ControlCapabilities, verifyViewSocket } from "./view-socket.js";
 
 export type { FinalVerdict, PaneSnapshot, SettledTurn } from "./types.js";
@@ -337,12 +341,8 @@ const GATE_DEAD_BACKSTOP_MS = 1_000;
 const EXIT_CODE_QUERY_MS = 2_000;
 /** The redial period inside EXIT_CODE_QUERY_MS, and the `list` re-ask period. */
 const EXIT_CODE_RETRY_MS = 50;
-/** Gate reasons that carry no dialog kind: a static screen under one is named from its words. */
-const GATE_KINDLESS_REASONS: ReadonlySet<string> = new Set([
-  "starting",
-  "terminal_not_ready",
-  "no_input_box",
-]);
+/** The longest `answerDialog` waits for the `❯` to reach the chosen option before Enter. */
+const DIALOG_SELECT_WAIT_MS = 3_000;
 /** Dialogs a turn can open; a boot dialog kind is never one of them. */
 const RUNTIME_DIALOG_KINDS: ReadonlySet<GateDialogKind> = new Set<GateDialogKind>([
   "permission",
@@ -397,6 +397,13 @@ export interface PaneSessionOptions {
   decide: (turn: SettledTurn) => FinalVerdict | "continue";
   onBlocked: (b: PaneBlock) => FinalVerdict | "wait";
   bootTimeoutMs?: number;
+  /**
+   * A caller can answer a boot dialog (`answerDialog`): one off the safe list waits in
+   * AWAITING_DIALOG. Absent or false, nobody would answer, so such a dialog fails the session at
+   * once (`first_run_dialog` / `boot_blocked`, its words in detail). Safe dialogs are pressed
+   * either way.
+   */
+  dialogAnswerable?: boolean;
   /** initialDelivery only */
   admitTimeoutMs?: number;
   /** whole-session deadline → TIMEOUT (MCP sessions only; team never passes it) */
@@ -499,6 +506,35 @@ export interface PaneLastSend {
   attempts: number;
 }
 
+/**
+ * `answerDialog`'s outcome. `no_dialog`: the session is not waiting on a boot dialog;
+ * `dialog_id_required`: no dialog id was given (`dialog` is the one waiting); `unknown_option`:
+ * no option has that label (`options` lists them); `dialog_changed`: the dialog is not the one
+ * the caller answered (another id, other words on screen, or gone), so no key was written for
+ * it (`dialog` is the one waiting now, when one is); `not_ready`: the connection has not passed
+ * its binding check, or no frame of it is in hand yet, so no key was written;
+ * `key_unconfirmed`: a key written to the dialog got no reply or an error reply, so whether it
+ * arrived is not known, and no further key is written until a newer frame shows;
+ * `not_selected`: the `❯` never reached the option, so no Enter was written; `terminal`: the
+ * session ended.
+ */
+export type DialogAnswer =
+  | { ok: true; chosen: string }
+  | {
+      ok: false;
+      reason:
+        | "no_dialog"
+        | "dialog_id_required"
+        | "unknown_option"
+        | "dialog_changed"
+        | "not_ready"
+        | "key_unconfirmed"
+        | "not_selected"
+        | "terminal";
+      options?: string[];
+      dialog?: WaitingDialog;
+    };
+
 export interface PaneSession {
   readonly paneId: string;
   readonly sockPath: string;
@@ -508,6 +544,15 @@ export interface PaneSession {
   snapshot(): PaneSnapshot;
   capture(sinceSeq?: number, opts?: { spans?: boolean }): CaptureResult | CaptureUnchanged;
   send(text: string): SendResult;
+  /**
+   * Answer the boot dialog the session waits on (wire AWAITING_DIALOG) with the option whose
+   * label is `label` (exact, else case-insensitive): arrow keys to it, a frame showing the `❯`
+   * on it, then Enter. `dialogId` is required and must be the waiting dialog's `id`. A key is
+   * written only on a connection whose binding passed, with a frame of it in hand, and the
+   * screen is read again before every key write and must still show the same dialog. The
+   * session goes back to STARTING with a fresh boot bound.
+   */
+  answerDialog(label: string, dialogId: string): Promise<DialogAnswer>;
   /**
    * Set the terminal size (clamped). Allowed in every live state; a terminal session
    * answers its last size with `changed:false`. Throws `ContractErrorException` with
@@ -675,6 +720,36 @@ const EVENT_REASON: Partial<Record<PhaseEvent, FailureReason>> = {
   timeout: "timeout",
 };
 
+/** The option labelled `label`: an exact match first, then one ignoring case; -1 when none. */
+function optionIndexOf(options: readonly string[], label: string): number {
+  const exact = options.indexOf(label);
+  if (exact >= 0) return exact;
+  const lower = label.trim().toLowerCase();
+  return options.findIndex((o) => o.toLowerCase() === lower);
+}
+
+/** A boot dialog's words through the same secret redaction as a failure's detail. */
+function redactDialog(d: BootDialog): BootDialog {
+  return {
+    header: redactSecrets(d.header),
+    text: redactSecrets(d.text),
+    options: d.options.map((o) => redactSecrets(o)),
+    defaultIndex: d.defaultIndex,
+  };
+}
+
+/** The same dialog: same header, options and words; where the `❯` stands does not count. */
+function sameDialog(a: BootDialog, b: BootDialog): boolean {
+  const words = (d: BootDialog) =>
+    d.text
+      .split("\n")
+      .map((row) => row.replace("❯", " ").trim())
+      .join("\n");
+  return (
+    a.header === b.header && a.options.join("\n") === b.options.join("\n") && words(a) === words(b)
+  );
+}
+
 const VERDICT_EVENT: Record<FinalVerdict["state"], PhaseEvent> = {
   COMPLETED: "verdict_completed",
   EMPTY: "verdict_empty",
@@ -711,6 +786,39 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private readonly ctlDir: string;
   private readonly follower: TranscriptFollower;
   private readonly startedAtMs = Date.now();
+  /** Where the boot and created-prompt bounds count from: the start, or the last dialog answer. */
+  private bootClockFrom: number | null = null;
+  /** DIALOG: the boot dialog the caller is asked to answer, redacted, with its id. */
+  private bootDialog: WaitingDialog | null = null;
+  /**
+   * DIALOG: the same dialog as read from the screen, NOT redacted. Whether the screen still shows
+   * it is decided on these words: two secrets that redact to one mask are two dialogs. Never
+   * published.
+   */
+  private bootDialogRaw: BootDialog | null = null;
+  /** Counts the dialogs published to the caller; the source of each `WaitingDialog.id`. */
+  private dialogsShown = 0;
+  /** A key write to a boot dialog has not had its reply: no second key, no new judgement. */
+  private dialogKeyPending = false;
+  /**
+   * `screen.seq` the last boot dialog key was written on. Boot judges no dialog until a NEWER
+   * frame has been static for the boot static window: the old frame shows what the key
+   * already answered.
+   */
+  private dialogKeySeq = -1;
+  /** When the last boot dialog key's reply arrived; null while it is pending or before any key. */
+  private dialogKeyRepliedAt: number | null = null;
+  /**
+   * The last boot dialog key got no reply or an error reply: whether it reached the pane is not
+   * known, so no further answer is written until a newer frame shows what happened.
+   */
+  private dialogKeyUnconfirmed = false;
+  /** Safe-list boot dialogs answered with their default, oldest first. */
+  private readonly dialogsDriven: Array<{ name: string; header: string; chosen: string }> = [];
+  /** Headers of safe boot dialogs Enter was pressed on: one press per dialog, never a second. */
+  private readonly dialogHeadersPressed = new Set<string>();
+  /** An `answerDialog` is pressing keys: the DIALOG screen check leaves the phase to it. */
+  private answeringDialog = false;
   private readonly secondaryQuietMs: number;
   private readonly corroborationMs: number;
 
@@ -1211,7 +1319,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private gateWaitEnd(): number {
     const deadline =
       this.phase === "BOOTING"
-        ? this.startedAtMs + (this.o.bootTimeoutMs ?? BOOT_TIMEOUT_MS)
+        ? this.bootClock() + (this.o.bootTimeoutMs ?? BOOT_TIMEOUT_MS)
         : this.admission
           ? this.recordWaitEnd(this.admission)
           : Number.POSITIVE_INFINITY;
@@ -1598,6 +1706,9 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       case "BOOTING":
         this.evalBoot();
         break;
+      case "DIALOG":
+        this.evalDialog();
+        break;
       case "ADMITTING":
         this.evalAdmission(view);
         break;
@@ -1805,7 +1916,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (!enterPressedUnproven(adm)) return adm.deadline;
     const wait = adm.startedAt + this.t("unprovenRecordWaitMs", UNPROVEN_RECORD_WAIT_MS);
     const cap = adm.initial
-      ? this.startedAtMs + BOOT_TIMEOUT_MS + ADMIT_TIMEOUT_MS
+      ? this.bootClock() + BOOT_TIMEOUT_MS + ADMIT_TIMEOUT_MS
       : Number.POSITIVE_INFINITY;
     return Math.max(adm.deadline, Math.min(wait, cap));
   }
@@ -1813,9 +1924,9 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /**
    * Boot (architecture-v2 §6.2): ready is magmux's `input.ready`, which already requires the
    * box and a raw terminal both still for 1 s and Claude Code's boot stdin reset seen (or
-   * 3.5 s since the terminal went raw). What blocks boot is the gate's dialog kind, named
-   * from the screen's words only where the gate has no kind for it. Nothing is ever
-   * accepted: no key is sent while booting.
+   * 3.5 s since the terminal went raw). A static screen the gate does not call ready is
+   * read as a boot dialog (`bootDialogStep`): one on the closed safe list gets ONE Enter on
+   * its default, every other one waits in DIALOG for the caller's answer.
    */
   private evalBoot(): void {
     const now = Date.now();
@@ -1826,12 +1937,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     }
     const staticFor = this.screen.seq === 0 ? 0 : now - this.screen.changedAt;
     const settled = staticFor >= this.t("bootStaticMs", BOOT_STATIC_MS);
-    const block = g && settled ? this.bootBlock(g) : null;
-    if (block) {
-      this.fire(block.ev, { detail: block.detail });
-      return;
-    }
-    const elapsedMs = now - this.startedAtMs;
+    if (g && settled && this.bootDialogStep(g)) return;
+    const elapsedMs = now - this.bootClock();
     if (elapsedMs >= (this.o.bootTimeoutMs ?? BOOT_TIMEOUT_MS)) {
       const blocked =
         this.screen.seq > 0 &&
@@ -1853,28 +1960,302 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     }
   }
 
+  /** Where the boot bound counts from: the session's start, or the last boot dialog's close. */
+  private bootClock(): number {
+    return this.bootClockFrom ?? this.startedAtMs;
+  }
+
   /**
-   * A static boot screen the gate does not call ready: a boot dialog kind fails
-   * `first_run_dialog` with the dialog's words; otherwise the screen names it — a named
-   * first-run marker is `first_run_dialog` (magmux files a reworded boot dialog under
-   * `select`); vim mode, `select` or another dialog kind is `boot_blocked`; a reason with no
-   * kind (`starting`, `no_input_box`, …) blocks only on choice markers (`Press Enter to
-   * continue`, the unnamed MCP-server prompt), which magmux has no kind for.
-   * null: nothing names a blocking screen, so boot keeps waiting for its deadline.
+   * A static boot screen the gate does not call ready. Vim mode fails `boot_blocked`. A dialog
+   * (a `dialog:<kind>` reason, or a reason with no kind over a screen that reads as one) is
+   * classified (`classifyBootDialog`): a safe-list dialog not pressed before gets one Enter on
+   * its `❯` default and boot keeps waiting. Any other dialog, or a safe one still drawn after
+   * its press, is the caller's: with `dialogAnswerable` it moves to DIALOG, and without it the
+   * session fails as no caller could answer (`bootBlock`). A dialog whose options cannot be read
+   * fails `boot_blocked` with its words. Nothing is judged while a dialog key's reply is
+   * pending, or before a frame newer than the one the key was written on, unless no such frame
+   * came within the static window after the reply (`keyBroughtNoFrame`). False: nothing names a
+   * blocking screen, so boot keeps waiting for its deadline.
    */
+  private bootDialogStep(g: GateInput): boolean {
+    if (this.dialogKeyPending) return false;
+    if (this.awaitingKeyFrame()) {
+      // the dialog is judged only on a frame of the connection whose binding passed
+      if (!this.keyFrameOverdue() || this.lastFrameGen !== this.trustedGen) return false;
+      return this.keyBroughtNoFrame();
+    }
+    if (g.reason === "vim_mode") {
+      this.fire("boot_blocked", { detail: "vim editing mode is on (-- INSERT -- under the box)" });
+      return true;
+    }
+    const dialogReason = g.reason?.startsWith("dialog:") === true;
+    const kindless = g.reason !== null && GATE_KINDLESS_REASONS.has(g.reason);
+    if (!dialogReason && !kindless) return false;
+    const named = nameBootScreen(this.screen);
+    const cls = classifyBootDialog(g, this.screen);
+    if (!dialogReason && named.kind === "booting" && cls.dialog === null) return false;
+    if (cls.class === "safe" && !this.dialogHeadersPressed.has(cls.dialog.header)) {
+      // the press waits for a connection whose binding passed and whose frame is in hand
+      if (!this.dialogKeysReady()) return false;
+      this.pressDialogDefault(cls.name, cls.dialog);
+      return true;
+    }
+    const dialog = cls.dialog;
+    if (!this.o.dialogAnswerable) return this.failUnanswerable(g);
+    if (!dialog) {
+      const words = named.kind === "booting" ? dialogText(this.screen) : named.text;
+      this.fire("boot_blocked", { detail: words || screenText(this.screen) });
+      return true;
+    }
+    this.waitForDialogAnswer(dialog);
+    return true;
+  }
+
+  /**
+   * A boot dialog key's reply came and no newer frame followed within the static window: the
+   * dialog is still drawn. The caller is asked (the unconfirmed-key lock released), or, with
+   * nobody to answer, the session fails `first_run_dialog` with the dialog's words. Never left
+   * to the 90 s boot deadline.
+   */
+  private keyBroughtNoFrame(): boolean {
+    const dialog = readBootDialog(this.screen);
+    this.dialogKeyUnconfirmed = false;
+    this.dialogKeySeq = -1;
+    if (this.o.dialogAnswerable && dialog) {
+      this.waitForDialogAnswer(dialog);
+      return true;
+    }
+    this.fire("boot_dialog", { detail: dialog?.text || screenText(this.screen) });
+    return true;
+  }
+
+  /**
+   * A boot dialog nobody can answer (`dialogAnswerable` off): a boot dialog kind or a named
+   * first-run marker fails `first_run_dialog`; vim mode, `select` or another dialog kind, or an
+   * unnamed choice screen under a reason with no kind, fails `boot_blocked`. Each with the
+   * dialog's words in detail. False: nothing names a blocking screen.
+   */
+  private failUnanswerable(g: GateInput): boolean {
+    const block = this.bootBlock(g);
+    if (!block) return false;
+    this.fire(block.ev, { detail: block.detail });
+    return true;
+  }
+
   private bootBlock(g: GateInput): { ev: "boot_dialog" | "boot_blocked"; detail: string } | null {
     if (g.dialog && BOOT_DIALOG_KINDS.has(g.dialog))
       return { ev: "boot_dialog", detail: dialogText(this.screen) };
     const named = nameBootScreen(this.screen);
-    // the gate is not ready and the screen is static: a named first-run dialog is that dialog
     if (named.kind === "dialog") return { ev: "boot_dialog", detail: named.text };
-    if (g.reason === "vim_mode")
-      return { ev: "boot_blocked", detail: "vim editing mode is on (-- INSERT -- under the box)" };
     if (g.reason?.startsWith("dialog:"))
       return { ev: "boot_blocked", detail: screenText(this.screen) };
     if (named.kind === "choice" && g.reason !== null && GATE_KINDLESS_REASONS.has(g.reason))
       return { ev: "boot_blocked", detail: named.text };
     return null;
+  }
+
+  /**
+   * One Enter on a safe-list dialog's `❯` default. Booting goes on: the press redraws the
+   * screen, and boot judges again only once a newer frame is static. A press with no reply or
+   * an error reply is never retried: with a caller it is asked once the dialog stays drawn, and
+   * with nobody to answer the session fails `boot_blocked`.
+   */
+  private pressDialogDefault(name: string, dialog: BootDialog): void {
+    this.dialogHeadersPressed.add(dialog.header);
+    const chosen = dialog.options[dialog.defaultIndex] ?? "";
+    void this.dialogKey("enter").then((r) => {
+      if (r === "ok") {
+        this.dialogsDriven.push({
+          name,
+          header: redactSecrets(dialog.header),
+          chosen: redactSecrets(chosen),
+        });
+        this.scheduleChange();
+        return;
+      }
+      // nothing was written: a later tick may press it
+      if (r === "unwritten") this.dialogHeadersPressed.delete(dialog.header);
+      else if (this.phase === "BOOTING" && !this.o.dialogAnswerable)
+        this.step(() => this.fire("boot_blocked", { detail: dialog.text }));
+    });
+  }
+
+  /**
+   * A key may be written to a boot dialog: the connection passed its binding check, the screen
+   * in hand arrived on it, input is not withheld, and no earlier dialog key is waiting for its
+   * reply. A key judged against a frame of an older connection may land on another screen.
+   */
+  private dialogKeysReady(): boolean {
+    return (
+      this.trustedConnection() &&
+      this.lastFrameGen === this.trustedGen &&
+      !this.keysWithheld() &&
+      !this.dialogKeyPending
+    );
+  }
+
+  /** No frame newer than the one the last boot dialog key was written on has arrived. */
+  private awaitingKeyFrame(): boolean {
+    return this.screen.seq <= this.dialogKeySeq;
+  }
+
+  /** The last dialog key's reply came the static window ago, and still no newer frame. */
+  private keyFrameOverdue(): boolean {
+    const at = this.dialogKeyRepliedAt;
+    return (
+      this.awaitingKeyFrame() &&
+      at !== null &&
+      Date.now() - at >= this.t("bootStaticMs", BOOT_STATIC_MS)
+    );
+  }
+
+  /** An unconfirmed dialog key still locks answers: no newer frame, and not overdue yet. */
+  private dialogKeyLocked(): boolean {
+    return this.dialogKeyUnconfirmed && this.awaitingKeyFrame() && !this.keyFrameOverdue();
+  }
+
+  /**
+   * Every key written to a boot dialog: one write at a time, only when `dialogKeysReady`, the
+   * frame it was written on recorded, so boot does not judge that frame's dialog again
+   * (`bootDialogStep`). `unwritten`: nothing was sent; `unconfirmed`: sent with no reply or an
+   * error reply, so whether it arrived is not known.
+   */
+  private async dialogKey(k: string | string[]): Promise<"ok" | "unwritten" | "unconfirmed"> {
+    const c = this.client;
+    if (!c || !this.dialogKeysReady()) return "unwritten";
+    this.dialogKeyPending = true;
+    this.dialogKeySeq = this.screen.seq;
+    this.dialogKeyRepliedAt = null;
+    this.dialogKeyUnconfirmed = false;
+    let ok = false;
+    try {
+      const msg = { type: "send", pane: 0, keys: Array.isArray(k) ? k : [k], enter: false };
+      ok = (await this.writeInput(c, { ...msg, noGate: true }, 10_000)).ok;
+    } catch {
+      ok = false;
+    } finally {
+      this.dialogKeyPending = false;
+      this.dialogKeyRepliedAt = Date.now();
+      this.dialogKeyUnconfirmed = !ok;
+    }
+    return ok ? "ok" : "unconfirmed";
+  }
+
+  /** Publish the dialog read from the screen as the one waiting: redacted, under a new id. */
+  private publishDialog(raw: BootDialog): WaitingDialog {
+    this.dialogsShown++;
+    this.bootDialogRaw = raw;
+    this.bootDialog = { ...redactDialog(raw), id: `${this.paneId}-dialog-${this.dialogsShown}` };
+    return this.bootDialog;
+  }
+
+  private waitForDialogAnswer(dialog: BootDialog): void {
+    this.publishDialog(dialog);
+    this.fire("boot_dialog_wait");
+  }
+
+  /**
+   * DIALOG: nothing here runs on a timer of its own, and no key is pressed. When the dialog's
+   * words change under the same header (a path redrawn), it is published again with a new id.
+   * The gate turning ready resumes booting at once. Any other screen (the dialog answered in a
+   * viewer, closed on its own, or a frame mid-redraw) resumes it only once that screen has been
+   * static for the boot static window: one passing frame is not an answer.
+   */
+  private evalDialog(): void {
+    if (this.answeringDialog || this.screen.seq === 0) return;
+    const g = this.gateNow();
+    if (g?.ready) {
+      this.leaveDialog();
+      this.evalBoot();
+      return;
+    }
+    const shown = readBootDialog(this.screen);
+    const raw = this.bootDialogRaw;
+    if (raw && shown && shown.header === raw.header) {
+      if (!sameDialog(shown, raw)) {
+        this.publishDialog(shown);
+        this.scheduleChange();
+      }
+      return;
+    }
+    if (Date.now() - this.screen.changedAt < this.t("bootStaticMs", BOOT_STATIC_MS)) return;
+    this.leaveDialog();
+  }
+
+  /** DIALOG → BOOTING with a fresh boot bound. */
+  private leaveDialog(): void {
+    if (!this.fire("dialog_answered")) return;
+    this.bootDialog = null;
+    this.bootDialogRaw = null;
+    this.bootClockFrom = Date.now();
+  }
+
+  /**
+   * null when the screen still shows the waiting dialog (`raw`); otherwise `dialog_changed`, with
+   * the dialog now on screen published under a new id when one is readable.
+   */
+  private dialogStillShown(raw: BootDialog): DialogAnswer | null {
+    const shown = readBootDialog(this.screen);
+    if (shown && sameDialog(shown, raw)) return null;
+    if (!shown) return { ok: false, reason: "dialog_changed" };
+    const current = this.publishDialog(shown);
+    this.scheduleChange();
+    return { ok: false, reason: "dialog_changed", dialog: current };
+  }
+
+  /** What a dialog key that was not confirmed answers. */
+  private static keyRefusal(r: "unwritten" | "unconfirmed"): DialogAnswer {
+    return { ok: false, reason: r === "unwritten" ? "not_ready" : "key_unconfirmed" };
+  }
+
+  async answerDialog(label: string, dialogId: string): Promise<DialogAnswer> {
+    if (isTerminalPhase(this.phase)) return { ok: false, reason: "terminal" };
+    const dialog = this.bootDialog;
+    const raw = this.bootDialogRaw;
+    if (this.phase !== "DIALOG" || !dialog || !raw || this.answeringDialog)
+      return { ok: false, reason: "no_dialog" };
+    if (typeof dialogId !== "string" || dialogId === "")
+      return { ok: false, reason: "dialog_id_required", dialog };
+    if (dialogId !== dialog.id) return { ok: false, reason: "dialog_changed", dialog };
+    const target = optionIndexOf(dialog.options, label);
+    if (target < 0) return { ok: false, reason: "unknown_option", options: [...dialog.options] };
+    if (this.dialogKeyLocked()) return { ok: false, reason: "key_unconfirmed" };
+    if (!this.dialogKeysReady()) return { ok: false, reason: "not_ready" };
+    const chosen = dialog.options[target] as string;
+    const stillWaiting = () => this.phase === "DIALOG" && this.bootDialog === dialog;
+    const gone = (): DialogAnswer => ({
+      ok: false,
+      reason: isTerminalPhase(this.phase) ? "terminal" : "no_dialog",
+    });
+    this.answeringDialog = true;
+    try {
+      const changed = this.dialogStillShown(raw);
+      if (changed) return changed;
+      const from = readBootDialog(this.screen)?.defaultIndex ?? raw.defaultIndex;
+      const moves = target - from;
+      if (moves !== 0) {
+        const arrows = Array.from({ length: Math.abs(moves) }, () => (moves > 0 ? "down" : "up"));
+        const r = await this.dialogKey(arrows);
+        if (r !== "ok") return PaneSessionImpl.keyRefusal(r);
+      }
+      const selected = () => {
+        const now = readBootDialog(this.screen);
+        return now !== null && sameDialog(now, raw) && now.defaultIndex === target;
+      };
+      if (moves !== 0)
+        await this.waitFor(() => !stillWaiting() || selected(), DIALOG_SELECT_WAIT_MS);
+      if (!stillWaiting()) return gone();
+      const before = this.dialogStillShown(raw);
+      if (before) return before;
+      if (!selected()) return { ok: false, reason: "not_selected" };
+      const r = await this.dialogKey("enter");
+      if (r !== "ok") return PaneSessionImpl.keyRefusal(r);
+      if (!stillWaiting()) return gone();
+      this.step(() => this.leaveDialog());
+      return { ok: true, chosen };
+    } finally {
+      this.answeringDialog = false;
+    }
   }
 
   private bootReady(): void {
@@ -2657,7 +3038,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    */
   private extendOnDraw(adm: Admission, next: SubmitStep): void {
     const cap = adm.initial
-      ? this.startedAtMs + BOOT_TIMEOUT_MS + ADMIT_TIMEOUT_MS
+      ? this.bootClock() + BOOT_TIMEOUT_MS + ADMIT_TIMEOUT_MS
       : adm.startedAt + this.t("unprovenRecordWaitMs", UNPROVEN_RECORD_WAIT_MS);
     const to = Math.min(Date.now() + fullSendRoomMs(next, adm.line), cap);
     if (to <= adm.deadline) return;
@@ -4428,6 +4809,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       promptsSent: this.q.callerAdmitted + callerCount(this.q),
       subagents: subagents.rows,
       subagentsVersion: subagents.version,
+      dialog: this.phase === "DIALOG" ? this.bootDialog : null,
+      dialogsDriven: [...this.dialogsDriven],
     };
   }
 
@@ -4442,6 +4825,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         return "AskUserQuestion";
       case "PERMISSION":
         return this.activity;
+      case "DIALOG":
+        return "dialog";
       case "BOOTING":
       case "ADMITTING":
       case "IDLE":
@@ -4710,6 +5095,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private scrollRefusal(): string | null {
     if (isTerminalPhase(this.phase) || this.final) return "the session has finished";
     if (this.phase === "BOOTING" || this.screen.seq === 0) return "the session is still starting";
+    // scroll keys would move the dialog's selection
+    if (this.phase === "DIALOG") return "the session waits on a boot dialog; answer it first";
     if (this.phase === "ADMITTING") return "a prompt is being delivered to the session";
     if (this.keysWithheld())
       return "an earlier prompt's copy may still be unread in the input box; nothing is sent to the pane until it is resolved";

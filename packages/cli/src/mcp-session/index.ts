@@ -8,6 +8,7 @@ export {
   toMetaRecord,
 } from "./session-manager.js";
 export type {
+  AnswerDialogResult,
   DiagnosticEvent,
   SendInputResult,
   SessionDiagnostics,

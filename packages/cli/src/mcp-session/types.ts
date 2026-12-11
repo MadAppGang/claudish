@@ -3,7 +3,13 @@
 import type { HookEngine } from "../hooks/engine.js";
 import type { SessionInfo as HookSessionInfo } from "../hooks/public.js";
 import type { SessionHookBinding } from "../hooks/session/binding.js";
-import type { FailureReason, PaneSessionOptions, SlotState, SlotStep } from "../pane/index.js";
+import type {
+  FailureReason,
+  PaneSessionOptions,
+  PaneSnapshot,
+  SlotState,
+  SlotStep,
+} from "../pane/index.js";
 import type { ViewClaims } from "../view/view-claims.js";
 import type { ViewFeed } from "../view/view-feed.js";
 import type { ManagedPaths } from "./inherited-settings.js";
@@ -27,6 +33,8 @@ export const SESSION_EVENT_TYPES = [
   "waiting_for_input",
   /** A tool call waits on Claude Code's permission dialog; answered with `send_input`. */
   "awaiting_permission",
+  /** Boot waits on a Claude Code dialog; answered with `send_input {option}`. */
+  "awaiting_dialog",
   "completed",
   "failed",
   "cancelled",
@@ -96,6 +104,10 @@ export interface SessionInfo {
   agent?: string | null;
   /** SlotRow.task_type: what the caller said the session is for; absent or null = none. */
   taskType?: string | null;
+  /** PaneSnapshot.dialog: the boot dialog the session waits on; absent or null = none. */
+  dialog?: PaneSnapshot["dialog"];
+  /** PaneSnapshot.dialogsDriven: safe-list boot dialogs claudish answered; absent = none. */
+  dialogsDriven?: PaneSnapshot["dialogsDriven"];
   /** Set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise (incl. COMPLETED). */
   reason: FailureReason | null;
   detail: string | null;

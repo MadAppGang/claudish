@@ -357,7 +357,7 @@ describe("CLAUDISH_MCP_TOOLS startup warnings", () => {
 // REQ-20 (TEST-21–TEST-26): preserve the existing pane-free session/team regressions.
 describe("tool list (FR11, §4)", () => {
   useStandardServer();
-  test("20 tools, allowance_status among them, team modes are exactly the eleven", async () => {
+  test("20 tools, allowance_status among them, team modes are exactly the twelve", async () => {
     const tools = await server.listTools();
     const names = tools.map((t) => t.name);
     expect(names.length).toBe(20);
@@ -397,6 +397,7 @@ describe("tool list (FR11, §4)", () => {
         "scroll",
         "transcript",
         "replay",
+        "answer",
       ].sort()
     );
     expect(teamTool?.inputSchema?.required).toEqual(["mode"]);

@@ -21,6 +21,7 @@ export const STATE_LOOK: Readonly<Record<SlotState, { code: string; tone: Tone; 
   RUNNING: { code: "RUN", tone: "run", group: "running" },
   AWAITING_INPUT: { code: "ASK", tone: "ask", group: "needs you" },
   AWAITING_PERMISSION: { code: "ASK", tone: "ask", group: "needs you" },
+  AWAITING_DIALOG: { code: "ASK", tone: "ask", group: "needs you" },
   COMPLETED: { code: "END", tone: "done", group: "done" },
   FAILED: { code: "ERR", tone: "fail", group: "failed" },
   TIMEOUT: { code: "TMO", tone: "fail", group: "failed" },

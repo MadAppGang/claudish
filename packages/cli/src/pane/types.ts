@@ -6,10 +6,19 @@
 
 import type { FailureReason, SlotState, SlotStep } from "./contract.js";
 import type { Delivery } from "./prompt-delivery.js";
+import type { BootDialog } from "./screen-classifier.js";
 import type { SettledBy } from "./settle-rule.js";
 import type { Phase } from "./slot-state.js";
 import type { TurnView } from "./transcript-follower.js";
 import type { SubagentRow } from "./view-contract.js";
+
+/**
+ * The boot dialog a session waits on, as published: its words with secrets redacted, and an
+ * `id` that changes whenever those words change while it waits.
+ */
+export interface WaitingDialog extends BootDialog {
+  id: string;
+}
 
 export interface SettledTurn {
   index: number;
@@ -117,4 +126,8 @@ export interface PaneSnapshot {
   subagents?: SubagentRow[];
   /** moves whenever `subagents` changes, so a reader can compare one number */
   subagentsVersion?: number;
+  /** DIALOG: the boot dialog the session waits on; null in every other phase (absent = null) */
+  dialog?: WaitingDialog | null;
+  /** the safe-list boot dialogs claudish answered with their default, oldest first (absent = none) */
+  dialogsDriven?: Array<{ name: string; header: string; chosen: string }>;
 }

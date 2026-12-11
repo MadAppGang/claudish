@@ -4,9 +4,9 @@
  */
 
 import type { Accounting } from "./accounting.js";
-import { type SlotRow, type ViewHolder, isTerminalState } from "./contract.js";
+import { type SlotDialog, type SlotRow, type ViewHolder, isTerminalState } from "./contract.js";
 import { reasonDetail } from "./reason-detail.js";
-import type { PaneSnapshot } from "./types.js";
+import type { PaneSnapshot, WaitingDialog } from "./types.js";
 
 export function toSlotRow(
   id: {
@@ -64,5 +64,32 @@ export function toSlotRow(
     agent: snap.agent ?? null,
     task_type: id.taskType ?? null,
     view,
+    ...dialogFieldsOf(snap),
+  };
+}
+
+/**
+ * SlotRow.dialog and SlotRow.dialogs_driven, each only when it says something: the dialog while
+ * the slot waits on one, the driven list once claudish answered a safe-list dialog.
+ */
+export function dialogFieldsOf(
+  snap: Pick<PaneSnapshot, "dialog" | "dialogsDriven">
+): Pick<SlotRow, "dialog" | "dialogs_driven"> {
+  const d = snap.dialog;
+  const driven = snap.dialogsDriven ?? [];
+  return {
+    ...(d ? { dialog: slotDialogOf(d) } : {}),
+    ...(driven.length > 0 ? { dialogs_driven: driven.map((x) => ({ ...x })) } : {}),
+  };
+}
+
+/** A waiting boot dialog in its contract shape (`SlotDialog`). */
+export function slotDialogOf(d: WaitingDialog): SlotDialog {
+  return {
+    id: d.id,
+    header: d.header,
+    text: d.text,
+    options: [...d.options],
+    default: d.defaultIndex,
   };
 }

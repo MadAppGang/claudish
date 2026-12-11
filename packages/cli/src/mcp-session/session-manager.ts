@@ -58,6 +58,7 @@ import {
   sessionHooksNeedBinding,
 } from "../hooks/session/binding.js";
 import type { InBandApiErrorRecord } from "../in-band-api-error.js";
+import { log } from "../logger.js";
 import {
   type Accounting,
   type CaptureResult,
@@ -65,6 +66,7 @@ import {
   ContractErrorException,
   DEFAULT_PANE_COLS,
   DEFAULT_PANE_ROWS,
+  type DialogAnswer,
   FAILURE_REASONS,
   type FailureReason,
   type FinalVerdict,
@@ -82,6 +84,7 @@ import {
   type SessionCancelResult,
   type SessionRow,
   type SettledTurn,
+  type SlotDialog,
   type SlotState,
   TRANSCRIPT_GRACE_MS,
   type TranscriptCursor,
@@ -93,6 +96,7 @@ import {
   checkChildFlags,
   clampPaneSize,
   deliveryRefusal,
+  dialogFieldsOf,
   fileAgeMs,
   flagsRemoveRead,
   isTerminalState,
@@ -105,6 +109,7 @@ import {
   requestedAgentOf,
   reservePanes,
   resolveProvider,
+  slotDialogOf,
   sockRootFor,
   startPaneSession,
   transcriptAnswer,
@@ -234,6 +239,10 @@ export interface SessionDiagnostics {
   claudeCodeVersion: string | null;
   /** Deduplicated anomaly keys with counts (`illegal_transition:…`, `socket_reconnected ×2`, …). */
   anomalies: readonly string[];
+  /** AWAITING_DIALOG: the boot dialog the session waits on; absent otherwise. */
+  dialog?: SessionInfo["dialog"];
+  /** The safe-list boot dialogs claudish answered with their default; absent when none. */
+  dialogsDriven?: SessionInfo["dialogsDriven"];
   /** The tail of the session's own event records, oldest → newest. */
   recentEvents: readonly DiagnosticEvent[];
   /** How many records the ring holds (it caps at `EVENT_RING_SIZE`). */
@@ -270,6 +279,18 @@ export type SendInputResult =
       state: SlotState | null;
     };
 
+/** What `send_input {option}` returns: the dialog answer, or why there was none. */
+export type AnswerDialogResult =
+  | { success: true; chosen: string; state: SlotState }
+  | {
+      success: false;
+      reason: "unknown_session" | Extract<DialogAnswer, { ok: false }>["reason"];
+      state: SlotState | null;
+      options?: string[];
+      /** `dialog_changed`, `dialog_id_required`: the dialog waiting now, when one is */
+      dialog?: SlotDialog;
+    };
+
 /** A disk record's transcript source, with the working directory `meta.json` recorded. */
 type DiskTranscriptSource = TranscriptSource & { cwd: string | null };
 
@@ -279,7 +300,10 @@ interface SessionEntry {
   session: PaneSession | null;
   /** Answer prose, one line per entry. What `get_output` returns. */
   scrollback: ScrollbackBuffer;
+  /** null once ended, or once an open or write error closed it */
   outputLogStream: WriteStream | null;
+  /** Settles when the ended `output.log` stream has closed; null before it is ended. */
+  outputLogClosed: Promise<void> | null;
   sessionDir: string;
   cwd: string;
   tokenFile: string;
@@ -308,6 +332,8 @@ interface SessionEntry {
   evictHandle: ReturnType<typeof setTimeout> | null;
   lastLoggedTool: string | null;
   assistantIdsLogged: number;
+  /** Entries of the pane's `dialogsDriven` already written to `events.jsonl`. */
+  dialogsDrivenLogged: number;
   anomaliesLogged: Set<string>;
   /** A size asked for while the pane was still starting (L2): its launch size, else applied once it started. */
   requestedSize: PaneSize | null;
@@ -326,6 +352,23 @@ interface SessionEntry {
   lastChangeKey: string | null;
   /** Stops watching the token file; null when nothing watches it. */
   stopTokenWatch: (() => void) | null;
+}
+
+/**
+ * Open the entry's `output.log`. The file opens asynchronously, so its directory can be
+ * gone by then; an open or write error is logged at debug and closes the stream for the
+ * entry. It never reaches the process as an unhandled `error` event.
+ */
+function openOutputLog(entry: SessionEntry, path: string): WriteStream {
+  const stream = createWriteStream(path);
+  stream.on("error", (err) => {
+    log(
+      `[claudish] session ${entry.info.sessionId}: output.log failed: ` +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+    if (entry.outputLogStream === stream) entry.outputLogStream = null;
+  });
+  return stream;
 }
 
 const DEFAULT_MAX_SESSIONS = 20;
@@ -457,6 +500,7 @@ const META_STATUS: Record<SlotState, string> = {
   RUNNING: "running",
   AWAITING_INPUT: "waiting_for_input",
   AWAITING_PERMISSION: "awaiting_permission",
+  AWAITING_DIALOG: "awaiting_dialog",
   COMPLETED: "completed",
   FAILED: "failed",
   EMPTY: "failed",
@@ -494,6 +538,8 @@ export function sessionEventFor(snap: { state: SlotState; activity: string | nul
       return { event: "waiting_for_input", tool: null };
     case "AWAITING_PERMISSION":
       return { event: "awaiting_permission", tool: null };
+    case "AWAITING_DIALOG":
+      return { event: "awaiting_dialog", tool: null };
     case "COMPLETED":
       return { event: "completed", tool: null };
     case "CANCELLED":
@@ -535,6 +581,7 @@ export function sessionRowOf(
     agent: info.agent ?? null,
     task_type: info.taskType ?? null,
     view,
+    ...dialogFieldsOf({ dialog: info.dialog ?? null, dialogsDriven: info.dialogsDriven }),
     session_id: info.sessionId,
     started_at: info.startedAt,
     completed_at: info.completedAt,
@@ -1224,7 +1271,7 @@ export class SessionManager {
     const parentEnv = opts.parentEnv ?? this.parentEnv;
     const spawnModel = opts.spawnModel ?? null;
     const tokenFile = opts.tokenFile ?? join(sessionDir, "tokens.json");
-    return {
+    const entry: SessionEntry = {
       info: {
         sessionId,
         model: opts.model,
@@ -1264,7 +1311,8 @@ export class SessionManager {
       },
       session: null,
       scrollback: new ScrollbackBuffer(this.scrollbackCapacity),
-      outputLogStream: createWriteStream(join(sessionDir, "output.log")),
+      outputLogStream: null,
+      outputLogClosed: null,
       sessionDir,
       cwd,
       tokenFile,
@@ -1282,6 +1330,7 @@ export class SessionManager {
       evictHandle: null,
       lastLoggedTool: null,
       assistantIdsLogged: 0,
+      dialogsDrivenLogged: 0,
       anomaliesLogged: new Set(),
       requestedSize: null,
       reapVerified: false,
@@ -1290,6 +1339,8 @@ export class SessionManager {
       lastChangeKey: null,
       stopTokenWatch: null,
     };
+    entry.outputLogStream = openOutputLog(entry, join(sessionDir, "output.log"));
+    return entry;
   }
 
   /** Start the entry's pane. A throw ends the record FAILED `pane_lost` and is rethrown. */
@@ -1333,6 +1384,8 @@ export class SessionManager {
       ...(opts.prompt ? { initialPrompt: opts.prompt } : {}),
       ...(launch ? { initialSize: launch } : {}),
       readAvailable: p.readAvailable,
+      // The caller polls the session and answers a boot dialog with send_input {option}.
+      dialogAnswerable: true,
       decide: (turn) => this.decide(entry, turn),
       onBlocked: (b) => this.onBlocked(entry, b),
       timeoutMs: info.timeoutSeconds * 1000,
@@ -1530,7 +1583,14 @@ export class SessionManager {
   private endRecords(entry: SessionEntry, screenLines: string[] | null): void {
     if (entry.ended) return;
     entry.ended = true;
-    entry.outputLogStream?.end();
+    const stream = entry.outputLogStream;
+    if (stream) {
+      entry.outputLogClosed = new Promise<void>((done) => {
+        stream.once("close", () => done());
+        stream.once("error", () => done());
+      });
+      stream.end();
+    }
     entry.outputLogStream = null;
     if (screenLines) {
       try {
@@ -1587,6 +1647,8 @@ export class SessionManager {
     info.idleSeconds = snap.idleSeconds;
     info.activity = snap.activity;
     info.recent = snap.recent;
+    info.dialog = snap.dialog ?? null;
+    info.dialogsDriven = snap.dialogsDriven ?? [];
     info.agent = snap.agent ?? info.agent ?? null;
     info.reason = snap.reason;
     info.detail = snap.detail;
@@ -1599,7 +1661,10 @@ export class SessionManager {
     );
   }
 
-  /** `events.jsonl`: new assistant message ids, tool changes, new anomalies. */
+  /**
+   * `events.jsonl`: new assistant message ids, safe-list boot dialogs claudish answered, tool
+   * changes, new anomalies.
+   */
   private logPaneFacts(entry: SessionEntry, snap: PaneSnapshot): void {
     const at = new Date().toISOString();
     const ids = entry.session?.assistantMessageIds() ?? [];
@@ -1607,6 +1672,18 @@ export class SessionManager {
       this.appendEvent(entry, {
         type: "assistant",
         message: { id: ids[entry.assistantIdsLogged] },
+        at,
+      });
+    }
+    const driven = snap.dialogsDriven ?? [];
+    for (; entry.dialogsDrivenLogged < driven.length; entry.dialogsDrivenLogged++) {
+      const d = driven[entry.dialogsDrivenLogged];
+      if (!d) continue;
+      this.appendEvent(entry, {
+        type: "dialog",
+        action: "driven",
+        name: d.name,
+        chosen: d.chosen,
         at,
       });
     }
@@ -1641,6 +1718,47 @@ export class SessionManager {
     entry.promptSummary ??= promptSummaryOf(text);
     this.feed?.changed(targetOfSession(sessionId), true);
     return { success: true, queued: r.queued };
+  }
+
+  /**
+   * Answer the boot dialog a session waits on (AWAITING_DIALOG) with the option labelled
+   * `option` (`PaneSession.answerDialog`), and record the answer in `events.jsonl`. `dialogId`
+   * must be the waiting dialog's id (`dialog_changed` otherwise). A disk-recovered or unknown
+   * session answers `unknown_session`.
+   */
+  async answerDialog(
+    sessionId: string,
+    option: string,
+    dialogId: string
+  ): Promise<AnswerDialogResult> {
+    const entry = this.liveEntry(sessionId);
+    if (!entry) return { success: false, reason: "unknown_session", state: null };
+    const session = entry.session;
+    if (!session) {
+      const reason = isTerminalState(entry.info.state) ? "terminal" : "no_dialog";
+      return { success: false, reason, state: entry.info.state };
+    }
+    const header = session.snapshot().dialog?.header ?? null;
+    const r = await session.answerDialog(option, dialogId);
+    const snap = session.snapshot();
+    this.applySnapshot(entry, snap);
+    if (!r.ok)
+      return {
+        success: false,
+        reason: r.reason,
+        state: snap.state,
+        ...(r.options ? { options: r.options } : {}),
+        ...(r.dialog ? { dialog: slotDialogOf(r.dialog) } : {}),
+      };
+    this.appendEvent(entry, {
+      type: "dialog",
+      action: "answered",
+      header,
+      chosen: r.chosen,
+      at: new Date().toISOString(),
+    });
+    this.feed?.changed(targetOfSession(sessionId), true);
+    return { success: true, chosen: r.chosen, state: snap.state };
   }
 
   /** Answer prose. Falls back to `<sessionsDir>/<id>/output.log` for a session not in memory. */
@@ -1703,6 +1821,8 @@ export class SessionManager {
       captureSource: info.captureSource,
       turnSource: info.turnSource,
       ...this.paneFacts(entry),
+      ...(info.dialog ? { dialog: info.dialog } : {}),
+      ...(info.dialogsDriven?.length ? { dialogsDriven: info.dialogsDriven } : {}),
       recentEvents: limit === 0 ? [] : entry.eventRing.slice(-limit),
       eventsTotal: entry.eventRing.length,
       upstreamErrors: readTailLines(entry.upstreamErrorLogPath, UPSTREAM_ERROR_TAIL_BYTES),
@@ -2091,6 +2211,9 @@ export class SessionManager {
       pending.push(session.terminal.catch(() => undefined));
     }
     await Promise.all(pending);
+    // Each terminal transition ended its `output.log`; resolve only once the last text is
+    // on disk and the descriptor is closed.
+    await Promise.all([...this.sessions.values()].map((entry) => entry.outputLogClosed));
   }
 
   // ─── Internal: the read-only disk fallback ───────────────────────────────
@@ -2356,7 +2479,8 @@ export class SessionManager {
 
   /**
    * The wait log's two hooks (§20.1): one `open` line when the wire state enters
-   * AWAITING_INPUT or AWAITING_PERMISSION, one `closed` line when it leaves both. Driven
+   * AWAITING_INPUT, AWAITING_PERMISSION or AWAITING_DIALOG, one `closed` line when it leaves
+   * them. Driven
    * by the pane's `onTransition`, which reports the NET change of one step, so a turn
    * that settles with a send queued (RUNNING → IDLE → ADMITTING) opens no wait. The
    * phase table has no wait-to-wait edge, so `to` is never `waiting_for_input`.
@@ -2446,7 +2570,7 @@ export class SessionManager {
 }
 
 function isWaiting(s: SlotState): boolean {
-  return s === "AWAITING_INPUT" || s === "AWAITING_PERMISSION";
+  return s === "AWAITING_INPUT" || s === "AWAITING_PERMISSION" || s === "AWAITING_DIALOG";
 }
 
 /**

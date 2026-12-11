@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -41,6 +42,7 @@ import {
   ContractErrorException,
   DEFAULT_PANE_COLS,
   DEFAULT_PANE_ROWS,
+  type DialogAnswer,
   type FailureReason,
   type FinalVerdict,
   MAX_LIVE_PANES,
@@ -52,6 +54,7 @@ import {
   SLOT_STATES,
   type ScrollRequest,
   type SettledTurn,
+  type SlotDialog,
   type SlotRow,
   type SlotState,
   TERMINAL_STATES,
@@ -80,6 +83,7 @@ import {
   requestedAgentOf,
   reservePanes,
   resolveProvider,
+  slotDialogOf,
   sockRootFor,
   startPaneSession,
   toSlotRow,
@@ -210,6 +214,12 @@ export interface TeamStatus {
 
 export interface TeamRunOptions {
   claudeFlags?: string[]; // extra flags passed to child claudish (checked by checkChildFlags)
+  /**
+   * The caller polls the run and can answer a slot's boot dialog (`answerTeamSlotDialog`), so
+   * such a slot waits in AWAITING_DIALOG. Absent or false: nobody would answer, and the slot
+   * fails at once (`PaneSessionOptions.dialogAnswerable`).
+   */
+  dialogAnswerable?: boolean;
   /**
    * The Claude Code conversation that delegated this run (`parentSessionForCall`),
    * passed to every slot as `CLAUDISH_PARENT_SESSION`: the slot's proxy records it as
@@ -462,8 +472,44 @@ interface StartFlight {
   aborted: boolean;
 }
 
-/** Every `startModels` in progress, to the promise it returns (§20.3 item 8). */
+/**
+ * Every `startModels` in progress, to the promise it returns (§20.3 item 8), and every
+ * MCP team call still before its `startModels`, to a promise that settles when the
+ * call hands off or ends.
+ */
 const startsInFlight = new Map<StartFlight, Promise<unknown>>();
+
+const SHUTTING_DOWN = "cancelled: the server is shutting down";
+
+/** An MCP team call registered with shutdown before its first await. */
+export interface TeamCall {
+  /**
+   * Throw once shutdown has begun, keeping the registration so shutdown waits for the
+   * call's own `end`; otherwise end the registration. Call it in the same synchronous
+   * step as `startModels`, which registers its own start from there.
+   */
+  handOff(): void;
+  /** End the registration. Idempotent; a refused call, or one that never hands off, ends here. */
+  end(): void;
+}
+
+/** Register a team call that will start panes: shutdown refuses its start and awaits it. */
+export function beginTeamCall(): TeamCall {
+  const flight: StartFlight = { aborted: false };
+  const ended = Promise.withResolvers<void>();
+  startsInFlight.set(flight, ended.promise);
+  const end = (): void => {
+    startsInFlight.delete(flight);
+    ended.resolve();
+  };
+  return {
+    handOff() {
+      if (flight.aborted) throw new Error(SHUTTING_DOWN);
+      end();
+    },
+    end,
+  };
+}
 
 /**
  * Runs this process started, keyed by run_id (CA-13). An ACTIVE run stays until it
@@ -945,6 +991,64 @@ export async function resizeTeamSlot(
 }
 
 /**
+ * `team(mode="answer")`: answer the boot dialog one slot waits on (AWAITING_DIALOG) with the
+ * option labelled `option` (`PaneSession.answerDialog`), addressed like `resizeTeamSlot`.
+ * `dialogId` must be the waiting dialog's id (`dialog_changed` otherwise, with the dialog
+ * waiting now in its `SlotDialog` shape). An answer is recorded in the slot's
+ * `work/<slot>/events.jsonl` as the `{type:"dialog", action:"answered"}` line a session's
+ * `events.jsonl` gets. A slot whose pane never spawned answers `no_dialog`. Throws
+ * `ContractErrorException`: `unknown_run`, `unknown_slot`.
+ */
+export async function answerTeamSlotDialog(
+  path: string | undefined,
+  slot: string,
+  option: string,
+  runId: string | undefined,
+  dialogId: string
+): Promise<{ run_id: string; path: string; slot: string } & TeamDialogAnswer> {
+  const run = addressRun(path, runId);
+  if (!run) throw unknownRun(path, runId);
+  const e = run.slots.get(slot);
+  if (!e)
+    throw new ContractErrorException(
+      "unknown_slot",
+      `run ${run.runId} has no slot ${JSON.stringify(slot)}`
+    );
+  const where = { run_id: run.runId, path: run.path, slot };
+  if (!e.session) return { ...where, ok: false, reason: "no_dialog" };
+  const header = e.session.snapshot().dialog?.header ?? null;
+  const r = await e.session.answerDialog(option, dialogId);
+  if (r.ok) {
+    appendSlotEvent(run.path, slot, {
+      type: "dialog",
+      action: "answered",
+      header,
+      chosen: r.chosen,
+      at: new Date().toISOString(),
+    });
+    return { ...where, ...r };
+  }
+  const { dialog, ...refusal } = r;
+  return { ...where, ...refusal, ...(dialog ? { dialog: slotDialogOf(dialog) } : {}) };
+}
+
+/** One redacted line in a slot's `work/<slot>/events.jsonl`. A record is never load-bearing. */
+function appendSlotEvent(path: string, slot: string, record: Record<string, unknown>): void {
+  try {
+    const dir = join(path, "work", slot);
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "events.jsonl"), `${redactSecrets(JSON.stringify(record))}\n`);
+  } catch {
+    /* the answer stands without its record */
+  }
+}
+
+/** `DialogAnswer` with a changed dialog in its contract shape (`SlotDialog`). */
+export type TeamDialogAnswer =
+  | Extract<DialogAnswer, { ok: true }>
+  | (Omit<Extract<DialogAnswer, { ok: false }>, "dialog"> & { dialog?: SlotDialog });
+
+/**
  * Contract G: scroll one slot's transcript view (`PaneSession.scroll`), addressed like
  * `resizeTeamSlot`. A slot whose pane never spawned answers `scroll_unavailable` (still
  * starting, or finished). Throws `ContractErrorException`: `unknown_run`, `unknown_slot`,
@@ -1153,7 +1257,9 @@ function cancelEverySlot(): void {
  * A run still in its spawn loop is not in `teamRuns` yet: it is told to stop spawning,
  * unwinds through its own `catch` (its handler writes `start-failed`), and is awaited. A
  * run whose loop finished meanwhile registers, so the cancel pass repeats until no start
- * is in flight. Then every run's `settled` — the end of `done`, after `onSettled` — is
+ * is in flight. An MCP team call still before its `startModels` (`beginTeamCall`) is
+ * told the same way: its `handOff` throws, it starts no pane, and it is awaited until its
+ * `end`, after its result is built. Then every run's `settled` — the end of `done`, after `onSettled` — is
  * awaited, so no record is left without its end on a clean shutdown.
  */
 export async function shutdownAllTeamRuns(): Promise<void> {
@@ -1889,7 +1995,7 @@ export function startModels(sessionPath: string, opts: TeamRunOptions = {}): Pro
 /** The stagger before slot `i` (X-L8), then the shutdown check: no pane starts after it. */
 async function beforeSpawn(i: number, flight: StartFlight): Promise<void> {
   if (i > 0) await new Promise((r) => setTimeout(r, BOOT_STAGGER_MS));
-  if (flight.aborted) throw new Error("cancelled: the server is shutting down");
+  if (flight.aborted) throw new Error(SHUTTING_DOWN);
 }
 
 async function startModelsIn(
@@ -2308,6 +2414,7 @@ async function startModelsIn(
         shape: "one-shot",
         initialPrompt: inputContent,
         readAvailable,
+        dialogAnswerable: opts.dialogAnswerable === true,
         decide: (turn) => teamDecide(e, turn),
         onBlocked: (b) => teamOnBlocked(e, b),
         onTransition: (t) => onSlotTransition(e, t.snap),

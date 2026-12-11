@@ -90,6 +90,28 @@ screen has been static with no Stop-hook row for 3 × 32 s, its activity reads
 `finishing: turn_end_record_missing` and the status note tells the caller to
 cancel it; nothing cancels it for them.
 
+**A slot may wait on a boot dialog.** D19 governs a turn's questions; boot is different.
+A Claude Code dialog drawn while a slot boots is answered by claudish only when it is on
+the closed safe list (`pane-session.md` § Boot, one Enter on its default). Every other
+boot dialog (workspace trust, bypass, an MCP server, any unknown one) holds the slot in
+AWAITING_DIALOG, its row carrying `dialog` (`id`, `header`, `text`, `options`, `default`,
+secrets redacted). It is not STARTING, so `run` returns with the slot waiting. No timer
+ends the wait; the caller answers with `team(mode:"answer", slot, option, dialog_id)`
+(an option label and the row's `dialog.id`, both required; answer `{run_id, path, slot,
+ok, chosen}` or `{…, ok:false, reason, options?, dialog?}`, reason `dialog_changed` when
+the dialog is no longer the one with that id or the one on screen, `not_ready` or
+`key_unconfirmed` when no key could be written safely: poll and answer again), after which
+the slot boots on with a fresh boot bound and its prompt is delivered, or stops it with
+`cancel`. Each answer is recorded in the slot's `work/<slot>/events.jsonl` as the
+`{type:"dialog", action:"answered", header, chosen, at}` line a session's `events.jsonl`
+gets.
+
+Only MCP mode `run` waits (`TeamRunOptions.dialogAnswerable`): its caller polls and can
+answer. `judge`, `run-and-judge` and the CLI `team` command hold their call open until the
+slots end and give the caller no turn to answer, so there such a dialog fails the slot at
+once, `first_run_dialog` or `boot_blocked` with its words in detail, as it did before the
+state existed. A safe-list dialog is pressed in every mode.
+
 **The caller decides, and `cancel` is how it acts.** `cancelTeamRun` is the only
 thing that ends a working slot. The slot is CANCELLED when the call returns; the
 pane's reap finishes in the background: `close_pane {force:true}`, magmux through
@@ -163,7 +185,8 @@ and a real `team` run died at exactly 1800 s for that reason. The keepalive
 was built to defeat it.
 
 `startModels` returns once every slot has **left STARTING** (D9): its prompt was
-accepted (RUNNING), or it failed boot or admission. It hands back a `TeamHandle`
+accepted (RUNNING), it waits on a boot dialog (AWAITING_DIALOG), or it failed boot or
+admission. It hands back a `TeamHandle`
 with the `run_id`, the team session id and a model-to-slot map. The run continues
 in the background; the caller polls `mode: "status"` (read `run.slots`) or
 `mode: "list"`. This removes the reason the 1800 s ceiling ever mattered rather
@@ -266,8 +289,8 @@ every slot is terminal, not every pane reaped: `done` awaits each slot's
 
 `summarise` counts `COMPLETED` as ok, a terminal slot whose `error.reason` is
 `cancelled` as cancelled (every CANCELLED row carries it), and every other state —
-EMPTY and SHAPE_MISMATCH, and the non-terminal STARTING, RUNNING, AWAITING_INPUT and
-AWAITING_PERMISSION included — as failed; the verdict is `completed` when any slot is ok (the channel
+EMPTY and SHAPE_MISMATCH, and the non-terminal STARTING, RUNNING, AWAITING_INPUT,
+AWAITING_PERMISSION and AWAITING_DIALOG included — as failed; the verdict is `completed` when any slot is ok (the channel
 frame's rule), `cancelled` when all were cancelled. Only `run` writes a record:
 `run-and-judge` returns its verdict in the call, and `judge`/`status`/`list`/
 `capture`/`cancel`/`resize` start no work. `loadDiskRecord` returns null for a
@@ -277,6 +300,12 @@ frame's rule), `cancelled` when all were cancelled. Only `run` writes a record:
 **Shutdown ends the record too.** Stdin EOF, SIGINT, SIGTERM and SIGHUP run
 `shutdownAllTeamRuns()` before the pane reap: every live slot is cancelled, each
 run's `done` resolves on those transitions, and every record ends `cancelled`.
+A `run` or `run-and-judge` call still in its checks (the catalog wait, the model
+choice, `preflightTeamRun`) is registered from its first await (`beginTeamCall`):
+shutdown marks it, the call refuses with "the server is shutting down" before it
+writes anything or opens a pane, and `shutdownAllTeamRuns()` resolves only after it
+has. Without that, a call in preflight was invisible to shutdown, outlived it and
+started its panes afterwards.
 After a SIGKILL no record ends; the pane watchers still remove every process, and
 the monitor reports the run from the writer's death.
 
