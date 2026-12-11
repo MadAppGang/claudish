@@ -120,11 +120,13 @@ Three structural rules follow, and each removes a class of defect:
    takes no rows. The table keeps its natural column
    widths; it is never spread to the panel's width. A value longer than the room left is cut with
    `…` (`cutFieldLine`), never wrapped. Under the table, a short terminal shows the fields that
-   fit, the first ones first, and none (no rule) when not even one does. Keys (hints `↑↓ account`, `⏎ use now`, `s usage
-   threshold`, `t default threshold`, `f auto-switch off` or `f auto-switch on`, `esc back`):
+   fit, the first ones first, and none (no rule) when not even one does. Keys (hints `↑↓ account`, `⏎ use now`, `a add`, `s usage
+   threshold`, `t default threshold`, `f stop auto-switch` or `f start auto-switch`, `esc back`):
    `↑` `↓` choose the account, `⏎` switches Claude Code's login to it now through the
-   selector's own switch (the screen opens again; on the active account it says `<name> is
-   already active.`), `s` asks that account's usage threshold, `t` the default threshold, `f`
+   selector's own switch (the screen opens again; on the account in use the hint is left out
+   and `⏎` does nothing), `a` (offered where a login decides the account, as in the selector:
+   Claude) runs the selector's add, a login in its dialog with the screen closed, and the screen
+   opens again on the account it added, so `claudish autoswitch` alone can add one, `s` asks that account's usage threshold, `t` the default threshold, `f`
    turns automatic switching off or on and the screen stays (it opens again with the setting:
    title, hint and, while off, the notice `Auto-switch is off: no account is switched
    automatically.`), only `esc` goes back (to the selector when the selector's `f` opened it; out of the command when `claudish autoswitch` did, which opens the screen alone, titled `autoswitch <provider>` so its loading frame never reads as the selector), Ctrl+C leaves. A threshold question asks the 5-hour window, then
