@@ -20,7 +20,7 @@
  *   login moves to it now, and the screen opens again. On the account in use
  *   it does nothing, and its hint is not shown.
  * - `f` returns `{ kind: "stop" }` while automatic switching is on (hint
- *   `auto-switch off`), `{ kind: "start" }` while it is not (`auto-switch on`);
+ *   `stop auto-switch`), `{ kind: "start" }` while it is not (`start auto-switch`);
  *   the screen opens again with the new setting, so only `esc` or `q` (`{ kind: "back" }`)
  *   goes back to the selector. Ctrl+C returns `{ kind: "cancel" }`. Each waits for
  *   the refresh in flight (`Finishing the automatic switch…` while a switch runs).
@@ -210,7 +210,7 @@ export function autoSwitchHints(
     ...(o.inUse === true ? [] : [{ key: "⏎", label: "use now" }]),
     { key: "s", label: "usage threshold" },
     { key: "t", label: "default threshold" },
-    { key: "f", label: follow === "on" ? "auto-switch off" : "auto-switch on" },
+    { key: "f", label: follow === "on" ? "stop auto-switch" : "start auto-switch" },
     { key: "esc", label: "back" },
     // Last: a narrow footer cuts these first, never esc.
     ...(history ? [{ key: "h", label: "history" }] : []),
