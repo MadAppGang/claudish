@@ -659,3 +659,80 @@ describe("the one switcher", () => {
     expect(s.pendings[1]?.kind).toBe("follow-off");
   });
 });
+
+describe("a to add an account from the screen", () => {
+  const NEW = "cccccccccccc";
+  const added: AccountRow = { id: NEW, label: "new", table: { account: "new", windows: [] } };
+
+  /** A backend whose login decides the account (`decides`); signIn adds `added`. */
+  function adding(decides: boolean) {
+    const f = backend("on");
+    let list = rows;
+    const signIns: unknown[] = [];
+    const b: AccountBackend = {
+      ...f.backend,
+      ...(decides ? { loginDecidesAccount: true as const } : {}),
+      rows: async () => list,
+      signIn: async (_ref, options) => {
+        signIns.push(options);
+        list = [...rows, added];
+        return ["Added new."];
+      },
+    };
+    return { backend: b, signIns };
+  }
+
+  /** A screen that answers `choices` in turn, recording whether each opening offered `a`. */
+  function offering(choices: AutoSwitchChoice[]) {
+    const opened: { add?: boolean; notice?: string; focusId?: string }[] = [];
+    return {
+      opened,
+      autoSwitch: async (input: { add?: boolean; notice?: string; focusId?: string }) => {
+        opened.push({
+          ...(input.add === undefined ? {} : { add: input.add }),
+          ...(input.notice === undefined ? {} : { notice: input.notice }),
+          ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
+        });
+        return choices.shift() ?? { kind: "cancel" };
+      },
+    };
+  }
+
+  test("offered when a login decides the account; a runs the login in its dialog and reopens on the new account", async () => {
+    const a = adding(true);
+    const s = offering([{ kind: "add" }, { kind: "back" }]);
+    const titles: string[] = [];
+    const runner = (async () => ({ code: 0 })) as unknown as NonNullable<
+      ReturnType<NonNullable<AccountDispatchDeps["loginRunner"]>>
+    >;
+    const result = await dispatch(["autoswitch"], a.backend, {
+      terminal: TTY,
+      selectAccount: noSelector,
+      autoSwitch: s.autoSwitch,
+      loginRunner: (title) => {
+        titles.push(title);
+        return runner;
+      },
+    });
+    expect(s.opened[0]?.add).toBe(true);
+    // The login ran once, in the dialog titled for adding, not from the harness.
+    expect(titles).toEqual(["add claude"]);
+    expect(a.signIns).toEqual([{ fromHarness: false, runLogin: runner }]);
+    // The screen opened again, on the new account, with the login's line.
+    expect(s.opened[1]).toEqual({ add: true, notice: "Added new.", focusId: NEW });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("Added new.");
+  });
+
+  test("not offered when the backend's login does not decide the account", async () => {
+    const a = adding(false);
+    const s = offering([{ kind: "back" }]);
+    await dispatch(["autoswitch"], a.backend, {
+      terminal: TTY,
+      selectAccount: noSelector,
+      autoSwitch: s.autoSwitch,
+    });
+    expect(s.opened[0]?.add).toBeUndefined();
+    expect(a.signIns).toEqual([]);
+  });
+});

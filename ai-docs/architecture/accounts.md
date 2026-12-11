@@ -2092,11 +2092,14 @@ the single logins, `usage` and every `--json` path are unchanged.
   `--auto` flag. Entering turns automatic switching on when
   it is off (`setFollow("on")`, its line printed). The dispatcher loops `inScreen`: `f` turns it
   off or on and the screen reopens with the setting's line (the title reads `auto-switch off`, the
-  hint flips to `f auto-switch on`, and the notice line says no account is switched
+  hint flips to `f start auto-switch`, and the notice line says no account is switched
   automatically); only `esc` returns to the selector, unchanged, a `t` or `s` answer is written and the screen
   reopens, `⏎` switches Claude Code's login to the selected account with the selector's own
   `switchOrLogin` (its grant, result lines and refusals; a `log in again` row is logged in)
-  and the screen reopens on it, or says ``<name> is already active.`` for the active row, and
+  and the screen reopens on it (on the account in use the screen offers no `⏎`; the dispatcher
+  still says ``<name> is already active.`` if one arrives), `a` (offered when
+  `loginDecidesAccount`) runs the selector's add (`signIn` in the `add <provider>` dialog) and
+  the screen reopens on the row it added, and
   Ctrl+C leaves the command. The screen is a switcher of kind `autoswitch` (§ One switcher):
   `inScreen` claims the lease when the screen opens and stops it in a `finally` (esc,
   Ctrl+C, an error). `f` off, once written, stops it too, so another session may take the

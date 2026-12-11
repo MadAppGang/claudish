@@ -89,6 +89,8 @@ export interface AccountDispatchDeps {
     focusId?: string;
     /** A request this screen waits on the owner for; it shows the answer when it comes. */
     pending?: PendingSwitch;
+    /** Offers the `a` key: a login decides the account, so one can be added. */
+    add?: boolean;
   }): Promise<AutoSwitchChoice>;
   /**
    * The runner that shows a provider's own login inside a dialog titled
@@ -750,6 +752,7 @@ async function inScreen(
         ...(notice === undefined ? {} : { notice }),
         ...(focusId === undefined ? {} : { focusId }),
         ...(pending === undefined ? {} : { pending }),
+        ...(backend.loginDecidesAccount === true ? { add: true } : {}),
       });
       // A wait goes with the screen that showed it. An action run here has settled before the
       // screen answered; it is awaited again so its lines are recorded before the next one.
@@ -803,6 +806,22 @@ async function inScreen(
         } catch {
           /* the screen keeps the rows it had until its refresh reads them */
         }
+        continue;
+      }
+      if (choice.kind === "add") {
+        // The selector's own `a`: the login runs in its dialog with the screen closed, then the
+        // screen opens again on the account it added.
+        const before = current;
+        const ran = await runChosen(command, () => act({ kind: "add" }));
+        record(ran);
+        notice = ran.notice;
+        try {
+          current = await backend.rows();
+        } catch {
+          /* the screen keeps the rows it had until its refresh reads them */
+        }
+        const fresh = current.find((r) => !before.some((b) => b.id === r.id));
+        if (fresh) focusId = fresh.id;
         continue;
       }
       if (choice.kind === "use") {

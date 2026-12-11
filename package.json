@@ -1,6 +1,6 @@
 {
   "name": "claudish-monorepo",
-  "version": "15.1.2",
+  "version": "15.2.0",
   "private": true,
   "description": "Monorepo for Claudish - Run Claude Code with any model",
   "type": "module",

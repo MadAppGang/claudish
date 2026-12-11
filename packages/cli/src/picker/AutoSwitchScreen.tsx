@@ -17,9 +17,12 @@
  *   ends the question with {@link SWITCH_AT_REFUSAL} and nothing changes.
  *   `esc` ends the question with nothing changed.
  * - `⏎` returns `{ kind: "use" }` for the selected account: Claude Code's
- *   login moves to it now, and the screen opens again.
+ *   login moves to it now, and the screen opens again. On the account in use
+ *   it does nothing, and its hint is not shown.
+ * - `a`, offered with `add`, returns `{ kind: "add" }`: a login to another
+ *   account runs in its dialog, and the screen opens again.
  * - `f` returns `{ kind: "stop" }` while automatic switching is on (hint
- *   `auto-switch off`), `{ kind: "start" }` while it is not (`auto-switch on`);
+ *   `stop auto-switch`), `{ kind: "start" }` while it is not (`start auto-switch`);
  *   the screen opens again with the new setting, so only `esc` or `q` (`{ kind: "back" }`)
  *   goes back to the selector. Ctrl+C returns `{ kind: "cancel" }`. Each waits for
  *   the refresh in flight (`Finishing the automatic switch…` while a switch runs).
@@ -194,18 +197,23 @@ export function selectedFields(
   return fields.map((f) => [f.label, f.value(a)]);
 }
 
-/** The key hints, in order; `f` names what it does in the current state. */
+/**
+ * The key hints, in order; `f` names what it does in the current state. `⏎` is left out while the
+ * selected account is the one in use (`inUse`); `a` is offered with `add`.
+ */
 export function autoSwitchHints(
   follow: LiveFollowState | undefined,
   pinned = false,
-  history = false
+  history = false,
+  o: { inUse?: boolean; add?: boolean } = {}
 ) {
   return [
     { key: "↑↓", label: "account" },
-    { key: "⏎", label: "use now" },
+    ...(o.inUse === true ? [] : [{ key: "⏎", label: "use now" }]),
+    ...(o.add === true ? [{ key: "a", label: "add" }] : []),
     { key: "s", label: "usage threshold" },
     { key: "t", label: "default threshold" },
-    { key: "f", label: follow === "on" ? "auto-switch off" : "auto-switch on" },
+    { key: "f", label: follow === "on" ? "stop auto-switch" : "start auto-switch" },
     { key: "esc", label: "back" },
     // Last: a narrow footer cuts these first, never esc.
     ...(history ? [{ key: "h", label: "history" }] : []),
@@ -353,6 +361,8 @@ export interface AutoSwitchScreenProps {
   copy?: (text: string) => boolean;
   /** How long the copy's notice stays, in milliseconds; {@link NOTICE_MS} by default. */
   noticeMs?: number;
+  /** Offers the `a` key, which returns `{ kind: "add" }`. */
+  add?: boolean;
   onDone: (choice: AutoSwitchChoice) => void;
 }
 
@@ -461,6 +471,7 @@ export function AutoSwitchScreen({
   switchPollMs = SWITCH_POLL_MS,
   copy,
   noticeMs = NOTICE_MS,
+  add = false,
   onDone: done,
 }: AutoSwitchScreenProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
@@ -624,6 +635,8 @@ export function AutoSwitchScreen({
   };
   const cursorIdRef = useRef<string | undefined>(focusId ?? openingAccounts[0]?.id);
   cursorIdRef.current = accounts[cursor]?.id ?? cursorIdRef.current;
+  // The panel lists the accounts in the screen's order, so its row `i` is account `i`.
+  const inUseAt = (i: number) => frame?.view?.accounts[i]?.active === true;
 
   const onDone = (choice: AutoSwitchChoice) => {
     if (settlingRef.current) return;
@@ -833,7 +846,11 @@ export function AutoSwitchScreen({
     }
     if (name === "return" || name === "enter") {
       const account = accounts[cursorRef.current];
-      if (account) onDone({ kind: "use", id: account.id });
+      if (account && !inUseAt(cursorRef.current)) onDone({ kind: "use", id: account.id });
+      return;
+    }
+    if (name === "a" && plain(key) && add) {
+      onDone({ kind: "add" });
       return;
     }
     if (name === "t" && plain(key)) {
@@ -959,7 +976,10 @@ export function AutoSwitchScreen({
   const hints =
     historyDays !== null
       ? historyHints(historyDays)
-      : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined);
+      : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined, {
+          inUse: inUseAt(cursor),
+          add,
+        });
   // The dialog keeps the width of the whole forecast, so switching tabs does not narrow it.
   const widest = Math.max(
     0,
