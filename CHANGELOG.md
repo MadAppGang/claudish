@@ -2,6 +2,18 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.1.1] - 2026-12-11
+
+### Bug Fixes
+
+- stop a team call still in preflight when the MCP server shuts down *(team)* ([`c992eee`](https://github.com/MadAppGang/claudish/commit/c992eeefe2edfaf60997068bce7244d5be72b861))
+- wait for output.log to close in SessionManager.shutdownAll *(mcp)* ([`219e04a`](https://github.com/MadAppGang/claudish/commit/219e04ad0ba320cf56ac0c97df6ce6b13c72a453))
+- drive a safe boot dialog, hold the rest for the caller to answer *(mcp)* ([`98e9e09`](https://github.com/MadAppGang/claudish/commit/98e9e09b93b5b1ba54432a17b64e593014417c99))
+
+### Documentation
+
+- update CHANGELOG.md for v15.1.0([`aa94863`](https://github.com/MadAppGang/claudish/commit/aa94863c65fa1080f5435579fa9e359bd6830b39))
+
 ## [15.1.0] - 2026-12-10
 
 ### Bug Fixes
