@@ -2,6 +2,22 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.2.0] - 2026-12-11
+
+### Bug Fixes
+
+- label the switch screen's f key stop or start auto-switch *(picker)* ([`38dc879`](https://github.com/MadAppGang/claudish/commit/38dc8799332bb0d510e7a83a5b80b6a906770a83))
+- hide use now on the account in use in the switch screen *(picker)* ([`ef74bda`](https://github.com/MadAppGang/claudish/commit/ef74bdac114c11c7af7498ab678f51cb6a0276a5))
+
+### Documentation
+
+- update CHANGELOG.md for v15.1.2([`91ef44b`](https://github.com/MadAppGang/claudish/commit/91ef44bd6c882beef2cfb72bb68ebdb5d91b638a))
+- describe the switch screen's a key and use now rule *(accounts)* ([`a9335fc`](https://github.com/MadAppGang/claudish/commit/a9335fccc56c884ec834d8dfaa87ce6b4731c8f0))
+
+### New Features
+
+- add an account with a on the claudish autoswitch screen *(accounts)* ([`348815b`](https://github.com/MadAppGang/claudish/commit/348815b455ccd5b96620becce9be4732162ee01b))
+
 ## [15.1.2] - 2026-12-11
 
 ### Bug Fixes
