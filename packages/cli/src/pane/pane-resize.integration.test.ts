@@ -24,17 +24,38 @@ import {
   makePaneTestEnv,
   waitNoOrphans,
 } from "./test-helpers/hermetic-env.js";
+import { probeAtLoad } from "./test-helpers/probe-limit.js";
 
 let resizeUnavailableReason = MAGMUX
   ? "resolved magmux capabilities.verbs lacks resize; not checked"
   : "magmux not installed; not checked";
 
-/** Probe the resolved binary itself, independently of any feature test or version number. */
-async function resizeAvailable(): Promise<boolean> {
+/**
+ * How long the capability probe may take. It runs while this file loads, where none of Bun's
+ * timeouts apply: without a limit a probe that stalls keeps the whole test process waiting. A
+ * probe past it, or one that fails, is one failing test of this file (`probeAtLoad`), and the
+ * tests that need its answer are skipped.
+ */
+const PROBE_LIMIT_MS = 60_000;
+
+/**
+ * Probe the resolved binary itself, independently of any feature test or version number. An
+ * aborted `signal` stops the magmux the probe started and its pane child.
+ */
+async function resizeAvailable(signal: AbortSignal): Promise<boolean> {
   if (!MAGMUX) return false;
   const env = makePaneTestEnv({ COLUMNS: "80", LINES: "24" });
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   let client: MagmuxClient | undefined;
+  signal.addEventListener("abort", () => {
+    client?.close();
+    proc?.kill("SIGKILL");
+    try {
+      killLeftovers({ sockRoot: env.sockRoot });
+    } catch {
+      // The process table could not be read; the limit's own error is the one to report.
+    }
+  });
   try {
     mkdirSync(env.sockRoot, { recursive: true });
     proc = Bun.spawn(
@@ -108,8 +129,14 @@ function findSocket(dir: string): string | undefined {
   return undefined;
 }
 
-const RESIZE_AVAILABLE = await resizeAvailable();
-if (!RESIZE_AVAILABLE) console.warn(`pane resize SKIPPED — ${resizeUnavailableReason}`);
+const resizeAnswer = await probeAtLoad(
+  "pane-resize.integration.test.ts: magmux capability probe",
+  PROBE_LIMIT_MS,
+  resizeAvailable,
+  test
+);
+const RESIZE_AVAILABLE = resizeAnswer ?? false;
+if (resizeAnswer === false) console.warn(`pane resize SKIPPED — ${resizeUnavailableReason}`);
 
 const T_TEST = 60_000;
 /**
