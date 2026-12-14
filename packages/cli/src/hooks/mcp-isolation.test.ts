@@ -16,8 +16,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { serverEnv } from "../test-helpers/contract-mcp.js";
+import { paneOrphans, serverEnv } from "../test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout, waitFor } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
 
 const ENTRY = join(import.meta.dir, "..", "index.ts");
 const SUPPORTED = process.platform === "darwin" || process.platform === "linux";
@@ -36,9 +37,16 @@ export default { apiVersion: 1, id: "noisy", on: { request: () => [] } };
 `;
 
 const layouts: TempLayout[] = [];
-afterEach(() => {
-  for (const layout of layouts.splice(0)) layout.cleanup();
-});
+afterEach(async () => {
+  for (const layout of layouts.splice(0)) {
+    await finishStrictMcpTest({
+      // Each test ends its own child before it returns.
+      close: async () => {},
+      orphans: () => paneOrphans(layout),
+      cleanup: () => layout.cleanup(),
+    });
+  }
+}, 30_000);
 
 /** A line-buffered reader over a child's stream. */
 function lineReader(stream: ReadableStream<Uint8Array>) {

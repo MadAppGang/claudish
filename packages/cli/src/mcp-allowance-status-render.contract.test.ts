@@ -9,9 +9,11 @@ import {
   MCP_START_HOOK_MS,
   McpServer,
   type ToolResult,
+  paneOrphans,
   serverEnv,
 } from "./test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 const H = 3_600_000;
 const T = Date.parse("2026-10-26T00:00:00Z");
@@ -166,12 +168,14 @@ beforeAll(async () => {
   });
 }, MCP_START_HOOK_MS);
 afterAll(async () => {
-  try {
-    await server?.close();
-    expect(existsSync(fetches) ? readFileSync(fetches, "utf8") : "").toBe("");
-  } finally {
-    layout.cleanup();
-  }
+  await finishStrictMcpTest({
+    close: async () => {
+      await server?.close();
+      expect(existsSync(fetches) ? readFileSync(fetches, "utf8") : "").toBe("");
+    },
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 }, 30000);
 
 const PANEL = { part: "panel", columns: 120, appearance: "dark", session: "cx@gpt-6-astra" };
