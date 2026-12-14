@@ -8,6 +8,7 @@
 import type { CaptureResult, CaptureUnchanged, ReplayCloseResult } from "../pane/contract.js";
 import type { ViewHolder } from "../pane/contract.js";
 import type { ScrollRequest, ScrollResult } from "../pane/index.js";
+import { REPLAY_RESIZE_MAX_MS } from "../pane/replay-pane.js";
 import {
   type ViewClaimResult,
   ViewError,
@@ -16,8 +17,19 @@ import {
   targetOfReplay,
 } from "../pane/view-contract.js";
 import { endpointPathOf } from "./endpoints.js";
-import { ViewClient } from "./view-client.js";
+import { REQUEST_TIMEOUT_MS, ViewClient } from "./view-client.js";
 
+/**
+ * What the request and its answer may take on the two socket hops between this server and the
+ * owner, beside the owner's own work: the wait the client gives an op that the owner answers
+ * at once.
+ */
+export const PEER_HOP_MARGIN_MS = REQUEST_TIMEOUT_MS;
+/**
+ * `replay.resize` waits for the owner's resize worker at its slowest, so this server never
+ * reads `server_gone` while the owner still applies the size.
+ */
+export const PEER_RESIZE_MS = REPLAY_RESIZE_MAX_MS + PEER_HOP_MARGIN_MS;
 /** `replay.close` waits for the owner's reap and registry removal. */
 export const PEER_CLOSE_MS = 30_000;
 
@@ -78,7 +90,11 @@ export class PeerLink {
 
   /** This server's Claude Code resizes the replay, which takes the view on the owner. */
   resize(replayId: string, cols: number, rows: number): Promise<ViewClaimResult> {
-    return this.client.request("replay.resize", { replay_id: replayId, cols, rows }, 15_000);
+    return this.client.request(
+      "replay.resize",
+      { replay_id: replayId, cols, rows },
+      PEER_RESIZE_MS
+    );
   }
 
   scroll(replayId: string, req: ScrollRequest): Promise<ScrollResult> {

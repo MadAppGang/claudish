@@ -4946,7 +4946,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * its screen wait, whose redial's `attach` kick found the worker running. Only a size the
    * worker has not sent on this connection is owed, so a refused one is never resent. A send
    * whose reply never came is forgotten (`lastSentSize` cleared) while resends remain, which
-   * makes its size owed again with no waiter: its callers were already refused.
+   * makes its size owed again. Its own callers were already refused and are not held for the
+   * resend; a call that queued during the lost send is in the resend's batch, as any waiter is.
    */
   private resizeOwed(): boolean {
     return (
@@ -5027,10 +5028,10 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         }
         // The reply never came and the connection is still open, so no redial will re-apply
         // the size: while resends remain the send is forgotten, which makes the size owed, and
-        // the worker sends the latest desired size once more with no waiter. The waiters of
-        // this request are refused now and never held for the resend: a second reply wait
-        // outlasts a peer's `replay.resize` wait and a view claim, and the resend's `changed`
-        // cannot say whether this request changed the pane.
+        // the worker sends the latest desired size once more. The waiters of this request are
+        // refused now and never held for the resend: a second reply wait outlasts a view claim,
+        // and the resend's `changed` cannot say whether this request changed the pane. A call
+        // that queued during this send is in the resend's batch, as any waiter is.
         let resend = "";
         if (
           r.code === "client_timeout" &&
@@ -5038,7 +5039,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         ) {
           this.resizeLostReplyResends++;
           this.lastSentSize = null;
-          resend = "; the latest requested size is sent once more, with no caller waiting for it";
+          resend = "; the latest requested size is sent once more";
         }
         fail(
           new ContractErrorException(

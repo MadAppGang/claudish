@@ -124,6 +124,14 @@ the control sockets.
 There is no `claim`, `renew`, `release` or `resize` op: they answer `unknown_op`. A local viewer
 only watches (below).
 
+A peer waits `PEER_RESIZE_MS` (24 s) for the answer to `replay.resize`: the owner's resize worker
+at its slowest (`REPLAY_RESIZE_MAX_MS`, 22 s: a send in flight and then the caller's own, each a
+10 s reply wait and a 1 s screen wait; [`pane-session.md`](pane-session.md) § Last caller wins)
+plus `PEER_HOP_MARGIN_MS` (2 s) for the two socket hops, so the peer never reads `server_gone`
+while the owner still applies the size. The owner takes the claim before it resizes the pane and
+reads the holder after, so a resize that outlasts the 10 s TTL with no capture of that caller in
+between answers the size with `view: null`.
+
 Events are `snapshot`, `item.upsert` (a full row), `item.remove {target, reason}` with reason
 `evicted`, `replay_closed` or `run_pruned`, and `server.closing` (sub 0). They are ordered per
 connection and lossless, or the connection is dropped and a reconnect gets a fresh snapshot.

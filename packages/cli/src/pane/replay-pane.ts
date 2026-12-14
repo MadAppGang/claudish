@@ -93,8 +93,16 @@ const LIST_REPLY_MS = 1_000;
 const WATCH_FPS = 4;
 /** After a pane exit: wait at most this for the frame that shows its last screen. */
 const LAST_FRAME_MS = 500;
-const RESIZE_REPLY_MS = 10_000;
-const RESIZE_SCREEN_MS = 1_000;
+export const RESIZE_REPLY_MS = 10_000;
+export const RESIZE_SCREEN_MS = 1_000;
+/**
+ * The longest a `resize()` call can stay unanswered. The resize worker runs one send at a time,
+ * and a send is a reply wait and then, after an ok reply that changed the pane, a screen wait.
+ * A call that arrives while a send is in flight (another caller's request, or the worker's one
+ * resend after a lost reply) waits for that send to end and is then in the batch of the very
+ * next send, which answers every waiter it took on each of its paths: two sends, never three.
+ */
+export const REPLAY_RESIZE_MAX_MS = 2 * (RESIZE_REPLY_MS + RESIZE_SCREEN_MS);
 /**
  * How many times the resize worker sends a size again, on one connection, after a request
  * whose reply never came. One covers a single lost reply; each further one would extend the
@@ -644,7 +652,8 @@ export class ReplayPane implements RegisteredPane {
   /**
    * A size no waiter carries is still owed only when the worker has not sent it on this
    * connection. A send whose reply never came is forgotten while resends remain, which makes
-   * its size owed again with no waiter: its callers were already refused.
+   * its size owed again. Its own callers were already refused and are not held for the resend;
+   * a call that queued during the lost send is in the resend's batch, as any waiter is.
    */
   private readonly resizeOwed = (): boolean =>
     !!this.conn &&
@@ -710,10 +719,12 @@ export class ReplayPane implements RegisteredPane {
         }
         // The reply never came and the connection is still open, so no redial will re-apply
         // the size: while resends remain the send is forgotten, which makes the size owed, and
-        // the worker sends the latest desired size once more with no waiter. The waiters of
-        // this request are refused now and never held for the resend: a second reply wait
-        // outlasts a peer's `replay.resize` wait and a view claim, and the resend's `changed`
-        // cannot say whether this request changed the pane.
+        // the worker sends the latest desired size once more. The waiters of this request are
+        // refused now and never held for the resend: a held caller could wait for three sends,
+        // past `REPLAY_RESIZE_MAX_MS`, which a peer's `replay.resize` wait is built from; a
+        // second reply wait outlasts a view claim; and the resend's `changed` cannot say whether
+        // this request changed the pane. A call that queued during this send is in the resend's
+        // batch, as any waiter is.
         let resend = "";
         if (
           r.code === "client_timeout" &&
@@ -721,7 +732,7 @@ export class ReplayPane implements RegisteredPane {
         ) {
           this.resizeLostReplyResends++;
           this.lastSentSize = null;
-          resend = "; the latest requested size is sent once more, with no caller waiting for it";
+          resend = "; the latest requested size is sent once more";
         }
         fail(
           new ContractErrorException(
