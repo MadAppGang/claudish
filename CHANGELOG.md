@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.3.1] - 2026-12-14
+
+### Bug Fixes
+
+- derive the peer wait for replay.resize from the resize worker *(view)* ([`2ea4fa7`](https://github.com/MadAppGang/claudish/commit/2ea4fa727ee2fc6354d38b620efaec7539d7ca23))
+- send a resize again after its reply times out *(pane)* ([`5b6f5d0`](https://github.com/MadAppGang/claudish/commit/5b6f5d02d1ffe9864eb71ebaa180bfe574922536))
+
+### Documentation
+
+- update CHANGELOG.md for v15.3.0([`37fbcda`](https://github.com/MadAppGang/claudish/commit/37fbcda9cb2f0f348238b602a9ed7ace044c7f7f))
+
 ## [15.3.0] - 2026-12-14
 
 ### Documentation
