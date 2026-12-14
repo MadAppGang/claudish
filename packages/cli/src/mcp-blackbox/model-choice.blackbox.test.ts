@@ -156,7 +156,13 @@ describe("MCP required string arguments over isolated stdio", () => {
     {
       tool: "send_input",
       args: { session_id: "x" },
-      error: "Error: 'text' is required",
+      error: JSON.stringify({
+        error: {
+          code: "invalid_args",
+          message:
+            "send_input takes exactly one of 'text' (a prompt) and 'option' (a dialog answer)",
+        },
+      }),
     },
     {
       tool: "get_diagnostics",
