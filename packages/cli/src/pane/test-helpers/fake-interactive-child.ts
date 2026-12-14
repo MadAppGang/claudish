@@ -650,9 +650,14 @@ interface TurnScript {
     gateFile?: string;
     clearWithRecords?: boolean;
   };
-  /** after the answer: exit with this code, `exitDelayMs` (default 20) later */
+  /**
+   * after the answer: exit with this code, `exitDelayMs` (default 20) later. `exitGateFile`:
+   * the exit waits for this file to exist before its `exitDelayMs`, so a test places the
+   * exit after a point it observed (a hold) instead of racing a delay against it.
+   */
   exitAfter?: number;
   exitDelayMs?: number;
+  exitGateFile?: string;
 }
 
 const SCRIPT: TurnScript[] = (() => {
@@ -915,6 +920,7 @@ async function runScripted(sc: TurnScript, d: Delivered): Promise<void> {
   showHistory(`⏺ ${text}`, finishedRow());
   if (sc.rewake) await rewakeAfter(sc.rewake);
   if (sc.exitAfter !== undefined) {
+    if (sc.exitGateFile) while (!existsSync(sc.exitGateFile)) await sleep(20);
     await sleep(sc.exitDelayMs ?? 20);
     return quit(sc.exitAfter);
   }
