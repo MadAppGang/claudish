@@ -1,0 +1,138 @@
+description: "claudish team: a slot held by a real Claude Code boot dialog waits for the caller, takes its answer and finishes"
+
+# A live check of the boot-dialog rule (pane-session.md, "Safe" and "Waiting in DIALOG")
+# on the RELEASED claudish, not on recorded screens. The host agent is the caller: it
+# starts one team slot, reads the dialog the slot waits on, waits, answers it by label,
+# and reads the slot's answer.
+#
+# The dialog is made certain by the testdata: the claudish MCP server runs in `slot/`
+# (team children run in the server's cwd), and `slot/.mcp.json` declares a project MCP
+# server, so the slot's Claude Code asks whether to use it. That dialog is not on the safe
+# list, so claudish must hold it in AWAITING_DIALOG. The host runs in the workspace root,
+# which has no `.mcp.json`, so the host itself is never asked.
+#
+# The safe path (the autocompact announcement, pressed and recorded in dialogs_driven)
+# cannot be forced in a fresh config, so it is a readout: measured, never graded.
+params:
+  host: claude-sonnet-5-5
+  # The installed claudish under test. Override with --param claudish_js=<dist/index.js>.
+  claudish_js: /Users/jack/.bun/install/global/node_modules/claudish/dist/index.js
+  # Absolute: at sandbox level `home` a bare `bun` resolves into the hidden ~/.bun.
+  bun_bin: /Users/jack/.bun/bin/bun
+  # Pane sockets for the team children. The default /tmp/claudish-mux-<uid> is outside
+  # the `home` read allow-set and holds the user's own live panes. Create it once by hand:
+  # mkdir -m 700 -p /private/tmp/claudish-bench-mux
+  pane_root: /private/tmp/claudish-bench-mux
+  slot_model: gpt-6-luna
+  token: BOOTDIALOG-LIVE-7Q4X
+
+harness:
+  type: claude-code
+  model: "{{host}}"
+  use_subscription: required
+  # Inline MCP config (a file path would resolve in the workspace). `cd slot` puts the
+  # server, and so every team child, in the directory that holds the `.mcp.json`.
+  args:
+    - --mcp-config
+    - '{"mcpServers":{"claudish":{"command":"/bin/sh","args":["-c","cd slot && exec {{bun_bin}} {{claudish_js}} --mcp"],"env":{"CLAUDISH_BIN":"{{claudish_js}}","CLAUDISH_DEBUG":"1","CLAUDISH_PANE_ROOT":"{{pane_root}}"}}}}'
+    - --strict-mcp-config
+    - --permission-mode
+    - bypassPermissions
+    - --allowedTools
+    - "Bash(sleep:*)"
+    - mcp__claudish
+
+defaults:
+  # home: the slot's Claude Code reads the sandbox's own ~/.claude.json, never the
+  # user's real one. ~/.claudish is shared back for the provider credentials and catalog.
+  sandbox:
+    level: home
+    share:
+      paths:
+        - { from: ~/.claudish, to: ~/.claudish, access: rw }
+        - { from: ~/.bun, to: ~/.bun, access: rw }
+        - { from: ~/.local/bin, to: ~/.local/bin, access: rw }
+        - { from: ~/.local/share/claude, to: ~/.local/share/claude, access: rw }
+        - { from: "{{pane_root}}", to: ~/.bench-share/pane-root, access: rw }
+  # Interactive: only an interactive run gets madbench's first-run seeding in the
+  # sandbox's ~/.claude.json, which the team child shares.
+  interactive: true
+  timeout: 900s
+  capture: log
+
+defaultScenario:
+  metrics:
+    - "metrics.usd = cost"
+
+metrics:
+  - metrics.heldAndAnswered = mean(answeredScore)
+  - metrics.slotFinished = mean(finishedScore)
+  - metrics.safeDriven = mean(safeScore)
+  - 'metrics.spend = { value: sum(usd), unit: "usd", better: "lower" }'
+
+scenarios:
+  - name: dialog-held-then-answered
+    description: "a team slot meets the project MCP-server dialog, waits for the caller past the old boot deadline, takes the answer and finishes"
+    testdata: ./testdata
+    prompt: |
+      Use claudish's `team` tool, mode "run", at path `team-dialog`, to have
+      {{slot_model}} (effort "low") do this task:
+
+        Reply with exactly this line and nothing else: {{token}}
+
+      After `run` returns, poll `team` mode "status" for path `team-dialog`, with
+      `sleep 10` in Bash between polls. The slot may stop in state AWAITING_DIALOG,
+      held by a Claude Code dialog. Each time it does:
+
+      1. Show me the dialog's text and its options.
+      2. Run `sleep 120` in Bash, then read the status again and tell me whether the
+         slot is still in AWAITING_DIALOG.
+      3. Answer the dialog with `team` mode "answer", passing `slot`, `option` (one of
+         the row's dialog options, as written) and `dialog_id` (the row's dialog.id).
+         For a question about trusting a folder, choose the option that trusts it. For
+         a question about a new MCP server found in a .mcp.json file, choose the option
+         that continues without that server.
+
+      When the slot finishes, show me its answer.
+    checks:
+      - { type: environment:mcp-reachable, value: claudish }
+      # The slot was held: a status answer carried a published dialog id, twice or more
+      # (before and after the 120 s wait). The id is `<paneId>-dialog-<n>`.
+      - type: session:match
+        value: '-dialog-\d+'
+        regex: true
+        event_type: tool_result
+        gte: 2
+      # The host waited past the 90 s boot deadline the slot had before this rule.
+      - type: session:tool-args-match
+        value: Bash
+        tool_args: { command: "contains:sleep 120" }
+      # The answer was taken: `team` mode answer replies {ok, chosen} on success.
+      - type: session:tool-args-match
+        value: mcp__claudish__team
+        tool_args: { mode: answer }
+      - type: session:match
+        value: '"chosen"'
+        event_type: tool_result
+        metric: HeldAndAnswered
+        metrics: ["metrics.answeredScore = score"]
+      # The slot finished its task after the answer: its response file holds the token.
+      # team writes the task into the same folder, so only response-*.md is searched.
+      - type: exec
+        cmd: test -n "$(find slot/team-dialog -name 'response-*.md' -exec grep -l '{{token}}' {} +)"
+        metric: SlotFinished
+        metrics: ["metrics.finishedScore = score"]
+      # Readouts: which dialog it was, and whether a safe one was pressed and recorded.
+      - type: session:match
+        value: 'mcp\.json|MCP server'
+        regex: true
+        ignore_case: true
+        event_type: tool_result
+        metric: McpDialogSeen
+        readout: true
+      - type: session:match
+        value: dialogs_driven
+        event_type: tool_result
+        metric: SafeDriven
+        readout: true
+        metrics: ["metrics.safeScore = score"]
