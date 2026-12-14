@@ -171,9 +171,18 @@ export async function runAccountCommand(
   deps: AccountDispatchDeps
 ): Promise<AccountCommandResult> {
   if (command.help) return ok([accountHelp(command.verb)]);
-  // `autoswitch` is `switch claude` opened on the auto-switch screen.
-  if (command.verb === "autoswitch")
-    return runAccountCommand({ ...command, verb: "switch", auto: true }, deps);
+  // `autoswitch` is `switch <provider>` opened on the auto-switch screen. With no provider named,
+  // the provider selector lists the providers it covers.
+  if (command.verb === "autoswitch") {
+    if (command.provider)
+      return runAccountCommand({ ...command, verb: "switch", auto: true }, deps);
+    if (!openAccountSelector({ ...deps.terminal, accountGiven: false }) || !deps.selectProvider)
+      return fail(2, AUTOSWITCH_NEEDS_TERMINAL);
+    const entry = await deps.selectProvider("autoswitch", providersSupporting("autoswitch"));
+    if (!entry) return LEFT;
+    const provider = { typed: entry.key, entry };
+    return runAccountCommand({ ...command, verb: "switch", auto: true, provider }, deps);
+  }
   try {
     if (!command.provider) return await withoutProvider(command, deps);
     return await withProvider(command, command.provider.entry, deps);
