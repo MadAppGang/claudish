@@ -4,8 +4,6 @@
  * works. Never `waiting_for_input`: a team slot cannot wait for input.
  */
 
-// REGRESSION: team status reported exited slots as `waiting_for_input` with a growing idle clock — Fixed in /dev:fix session dev-fix-20260912-213141-f1fb0c1c
-
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   type TeamHandle,
@@ -18,17 +16,35 @@ import {
 } from "./team-orchestrator.js";
 import {
   FINISH_PANE_TEST_HOOK_MS,
+  FINISH_PANE_TEST_MS,
   MAGMUX,
+  NAMED_ERROR_MARGIN_MS,
   NO_MAGMUX_MESSAGE,
   type PaneTestEnv,
+  abandonedTeamStartsEnded,
+  awaitTeamStart,
+  describeLoad,
+  describeTeamSlots,
   finishPaneTest,
   makePaneTestEnv,
   paneRunOptions,
+  stepBudget,
   teamDirOf,
   waitUntil,
 } from "./test-helpers/team-pane.js";
 
 if (!MAGMUX) console.warn(NO_MAGMUX_MESSAGE);
+
+/** The timeout the test below runs under. */
+const TEST_TIMEOUT_MS = 30_000;
+
+/**
+ * One budget for the start and the two waits, ending before the test's timeout does. The
+ * start may take all of it, and each wait then gets its own 10 s or what is left,
+ * whichever is less, so a slow start followed by quick waits passes, and a step that
+ * runs out of time fails by its own name with what every slot was doing.
+ */
+const TEST_BODY_MS = TEST_TIMEOUT_MS - NAMED_ERROR_MARGIN_MS;
 
 let t: PaneTestEnv;
 let handles: TeamHandle[];
@@ -43,7 +59,11 @@ afterEach(async () => {
     await cancelTeamRun(h.sessionPath, undefined, h.runId).catch(() => undefined);
     await h.done;
   }
-  const report = await finishPaneTest(t);
+  // A start the test gave up on is still spawning or stopping panes. The reap check
+  // begins once it has ended, and the two waits share the one bound.
+  const abandoned = await abandonedTeamStartsEnded();
+  const report = await finishPaneTest(t, FINISH_PANE_TEST_MS - abandoned.waitedMs);
+  if (abandoned.error) throw abandoned.error;
   expect(report).toEqual({ processes: [], files: [] });
 }, FINISH_PANE_TEST_HOOK_MS);
 
@@ -56,14 +76,22 @@ describe.skipIf(!MAGMUX)("team slot liveness", () => {
       ["fake-answer", "contract-fake-model"],
       "@@HANG@@ keep the slow slot alive"
     );
-    const handle = await startModels(sessionPath, paneRunOptions(t));
+    const budget = stepBudget(TEST_BODY_MS);
+    const handle = await awaitTeamStart(
+      startModels(sessionPath, paneRunOptions(t)),
+      sessionPath,
+      budget
+    );
     handles.push(handle);
+    /** What each slot is doing, for a wait that runs out. */
+    const detail = () => `${describeTeamSlots(sessionPath)}; ${describeLoad()}`;
 
     const fastSlot = handle.slots["fake-answer"] as string;
     const slowSlot = handle.slots["contract-fake-model"] as string;
     await waitUntil(
       () => getStatus(sessionPath).models[fastSlot]?.state === "COMPLETED",
-      "the fast slot to complete"
+      "the fast slot to complete",
+      { budget, detail }
     );
     expect(getStatus(sessionPath).models[slowSlot]?.state).toBe("RUNNING");
 
@@ -72,7 +100,8 @@ describe.skipIf(!MAGMUX)("team slot liveness", () => {
     await waitUntil(
       () =>
         (teamRunRow(sessionPath)?.slots.find((r) => r.slot === slowSlot)?.idle_seconds ?? 0) >= 1,
-      "the slow slot's idle clock to reach 1 s"
+      "the slow slot's idle clock to reach 1 s",
+      { budget, detail }
     );
     expect(getStatus(sessionPath).models[slowSlot]?.state).toBe("RUNNING");
 
