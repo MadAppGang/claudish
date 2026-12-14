@@ -1,66 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { MagmuxReply } from "./magmux-client.js";
-import { MIN_MAGMUX_VERSION } from "./pane-launch.js";
 import { PaneSessionImpl, type PaneSessionOptions } from "./pane-session.js";
-
-type Request = Record<string, unknown>;
-type RecordedRequest = {
-  msg: Request;
-  timeoutMs?: number;
-  reply: (reply: MagmuxReply) => void;
-};
-
-/** Only the attach/resize client surface; no transport, process or module mocks. */
-class FakeClient {
-  isClosed = false;
-  readonly requests: RecordedRequest[] = [];
-  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
-  private readonly pending = new Set<(reply: MagmuxReply) => void>();
-
-  on(event: string, cb: (event: unknown) => void): void {
-    const callbacks = this.listeners.get(event) ?? [];
-    callbacks.push(cb);
-    this.listeners.set(event, callbacks);
-  }
-
-  emit(event: string, value: unknown = {}): void {
-    if (event === "disconnected") this.isClosed = true;
-    for (const cb of this.listeners.get(event) ?? []) cb(value);
-  }
-
-  request(msg: Request, timeoutMs?: number): Promise<MagmuxReply> {
-    return new Promise((resolve) => {
-      const reply = (r: MagmuxReply) => {
-        this.pending.delete(reply);
-        resolve(r);
-      };
-      this.requests.push({ msg, timeoutMs, reply });
-      if (this.isClosed) {
-        reply({ ok: false, code: "client_closed", error: "fake closed" });
-      } else if (msg.type === "capabilities") {
-        reply({
-          ok: true,
-          result: { protocol: 1, version: MIN_MAGMUX_VERSION, verbs: ["watch", "list", "resize"] },
-        });
-      } else if (msg.type === "watch" || msg.type === "list") {
-        reply({ ok: true, result: { panes: [] } });
-      } else if (msg.type === "resize") {
-        this.pending.add(reply);
-      } else {
-        throw new Error(`unexpected fake request: ${String(msg.type)}`);
-      }
-    });
-  }
-
-  close(): void {
-    this.isClosed = true;
-    for (const reply of this.pending)
-      reply({ ok: false, code: "client_closed", error: "fake closed" });
-    this.emit("disconnected");
-  }
-}
+import {
+  AUTO_ANSWER_LIMIT,
+  FakeClient,
+  REPLY_TIMEOUT,
+  type RecordedRequest,
+  SENDS_PER_LOST_SIZE,
+  expectDeliveryUnavailable,
+  okReply,
+  settle,
+  sizesOf,
+  within,
+} from "./test-helpers/fake-resize-client.js";
 
 const fixtures: Array<{ session: PaneSessionImpl; root: string; clients: FakeClient[] }> = [];
 
@@ -106,14 +59,8 @@ function fixture() {
   };
 }
 
-async function within(predicate: () => boolean, ms: number): Promise<boolean> {
-  const deadline = Date.now() + ms;
-  while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
-  return predicate();
-}
-
 function resizeRequest(client: FakeClient): RecordedRequest {
-  const request = client.requests.find((r) => r.msg.type === "resize");
+  const request = client.resizeRequests()[0];
   if (!request) throw new Error("resize() did not send a resize request");
   return request;
 }
@@ -192,16 +139,210 @@ describe("pane resize review regressions", () => {
   test("M2b: a timed-out resize retains its quiet window", async () => {
     const { session, attach } = fixture();
     const client = await attach();
-    // Observe either outcome without letting the expected rejection escape the test.
-    const settled = session.resize(100, 40).then(
-      () => undefined,
-      () => undefined
+    const call = settle(session.resize(100, 40));
+    resizeRequest(client).reply(REPLY_TIMEOUT);
+    expect(await within(call.done, 1000), "the call must settle after the first timeout").toBe(
+      true
     );
-    resizeRequest(client).reply({ ok: false, code: "client_timeout", error: "fake reply timeout" });
-    await settled;
+    expectDeliveryUnavailable(call.result());
     expect(
       (session as any).inResizeQuiet(Date.now()),
       "a timeout may follow an applied resize and must retain the quiet window"
     ).toBe(true);
+  }, 5000);
+});
+
+describe("a resize whose reply timed out", () => {
+  test("the caller gets delivery_unavailable after the first timeout, before the second request is answered", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    const call = settle(session.resize(100, 40));
+    resizeRequest(client).reply(REPLY_TIMEOUT);
+    expect(
+      await within(() => client.resizeRequestsFor(100, 40).length >= 2, 1000),
+      "a second 100x40 request must follow the timed-out one"
+    ).toBe(true);
+    // the test has not answered the second request, so a settled call did not wait for it
+    expect(
+      await within(call.done, 1000),
+      "the call must settle while the second request is unanswered"
+    ).toBe(true);
+    expect(client.resizeRequests()[1].answered).toBe(false);
+    expectDeliveryUnavailable(call.result());
+    expect(sizesOf(client)).toEqual([
+      [100, 40],
+      [100, 40],
+    ]);
+  }, 5000);
+
+  test("the worker sends the size again with no new resize call, and an ok reply to it sets the applied size", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    const call = settle(session.resize(100, 40));
+    resizeRequest(client).reply(REPLY_TIMEOUT);
+    const resent = await within(() => client.resizeRequestsFor(100, 40).length >= 2, 1000);
+    expect(sizesOf(client), "a second 100x40 request must follow the timed-out one").toEqual([
+      [100, 40],
+      [100, 40],
+    ]);
+    expect(resent).toBe(true);
+    expect((session as any).appliedSize).toBeNull();
+    client.resizeRequests()[1].reply(okReply(100, 40));
+    expect(await within(() => (session as any).appliedSize?.cols === 100, 500)).toBe(true);
+    expect((session as any).appliedSize).toEqual({ cols: 100, rows: 40 });
+    expect(await within(() => !(session as any).resizeDraining, 500)).toBe(true);
+    // no third request follows the answered resend
+    await Bun.sleep(200);
+    expect(client.resizeRequests()).toHaveLength(2);
+    expect((session as any).resizeDraining).toBe(false);
+    expect(call.done()).toBe(true);
+  }, 5000);
+
+  test("a size stored while disconnected is sent again after its send on the new connection times out", async () => {
+    const { session, attach } = fixture();
+    const first = await attach();
+    first.emit("disconnected");
+    expect(await session.resize(120, 45)).toMatchObject({ cols: 120, rows: 45, pending: true });
+    const second = await attach(true);
+    expect(
+      await within(() => second.resizeRequestsFor(120, 45).length >= 1, 3000),
+      "the new connection must receive the stored 120x45"
+    ).toBe(true);
+    second.resizeRequests()[0].reply(REPLY_TIMEOUT);
+    const resent = await within(() => second.resizeRequestsFor(120, 45).length >= 2, 1000);
+    expect(sizesOf(second), "a second 120x45 request must follow the timed-out one").toEqual([
+      [120, 45],
+      [120, 45],
+    ]);
+    expect(resent).toBe(true);
+    expect(first.resizeRequests()).toHaveLength(0);
+    second.resizeRequests()[1].reply(okReply(120, 45));
+    expect(await within(() => (session as any).appliedSize?.cols === 120, 500)).toBe(true);
+  }, 8000);
+
+  test("with every reply timing out, exactly two requests are sent for one size on one connection", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    client.resizeAnswer = REPLY_TIMEOUT;
+    const call = settle(session.resize(100, 40));
+    expect(await within(call.done, 1000), "the resize call must settle").toBe(true);
+    expectDeliveryUnavailable(call.result());
+    expect(await within(() => !(session as any).resizeDraining, 500)).toBe(true);
+    // nothing further goes out once the one resend is spent
+    await Bun.sleep(200);
+    expect(sizesOf(client)).toEqual([
+      [100, 40],
+      [100, 40],
+    ]);
+    expect(client.resizeRequests()).toHaveLength(SENDS_PER_LOST_SIZE);
+    expect(client.resizeRequests().every((r) => r.answered)).toBe(true);
+    expect((session as any).resizeDraining).toBe(false);
+    expect((session as any).resizeOwed()).toBe(false);
+    // Guards the test data only: the fake answered every request by itself, so the count
+    // above is where the worker stopped and not where the fake stopped answering.
+    expect(SENDS_PER_LOST_SIZE).toBeLessThan(AUTO_ANSWER_LIMIT);
+  }, 5000);
+
+  test("after an ok reply, a new size whose reply times out is sent again", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    const first = settle(session.resize(100, 40));
+    resizeRequest(client).reply(REPLY_TIMEOUT);
+    expect(await within(() => client.resizeRequestsFor(100, 40).length >= 2, 1000)).toBe(true);
+    client.resizeRequests()[1].reply(okReply(100, 40));
+    expect(await within(() => (session as any).appliedSize?.cols === 100, 500)).toBe(true);
+    expect(await within(first.done, 500)).toBe(true);
+    expectDeliveryUnavailable(first.result());
+
+    const second = settle(session.resize(120, 45));
+    expect(await within(() => client.resizeRequestsFor(120, 45).length >= 1, 1000)).toBe(true);
+    client.resizeRequestsFor(120, 45)[0].reply(REPLY_TIMEOUT);
+    expect(await within(second.done, 1000)).toBe(true);
+    expectDeliveryUnavailable(second.result());
+    const resent = await within(() => client.resizeRequestsFor(120, 45).length >= 2, 1000);
+    expect(sizesOf(client), "the timed-out 120x45 must be sent once more").toEqual([
+      [100, 40],
+      [100, 40],
+      [120, 45],
+      [120, 45],
+    ]);
+    expect(resent).toBe(true);
+    client.resizeRequestsFor(120, 45)[1].reply(okReply(120, 45));
+    expect(await within(() => (session as any).appliedSize?.cols === 120, 500)).toBe(true);
+    expect((session as any).appliedSize).toEqual({ cols: 120, rows: 45 });
+  }, 8000);
+
+  test("on a new connection, a size whose reply times out is sent again after the previous connection spent its resend", async () => {
+    const { session, attach } = fixture();
+    const first = await attach();
+    first.resizeAnswer = REPLY_TIMEOUT;
+    const lost = settle(session.resize(100, 40));
+    expect(await within(lost.done, 1000)).toBe(true);
+    expectDeliveryUnavailable(lost.result());
+    expect(await within(() => !(session as any).resizeDraining, 500)).toBe(true);
+    expect(first.resizeRequestsFor(100, 40)).toHaveLength(SENDS_PER_LOST_SIZE);
+
+    first.emit("disconnected");
+    const second = await attach(true);
+    expect(
+      await within(() => second.resizeRequestsFor(100, 40).length >= 1, 3000),
+      "the new connection must receive the 100x40 the previous one never confirmed"
+    ).toBe(true);
+    second.resizeRequests()[0].reply(REPLY_TIMEOUT);
+    const resent = await within(() => second.resizeRequestsFor(100, 40).length >= 2, 1000);
+    expect(
+      sizesOf(second),
+      "the timed-out 100x40 must be sent once more on this connection"
+    ).toEqual([
+      [100, 40],
+      [100, 40],
+    ]);
+    expect(resent).toBe(true);
+    expect(first.resizeRequests()).toHaveLength(SENDS_PER_LOST_SIZE);
+    second.resizeRequests()[1].reply(okReply(100, 40));
+    expect(await within(() => (session as any).appliedSize?.cols === 100, 500)).toBe(true);
+    expect((session as any).appliedSize).toEqual({ cols: 100, rows: 40 });
+  }, 10000);
+
+  test("an equal resize call after the timeout sends a request", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    client.resizeAnswer = REPLY_TIMEOUT;
+    const lost = settle(session.resize(100, 40));
+    expect(await within(lost.done, 1000)).toBe(true);
+    expectDeliveryUnavailable(lost.result());
+    expect(await within(() => !(session as any).resizeDraining, 500)).toBe(true);
+    const sentBefore = client.resizeRequests().length;
+    expect(sentBefore).toBe(SENDS_PER_LOST_SIZE);
+    client.resizeAnswer = null;
+    const again = settle(session.resize(100, 40));
+    expect(
+      await within(() => client.resizeRequests().length > sentBefore, 500),
+      "the equal call must reach magmux"
+    ).toBe(true);
+    expect(client.resizeRequests()).toHaveLength(sentBefore + 1);
+    const request = client.resizeRequests()[sentBefore];
+    expect(request.msg).toMatchObject({ type: "resize", cols: 100, rows: 40 });
+    request.reply(okReply(100, 40));
+    expect(await within(again.done, 500)).toBe(true);
+    expect(again.result()).toMatchObject({ ok: true, value: { cols: 100, rows: 40 } });
+  }, 5000);
+});
+
+describe("a resize magmux refused", () => {
+  test("the worker does not send the refused size again", async () => {
+    const { session, attach } = fixture();
+    const client = await attach();
+    const appliedBefore = { ...(session as any).appliedSize };
+    const call = settle(session.resize(100, 40));
+    resizeRequest(client).reply({ ok: false, code: "resize_failed", error: "fake refusal" });
+    expect(await within(call.done, 500)).toBe(true);
+    expectDeliveryUnavailable(call.result());
+    expect(await within(() => !(session as any).resizeDraining, 500)).toBe(true);
+    expect((session as any).resizeOwed()).toBe(false);
+    expect((session as any).appliedSize).toEqual(appliedBefore);
+    await Bun.sleep(200);
+    expect(client.resizeRequests()).toHaveLength(1);
+    expect((session as any).resizeDraining).toBe(false);
   }, 5000);
 });

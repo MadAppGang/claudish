@@ -11,6 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runTeardown } from "../test-helpers/teardown.js";
 import type { SlotState } from "./contract.js";
 import {
   ADMIT_TIMEOUT_MS,
@@ -28,6 +29,7 @@ import { type ObservedClient, observeClients } from "./test-helpers/client-obser
 import {
   MAGMUX,
   NO_MAGMUX_MESSAGE,
+  type OrphanReport,
   type PaneTestEnv,
   killLeftovers,
   makePaneTestEnv,
@@ -49,13 +51,17 @@ const LATER_ADMIT_BOUND_MS = 16_000;
 /** Runs not yet finished: a test that throws before `finish` is cleaned up at the end. */
 const open = new Set<Run>();
 afterAll(async () => {
-  for (const r of open) {
-    r.unobserve();
-    r.s.cancel();
-    await r.s.reaped();
-    killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] });
-    r.t.cleanup();
-  }
+  await runTeardown(
+    ...[...open].flatMap((r) => [
+      async () => {
+        r.unobserve();
+        r.s.cancel();
+        await r.s.reaped();
+      },
+      () => killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] }),
+      () => r.t.cleanup(),
+    ])
+  );
 });
 
 interface Run {
@@ -166,23 +172,28 @@ async function finish(r: Run, ms = 20_000): Promise<PaneSnapshot> {
     return snap;
   } finally {
     open.delete(r);
-    r.unobserve();
-    r.s.cancel();
-    await r.s.reaped();
-    const log = r.t.env.FAKE_SUBMIT_LOG as string;
-    if (existsSync(log))
-      r.submits = readFileSync(log, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-    const left = await waitNoOrphans({
-      sockRoot: r.t.sockRoot,
-      ids: [r.uuid],
-      pgids: [r.s.snapshot().panePid ?? 0],
-    });
-    killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] });
-    r.t.cleanup();
+    let left: OrphanReport | undefined;
+    await runTeardown(
+      async () => {
+        r.unobserve();
+        r.s.cancel();
+        await r.s.reaped();
+        const log = r.t.env.FAKE_SUBMIT_LOG as string;
+        if (existsSync(log))
+          r.submits = readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line));
+        left = await waitNoOrphans({
+          sockRoot: r.t.sockRoot,
+          ids: [r.uuid],
+          pgids: [r.s.snapshot().panePid ?? 0],
+        });
+      },
+      () => killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] }),
+      () => r.t.cleanup()
+    );
     expect(left).toEqual({ processes: [], files: [] });
   }
 }

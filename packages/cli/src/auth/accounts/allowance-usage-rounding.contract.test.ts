@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setConfigFileOverride } from "../../config-override.js";
-import { McpServer, serverEnv } from "../../test-helpers/contract-mcp.js";
+import { McpServer, paneOrphans, serverEnv } from "../../test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "../../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../../test-helpers/strict-mcp.js";
 import {
   ALLOWANCE_REPORT_SECTIONS,
   ALLOWANCE_REPORT_SECTIONS_V1_BASE,
@@ -242,19 +243,24 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
-  await server?.close();
-  server = undefined;
-  _setAllowanceServiceForTests(undefined);
-  setAccountRegistryForTests(null);
-  setConfigFileOverride(null);
-  await flushUsageLedger();
-  _resetLedgerWriterForTests();
-  for (const [key, value] of Object.entries(oldEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  layout.cleanup();
-});
+  await finishStrictMcpTest({
+    close: async () => {
+      await server?.close();
+      server = undefined;
+      _setAllowanceServiceForTests(undefined);
+      setAccountRegistryForTests(null);
+      setConfigFileOverride(null);
+      await flushUsageLedger();
+      _resetLedgerWriterForTests();
+      for (const [key, value] of Object.entries(oldEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    },
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
+}, 30_000);
 
 describe("hourly usage R2", () => {
   test("C13 full report contains a 336-hour nonnegative integer cu grid", async () => {

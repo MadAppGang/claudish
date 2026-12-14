@@ -8,9 +8,11 @@ import {
   MCP_START_HOOK_MS,
   McpServer,
   type ToolResult,
+  paneOrphans,
   serverEnv,
 } from "./test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 const H = 3_600_000;
 const T = Date.parse("2026-10-26T00:00:00Z");
@@ -182,12 +184,14 @@ beforeEach(async () => {
   });
 }, MCP_START_HOOK_MS);
 afterEach(async () => {
-  try {
-    await server?.close();
-    expect(existsSync(fetches) ? readFileSync(fetches, "utf8") : "").toBe("");
-  } finally {
-    layout.cleanup();
-  }
+  await finishStrictMcpTest({
+    close: async () => {
+      await server?.close();
+      expect(existsSync(fetches) ? readFileSync(fetches, "utf8") : "").toBe("");
+    },
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 }, 30000);
 
 describe("MTL-296 allowance_status sections over MCP", () => {

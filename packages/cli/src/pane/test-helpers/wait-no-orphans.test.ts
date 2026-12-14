@@ -2,14 +2,22 @@
  * `waitNoOrphans` and `killLeftovers` read the process table, and `ps` can fail to start for a
  * moment on a loaded machine. A failed read is read again; a table still unavailable at the end
  * still throws, because reading it as "no process" would pass with every orphan running.
+ *
+ * A test environment's `cleanup()` removes two directories, the temp dir and the pane root in
+ * `/tmp`. A temp dir that cannot be removed must not keep the pane root.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type PsSpawn, setPsSpawnForTest } from "../process-identity.js";
-import { SANDBOX_REFUSED_PS, killLeftovers, waitNoOrphans } from "./hermetic-env.js";
+import {
+  SANDBOX_REFUSED_PS,
+  killLeftovers,
+  makePaneTestEnv,
+  waitNoOrphans,
+} from "./hermetic-env.js";
 
 const dirs: string[] = [];
 let restore: PsSpawn | undefined;
@@ -116,5 +124,26 @@ describe("killLeftovers", () => {
     expect(() => killLeftovers({ sockRoot })).toThrow(
       "process table unavailable: ps could not run"
     );
+  });
+});
+
+describe("makePaneTestEnv cleanup", () => {
+  test("removes the pane root when the temp dir cannot be removed", () => {
+    const t = makePaneTestEnv();
+    mkdirSync(t.sockRoot, { mode: 0o700 });
+    // A file inside a directory without write permission cannot be unlinked, so the removal of
+    // the temp dir throws.
+    const locked = join(t.tmp, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0o500);
+    try {
+      expect(() => t.cleanup()).toThrow();
+      expect(existsSync(t.tmp)).toBe(true);
+      expect(existsSync(t.sockRoot)).toBe(false);
+    } finally {
+      chmodSync(locked, 0o700);
+      t.cleanup();
+    }
   });
 });

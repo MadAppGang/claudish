@@ -64,15 +64,21 @@ export const FINISH_PANE_TEST_MS = 10_000;
  */
 export const FINISH_PANE_TEST_HOOK_MS = FINISH_PANE_TEST_MS + 5_000;
 
-/** Wait for every process and file of this test's panes to be gone, then clean up. */
+/**
+ * Wait for every process and file of this test's panes to be gone, then clean up. The cleanup
+ * runs whatever the leftover check did.
+ */
 export async function finishPaneTest(
   t: PaneTestEnv,
   ms = FINISH_PANE_TEST_MS
 ): Promise<OrphanReport> {
-  const report = await waitNoOrphans({ sockRoot: t.sockRoot }, ms);
-  killLeftovers({ sockRoot: t.sockRoot });
-  t.cleanup();
-  return report;
+  try {
+    const report = await waitNoOrphans({ sockRoot: t.sockRoot }, ms);
+    killLeftovers({ sockRoot: t.sockRoot });
+    return report;
+  } finally {
+    t.cleanup();
+  }
 }
 
 /**

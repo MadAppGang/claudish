@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -93,6 +94,65 @@ function patchedGuard(fixture: ScratchHome, before: string, after: string): stri
   return path;
 }
 
+/**
+ * Runs the guard around a command that waits, calls `outside` from this process
+ * while it waits, then lets the command leave with `exitCode`. `outside` is a
+ * write the guarded command did not make. `commandPrelude` runs in the command
+ * before it waits.
+ */
+async function runGuardWithOutsideWrite(
+  fixture: ScratchHome,
+  outside: () => void,
+  exitCode: number,
+  commandPrelude = ""
+): Promise<{ exitCode: number; stderr: string }> {
+  const started = join(fixture.home, "command-started");
+  const released = join(fixture.home, "command-released");
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      "run",
+      GUARD_SCRIPT,
+      "--",
+      process.execPath,
+      "-e",
+      `import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+       import { join } from "node:path";
+       ${commandPrelude}
+       writeFileSync(${JSON.stringify(started)}, "");
+       while (!existsSync(${JSON.stringify(released)})) Bun.sleepSync(10);
+       process.exit(${exitCode});`,
+    ],
+    { env: { ...process.env, HOME: fixture.home }, stdout: "ignore", stderr: "pipe" }
+  );
+  try {
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(started)) {
+      if (Date.now() > deadline) throw new Error("the guarded command never started");
+      await Bun.sleep(10);
+    }
+    outside();
+  } finally {
+    writeFileSync(released, "");
+  }
+  const [code, stderr] = [await proc.exited, await new Response(proc.stderr).text()];
+  return { exitCode: code, stderr };
+}
+
+/** One line of text, so a sentence wrapped over several report lines can be matched. */
+function unwrapped(text: string): string {
+  return text.replace(/\s+/g, " ");
+}
+
+const OUTSIDE_WRITER_CLAIM = "no process of this run wrote a usage ledger in the run home";
+
+function seedLedger(fixture: ScratchHome): string {
+  const segment = join(fixture.claudishDir, "accounts", "usage", "raw", "2026-01-01.jsonl");
+  mkdirSync(dirname(segment), { recursive: true });
+  writeFileSync(segment, "0123456789");
+  return segment;
+}
+
 const NON_SECRET_FILES = [
   "config.json",
   "cloud-models-catalog-v3.json",
@@ -138,6 +198,88 @@ describe("guard-real-config", () => {
       expectNoSecretCopies(keyPath);
     });
   });
+
+  // A real directory that another process grew is not a write by this run.
+  test("names another claudish process as the most likely writer when a usage segment grows from outside and the run home is clean", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "claudish-guard-test-"));
+    try {
+      const scratch = { home: fixture, claudishDir: join(fixture, ".claudish"), configPath: "" };
+      const segment = seedLedger(scratch);
+      const result = await runGuardWithOutsideWrite(
+        scratch,
+        () => appendFileSync(segment, "abcdefghijklmnopqrstuvwxy"),
+        7
+      );
+
+      expect(result.exitCode).toBe(7);
+      expect(result.stderr).toContain("REAL USAGE LEDGER changed during the run");
+      expect(result.stderr).toContain("changed  raw/2026-01-01.jsonl (10 -> 35 bytes)");
+      const report = unwrapped(result.stderr);
+      expect(report).toContain(OUTSIDE_WRITER_CLAIM);
+      expect(report).toContain("most likely another claudish process on this machine");
+      expect(report).toContain("for example a live session");
+      expect(report).toContain("not a failure");
+      expect(report).toContain(
+        "A process of this run that writes the real directory by its absolute path looks the same here."
+      );
+      expect(report).not.toContain("so the change came from");
+      expect(report).not.toContain("not a test leak");
+      expect(result.stderr).toContain("Not restored");
+      expect(result.stderr).not.toContain("WRITTEN IN THE RUN HOME");
+      expect(result.stderr).not.toContain("If a test wrote it");
+      expect(readFileSync(segment, "utf8")).toHaveLength(35);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("fails on a usage ledger written in the run home and does not name another process", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "claudish-guard-test-"));
+    try {
+      const scratch = { home: fixture, claudishDir: join(fixture, ".claudish"), configPath: "" };
+      const segment = seedLedger(scratch);
+      const result = await runGuardWithOutsideWrite(
+        scratch,
+        () => appendFileSync(segment, "abcde"),
+        0,
+        `const raw = join(process.env.HOME ?? "", ".claudish", "accounts", "usage", "raw");
+         mkdirSync(raw, { recursive: true });
+         appendFileSync(join(raw, "2026-01-01.jsonl"), "row");`
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("REAL USAGE LEDGER WRITTEN IN THE RUN HOME");
+      expect(result.stderr).toContain("REAL USAGE LEDGER changed during the run");
+      expect(result.stderr).toContain("changed  raw/2026-01-01.jsonl (10 -> 15 bytes)");
+      expect(result.stderr).toContain(
+        "Not restored: a live claudish session may have appended real rows during the run."
+      );
+      expect(result.stderr).toContain("If a test wrote it, tests must pin CLAUDISH_ACCOUNTS_DIR");
+      const report = unwrapped(result.stderr);
+      expect(report).not.toContain(OUTSIDE_WRITER_CLAIM);
+      expect(report).not.toContain("another claudish process on this machine");
+      expect(report).not.toContain("not a failure");
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("prints no directory report when the usage ledger and the run home are unchanged", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "claudish-guard-test-"));
+    try {
+      const scratch = { home: fixture, claudishDir: join(fixture, ".claudish"), configPath: "" };
+      const segment = seedLedger(scratch);
+      const result = await runGuardWithOutsideWrite(scratch, () => {}, 3);
+
+      expect(result.exitCode).toBe(3);
+      expect(result.stderr).not.toContain("changed during the run");
+      expect(result.stderr).not.toContain("WRITTEN IN THE RUN HOME");
+      expect(unwrapped(result.stderr)).not.toContain(OUTSIDE_WRITER_CLAIM);
+      expect(readFileSync(segment, "utf8")).toBe("0123456789");
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   // Invalid created non-secret files are moved aside.
   test("moves a file created during the command to .guard-created and exits 1", () => {

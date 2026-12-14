@@ -24,6 +24,7 @@ import {
   serverEnv,
 } from "./test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout, waitFor } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 const T_TEST = 60_000;
 
@@ -91,10 +92,11 @@ beforeEach(async () => {
   });
 }, MCP_START_HOOK_MS);
 afterEach(async () => {
-  await server.close();
-  const report = await paneOrphans(layout);
-  layout.cleanup();
-  expect(report).toEqual({ processes: [], files: [] });
+  await finishStrictMcpTest({
+    close: async () => server?.close(),
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 });
 
 function ok(r: ToolResult): Json {

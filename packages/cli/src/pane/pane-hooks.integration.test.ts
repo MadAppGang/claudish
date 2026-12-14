@@ -35,6 +35,7 @@ import {
   setupSession,
   startModels,
 } from "../team-orchestrator.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 import type { CaptureResult, SlotState } from "./contract.js";
 import { type PaneSession, type PaneSessionOptions, startPaneSession } from "./pane-session.js";
 import {
@@ -207,11 +208,13 @@ interface TurnScript {
 const gateFile = (t: PaneTestEnv) => join(t.tmp, "fake-gate");
 
 const openEnvs = new Set<PaneTestEnv>();
-afterAll(() => {
-  for (const t of openEnvs) {
-    killLeftovers({ sockRoot: t.sockRoot });
-    t.cleanup();
-  }
+afterAll(async () => {
+  await runTeardown(
+    ...[...openEnvs].flatMap((t) => [
+      () => killLeftovers({ sockRoot: t.sockRoot }),
+      () => t.cleanup(),
+    ])
+  );
 });
 
 type Script = TurnScript[] | ((t: PaneTestEnv) => TurnScript[]);
@@ -542,8 +545,10 @@ wait $child
           expect(end.detail ?? "").toContain("magmux: socket lost");
           expect(lineCount(c.output(), "ANS-ONE")).toBe(1);
         } finally {
-          await done(c);
-          probe.cleanup();
+          await runTeardown(
+            () => done(c),
+            () => probe.cleanup()
+          );
         }
       },
       T

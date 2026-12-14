@@ -46,6 +46,7 @@ import {
   startStubUpstream,
   stubEndpointConfig,
 } from "../../test-helpers/stub-upstream.js";
+import { runTeardown } from "../../test-helpers/teardown.js";
 import { HookEngine } from "../engine.js";
 import { InProcessSink } from "../injection/sinks.js";
 import type { JournalEntry } from "../journal.js";
@@ -1215,8 +1216,10 @@ describe.skipIf(!MAGMUX)(`ambient: own pane ${MAGMUX ? "" : NO_MAGMUX_MESSAGE}`,
           } catch {
             // gone
           }
-        killLeftovers({ sockRoot: t.sockRoot });
-        t.cleanup();
+        await runTeardown(
+          () => killLeftovers({ sockRoot: t.sockRoot }),
+          () => t.cleanup()
+        );
       }
     },
     T
@@ -1366,14 +1369,18 @@ describe.skipIf(!MAGMUX)(`end to end: claudish -i ${MAGMUX ? "" : NO_MAGMUX_MESS
       expect(end.outcome).toEqual({ state: "COMPLETED", reason: null, exitCode: 0 });
       expect(end.session).toMatchObject({ kind: "interactive", id: sid, claudeSessionId: sid });
     } finally {
-      human.close();
-      try {
-        if (m.pid) process.kill(-m.pid, "SIGKILL");
-      } catch {
-        // gone
-      }
-      killLeftovers({ sockRoot: t.sockRoot });
-      t.cleanup();
+      await runTeardown(
+        () => human.close(),
+        () => {
+          try {
+            if (m.pid) process.kill(-m.pid, "SIGKILL");
+          } catch {
+            // gone
+          }
+        },
+        () => killLeftovers({ sockRoot: t.sockRoot }),
+        () => t.cleanup()
+      );
     }
   }, 90_000);
 });

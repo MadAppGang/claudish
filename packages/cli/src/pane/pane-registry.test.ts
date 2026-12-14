@@ -20,6 +20,7 @@ import {
 import { type Server, createServer } from "node:net";
 import { join } from "node:path";
 import { waitForExit } from "../process-tree.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { MagmuxConnectError } from "./magmux-client.js";
 import {
   MIN_MAGMUX_VERSION,
@@ -79,11 +80,16 @@ const envs: PaneTestEnv[] = [];
 const extraProcs: ChildProcess[] = [];
 
 afterAll(async () => {
-  for (const p of extraProcs) if (p.exitCode === null && p.signalCode === null) p.kill("SIGKILL");
-  // One process table read for every env: one each made 33 `ps` runs, past the 5 s hook default
-  // on a loaded machine.
-  killLeftovers({ sockRoot: envs.map((t) => t.sockRoot) });
-  for (const t of envs) t.cleanup();
+  await runTeardown(
+    () => {
+      for (const p of extraProcs)
+        if (p.exitCode === null && p.signalCode === null) p.kill("SIGKILL");
+    },
+    // One process table read for every env: one each made 33 `ps` runs, past the 5 s hook
+    // default on a loaded machine.
+    () => killLeftovers({ sockRoot: envs.map((t) => t.sockRoot) }),
+    ...envs.map((t) => () => t.cleanup())
+  );
 });
 
 function env(): PaneTestEnv {

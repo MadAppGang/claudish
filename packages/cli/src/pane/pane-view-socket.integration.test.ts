@@ -8,6 +8,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { MagmuxClient } from "./magmux-client.js";
 import { type PaneSession, startPaneSession } from "./pane-session.js";
 import { viewSockPathOf } from "./process-identity.js";
@@ -25,12 +26,16 @@ const T = 40_000;
 
 const open: Array<{ s: PaneSession; t: PaneTestEnv; uuid: string }> = [];
 afterAll(async () => {
-  for (const r of open) {
-    r.s.cancel();
-    await r.s.reaped();
-    killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] });
-    r.t.cleanup();
-  }
+  await runTeardown(
+    ...open.flatMap((r) => [
+      async () => {
+        r.s.cancel();
+        await r.s.reaped();
+      },
+      () => killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] }),
+      () => r.t.cleanup(),
+    ])
+  );
 });
 
 async function until<T>(read: () => T | null | undefined, what: string, ms = 15_000): Promise<T> {

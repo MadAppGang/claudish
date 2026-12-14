@@ -1774,9 +1774,13 @@ describe("a signal to the gate while a step runs", () => {
         memberAlive: false,
       });
     } finally {
-      running.signal("SIGKILL");
-      if (member !== undefined && isAlive(member)) process.kill(member, "SIGKILL");
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        running.signal("SIGKILL");
+        // The member can end between the check and the signal.
+        if (member !== undefined && isAlive(member)) process.kill(member, "SIGKILL");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   }, 30_000);
 

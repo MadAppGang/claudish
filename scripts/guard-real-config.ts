@@ -278,7 +278,10 @@ const GUARDED: readonly GuardedFile[] = [
  * to its old size would also delete rows a concurrent real claudish appended
  * during the run, and live sessions append to both directories all the time.
  * The guard reports a change and does not fail on it; a test write is caught by
- * the run-home tripwire instead.
+ * the run-home tripwire instead. A size comparison cannot say who wrote, so the
+ * report takes a likely writer from the tripwire: with a clean run home it names
+ * another claudish process on the machine as the most likely one, using `what`
+ * for the thing not written in the run home.
  *
  * An entry with `snapshot: false` is the tripwire alone: Claude Code's
  * transcripts are tens of gigabytes that every live session appends to, so a
@@ -287,12 +290,15 @@ const GUARDED: readonly GuardedFile[] = [
 const GUARDED_DIRS: readonly {
   path: string;
   label: string;
+  /** The thing a process writes there, as the report names it after "wrote". */
+  what: string;
   remedy: string;
   snapshot?: false;
 }[] = [
   {
     path: join(homedir(), ".claudish", "accounts", "usage"),
     label: "REAL USAGE LEDGER",
+    what: "a usage ledger",
     remedy:
       "pin CLAUDISH_ACCOUNTS_DIR to a temp accounts directory before any pooled request or " +
       "exhausted pool runs (Bun ignores an in-process HOME)",
@@ -302,6 +308,7 @@ const GUARDED_DIRS: readonly {
     // discovery endpoint answered. A test row here is read back as an account's list.
     path: join(homedir(), ".claudish", "dynamic-models-catalog"),
     label: "REAL DYNAMIC MODELS CATALOG",
+    what: "a dynamic models catalog",
     remedy: "set CLAUDISH_DYNAMIC_CATALOG_DIR to a temp dir",
   },
   {
@@ -309,6 +316,7 @@ const GUARDED_DIRS: readonly {
     // reads as numbers. A test feeds a scratch directory through `roots`.
     path: join(homedir(), ".claude", "projects"),
     label: "REAL CLAUDE CODE TRANSCRIPTS",
+    what: "a Claude Code transcript",
     remedy:
       "pass feedHarnessUsage a scratch `roots` directory and a scratch `env.home`, never the " +
       "real ~/.claude",
@@ -871,6 +879,16 @@ function presentInRunHome(path: string): boolean {
   }
 }
 
+/** Where a guarded real path lands when the run's HOME is the run home. */
+function runHomePathOf(realPath: string): string {
+  return join(runHome, relative(homedir(), realPath));
+}
+
+/** True when no guarded name, file or directory, is present in the run home. */
+function runHomeIsClean(): boolean {
+  return [...GUARDED, ...GUARDED_DIRS].every((g) => !presentInRunHome(runHomePathOf(g.path)));
+}
+
 /**
  * Every `bun test` process moves off the run home in the preload, so a guarded
  * name that appears here was written by a process that skipped it, and nothing
@@ -879,7 +897,7 @@ function presentInRunHome(path: string): boolean {
 function checkRunHome(): boolean {
   let hit = false;
   for (const g of [...GUARDED, ...GUARDED_DIRS]) {
-    const path = join(runHome, relative(homedir(), g.path));
+    const path = runHomePathOf(g.path);
     if (!presentInRunHome(path)) continue;
     hit = true;
     process.stderr.write(
@@ -919,16 +937,30 @@ function settleGuardedFiles(): boolean {
   return damaged;
 }
 
-/** A changed real directory is reported, never restored, and never fails the run. */
-function reportGuardedDirs(): void {
+/**
+ * A changed real directory is reported, never restored, and never fails the run.
+ * With a clean run home another claudish process is named as the most likely
+ * writer: a process of this run that skipped the preload writes the run home,
+ * not the real one. That is a likelihood and the report says so, because a
+ * process of this run that writes the real directory by its absolute path also
+ * leaves the run home clean. With a hit in the run home the report leaves the
+ * writer open and the tripwire report that follows fails the run.
+ */
+function reportGuardedDirs(runHomeClean: boolean): void {
   for (const g of SNAPSHOT_DIRS) {
     const delta = describeDirDelta(dirsBefore.get(g.path) ?? null, dirSnapshot(g.path));
     if (delta.length === 0) continue;
     process.stderr.write(`\n\x1b[33m! ${g.label} changed during the run\x1b[0m — ${g.path}\n`);
     for (const line of delta) process.stderr.write(`${line}\n`);
     process.stderr.write(
-      "\n  Not restored: a live claudish session may have appended real rows during the run.\n" +
-        `  If a test wrote it, tests must ${g.remedy}.\n\n`
+      runHomeClean
+        ? `\n  This is not a failure: no process of this run wrote ${g.what}\n` +
+            "  in the run home. The writer is most likely another claudish process on this\n" +
+            "  machine (for example a live session). A process of this run that writes the\n" +
+            "  real directory by its absolute path looks the same here. Not restored: rows\n" +
+            "  from a live session are real.\n\n"
+        : "\n  Not restored: a live claudish session may have appended real rows during the run.\n" +
+            `  If a test wrote it, tests must ${g.remedy}.\n\n`
     );
   }
 }
@@ -938,7 +970,7 @@ function finish(code: number | null, signal: NodeJS.Signals | null = null): void
   if (finished) return;
   finished = true;
   const damaged = settleGuardedFiles();
-  reportGuardedDirs();
+  reportGuardedDirs(runHomeIsClean());
   const tripwireHit = checkRunHome();
   // Both are temp directories holding only test data. A failed removal is
   // reported and never changes the exit code, and neither may stop the other.

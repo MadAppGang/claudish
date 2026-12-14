@@ -107,8 +107,16 @@ export function makePaneTestEnv(extra: Record<string, string> = {}): PaneTestEnv
     transcriptPathFor: (uuid) =>
       join(configDir, "projects", projectDirNameFor(realCwd), `${uuid}.jsonl`),
     cleanup() {
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(sockRoot, { recursive: true, force: true });
+      // Both removals are tried; the first one that failed is thrown after the second ran.
+      let failure: { error: unknown } | undefined;
+      for (const dir of [tmp, sockRoot]) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
     },
   };
 }

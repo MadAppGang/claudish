@@ -8,6 +8,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { startPaneSession } from "./pane-session.js";
 import {
   MAGMUX,
@@ -21,11 +22,10 @@ import {
 
 const INDEX = join(import.meta.dir, "..", "index.ts");
 const envs: PaneTestEnv[] = [];
-afterAll(() => {
-  for (const t of envs) {
-    killLeftovers({ sockRoot: t.sockRoot });
-    t.cleanup();
-  }
+afterAll(async () => {
+  await runTeardown(
+    ...envs.flatMap((t) => [() => killLeftovers({ sockRoot: t.sockRoot }), () => t.cleanup()])
+  );
 });
 
 async function run(callerFlags: string[] = []) {

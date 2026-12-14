@@ -22,6 +22,7 @@ import {
   serverEnv,
 } from "./test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 useBlackboxEnv();
 
@@ -35,10 +36,11 @@ describe("dialog answers: argument checks without a pane", () => {
   }, MCP_START_HOOK_MS);
 
   afterEach(async () => {
-    await server.close();
-    const report = await paneOrphans(layout);
-    layout.cleanup();
-    expect(report).toEqual({ processes: [], files: [] });
+    await finishStrictMcpTest({
+      close: async () => server?.close(),
+      orphans: () => paneOrphans(layout),
+      cleanup: () => layout.cleanup(),
+    });
   });
 
   const refused: Array<{ name: string; tool: string; args: Record<string, unknown> }> = [

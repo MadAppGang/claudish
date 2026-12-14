@@ -524,8 +524,16 @@ only test data, and a leftover temp directory is not a reason to fail a green ru
 
 **The real directories (`GUARDED_DIRS`) are reported, never restored, never failed on.** The usage
 ledger and the stored dynamic models catalogs are compared by file set and sizes;
-a delta prints `<label> changed during the run` and `Not restored`. Truncating a ledger segment
-would delete rows a live session appended, and live sessions append to both all the time.
+a delta prints `<label> changed during the run`, each file with its byte sizes, and `Not restored`.
+Truncating a ledger segment would delete rows a live session appended, and live sessions append to
+both all the time. A size comparison cannot say who wrote, so the report takes the writer from the
+run-home tripwire below. With a clean run home it says that it is not a failure: no process of
+this run wrote a usage ledger (or a dynamic models catalog) in the run home, so the writer is most
+likely another claudish process on this machine, for example a live session. That is a likelihood,
+and the report says so: a process of this run that writes the real directory by its absolute path
+leaves the run home clean too and looks the same. With a hit in the run home it names no likely
+writer: it prints `If a test wrote it, tests must <remedy>`, and the tripwire report after it
+fails the run.
 
 **Credential files are SECRET entries.** `codex-oauth.json`, `grok-oauth.json`,
 `gemini-oauth.json`, `kimi-oauth.json`, the Muse stores, `accounts/state.json` and the dynamic

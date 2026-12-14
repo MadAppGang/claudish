@@ -24,11 +24,10 @@ import {
   MAGMUX,
   NO_MAGMUX_MESSAGE,
   type PaneTestEnv,
-  killLeftovers,
   makePaneTestEnv,
-  waitNoOrphans,
 } from "../pane/test-helpers/hermetic-env.js";
-import { FINISH_PANE_TEST_HOOK_MS, FINISH_PANE_TEST_MS } from "../test-helpers/team-pane.js";
+import { FINISH_PANE_TEST_HOOK_MS, finishPaneTest } from "../test-helpers/team-pane.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { SessionManager } from "./session-manager.js";
 
 const T_PANE = 30_000;
@@ -112,11 +111,9 @@ describe.skipIf(!MAGMUX)(
     });
 
     afterEach(async () => {
-      for (const m of managers) await m.shutdownAll();
-      const report = await waitNoOrphans({ sockRoot: t.sockRoot }, FINISH_PANE_TEST_MS);
-      killLeftovers({ sockRoot: t.sockRoot });
-      t.cleanup();
-      expect(report).toEqual({ processes: [], files: [] });
+      await runTeardown(...managers.map((m) => () => m.shutdownAll()), async () =>
+        expect(await finishPaneTest(t)).toEqual({ processes: [], files: [] })
+      );
     }, FINISH_PANE_TEST_HOOK_MS);
 
     function makeManager(env: Record<string, string> = t.env): SessionManager {

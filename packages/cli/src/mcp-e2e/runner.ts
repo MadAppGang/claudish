@@ -237,9 +237,10 @@ async function runScenario(sc: Scenario, gapBeforeSeconds: number): Promise<Verd
       timeoutMs: sc.timeoutMs ?? 90_000,
       logFile: join(armDir, `stream${suffix}.log`),
       verbose,
+    }).finally(() => {
+      // The server reaped its panes on shutdown; its watchers handle a server that died.
+      rmSync(paneRoot, { recursive: true, force: true });
     });
-    // The server reaped its panes on shutdown; its watchers handle a server that died.
-    rmSync(paneRoot, { recursive: true, force: true });
 
     writeFileSync(join(armDir, `stderr${suffix}.log`), res.stderr, "utf-8");
     writeFileSync(

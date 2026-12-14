@@ -1619,8 +1619,47 @@ size is stored and the call answers `changed:true, pending:true`; `attach()` re-
 `capabilities`, and a starting pane launches at it. A size stored while the drain loop sits in its
 post-reply screen wait has no waiter, and the redial's kick finds the loop running, so the loop also
 runs while a size is OWED: connected, not terminal, applied ≠ desired, and desired ≠ the last size
-it sent on this connection. The last clause is what stops a refused size being resent forever; a
-redial resets it, so each connection retries a stored size once. After every await the phase is
+it sent on this connection. A request that does not end in an ok reply has one of three outcomes,
+and each leaves the owed size differently:
+
+- **Refused** (magmux answered an error): the last clause stops the worker sending that size again
+  on this connection, so a refused size is never resent forever; the waiters get
+  `delivery_unavailable`. A new `resize()` call still sends.
+- **Closed** (`client_lost`, `client_closed`: the connection went away): the waiters get
+  `pending:true`, and the redial's `attach` clears the last sent size and re-applies the desired
+  one, so each connection retries a stored size once.
+- **Lost** (`client_timeout`: claudish's own `RESIZE_REPLY_MS` timer, 10 s): the socket stays
+  open, so no redial follows and nothing else would send the size again. The waiters of that
+  request get `delivery_unavailable` at once: none is held for the resend. The worker then
+  forgets the send and sends the latest desired size once more, at most
+  `RESIZE_LOST_REPLY_RESENDS` (1) times per connection. A `resize()` call that queued during
+  the lost send is in the resend's batch and is answered by it, as any waiter is; with no such
+  call the resend has no waiter. An ok reply to the resend sets the applied size, and the count
+  resets on an ok reply and in `attach`. The bound
+  counts per connection, not per size: after two lost replies in a row (a send and its resend)
+  a later size whose reply is lost is not resent until an ok reply or a new connection resets
+  the count; a new `resize()` call still sends. With the bound spent, the size stays recorded
+  as sent, as for a refusal, and nothing more goes out on this connection until a new
+  `resize()` call. The worker runs one request at a time, so a `resize()` call that arrives
+  while it waits for the resend's reply waits for that send to end before its own, as a call
+  that arrives during any send does: its worst case is two sends, the same as for a call
+  that arrives during another caller's request. A send is a reply wait and, after an ok reply
+  that changed the pane, a screen wait, so that worst case is `REPLAY_RESIZE_MAX_MS` =
+  2 × (`RESIZE_REPLY_MS` + `RESIZE_SCREEN_MS`) = 22 s. No call waits for three sends: a
+  waiter queued during a send is in the batch the very next send takes, and every path of a
+  send answers its whole batch. A peer's `replay.resize` wait is built from that figure
+  (`PEER_RESIZE_MS` = `REPLAY_RESIZE_MAX_MS` + `PEER_HOP_MARGIN_MS`, 24 s,
+  `view/peer-link.ts`). Callers are not held for the resend for three
+  reasons: a held caller could wait for three sends, past the peer's wait,
+  so a shared-replay caller would read `server_gone` while the owner still works; a view claim
+  lives 10 s (`CLAUDE_CODE_CLAIM_TTL_MS`), less than two reply waits; and a resend's `changed`
+  flag cannot say whether the first request changed the pane, since magmux answers
+  `changed:false` to the resend when it applied the request whose reply was lost. The bound is
+  there because every send extends the resize quiet window, which holds `idle_seconds` still,
+  and a magmux that never answers would otherwise be sent the same size every 10 s for the life
+  of the connection.
+
+`ReplayPane` runs the same worker with the same rule. After every await the phase is
 re-checked: a session that went terminal answers its final capture's size with `changed:false`.
 
 **A capture after a resize sees the new size.** On `changed:true`, `resize()` waits up to 1000 ms

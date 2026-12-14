@@ -36,6 +36,7 @@ import {
   waitFor,
   waitPairingViolations,
 } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 const T_TEST = 60_000;
 
@@ -55,10 +56,11 @@ beforeEach(async () => {
   });
 }, MCP_START_HOOK_MS);
 afterEach(async () => {
-  await server.close(2_000);
-  const report = await paneOrphans(layout, 12_000);
-  layout.cleanup();
-  expect(report).toEqual({ processes: [], files: [] });
+  await finishStrictMcpTest({
+    close: async () => server?.close(2_000),
+    orphans: () => paneOrphans(layout, 12_000),
+    cleanup: () => layout.cleanup(),
+  });
 });
 
 interface Live {
