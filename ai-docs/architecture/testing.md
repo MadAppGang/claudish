@@ -213,8 +213,9 @@ Earlier, a fixed 8 per slice (up to 136 concurrent tests on 18 cores) failed fiv
 (two 5000 ms timeouts, a 10 s timeout, a timing-ratio test and a sandbox resource limit).
 
 The weekly run is installed on m1, not on the Mac sessions work on: a nightly part that hangs
-holds about 8 cores until it is stopped (part 6 on 2026-12-01 hung for 14 hours in a pane test
-at 800% CPU), and that load fails the sessions' own `test:macos` runs. Its results, RED markers
+holds about 8 cores until it is stopped (part 6 of 2026-11-30 hung for 14 hours in a pane test
+file at 800% CPU, before any layer had a deadline; see *Deadlines* below), and that load fails
+the sessions' own `test:macos` runs. Its results, RED markers
 and `--check` are read on m1 over `ssh m1`. The macOS weekly run works in a clone of its own, `~/Library/Caches/claudish-weekly-tests/repo`:
 cloned once, then fetched and hard-reset to `origin/main` inside that clone only, so no checkout
 or worktree is touched. `bun scripts/install-weekly-macos-tests.ts` writes and loads the agent
@@ -222,6 +223,179 @@ or worktree is touched. `bun scripts/install-weekly-macos-tests.ts` writes and l
 removes it. The agent runs the clone's copy of the script, so the installer refuses until main
 carries it; like the weekly run, it updates an existing clone to `origin/main` first, so an install
 refused before the merge succeeds when run again after it. A Mac asleep at 03:00 runs the job when it wakes. A clone directory with no `.git` (a clone killed partway) is renamed to `repo.broken-<ms>` beside it, kept for inspection and never deleted, and the repository is cloned again; remove old `repo.broken-*` directories by hand. A cache directory whose real path is outside the home (a symlink out of it) makes the run red and the install refuse, before anything is renamed or cloned. A second red run of one part on one day keeps the first RED marker and writes `RED-<UTC date>-part<k>-2.json`, then `-3`, and on. Before its first command a run writes `part<k>.json` as red with `"finished": false` and replaces it when it ends, so a run killed partway (SIGTERM, a reboot) leaves a red part that `--check` reports as "did not finish", never the previous green. The clone itself must also resolve inside the home: a `repo` symlink to a checkout elsewhere makes the run red before any `git reset` or `git clean`.
+
+### Deadlines: no layer of a run waits without limit
+
+Bun's timeouts cover a test body and a hook. They do not cover a file's load: a test file with a
+top-level `await` that never settles prints its header and then nothing, for as long as the
+process lives (observed on Bun 1.3.10 and 1.4.0). Part 6 of 2026-11-30 did that in
+`src/pane/pane-resize.integration.test.ts` (the capability probe awaited at load) for 50,976 s,
+and nothing above the test process had a limit either, so no result, RED marker or notification
+was written. Each layer now has a wall-clock limit, the inner ones shorter, so the layer that
+can name the file reports before the layer above it stops the run. The measured times are the
+slowest of 17 nightly runs on m1 (2026-12-01 to 2026-12-14) unless a row says otherwise. The
+limits apply to `bun run test:macos` and `--full` as well as to the nightly parts.
+
+| Layer | Limit | Measured | At the limit |
+|---|---|---|---|
+| a probe at a pane test file's load (`probeWithin`, `pane/test-helpers/probe-limit.ts`) | 60 s in `pane-resize.integration.test.ts` | under 1 s | the probe's signal is aborted (its magmux and pane child are killed) and the file registers one test, `pane-resize.integration.test.ts: magmux capability probe answers while the file loads`, that fails with the `ProbeTimeoutError` (`probeAtLoad`); the tests that need the answer are skipped, and the other files of the slice run |
+| one slice, a `bun test` process that leads a process group of its own (`runSlice`, ci-tests.ts) | `SLICE_DEADLINE_MS`, 2400 s | 1068 s (pane-5of7, 2026-12-14); 2097 s on the 18-core Mac in a red run under load (2026-11-18) | SIGTERM to the slice's process group, SIGKILL to the group after `SLICE_GRACE_MS` (10 s); the line `[<label>] (fail) <file>: the slice did not finish in 2400 s, killed`; the slice exits non-zero |
+| a slice whose runner was killed, or has not finished it (`watchSlice`, the slice's watcher process) | at once when ci-tests.ts is gone; else `SLICE_LONGEST_MS`, 2480 s | a stand-in slice's group was gone within 1 s of a SIGKILL of its runner, at a 0.2 s grace | SIGTERM to the slice's process group, SIGKILL to the group after `SLICE_GRACE_MS`; no line is written, the runner that would write it being gone |
+| a slice's output after its process exited | `SLICE_PIPE_WAIT_MS`, 60 s | a child left on the slice's stdout kept `runSlice` waiting for as long as it lived | SIGTERM to the slice's process group, SIGKILL to the group after `SLICE_GRACE_MS`, so the process that held the output is gone; `(fail) <file>: a process the slice left behind held its output open 60 s after it exited, stopped`; non-zero |
+| `build:cli` | `BUILD_DEADLINE_MS`, 120 s | 5 s; 27 s on the 18-core Mac | as every step, below |
+| `hermetic ...` | `hermeticDeadlineMs(slices, jobs)`: ceil(slices / jobs) x `SLICE_LONGEST_MS` (2480 s) + `HERMETIC_MARGIN_MS` (120 s). A part (3 slices): 2600 s on 18 cores, 5080 s on 8 or 10. The essential and full tiers (17 slices): 12,520 s on 18 cores, 22,440 s on 8 or 10 | 1068 s, equal to its slowest slice | |
+| blind hook tests | `BLIND_DEADLINE_MS`, 300 s | 101 s | |
+| S1 hook loading | `S1_DEADLINE_MS`, 60 s | 1 s | |
+| a boot canary (pinned, or npm's latest) | `CANARY_DEADLINE_MS`, 300 s | 18 s on npm's latest, its fetch included | |
+| macos-bridge tests | `BRIDGE_DEADLINE_MS`, 120 s | 1.6 s on the 18-core Mac | |
+| script tests | `SCRIPT_TESTS_DEADLINE_MS`, 600 s | 32 s on the 18-core Mac | |
+| Antigravity HTTP client tests | `ANTIGRAVITY_DEADLINE_MS`, 60 s | 0.5 s on the 18-core Mac | |
+| facts check (advisory) | `FACTS_DEADLINE_MS`, 900 s | 117 s | |
+| one fetch of a pinned Bun (`bunx`) or of magmux (`gh`) | `FETCH_TIMEOUT_MS`, 600 s, as `npm pack` of Claude Code has | not measured | SIGKILL of the fetch; the gate exits 1 with the fetch's error |
+| clone, fetch, reset, clean, install (weekly-macos-tests.ts) | `SETUP_TIMEOUT_MS`, 600 s each | install 2.4 s | as the part command, below |
+| `test:macos --part <k>/7` | `partTimeoutMs(part, cores)`: the part's own plan (`planLimitMs`) + `PART_MARGIN_MS` (300 s). On m1 (10 cores): 8242 s for parts 2 to 6, 8556 s for part 1, 11,030 s for part 7; on 18 cores 5762, 6076 and 8550 s | 1127 s (part 5, 2026-12-14) | SIGTERM to the command's process group, SIGKILL to the group after `COMMAND_GRACE_MS` (30 s) if any of it is left; `(fail) test:macos --part <k>/7: no result in <N> s, stopped` in the log; the runner writes the red `part<k>.json`, the RED marker and the notification. SIGINT, SIGTERM or SIGHUP to the runner itself stops the command the same way, that signal first, with `(fail) test:macos --part <k>/7: stopped by <signal> to the runner`; the runner then exits 128 + n |
+| reading the clone's commit for the result (`git rev-parse HEAD`) | `REV_PARSE_TIMEOUT_MS`, 30 s | 6 ms | SIGKILL of git; the result, the RED marker and the notification are written with `"commit": null` |
+
+A step at its deadline (`waitWithDeadline`): SIGTERM to the step's process group, SIGKILL after
+`STEP_GRACE_MS` (10 s). It counts as exit 2, `TIMED OUT` in the summary, which is red for a
+required step, and the run goes on to the next step. A required step also prints
+`[test:macos] (fail) <step>: timed out after <N> s, killed`, and what is left of its group is
+stopped (`stopSurvivors`, SIGKILL after `SURVIVOR_GRACE_MS`, 2 s) before the next step starts.
+The same stop runs when the gate itself was signalled and the step's leader exited: the gate
+exits next, and a member of the group that ignored the forwarded signal would outlive it. That
+stop waits `INTERRUPT_SURVIVOR_GRACE_MS` (7 s) before its SIGKILL, longer than the 5 s after
+which the slice runner, which is in the step's group, kills its slices' groups. The guard, the
+step's leader, exits only once its child, the slice runner, has (read in
+`guard-real-config.ts`: `finish` runs on the child's exit), so the slice runner is what is
+left only when the guard itself was killed; a test compares the two graces. A test (the plan guard in
+`scripts/test-macos.test.ts`) fails when any tier or part plans a step with no `deadlineMs`.
+
+What a deadline leaves in the RED marker: the runner collects `failing` from the log's `(fail)`
+lines (`failingTests`), and each layer's line has that form, so the marker names the file a
+slice hung in, the step, or the part command. An error thrown while a test file loads has no
+such line: Bun prints `# Unhandled error between tests` and counts one failure with no name
+(Bun 1.3.10 and 1.4.0), so `failing` would be empty. A probe at load therefore never throws
+there: `probeAtLoad` registers a test that fails with the probe's error, and its `(fail)` line
+carries the file's name. `probe-limit.test.ts` runs a stand-in file under `bun test` (a probe
+that never answers, a 200 ms limit) and reads its output through `failingTests`. The file is the one whose header Bun printed last;
+Bun prints a header before it loads the file. Bun prints no header (and no `(pass)` line) when
+`CLAUDECODE`, `REPL_ID` or `AGENT` is set, and a slice run alone is not read line by line: in
+both cases the line names the slice's label instead of a file.
+
+The slice limits are tested in `packages/cli/scripts/ci-tests.slice.test.ts`, on stand-in test
+files run by a real `bun test` with a 1 s deadline. `bun test` prints a file's header 5 to 6 ms
+after its start (8 runs, Bun 1.4.0, the 18-core Mac), so the one test that needs the header has
+more than 150 times that. Its stand-ins start together and the file takes about 1.3 s. It is
+a file of its own so that `ci-tests.test.ts` keeps its measured 0.5 s: both are in the `rest`
+group and in the essential tier, which a pull request runs, and a file measured at
+`heavySeconds` or more moves to the weekly tier at the next timing refresh.
+
+Why these orders and signals:
+
+- A slice's clock starts when the slice starts, not when its step does, and ci-tests.ts runs a
+  step's slices `jobs` at a time (`gateJobs`: a quarter of the cores, at most one per slice),
+  starting the next when one ends. m1 reports 10 cores (8 performance cores), so a part's 3
+  slices run 2 at a time there and the third waits; the 17 slices of the essential tier run 4
+  at a time on 18 cores and 2 at a time on 8 or 10. With every slice at most `SLICE_LONGEST_MS`
+  (2480 s: the deadline, its grace, the 60 s output wait and the grace of the stop after it),
+  the last slice ends within ceil(slices / jobs) times that. The hermetic step's deadline is
+  that product and 120 s, so every queued slice reaches its own deadline and names its file
+  before the step is stopped, and a queue that is slow but moving is never stopped by the step.
+- The part's limit is summed from its plan (`planLimitMs`): one magmux fetch and two tries of
+  each Bun at `FETCH_TIMEOUT_MS`, then every step's deadline, its `STEP_GRACE_MS` and the
+  bounded stop of what its group left (twice `SURVIVOR_GRACE_MS`), and 300 s on top. The part
+  limit therefore ends only a run stuck outside any step or fetch: waiting for a test slot.
+  Tests compute both sums again, independently, for 8, 10 and 18 cores and every tier and part.
+- The part command leads a process group of its own and is stopped as a group, SIGTERM first:
+  `bun run` and test-macos both get it. `bun run` exits 143; SIGKILL of `bun run` alone leaves
+  test-macos running with no parent (both measured). test-macos sends the signal to the running
+  step's group, where the guard restores the real config files it guards, kills that group
+  after `STEP_GRACE_MS` if any of it is still there (`forwardSignal`), and stops what is left
+  of it before it exits (`finishStep`, twice `INTERRUPT_SURVIVOR_GRACE_MS`), 24 s at most.
+  `COMMAND_GRACE_MS` is 30 s, 6 s above that; whatever of the command's group is still there
+  then gets SIGKILL, so a command that ignores SIGTERM ends 30 s after its limit, not when it
+  chooses to.
+- Because the part command is a group of its own, a signal to the nightly runner does not reach
+  it: not a Ctrl-C on a run by hand, not the SIGTERM launchd sends when the job is stopped. The
+  runner hands SIGINT, SIGTERM and SIGHUP on to the command's group (`forwardSignalsToCommand`),
+  kills the group after the same `COMMAND_GRACE_MS`, starts no further command, and ends as a
+  red run does: the result with no `"finished": false`, the RED marker, the notification, then
+  exit 128 + n. It never exits from the handler, so a second signal cannot end it while the
+  group is still being stopped.
+- A slice at its deadline stops its own process group, the `bun test` process and what the
+  tests left in that group; the guard above it is not signalled and restores as on any red run.
+  Because a slice is a group of its own, a signal to its step's group does not reach it:
+  ci-tests.ts hands SIGINT, SIGTERM and SIGHUP on to every running slice's group, starts no
+  further slice, kills the groups after `SLICE_INTERRUPT_GRACE_MS` (5 s, half the 10 s after
+  which the gate kills the step's group) and exits 128 + n. Only the first signal does this. A
+  hermetic step's slice runner gets two (one sent to the step's group, one from the guard to
+  its child); when each started a stop of its own, the second found a slice whose leader had
+  exited already gone from the running set and exited at once, while a member of that group
+  that had ignored the signal was still waiting for the first stop's SIGKILL.
+- A slice's deadline is a timer in ci-tests.ts and dies with that process. Each slice therefore
+  has a watcher: a second `ci-tests.ts` process (`--watch-slice`) that reads a pipe from the
+  runner. The pipe ending is the kernel's report that the runner is gone, whatever ended it, so
+  nothing is polled and no pid is looked up that another process could have taken; the watcher
+  then stops the slice's group, SIGTERM and SIGKILL after `SLICE_GRACE_MS`. It does the same
+  when `SLICE_LONGEST_MS` pass with the runner still there, and exits at once when the runner
+  writes `done` at the slice's end. It leads a process group of its own: a SIGKILL of the
+  step's group does not take it along, and it is never a member of the slice's group, so that
+  group ends when the slice's own processes do. Its output goes nowhere, so it holds none of
+  the slice's.
+
+A run that died with no result (its runner killed by hand, as on 2026-12-01, or a reboot) is
+reported by the next run, whatever part that one runs: before it writes its own record,
+`reportUnfinished` writes a RED marker for each `part<j>.json` still at `"finished": false`,
+dated by the run that died, with the `failing` that run's own lines name and an `unfinished` line, shows one
+notification, and marks the record `"reported": true` so it is reported once. The log of one
+part and day is appended to by every run of it that day, so the record written at a run's start
+holds `logStart`, the log's size in bytes then, and the failing tests are read from there on: an
+earlier red run of the same part and day adds none. `--check` keeps reading that part as "did
+not finish" until it runs again.
+
+With every command bounded, the longest possible night on m1 is part 7 with every command at
+its limit: fetch, reset, clean and install at 600 s each, the part at 11,030 s, and 32 s to
+stop each of the five (the 30 s grace and 2 s after SIGKILL), 13,590 s in all. Started at 03:00
+it ends by 06:47; parts 2 to 6 end by 06:01 and part 1 by 06:06. The next 03:00 run is more
+than 20 hours later and finds the job not running; no launchd key is needed. A test holds the
+longest night under 6 hours on 8, 10 and 18 cores. The 11,030 s of part 7 are mostly limits no
+run has come near: 4200 s of fetches (the fetches of a night take seconds) and 5080 s for a
+queue of three slices whose slowest took 1068 s.
+
+Accepted limits of the deadlines:
+
+- A process that left the step's process group (a pane child under magmux's pty, the detached
+  pane watcher) survives the group kill. Nothing sweeps it.
+- When the grace ends in SIGKILL, the guard does not run its restore, and the run home can be
+  left behind.
+- The wait for a test slot has no limit of its own. A part that waits behind two other runs is
+  stopped red at its limit although no test hung.
+- SIGKILL of ci-tests.ts (by hand, or the gate's kill of a step's group `STEP_GRACE_MS` after
+  a signal): each running slice's watcher stops that slice's group, within `SLICE_GRACE_MS`.
+  No `(fail)` line names a file, because the process that writes it is gone; the guard reports
+  its child killed and the step is red. A slice whose watcher was also killed, or could not
+  start, has no limit left.
+- SIGKILL of test-macos: the step it was running is a group of its own and runs on with nobody
+  holding its deadline. A hermetic step still ends, each slice at its own deadline in
+  ci-tests.ts; any other step (the build, the blind tests, a canary, the script tests) has no
+  limit left. No later step starts. The nightly runner sees the part command end and writes a
+  red result while that step may still be running.
+- SIGKILL of the nightly runner: the part command is a group of its own and runs on with no
+  parent, to the end of its plan at the latest (`planLimitMs`: every fetch and step keeps its
+  own limit). No result is written; the next run reports the part as unfinished. launchd sends
+  SIGKILL when a stopped job has not exited within its `ExitTimeOut` (20 s by default, not
+  measured here), which is shorter than `COMMAND_GRACE_MS`: a part command that ignores the
+  runner's forwarded SIGTERM for longer than that is left this way.
+- `--jobs 1` on the essential tier plans a hermetic deadline of 42,280 s (17 slices one after
+  another); the deadline follows the queue it is given.
+- The gate's fetches are synchronous calls, and its signal handlers do not run during one
+  (measured: a SIGTERM sent during a `spawnSync` was handled when the chain of them returned).
+  A SIGTERM that arrives during the fetches is acted on once they return, each within its own
+  limit.
+- An unfinished record younger than the longest possible run on that Mac (13,590 s on m1: four
+  setup commands and part 7 at their limits, with their stops) is not reported yet, because its run may still be going; a run of
+  the same part inside that window replaces it unreported. The runner has no lock: a part
+  started by hand beside a live run still resets the clone under it.
 
 Every nightly part also runs the advisory step `Claude Code facts check, npm latest`
 (`scripts/claude-facts-latest.ts`), the black-box probe: it fetches the Claude Code npm's

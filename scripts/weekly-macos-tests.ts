@@ -28,16 +28,22 @@
  * - `RED-<UTC date>-part<k>.json`: written by a red run, with the date, the part, the commit,
  *   the failing tests and the log path. A later green run never deletes it: triage deletes it
  *   once the failures are filed. A red run also shows a macOS notification naming the marker.
+ *   A run that started and wrote no result (its runner was killed, the Mac rebooted) gets its
+ *   marker and notification from the next run (`reportUnfinished`).
  *   A run whose black-box probe of npm's latest Claude Code exits 1 (`factsAlertOf`) writes one
  *   too, with `"kind": "claude-code-facts"`, the version and the failed alerting checks' lines,
  *   green part or red; the part's result and `--check` do not change.
+ *
+ * Every command has a time limit (`SETUP_TIMEOUT_MS`, `partTimeoutMs`): one still running at
+ * its limit is stopped with its whole process group and the run is red, with its result, marker
+ * and notification written.
  *
  * `--check` is the release gate's half that the nightly runs feed: it exits 0 only when every
  * part has a green result dated within the last 7 days (`checkGate`), and lists each part.
  *
  * The agent runs this file from the clone, so each night runs main's own copy of it.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   closeSync,
@@ -55,15 +61,95 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { availableParallelism, homedir, constants as osConstants, userInfo } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
-import { LATEST_FACTS_STEP } from "./test-macos.ts";
+import { LATEST_FACTS_STEP, planLimitMs, planSteps } from "./test-macos.ts";
 
 export const REPO_URL = "https://github.com/MadAppGang/claudish.git";
 const TITLE = "claudish nightly tests";
 
 /** How many parts the weekly tier is cut into: one a night, every test once a week. */
 export const NIGHTLY_PARTS = 7;
+
+/**
+ * How long the clone, each git command of its update, and the install may each run. The install
+ * took 2.4 s on the Mac that runs the parts; the rest is room for a slow network.
+ */
+export const SETUP_TIMEOUT_MS = 600_000;
+/**
+ * What a part's limit has above everything its plan can spend (`partTimeoutMs`): the start of
+ * `bun run` and of test:macos before the first fetch (its dry run, which plans the same steps,
+ * takes under a second), and the summary after the last step. Five minutes.
+ */
+export const PART_MARGIN_MS = 300_000;
+
+/**
+ * How long `test:macos --part <part>/7` may run on a Mac of `cores` cores: everything the part's
+ * own plan can spend (`planLimitMs`: its fetches, then each step's deadline, grace and survivor
+ * stop) and `PART_MARGIN_MS`. A step or a fetch past its own limit is therefore reported by
+ * test:macos first, and this limit ends only a part stuck outside them, waiting for a test slot.
+ * Each of the plan's three Buns counts as a fetch of its own. The slowest part of 17 nightly
+ * runs took 1127 s.
+ */
+export function partTimeoutMs(part: number, cores: number = availableParallelism()): number {
+  const groups = planSteps({
+    root: "",
+    hermetic: { version: "hermetic", exe: "" },
+    blind: { version: "blind", exe: "" },
+    release: { version: "release", exe: "" },
+    scriptTests: [],
+    canary: { claude: "", out: "" },
+    factsReport: "",
+    tier: "weekly",
+    part: { k: part, n: NIGHTLY_PARTS },
+    cores,
+  });
+  return planLimitMs(groups) + PART_MARGIN_MS;
+}
+
+/**
+ * Between SIGTERM and SIGKILL of a command's process group, at its limit and after a signal to
+ * the runner. test:macos hands the signal on to its running step, kills that step's group 10 s
+ * later (its `STEP_GRACE_MS`) and stops what is left within 14 s more (twice its
+ * `INTERRUPT_SURVIVOR_GRACE_MS`); this is 6 s above those 24 s, so it ends by itself, its guard
+ * having restored the files it guards, before the SIGKILL.
+ */
+export const COMMAND_GRACE_MS = 30_000;
+/** How long a killed process group is waited for before the command counts as ended. */
+const COMMAND_KILL_WAIT_MS = 2_000;
+
+/** The longest `execToLog` can take over `cmd`: its limit, the grace, and the wait after SIGKILL. */
+export function commandMostMs(cmd: Command): number {
+  return (
+    (cmd.timeoutMs ?? Number.POSITIVE_INFINITY) +
+    (cmd.graceMs ?? COMMAND_GRACE_MS) +
+    COMMAND_KILL_WAIT_MS
+  );
+}
+
+/**
+ * The longest a run can last on a Mac of `cores` cores: every command of an update at its limit
+ * and its stop, for the part with the longest plan. A record of an unfinished run older than
+ * this belongs to no run that is still going.
+ */
+function longestRunMs(cores: number = availableParallelism()): number {
+  const paths = weeklyPaths("/");
+  let longest = 0;
+  for (let part = 1; part <= NIGHTLY_PARTS; part++) {
+    const commands = weeklyCommands({ paths, repoUrl: "", cloned: true, bun: "", part, cores });
+    longest = Math.max(
+      longest,
+      commands.reduce((sum, c) => sum + commandMostMs(c), 0)
+    );
+  }
+  return longest;
+}
+
+/**
+ * How long reading the clone's HEAD may take. `git rev-parse HEAD` reads one ref of a local
+ * repository: 6 ms measured. Thirty seconds is room for a disk under the load of a red run.
+ */
+export const REV_PARSE_TIMEOUT_MS = 30_000;
 
 /** How old the newest green run of a part may be for the release gate. */
 const GATE_DAYS = 7;
@@ -121,6 +207,10 @@ export interface Command {
   name: string;
   cwd: string;
   argv: string[];
+  /** How long the command may run before it is stopped and counts as failed. */
+  timeoutMs?: number;
+  /** Between SIGTERM and SIGKILL of its process group at that limit; `COMMAND_GRACE_MS` unless given. */
+  graceMs?: number;
 }
 
 /**
@@ -135,17 +225,28 @@ export function cloneCommands(p: {
   const repo = p.paths.repoDir;
   return p.cloned
     ? [
-        { name: "fetch", cwd: repo, argv: ["git", "fetch", "origin", "main"] },
-        { name: "reset", cwd: repo, argv: ["git", "reset", "--hard", "origin/main"] },
+        {
+          name: "fetch",
+          cwd: repo,
+          argv: ["git", "fetch", "origin", "main"],
+          timeoutMs: SETUP_TIMEOUT_MS,
+        },
+        {
+          name: "reset",
+          cwd: repo,
+          argv: ["git", "reset", "--hard", "origin/main"],
+          timeoutMs: SETUP_TIMEOUT_MS,
+        },
         // -ffd: untracked files and directories, a nested repository included; not -x, so
         // node_modules and other ignored files survive between runs.
-        { name: "clean", cwd: repo, argv: ["git", "clean", "-ffd"] },
+        { name: "clean", cwd: repo, argv: ["git", "clean", "-ffd"], timeoutMs: SETUP_TIMEOUT_MS },
       ]
     : [
         {
           name: "clone",
           cwd: p.paths.cacheDir,
           argv: ["git", "clone", "--branch", "main", p.repoUrl, repo],
+          timeoutMs: SETUP_TIMEOUT_MS,
         },
       ];
 }
@@ -195,6 +296,8 @@ export function weeklyCommands(p: {
   cloned: boolean;
   bun: string;
   part: number;
+  /** The machine's core count, which the part's limit follows; `os.availableParallelism()` unless given. */
+  cores?: number;
 }): Command[] {
   const repo = p.paths.repoDir;
   const part = `${p.part}/${NIGHTLY_PARTS}`;
@@ -204,6 +307,7 @@ export function weeklyCommands(p: {
       name: "install",
       cwd: repo,
       argv: [p.bun, "--no-env-file", "install", "--frozen-lockfile"],
+      timeoutMs: SETUP_TIMEOUT_MS,
     },
     {
       name: `test:macos --part ${part}`,
@@ -218,6 +322,7 @@ export function weeklyCommands(p: {
         "--advisory-out",
         advisoryPathFor(p.paths.logDir, p.part),
       ],
+      timeoutMs: partTimeoutMs(p.part, p.cores),
     },
   ];
 }
@@ -265,6 +370,17 @@ export interface PartResult {
    * run killed meanwhile (SIGTERM, a reboot) leaves it: a red part that did not finish.
    */
   finished?: false;
+  /**
+   * Set on an unfinished record once a later run has written its RED marker, so the run that
+   * died is reported once.
+   */
+  reported?: true;
+  /**
+   * On the record written before the first command: the size in bytes of the run's log when the
+   * run started. The log of one part and day is appended to by every run of it that day, so
+   * what an unfinished run wrote starts here.
+   */
+  logStart?: number;
   /**
    * The part's advisory steps, as `test:macos --advisory-out` wrote them. A red one changes
    * neither `pass` nor the RED marker. Absent when the run wrote no advisory results.
@@ -345,18 +461,114 @@ export function checkGate(
   return { ok, lines };
 }
 
+function signalGroup(leader: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(-leader, sig);
+  } catch {
+    /* the group has gone */
+  }
+}
+
+/** Whether the process group led by `leader` is gone within `ms`. */
+async function groupGoneWithin(leader: number, ms: number): Promise<boolean> {
+  const alive = () => {
+    try {
+      process.kill(-leader, 0);
+      return true;
+    } catch (e) {
+      // EPERM: a member is there, owned by someone else; ESRCH: the group is gone.
+      return (e as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
+  const until = Date.now() + ms;
+  while (alive()) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return true;
+}
+
+/** The signal that reached this runner, once one has (`forwardSignalsToCommand`). */
+let interruptedBy: NodeJS.Signals | undefined;
+/** Told of that signal by the command now running (`execToLog`). */
+let onInterrupt: ((sig: NodeJS.Signals) => void) | undefined;
+
+/**
+ * From here on SIGINT, SIGTERM and SIGHUP to this runner stop the running command instead of
+ * ending the runner: `execToLog` hands the first one on to the command's process group and
+ * returns once the group is gone, and starts no further command. The runner is never ended from
+ * a handler, so a second signal cannot end it while a group is still being stopped. A command
+ * leads a process group of its own, so neither a terminal's Ctrl-C nor the end of the launchd
+ * job reaches it by itself.
+ */
+export function forwardSignalsToCommand(): void {
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => {
+      if (interruptedBy !== undefined) return;
+      interruptedBy = sig;
+      onInterrupt?.(sig);
+    });
+}
+
 /**
  * Runs one command with its output appended to the log; returns its exit code. The command's
  * HOME is the run's home, so a run started by hand with `--home <dir>` keeps every child there.
+ * The command leads a process group of its own. One still running at its `timeoutMs` counts as
+ * failed, with a `(fail)` line naming it in the log, and its whole group is stopped: SIGTERM,
+ * then SIGKILL for whatever of the group is still there `graceMs` later, so this returns within
+ * `commandMostMs` whatever the command does with the signal. SIGTERM first: `bun run` and
+ * test:macos both get it, test:macos hands it on to its running step, and that step's guard
+ * restores the files it guards. A SIGKILL of `bun run` alone would leave test:macos running with
+ * nobody waiting for it; the step itself is a process group of its own, which only test:macos
+ * stops, so the grace is longer than test:macos needs for that. A signal to the runner itself
+ * (`forwardSignalsToCommand`) stops the command the same way, with that signal first, and the
+ * `(fail)` line names the signal; no command starts after one.
  */
-export function execToLog(cmd: Command, logFd: number, home: string): number {
-  const r = spawnSync(cmd.argv[0] as string, cmd.argv.slice(1), {
+export async function execToLog(cmd: Command, logFd: number, home: string): Promise<number> {
+  if (interruptedBy !== undefined) {
+    writeSync(logFd, `(fail) ${cmd.name}: not started, ${interruptedBy} to the runner\n`);
+    return 1;
+  }
+  const child = spawn(cmd.argv[0] as string, cmd.argv.slice(1), {
     cwd: cmd.cwd,
     env: { ...process.env, HOME: home },
     stdio: ["ignore", logFd, logFd],
+    detached: true,
   });
-  if (r.error) writeSync(logFd, `could not start ${cmd.argv[0]}: ${r.error.message}\n`);
-  return r.status ?? 1;
+  const exited = new Promise<{ code: number | null; error?: Error }>((resolve) => {
+    child.once("error", (error) => resolve({ code: null, error }));
+    child.once("exit", (code) => resolve({ code }));
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<"limit">((resolve) => {
+    if (cmd.timeoutMs !== undefined) timer = setTimeout(() => resolve("limit"), cmd.timeoutMs);
+  });
+  const interrupted = new Promise<NodeJS.Signals>((resolve) => {
+    onInterrupt = resolve;
+  });
+  const why = await Promise.race([exited.then(() => "exited" as const), limit, interrupted]);
+  clearTimeout(timer);
+  onInterrupt = undefined;
+  if (why === "exited") {
+    const r = await exited;
+    if (r.error) writeSync(logFd, `could not start ${cmd.argv[0]}: ${r.error.message}\n`);
+    return r.code ?? 1;
+  }
+  const leader = child.pid;
+  if (leader !== undefined) {
+    signalGroup(leader, why === "limit" ? "SIGTERM" : why);
+    if (!(await groupGoneWithin(leader, cmd.graceMs ?? COMMAND_GRACE_MS))) {
+      signalGroup(leader, "SIGKILL");
+      await groupGoneWithin(leader, COMMAND_KILL_WAIT_MS);
+    }
+  }
+  writeSync(
+    logFd,
+    why === "limit"
+      ? `(fail) ${cmd.name}: no result in ${(cmd.timeoutMs ?? 0) / 1000} s, stopped\n`
+      : `(fail) ${cmd.name}: stopped by ${why} to the runner\n`
+  );
+  return 1;
 }
 
 /** Shows a macOS notification; throws when `osascript` cannot start or exits non-zero. */
@@ -371,13 +583,22 @@ function notifyMac(argv: string[]): void {
     throw new Error(`${argv[0]} exited ${r.status ?? r.signal}: ${r.stderr?.trim() ?? ""}`);
 }
 
-/** The clone's HEAD, or null when there is no clone or git fails. */
-function gitHead(repoDir: string, home: string): string | null {
+/**
+ * The clone's HEAD, or null when there is no clone, git fails, or git has not answered within
+ * `timeoutMs` (it is killed then).
+ */
+export function gitHead(
+  repoDir: string,
+  home: string,
+  opts: { git?: string; timeoutMs?: number } = {}
+): string | null {
   if (!existsSync(join(repoDir, ".git"))) return null;
-  const r = spawnSync("git", ["rev-parse", "HEAD"], {
+  const r = spawnSync(opts.git ?? "git", ["rev-parse", "HEAD"], {
     cwd: repoDir,
     encoding: "utf8",
     env: { ...process.env, HOME: home },
+    timeout: opts.timeoutMs ?? REV_PARSE_TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
@@ -388,16 +609,16 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * Runs the steps in order and stops at the first failure. A step that exits non-zero and a
  * step whose runner throws both fail the run; neither ends it before its result is written.
  */
-function runSteps(
+async function runSteps(
   commands: Command[],
-  exec: (cmd: Command) => number,
+  exec: (cmd: Command) => number | Promise<number>,
   say: (line: string) => void
-): boolean {
+): Promise<boolean> {
   for (const cmd of commands) {
     say(`▶ ${cmd.name}: ${cmd.argv.join(" ")} (${cmd.cwd})`);
     let code: number;
     try {
-      code = exec(cmd);
+      code = await exec(cmd);
     } catch (e) {
       say(`FAIL ${cmd.name} threw: ${errorText(e)}`);
       return false;
@@ -438,17 +659,30 @@ function readFailing(fd: number, from: number): { failing: string[]; logError?: 
   }
 }
 
+/** `readFailing` on the log at `path`, which this run did not write and has not open. */
+function readFailingOf(path: string, from: number): { failing: string[]; logError?: string } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    return readFailing(fd, from);
+  } catch (e) {
+    return { failing: [], logError: errorText(e) };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Prepares the clone and runs the part's steps. Anything that throws, the preparation included,
  * is a red run, so the result, the RED marker and the notification are still written.
  */
-function runPart(p: {
+async function runPart(p: {
   paths: WeeklyPaths;
   part: number;
   opts: { home: string; now: Date; repoUrl: string; bun: string };
   say: (line: string) => void;
-  exec: (cmd: Command) => number;
-}): boolean {
+  exec: (cmd: Command) => number | Promise<number>;
+}): Promise<boolean> {
   try {
     mkdirSync(p.paths.cacheDir, { recursive: true });
     const cloned = cloneReady(p.paths, p.opts.home, p.opts.now.getTime());
@@ -462,7 +696,7 @@ function runPart(p: {
     p.say(
       `start ${p.opts.now.toISOString()} part ${p.part}/${NIGHTLY_PARTS} in ${p.paths.repoDir}`
     );
-    return runSteps(commands, p.exec, p.say);
+    return await runSteps(commands, p.exec, p.say);
   } catch (e) {
     try {
       p.say(`FAIL preparing the run: ${errorText(e)}`);
@@ -507,6 +741,57 @@ function writeRedMarker(logDir: string, now: Date, part: number, body: string): 
       return path;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+  }
+}
+
+/**
+ * Reports each part whose run started and wrote no result (its runner was killed, the Mac
+ * rebooted): one RED marker dated by that run, with the failing tests that run wrote (its log
+ * from the record's `logStart` on, so an earlier run of the same part and day adds none), and
+ * one notification. The record is then marked `reported`, and stays unfinished for `--check`. A
+ * record younger than `longestRunMs` is left for a later run: its own run may still be going.
+ * Nothing here throws; what cannot be written is logged through `warn`.
+ */
+function reportUnfinished(p: {
+  logDir: string;
+  now: Date;
+  notify: (argv: string[]) => void;
+  warn: (line: string) => void;
+}): void {
+  const longest = longestRunMs();
+  for (const r of readPartResults(p.logDir)) {
+    if (r.finished !== false || r.reported) continue;
+    const startedMs = Date.parse(r.date);
+    const age = p.now.getTime() - startedMs;
+    if (age >= 0 && age < longest) continue;
+    const failed = readFailingOf(r.log, r.logStart ?? 0);
+    const part = `${r.part}/${r.n}`;
+    const body = {
+      date: r.date,
+      part,
+      commit: r.commit,
+      ...failed,
+      unfinished: "the run started and did not finish: it wrote no result",
+      report: r.log,
+    };
+    try {
+      const marker = writeRedMarker(
+        p.logDir,
+        Number.isNaN(startedMs) ? p.now : new Date(startedMs),
+        r.part,
+        `${JSON.stringify(body, null, 2)}\n`
+      );
+      const markError = writePartResult(p.logDir, { ...r, reported: true });
+      if (markError !== undefined)
+        p.warn(`could not mark part ${part} of ${r.date} as reported: ${markError}`);
+      deliver(
+        p.notify,
+        `Nightly claudish tests part ${part} of ${r.date} did not finish. Marker: ${marker}`,
+        p.warn
+      );
+    } catch (e) {
+      p.warn(`could not write the RED marker of unfinished part ${part}: ${errorText(e)}`);
     }
   }
 }
@@ -722,6 +1007,15 @@ function warnTo(logPath: string): (line: string) => void {
   };
 }
 
+/** The size of `path` in bytes, 0 when it is not there or cannot be read. */
+function sizeOf(path: string): number {
+  try {
+    return lstatSync(path).size;
+  } catch {
+    return 0;
+  }
+}
+
 /** One nightly part. Returns the exit code: 0 when every step passed. */
 export async function runWeekly(opts: {
   home: string;
@@ -729,7 +1023,7 @@ export async function runWeekly(opts: {
   repoUrl: string;
   bun: string;
   part?: number;
-  exec?: (cmd: Command, logFd: number, home: string) => number;
+  exec?: (cmd: Command, logFd: number, home: string) => number | Promise<number>;
   notify?: (argv: string[]) => void;
   revParse?: (repoDir: string) => string | null;
 }): Promise<number> {
@@ -749,9 +1043,16 @@ export async function runWeekly(opts: {
     pass,
     log: logPath,
   });
+  // Before this run's own record replaces it: a run that died without a result is reported.
+  reportUnfinished({ logDir: paths.logDir, now: opts.now, notify, warn: warnTo(logPath) });
   // Before any command: a run killed from here on leaves a red, unfinished result, never the
-  // previous green. A failure to write it is not fatal; the final write reports its own.
-  writePartResult(paths.logDir, { ...resultOf(false, null), finished: false });
+  // previous green, with where its own lines start in a log an earlier run of this part and day
+  // may have written. A failure to write it is not fatal; the final write reports its own.
+  writePartResult(paths.logDir, {
+    ...resultOf(false, null),
+    finished: false,
+    logStart: sizeOf(logPath),
+  });
   // An earlier run's advisory results must not be recorded as this run's.
   const advisoryPath = advisoryPathFor(paths.logDir, part);
   rmSync(advisoryPath, { force: true });
@@ -764,7 +1065,7 @@ export async function runWeekly(opts: {
     const logFd = fd;
     const logStart = fstatSync(logFd).size;
     const say = (line: string) => writeSync(logFd, `[nightly] ${line}\n`);
-    pass = runPart({ paths, part, opts, say, exec: (cmd) => exec(cmd, logFd, opts.home) });
+    pass = await runPart({ paths, part, opts, say, exec: (cmd) => exec(cmd, logFd, opts.home) });
     if (!pass) failed = readFailing(logFd, logStart);
   } catch (e) {
     // The log could not be opened or read: the run is red and the marker says why.
@@ -773,12 +1074,19 @@ export async function runWeekly(opts: {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  const commit = revParse(paths.repoDir);
+  const warn = warnTo(logPath);
+  // A commit that cannot be read is recorded as none: the result, the marker and the
+  // notification do not depend on it.
+  let commit: string | null = null;
+  try {
+    commit = revParse(paths.repoDir);
+  } catch (e) {
+    warn(`could not read the clone's commit: ${errorText(e)}`);
+  }
   const advisory = readAdvisory(advisoryPath);
   const result =
     advisory === undefined ? resultOf(pass, commit) : { ...resultOf(pass, commit), advisory };
   const resultError = writePartResult(paths.logDir, result);
-  const warn = warnTo(logPath);
   // A Claude Code release that breaks the account commands' facts is reported the same night,
   // and a facts check that cannot fetch or read Claude Code on consecutive runs is reported too,
   // both after the part's own marker, which keeps the base name; neither changes the part's
@@ -827,6 +1135,18 @@ export async function runWeekly(opts: {
     reportFacts();
   }
   return 1;
+}
+
+/**
+ * One nightly part, as the launchd job and a run by hand start it. A signal to the runner stops
+ * the running command's process group (`forwardSignalsToCommand`); the run then ends as any red
+ * run does, with its result, RED marker and notification written, and this returns 128 + the
+ * signal's number.
+ */
+export async function runNightly(opts: Parameters<typeof runWeekly>[0]): Promise<number> {
+  forwardSignalsToCommand();
+  const code = await runWeekly(opts);
+  return interruptedBy === undefined ? code : 128 + (osConstants.signals[interruptedBy] ?? 0);
 }
 
 export interface WeeklyArgs {
@@ -945,7 +1265,7 @@ if (import.meta.main) {
     process.exit(verdict.ok ? 0 : 1);
   }
   const part = args.part ?? nextPart(readPartResults(logDir), now);
-  const code = await runWeekly({
+  const code = await runNightly({
     home,
     now,
     repoUrl: args.repoUrl ?? REPO_URL,

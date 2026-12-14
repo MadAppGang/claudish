@@ -48,8 +48,11 @@
  * src/hooks/blind is not here: it runs under its own Bun in `bun run test:macos --full` and the
  * last nightly part (scripts/test-macos.ts).
  */
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
+import type { Readable } from "node:stream";
 import { takeTestSlot } from "./test-slots.ts";
 
 const CLI = join(import.meta.dir, "..");
@@ -581,38 +584,344 @@ function xmlAttr(tag: string, name: string): string {
   return tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] ?? "";
 }
 
-async function pipe(stream: ReadableStream<Uint8Array>, prefix: string, sink: NodeJS.WriteStream) {
-  const decoder = new TextDecoder();
-  let carry = "";
-  for await (const chunk of stream) {
-    const lines = (carry + decoder.decode(chunk, { stream: true })).split("\n");
-    carry = lines.pop() ?? "";
-    for (const line of lines) sink.write(`${prefix}${line}\n`);
-  }
-  if (carry) sink.write(`${prefix}${carry}\n`);
+/** One line reader of a slice's output: `done` settles at the stream's end or once `stop` ran. */
+interface OutputPipe {
+  done: Promise<void>;
+  stop(): void;
 }
 
-async function run(
+/**
+ * Copies `stream` to `sink` a line at a time with `prefix` in front, handing each line to
+ * `onLine` first. `stop` ends the copy while the stream is still open, which it stays for as long
+ * as any process holds its writing end.
+ */
+function pipe(
+  stream: Readable,
+  prefix: string,
+  sink: NodeJS.WriteStream,
+  onLine: (line: string) => void
+): OutputPipe {
+  const decoder = new TextDecoder();
+  let carry = "";
+  let settle: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  const emit = (line: string) => {
+    onLine(line);
+    sink.write(`${prefix}${line}\n`);
+  };
+  const onData = (chunk: Uint8Array) => {
+    const lines = (carry + decoder.decode(chunk, { stream: true })).split("\n");
+    carry = lines.pop() ?? "";
+    for (const line of lines) emit(line);
+  };
+  const finish = () => {
+    if (carry) emit(carry);
+    carry = "";
+    settle();
+  };
+  stream.on("data", onData);
+  stream.once("end", finish);
+  stream.once("error", finish);
+  return {
+    done,
+    stop() {
+      stream.off("data", onData);
+      stream.destroy();
+      finish();
+    },
+  };
+}
+
+/**
+ * How long one slice may run: 2.25 times the slowest slice of 17 nightly runs on the Mac that
+ * runs them (1068 s, pane-5of7), rounded up to 40 minutes. The slowest slice logged on the
+ * 18-core Mac, in a red run under load, took 2097 s.
+ */
+export const SLICE_DEADLINE_MS = 2_400_000;
+/** Between SIGTERM and SIGKILL of a slice's process group; the step deadline's own grace. */
+export const SLICE_GRACE_MS = 10_000;
+/**
+ * How long a slice's output is still read after its process exited. A child the tests left
+ * behind keeps the pipe open for as long as it lives; one that ends within this (a pane's
+ * `sleep 30`) is waited for, as it was before.
+ */
+export const SLICE_PIPE_WAIT_MS = 60_000;
+/**
+ * The longest `runSlice` can take over one slice: its deadline, the grace of that stop, the wait
+ * for its output, and the grace of stopping what still holds the output. Whoever limits a queue
+ * of slices from outside counts this for each.
+ */
+export const SLICE_LONGEST_MS =
+  SLICE_DEADLINE_MS + SLICE_GRACE_MS + SLICE_PIPE_WAIT_MS + SLICE_GRACE_MS;
+/**
+ * Between a signal handed on to the slices and SIGKILL of their process groups
+ * (`forwardSignalsToSlices`). Half of the 10 s after which scripts/test-macos.ts kills the
+ * group this runner is in (`STEP_GRACE_MS`): this runner must still be there to stop them.
+ */
+export const SLICE_INTERRUPT_GRACE_MS = 5_000;
+
+/** The wall-clock limits of one slice, the `bun test` process `runSlice` starts. */
+export interface SliceLimits {
+  /** How long the process may run before it is stopped and the slice counts as failed. */
+  deadlineMs?: number;
+  /** How long a stopped process group gets between SIGTERM and SIGKILL. */
+  graceMs?: number;
+  /** How long the process's output is still read after it exited. */
+  pipeWaitMs?: number;
+}
+
+const DEFAULT_SLICE_LIMITS: Required<SliceLimits> = {
+  deadlineMs: SLICE_DEADLINE_MS,
+  graceMs: SLICE_GRACE_MS,
+  pipeWaitMs: SLICE_PIPE_WAIT_MS,
+};
+
+/** A test file's header line in Bun's output, printed before the file loads. */
+const FILE_HEADER = /^(\S+\.test\.tsx?):$/;
+
+/** The process groups of the slices now running, by their leader's pid. */
+const liveSlices = new Set<number>();
+/**
+ * Set once a signal was handed on: no further slice starts, and no slice's result is returned,
+ * so the runner ends in its signal handler with the signal's code, not on its slices' results.
+ */
+let stoppingSlices = false;
+const never = new Promise<never>(() => {});
+
+function signalGroup(leader: number, sig: NodeJS.Signals): boolean {
+  try {
+    return process.kill(-leader, sig);
+  } catch {
+    // The group has gone.
+    return false;
+  }
+}
+
+function groupAlive(leader: number): boolean {
+  try {
+    process.kill(-leader, 0);
+    return true;
+  } catch (err) {
+    // EPERM: a member is there, owned by someone else; ESRCH: the group is gone.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Resolves true once `done` settles, false when `ms` pass first. */
+async function settledWithin(done: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = await Promise.race([
+    done.then(() => true),
+    new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    }),
+  ]);
+  clearTimeout(timer);
+  return settled;
+}
+
+/**
+ * Hands `sig` on to every running slice's process group, kills the groups still there `graceMs`
+ * later, and lets no further slice start. A slice is a process group of its own (`runSlice`),
+ * so a signal to this runner, or to the group it is in, does not reach one by itself.
+ */
+async function stopSlices(sig: NodeJS.Signals, graceMs = SLICE_INTERRUPT_GRACE_MS): Promise<void> {
+  stoppingSlices = true;
+  const groups = [...liveSlices];
+  for (const leader of groups) signalGroup(leader, sig);
+  const until = Date.now() + graceMs;
+  while (groups.some(groupAlive) && Date.now() < until)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  for (const leader of groups) signalGroup(leader, "SIGKILL");
+}
+
+/**
+ * From here on SIGINT, SIGTERM and SIGHUP stop the running slices (`stopSlices`) and then end
+ * this process with 128 + the signal's number. Only the first signal does: its stop holds the
+ * groups that were running then, and a later one would find a slice whose leader has exited
+ * already gone from the running set, and end this process while a member of that group that
+ * ignored the first signal is still waiting for its SIGKILL. The gate's step sends two: one to
+ * the step's group, one from the guard to its child.
+ */
+export function forwardSignalsToSlices(graceMs = SLICE_INTERRUPT_GRACE_MS): void {
+  let first: NodeJS.Signals | undefined;
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => {
+      if (first !== undefined) return;
+      first = sig;
+      void stopSlices(sig, graceMs).then(() => process.exit(128 + (osConstants.signals[sig] ?? 0)));
+    });
+}
+
+/**
+ * The exit code of a slice's process, at its exit and not at the end of its output: 128 + the
+ * signal's number when a signal ended it, 127 when it could not be started.
+ */
+function exitCodeOf(proc: ChildProcess, label: string): Promise<number> {
+  return new Promise<number>((resolve) => {
+    proc.once("error", (err) => {
+      console.error(`[ci-tests] ${label}: could not start bun test: ${err.message}`);
+      resolve(127);
+    });
+    proc.once("exit", (code, signal) =>
+      resolve(code ?? 128 + (signal ? (osConstants.signals[signal] ?? 0) : 0))
+    );
+  });
+}
+
+/** The first argument of this script when it runs as a slice's watcher (`watchSlice`). */
+const WATCH_SLICE = "--watch-slice";
+
+/**
+ * A slice's watcher: the limit that outlives this runner. The slice's own deadline is a timer in
+ * this process and dies with it, however it dies, so each slice also gets a small process that
+ * holds the reading end of a pipe from this one. The pipe's end is the kernel's report that this
+ * runner is gone, whatever ended it: nothing is polled, and no pid is looked up that another
+ * process could have taken. The watcher then stops the slice's group (`watchSlice`); it does
+ * the same when the longest `runSlice` can take has passed with this runner still there but
+ * not acting. It leads a process group of its own: a SIGKILL of the group this runner is in
+ * does not take it along, and it is never a member of the slice's group, which therefore ends
+ * when the slice's own processes do. Its output goes nowhere, so it holds none of the slice's.
+ * `done` ends it at once; a watcher that cannot start leaves the slice this runner's limits.
+ */
+function startSliceWatch(leader: number, limitMs: number, graceMs: number): { done(): void } {
+  const watcher = spawn(
+    process.execPath,
+    [
+      "--no-env-file",
+      join(import.meta.dir, "ci-tests.ts"),
+      WATCH_SLICE,
+      String(leader),
+      String(limitMs),
+      String(graceMs),
+    ],
+    { cwd: CLI, env: { ...process.env }, stdio: ["pipe", "ignore", "ignore"], detached: true }
+  );
+  watcher.once("error", () => {});
+  watcher.stdin?.once("error", () => {});
+  watcher.unref();
+  return {
+    done() {
+      watcher.stdin?.end("done\n");
+    },
+  };
+}
+
+/**
+ * What a slice's watcher runs (`startSliceWatch`). It ends when its input says `done`. When the
+ * input ends without it, the runner is gone; when `limitMs` pass first, the runner did not act:
+ * either way the group led by `leader` gets SIGTERM, and SIGKILL once `graceMs` have passed
+ * with any of it still there.
+ */
+export async function watchSlice(
+  leader: number,
+  limitMs: number,
+  graceMs: number,
+  input: Readable = process.stdin
+): Promise<void> {
+  const why = await new Promise<"done" | "runner gone" | "limit">((resolve) => {
+    let seen = "";
+    input.on("data", (chunk: Uint8Array | string) => {
+      seen += chunk.toString();
+      if (seen.includes("done")) resolve("done");
+    });
+    input.once("end", () => resolve("runner gone"));
+    input.once("error", () => resolve("runner gone"));
+    setTimeout(() => resolve("limit"), limitMs);
+  });
+  if (why === "done") return;
+  signalGroup(leader, "SIGTERM");
+  const until = Date.now() + graceMs;
+  while (groupAlive(leader) && Date.now() < until)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  signalGroup(leader, "SIGKILL");
+}
+
+/**
+ * Runs one slice as a `bun test` process, the leader of a process group of its own, and returns
+ * its exit code. A process still running at `deadlineMs` is stopped with its group, SIGTERM and
+ * then SIGKILL after `graceMs`, and the slice fails with a `(fail)` line naming the file whose
+ * header Bun printed last: a file that never finishes loading is under none of Bun's own
+ * timeouts. Bun prints no header under an agent's environment, and a slice run alone is not read
+ * line by line; both are reported under the slice's label. Output still held open `pipeWaitMs`
+ * after the exit belongs to a process the tests left behind: the group is stopped the same way,
+ * and the slice fails too. It never takes longer than `SLICE_LONGEST_MS` at the default limits.
+ * A watcher (`startSliceWatch`) stops the group when this process is killed while the slice
+ * runs, or has not finished the slice by then.
+ */
+export async function runSlice(
   label: string,
   files: string[],
   bunArgs: string[],
-  prefixed: boolean
+  prefixed: boolean,
+  limits: SliceLimits = {}
 ): Promise<number> {
+  const { deadlineMs, graceMs, pipeWaitMs } = { ...DEFAULT_SLICE_LIMITS, ...limits };
+  if (stoppingSlices) return never;
   const args = bunArgs.map((a) => a.replaceAll("{label}", label));
   const started = performance.now();
-  const proc = Bun.spawn([process.execPath, "test", ...args, ...files], {
+  const out = prefixed ? "pipe" : "inherit";
+  const proc = spawn(process.execPath, ["test", ...args, ...files], {
     cwd: CLI,
     env: { ...process.env },
-    stdout: prefixed ? "pipe" : "inherit",
-    stderr: prefixed ? "pipe" : "inherit",
+    stdio: ["inherit", out, out],
+    detached: true,
   });
-  if (prefixed) {
-    await Promise.all([
-      pipe(proc.stdout as ReadableStream<Uint8Array>, `[${label}] `, process.stdout),
-      pipe(proc.stderr as ReadableStream<Uint8Array>, `[${label}] `, process.stderr),
-    ]);
+  const leader = proc.pid;
+  if (leader !== undefined) liveSlices.add(leader);
+  const watch =
+    leader === undefined
+      ? undefined
+      : startSliceWatch(leader, deadlineMs + graceMs + pipeWaitMs + graceMs, graceMs);
+  const exited = exitCodeOf(proc, label);
+  const stopGroup = (sig: NodeJS.Signals) => leader !== undefined && signalGroup(leader, sig);
+  const prefix = prefixed ? `[${label}] ` : "";
+  let lastFile: string | undefined;
+  const note = (line: string) => {
+    lastFile = FILE_HEADER.exec(line)?.[1] ?? lastFile;
+  };
+  const pipes = [
+    ...(proc.stdout ? [pipe(proc.stdout, prefix, process.stdout, note)] : []),
+    ...(proc.stderr ? [pipe(proc.stderr, prefix, process.stderr, note)] : []),
+  ];
+  const drained = Promise.all(pipes.map((p) => p.done));
+  let timedOut = false;
+  let kill: ReturnType<typeof setTimeout> | undefined;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    stopGroup("SIGTERM");
+    kill = setTimeout(() => stopGroup("SIGKILL"), graceMs);
+  }, deadlineMs);
+  let code = await exited;
+  clearTimeout(deadline);
+  clearTimeout(kill);
+  // The leader has exited at its deadline; whatever of its group is left goes too.
+  if (timedOut) stopGroup("SIGKILL");
+  const held = !(await settledWithin(drained, pipeWaitMs));
+  if (held) {
+    stopGroup("SIGTERM");
+    await settledWithin(drained, graceMs);
+    stopGroup("SIGKILL");
   }
-  const code = await proc.exited;
+  for (const p of pipes) p.stop();
+  if (leader !== undefined) liveSlices.delete(leader);
+  // A slice still being stopped after a signal keeps its watcher until this process exits.
+  if (stoppingSlices) return never;
+  watch?.done();
+  const fail = (what: string) =>
+    process.stdout.write(`${prefix}(fail) ${lastFile ?? label}: ${what}\n`);
+  if (timedOut) {
+    fail(`the slice did not finish in ${deadlineMs / 1000} s, killed`);
+    code ||= 1;
+  }
+  if (held) {
+    fail(
+      `a process the slice left behind held its output open ${pipeWaitMs / 1000} s after it exited, stopped`
+    );
+    code ||= 1;
+  }
   const secs = ((performance.now() - started) / 1000).toFixed(0);
   console.log(`[ci-tests] ${label}: ${files.length} files, exit ${code}, ${secs} s`);
   return code;
@@ -676,6 +985,14 @@ async function takeSlotOrExit(): Promise<void> {
     console.error(`[ci-tests] ${(err as Error).message}`);
     process.exit(2);
   }
+}
+
+if (import.meta.main && process.argv[2] === WATCH_SLICE) {
+  const [leader, limitMs, graceMs] = process.argv.slice(3).map(Number);
+  if (leader === undefined || limitMs === undefined || graceMs === undefined) process.exit(2);
+  if (![leader, limitMs, graceMs].every(Number.isFinite) || leader <= 1) process.exit(2);
+  await watchSlice(leader, limitMs, graceMs);
+  process.exit(0);
 }
 
 if (import.meta.main) {
@@ -756,10 +1073,11 @@ if (import.meta.main) {
     }
     console.log(`[ci-tests] tier ${tier}`);
     await takeSlotOrExit();
+    forwardSignalsToSlices();
     // A slice of a group the tier has thinned can be empty; the group's files are all in the
     // other slices, so it has nothing to run and nothing to fail.
     const codes = await runPool(runs, jobs ?? runs.length, (r) => {
-      if (r.files.length > 0) return run(r.label, r.files, bunArgs, runs.length > 1);
+      if (r.files.length > 0) return runSlice(r.label, r.files, bunArgs, runs.length > 1);
       console.log(`[ci-tests] ${r.label}: no files in the ${tier} tier`);
       return Promise.resolve(0);
     });

@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   closeSync,
   existsSync,
@@ -21,15 +22,25 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABEL, install, plistPathFor, plistXml, uninstall } from "./install-weekly-macos-tests.ts";
-import { LATEST_FACTS_STEP } from "./test-macos.ts";
 import {
+  FETCH_TIMEOUT_MS,
+  INTERRUPT_SURVIVOR_GRACE_MS,
+  LATEST_FACTS_STEP,
+  STEP_GRACE_MS,
+  SURVIVOR_GRACE_MS,
+  planSteps,
+} from "./test-macos.ts";
+import {
+  COMMAND_GRACE_MS,
   type Command,
   NIGHTLY_PARTS,
   type PartResult,
   REPO_URL,
   checkGate,
+  commandMostMs,
   execToLog,
   failingTests,
+  gitHead,
   logPathFor,
   nextPart,
   notificationArgv,
@@ -258,6 +269,7 @@ describe("weeklyCommands", () => {
       name: "clone",
       cwd: paths.cacheDir,
       argv: ["git", "clone", "--branch", "main", REPO_URL, paths.repoDir],
+      timeoutMs: 600_000,
     });
   });
 
@@ -1259,12 +1271,12 @@ describe("arguments and home", () => {
     expect(() => resolveHome({ env: "", account: () => "" })).toThrow("absolute");
   });
 
-  test("execToLog gives the command the run's home as HOME", () => {
+  test("execToLog gives the command the run's home as HOME", async () => {
     const home = tempHome();
     const log = join(home, "out.log");
     const fd = openSync(log, "a");
     try {
-      const code = execToLog(
+      const code = await execToLog(
         { name: "home", cwd: home, argv: ["/bin/sh", "-c", 'printf "%s" "$HOME"'] },
         fd,
         home
@@ -1384,4 +1396,596 @@ describe("the scripts refuse bad arguments before they act", () => {
       }
     );
   }
+});
+
+describe("every command of a nightly run has a time limit", () => {
+  const paths = weeklyPaths("/h");
+  const commands = (cloned: boolean, part: number) =>
+    weeklyCommands({ paths, repoUrl: REPO_URL, cloned, bun: "/bin/bun", part });
+
+  test("the clone, the update, the install and the part each carry a timeoutMs", () => {
+    const without = [true, false].flatMap((cloned) =>
+      commands(cloned, 2)
+        .filter((c) => !(typeof c.timeoutMs === "number" && c.timeoutMs > 0))
+        .map((c) => `${cloned ? "update" : "first run"}: ${c.name}`)
+    );
+    expect(without).toEqual([]);
+  });
+
+  const plan = {
+    root: "/repo",
+    hermetic: { version: "1.3.10", exe: "/b/1.3.10/bun" },
+    blind: { version: "1.4.0", exe: "/b/1.4.0/bun" },
+    release: { version: "latest", exe: "/b/latest/bun" },
+    scriptTests: [],
+    canary: { claude: "", out: "/out/canary" },
+    factsReport: "/run/claude-facts-latest.json",
+  };
+  /** The core counts modelled: 8 and 10 are what the Mac that runs the parts reports, 18 the other. */
+  const CORES = [8, 10, 18];
+  const partCommandOf = (k: number, cores: number) =>
+    weeklyCommands({ paths, repoUrl: REPO_URL, cloned: true, bun: "/bin/bun", part: k, cores }).at(
+      -1
+    );
+
+  /**
+   * The most `test:macos --part k/7` can spend once it holds its test slot, summed from the
+   * part's own plan: the fetches before the first step (magmux once, each Bun at most twice),
+   * then for every step its deadline, the grace between SIGTERM and SIGKILL, and the bounded
+   * stop of what its group left (twice the survivor grace).
+   */
+  function planMostMs(k: number, cores: number): number {
+    const groups = planSteps({ ...plan, tier: "weekly", part: { k, n: NIGHTLY_PARTS }, cores });
+    const steps = groups.flatMap((g) => g.steps);
+    const stepsMs = steps.reduce(
+      (sum, s) =>
+        sum + (s.deadlineMs ?? Number.POSITIVE_INFINITY) + STEP_GRACE_MS + 2 * SURVIVOR_GRACE_MS,
+      0
+    );
+    // One fetch of magmux, and two tries for each Bun the plan names, however many groups share one.
+    const buns = new Set(groups.map((g) => g.bun.version)).size;
+    return FETCH_TIMEOUT_MS * (1 + 2 * buns) + stepsMs;
+  }
+
+  test("each part's limit is above everything its own plan can spend, on 8, 10 and 18 cores", () => {
+    for (const cores of CORES)
+      for (let k = 1; k <= NIGHTLY_PARTS; k++) {
+        const most = planMostMs(k, cores);
+        const partCommand = partCommandOf(k, cores);
+        expect(partCommand?.name).toBe(`test:macos --part ${k}/${NIGHTLY_PARTS}`);
+        expect(Number.isFinite(most)).toBe(true);
+        const limit = partCommand?.timeoutMs ?? 0;
+        expect({ cores, k, above: limit > most }).toEqual({ cores, k, above: true });
+        // The margin is stated and small: the limit follows the plan, it is not one large constant.
+        expect({ cores, k, marginMs: limit - most }).toEqual({ cores, k, marginMs: 300_000 });
+      }
+  });
+
+  test("a stopped part command gets longer than test:macos needs to stop its own step", () => {
+    // test:macos kills its step's group STEP_GRACE_MS after the signal, then stops what is left.
+    expect(COMMAND_GRACE_MS).toBeGreaterThan(STEP_GRACE_MS + 2 * INTERRUPT_SURVIVOR_GRACE_MS);
+  });
+
+  test("the longest night, every command at its limit and its stop, ends within 6 hours of 03:00", () => {
+    for (const cores of CORES)
+      for (let k = 1; k <= NIGHTLY_PARTS; k++) {
+        const night = weeklyCommands({
+          paths,
+          repoUrl: REPO_URL,
+          cloned: true,
+          bun: "/bin/bun",
+          part: k,
+          cores,
+        }).reduce((sum, c) => sum + commandMostMs(c), 0);
+        expect({ cores, k, within: night < 6 * 3_600_000 }).toEqual({ cores, k, within: true });
+      }
+  });
+});
+
+describe("a command that does not end", () => {
+  const now = new Date("2026-11-30T03:00:00Z");
+  const logs = (home: string) => join(home, "Library/Logs/claudish-weekly-tests");
+  const partStep = "test:macos --part 6/7";
+  const sliceLine =
+    "[pane-6of7] (fail) src/pane/pane-resize.integration.test.ts: the slice did not finish in 2400 s, killed";
+  /**
+   * How long the stand-in command runs when nothing stops it: five times its limit, and short
+   * enough that a run with no limit at all still ends.
+   */
+  const STAND_IN_SECONDS = 5;
+  const LIMIT_MS = 1_000;
+
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  /** The pids of `pidFile` still alive `waitMs` from now; each of them is killed before this returns. */
+  async function leftAlive(pidFile: string, waitMs = 1_000): Promise<number[]> {
+    const pids = existsSync(pidFile)
+      ? readFileSync(pidFile, "utf8").split("\n").filter(Boolean).map(Number)
+      : [];
+    const until = Date.now() + waitMs;
+    while (pids.some(isAlive) && Date.now() < until) await Bun.sleep(25);
+    const alive = pids.filter(isAlive);
+    for (const pid of alive) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* gone meanwhile */
+      }
+    }
+    return alive;
+  }
+  /** Runs one stand-in shell command through `execToLog` under `limits`; `$0` is `pidFile`. */
+  async function stopped(script: string, limits: { timeoutMs: number; graceMs: number }) {
+    const home = tempHome();
+    const pidFile = join(home, "pids");
+    const log = join(home, "out.log");
+    const fd = openSync(log, "a");
+    const started = Date.now();
+    let code: number;
+    try {
+      code = await execToLog(
+        { name: partStep, cwd: home, argv: ["/bin/sh", "-c", script, pidFile], ...limits },
+        fd,
+        home
+      );
+    } finally {
+      closeSync(fd);
+    }
+    const elapsed = Date.now() - started;
+    return { home, code, elapsed, alive: await leftAlive(pidFile), log: readFileSync(log, "utf8") };
+  }
+
+  test("a command whose whole group ignores SIGTERM ends at its limit plus the grace, and none of it is left", async () => {
+    // The shell and the `sleep` it starts both ignore SIGTERM: an ignored signal stays ignored.
+    const r = await stopped(
+      `trap '' TERM; echo $$ > "$0"; sleep ${STAND_IN_SECONDS} & echo $! >> "$0"; wait`,
+      { timeoutMs: 300, graceMs: 300 }
+    );
+    expect({ code: r.code !== 0, alive: r.alive }).toEqual({ code: true, alive: [] });
+    expect(r.elapsed).toBeGreaterThanOrEqual(550);
+    expect(r.elapsed).toBeLessThan(2_000);
+    expect(failingTests(r.log)).toHaveLength(1);
+  }, 30_000);
+
+  test("a command gets SIGTERM first: one that ends on it is not waited for through the grace", async () => {
+    const r = await stopped(
+      `trap 'echo restored > "$0.restored"; exit 0' TERM; echo $$ > "$0"; sleep ${STAND_IN_SECONDS} & echo $! >> "$0"; wait`,
+      { timeoutMs: 300, graceMs: 10_000 }
+    );
+    expect(existsSync(join(r.home, "pids.restored"))).toBe(true);
+    expect({ code: r.code !== 0, alive: r.alive }).toEqual({ code: true, alive: [] });
+    expect(r.elapsed).toBeLessThan(3_000);
+  }, 30_000);
+
+  test("a command that exits on SIGTERM while a process of its group ignores it leaves none of the group", async () => {
+    const r = await stopped(
+      `(trap '' TERM; exec sleep ${STAND_IN_SECONDS * 4}) & echo $! > "$0"; wait`,
+      { timeoutMs: 300, graceMs: 300 }
+    );
+    expect({ code: r.code !== 0, alive: r.alive }).toEqual({ code: true, alive: [] });
+    expect(r.elapsed).toBeLessThan(2_000);
+  }, 30_000);
+
+  test("the commit read gives up at its time limit and reads as no commit", () => {
+    const home = tempHome();
+    const repo = join(home, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const git = join(home, "git");
+    writeFileSync(git, `#!/bin/sh\nexec sleep ${STAND_IN_SECONDS}\n`, { mode: 0o755 });
+    const started = Date.now();
+    expect(gitHead(repo, home, { git, timeoutMs: 300 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+  }, 30_000);
+
+  test("a commit read that throws still leaves the result, the RED marker and the notification", async () => {
+    const home = tempHome();
+    const notified: string[][] = [];
+    const code = await runWeekly({
+      home,
+      now,
+      repoUrl: REPO_URL,
+      bun: "/bin/bun",
+      part: 6,
+      exec: (cmd) => (cmd.name === partStep ? 1 : 0),
+      notify: (argv) => {
+        notified.push(argv);
+      },
+      revParse: () => {
+        throw new Error("git did not answer");
+      },
+    });
+    expect(code).toBe(1);
+    const result = JSON.parse(readFileSync(join(logs(home), "part6.json"), "utf8"));
+    expect(result).toMatchObject({ pass: false, commit: null });
+    expect(result.finished).toBeUndefined();
+    expect(readdirSync(logs(home)).filter((f) => f.startsWith("RED-"))).toEqual([
+      "RED-2026-11-30-part6.json",
+    ]);
+    expect(notified).toHaveLength(1);
+    expect(readFileSync(join(logs(home), "2026-11-30-part6.log"), "utf8")).toContain(
+      "git did not answer"
+    );
+  });
+
+  test("execToLog stops a command at its timeoutMs, returns non-zero and writes a (fail) line naming it", async () => {
+    const home = tempHome();
+    const log = join(home, "out.log");
+    const fd = openSync(log, "a");
+    const started = Date.now();
+    let code: number;
+    try {
+      code = await execToLog(
+        {
+          name: partStep,
+          cwd: home,
+          argv: ["/bin/sh", "-c", `exec sleep ${STAND_IN_SECONDS}`],
+          timeoutMs: LIMIT_MS,
+        },
+        fd,
+        home
+      );
+    } finally {
+      closeSync(fd);
+    }
+    const elapsed = Date.now() - started;
+    expect({ code, stoppedEarly: elapsed < 3_000 }).toEqual({
+      code: expect.any(Number),
+      stoppedEarly: true,
+    });
+    expect(code).not.toBe(0);
+    expect(elapsed).toBeGreaterThanOrEqual(LIMIT_MS - 100);
+    const failing = failingTests(readFileSync(log, "utf8"));
+    expect(failing).toHaveLength(1);
+    expect(failing[0]).toStartWith(`${partStep}: `);
+  }, 30_000);
+
+  test("a part stopped at its limit is a red result, one RED marker naming the file, and one notification", async () => {
+    const home = tempHome();
+    const notified: string[][] = [];
+    const started = Date.now();
+    const code = await runWeekly({
+      home,
+      now,
+      repoUrl: REPO_URL,
+      bun: "/bin/bun",
+      part: 6,
+      // Every command but the part itself is a no-op; the part is a stand-in that prints what a
+      // stopped slice leaves in the log and then does not end by itself within its limit.
+      exec: async (cmd, logFd, runHome) =>
+        cmd.name === partStep
+          ? await execToLog(
+              {
+                name: cmd.name,
+                cwd: home,
+                argv: ["/bin/sh", "-c", `echo "$0"; exec sleep ${STAND_IN_SECONDS}`, sliceLine],
+                timeoutMs: LIMIT_MS,
+              },
+              logFd,
+              runHome
+            )
+          : 0,
+      notify: (argv) => {
+        notified.push(argv);
+      },
+      revParse: () => "0123abc",
+    });
+    expect(code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    const result = JSON.parse(readFileSync(join(logs(home), "part6.json"), "utf8"));
+    expect(result.pass).toBe(false);
+    expect(result.finished).toBeUndefined();
+    const markers = readdirSync(logs(home)).filter((f) => f.startsWith("RED-"));
+    expect(markers).toEqual(["RED-2026-11-30-part6.json"]);
+    const marker = JSON.parse(readFileSync(join(logs(home), markers[0] as string), "utf8"));
+    expect(marker.failing).toContain(sliceLine.replace("[pane-6of7] (fail) ", ""));
+    expect(marker.failing.some((f: string) => f.startsWith(`${partStep}: `))).toBe(true);
+    expect(notified).toHaveLength(1);
+  }, 30_000);
+});
+
+describe("a signal to the nightly runner while a command runs", () => {
+  const logs = (home: string) => join(home, "Library/Logs/claudish-weekly-tests");
+  const partStep = "test:macos --part 6/7";
+  /** How long the stand-in command runs when nothing stops it. */
+  const STAND_IN_SECONDS = 5;
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const pidsIn = (pidFile: string) =>
+    existsSync(pidFile)
+      ? readFileSync(pidFile, "utf8").split("\n").filter(Boolean).map(Number)
+      : [];
+
+  /**
+   * Starts a real runner process (`runNightly`) in a scratch home whose part command is the
+   * stand-in shell `script` (`$0` is the file it writes its pids to), sends the runner `sig`
+   * once the stand-in runs, and returns how the runner ended and what it left. Every other
+   * command of the run is a no-op, and the notification goes to a file.
+   */
+  async function signalled(script: string, sig: NodeJS.Signals, graceMs: number) {
+    const home = tempHome();
+    const pidFile = join(home, "pids");
+    const driver = join(home, "driver.ts");
+    writeFileSync(
+      driver,
+      `import { appendFileSync } from "node:fs";
+import { execToLog, runNightly } from ${JSON.stringify(join(import.meta.dir, "weekly-macos-tests.ts"))};
+const [home, script, pidFile, graceMs] = process.argv.slice(2) as [string, string, string, string];
+const code = await runNightly({
+  home,
+  now: new Date("2026-11-30T03:00:00Z"),
+  repoUrl: "",
+  bun: "/bin/bun",
+  part: 6,
+  exec: (cmd, logFd, runHome) =>
+    cmd.name === ${JSON.stringify(partStep)}
+      ? execToLog(
+          { name: cmd.name, cwd: home, argv: ["/bin/sh", "-c", script, pidFile], timeoutMs: 60_000, graceMs: Number(graceMs) },
+          logFd,
+          runHome
+        )
+      : 0,
+  notify: (argv) => appendFileSync(\`\${home}/notified\`, \`\${argv.join(" ")}\\n\`),
+  revParse: () => "0123abc",
+});
+process.exit(code);
+`
+    );
+    const runner = Bun.spawn([process.execPath, driver, home, script, pidFile, String(graceMs)], {
+      env: { ...process.env, HOME: home },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    try {
+      const until = Date.now() + 10_000;
+      while (pidsIn(pidFile).length < 2 && Date.now() < until) await Bun.sleep(10);
+      const pids = pidsIn(pidFile);
+      const sent = Date.now();
+      runner.kill(sig);
+      const ended = await Promise.race([
+        runner.exited.then(() => true),
+        Bun.sleep(8_000).then(() => false),
+      ]);
+      const elapsed = Date.now() - sent;
+      // What the runner left the moment it ended: nothing may still be stopping after it.
+      const alive = pids.filter(isAlive);
+      const read = (name: string) => {
+        try {
+          return JSON.parse(readFileSync(join(logs(home), name), "utf8"));
+        } catch {
+          return undefined;
+        }
+      };
+      const markers = existsSync(logs(home))
+        ? readdirSync(logs(home)).filter((f) => f.startsWith("RED-"))
+        : [];
+      return {
+        started: pids.length,
+        ended,
+        exitCode: runner.exitCode,
+        elapsed,
+        alive,
+        result: read("part6.json"),
+        marker: markers[0] === undefined ? undefined : read(markers[0]),
+        notified: existsSync(join(home, "notified")),
+      };
+    } finally {
+      runner.kill("SIGKILL");
+      for (const pid of pidsIn(pidFile)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  }
+
+  test("SIGTERM to the runner stops the command's whole group, writes a red finished result and exits 143", async () => {
+    const r = await signalled(
+      `echo $$ > "$0"; sleep ${STAND_IN_SECONDS} & echo $! >> "$0"; wait`,
+      "SIGTERM",
+      10_000
+    );
+    expect({ started: r.started, ended: r.ended, exitCode: r.exitCode, alive: r.alive }).toEqual({
+      started: 2,
+      ended: true,
+      exitCode: 143,
+      alive: [],
+    });
+    // The command ended on the signal: the grace was not waited through.
+    expect(r.elapsed).toBeLessThan(3_000);
+    expect(r.result).toMatchObject({ part: 6, pass: false });
+    expect(r.result.finished).toBeUndefined();
+    expect(r.marker.failing).toEqual([`${partStep}: stopped by SIGTERM to the runner`]);
+    expect(r.notified).toBe(true);
+  }, 30_000);
+
+  test("a command whose whole group ignores the signal is killed after the grace, before the runner exits", async () => {
+    const r = await signalled(
+      `trap '' HUP; echo $$ > "$0"; sleep ${STAND_IN_SECONDS} & echo $! >> "$0"; wait`,
+      "SIGHUP",
+      300
+    );
+    expect({ started: r.started, ended: r.ended, exitCode: r.exitCode, alive: r.alive }).toEqual({
+      started: 2,
+      ended: true,
+      exitCode: 129,
+      alive: [],
+    });
+    expect(r.elapsed).toBeGreaterThanOrEqual(250);
+    expect(r.elapsed).toBeLessThan(3_000);
+    expect(r.result).toMatchObject({ part: 6, pass: false });
+    expect(r.result.finished).toBeUndefined();
+    expect(r.marker.failing).toEqual([`${partStep}: stopped by SIGHUP to the runner`]);
+  }, 30_000);
+});
+
+describe("a part that started and never wrote a result", () => {
+  const logs = (home: string) => join(home, "Library/Logs/claudish-weekly-tests");
+  const unfinishedDate = "2026-11-30T03:00:00.000Z";
+  const failingFile = "src/pane/pane-resize.integration.test.ts: the slice did not finish";
+
+  /** A home whose part 6 started on 2026-11-30 and was killed with its runner. */
+  function homeWithUnfinishedPart(): string {
+    const home = tempHome();
+    mkdirSync(logs(home), { recursive: true });
+    const log = join(logs(home), "2026-11-30-part6.log");
+    writeFileSync(
+      log,
+      "[nightly] start 2026-11-30T03:00:00.000Z part 6/7 in /repo\n" +
+        "[pane-6of7] src/pane/pane-resize.integration.test.ts:\n" +
+        `[pane-6of7] (fail) ${failingFile}\n`
+    );
+    const unfinished: PartResult = {
+      part: 6,
+      n: 7,
+      date: unfinishedDate,
+      commit: null,
+      pass: false,
+      log,
+      finished: false,
+    };
+    writeFileSync(join(logs(home), "part6.json"), `${JSON.stringify(unfinished, null, 2)}\n`);
+    return home;
+  }
+
+  function greenRun(home: string, now: string, part: number) {
+    const notified: string[] = [];
+    const ran: string[] = [];
+    const done = runWeekly({
+      home,
+      now: new Date(now),
+      repoUrl: REPO_URL,
+      bun: "/bin/bun",
+      part,
+      exec: (cmd) => {
+        ran.push(cmd.name);
+        return 0;
+      },
+      notify: (argv) => {
+        notified.push(argv.join(" "));
+      },
+      revParse: () => "0123abc",
+    });
+    return { done, notified, ran };
+  }
+
+  const markersOfPart6 = (home: string) =>
+    readdirSync(logs(home)).filter((f) => /^RED-.*-part6(-\d+)?\.json$/.test(f));
+
+  test("the next run writes its RED marker and one notification, before its own part, and only once", async () => {
+    const home = homeWithUnfinishedPart();
+    const first = greenRun(home, "2026-12-01T03:00:00Z", 7);
+    await first.done;
+    expect(first.ran.at(-1)).toBe("test:macos --part 7/7");
+    expect(JSON.parse(readFileSync(join(logs(home), "part7.json"), "utf8")).pass).toBe(true);
+
+    const markers = markersOfPart6(home);
+    expect(markers).toHaveLength(1);
+    const text = readFileSync(join(logs(home), markers[0] as string), "utf8");
+    const marker = JSON.parse(text);
+    expect(marker.date).toBe(unfinishedDate);
+    expect(marker.part).toBe("6/7");
+    expect(marker.failing).toEqual([failingFile]);
+    expect(text).toContain("did not finish");
+    expect(first.notified.filter((n) => n.includes("part 6/7"))).toHaveLength(1);
+    expect(first.notified).toHaveLength(1);
+
+    const second = greenRun(home, "2026-12-02T03:00:00Z", 1);
+    await second.done;
+    expect(markersOfPart6(home)).toEqual(markers);
+    expect(second.notified).toEqual([]);
+  });
+
+  test("an unfinished record younger than a run can last is left alone: its run may still be going", async () => {
+    const home = homeWithUnfinishedPart();
+    const beside = greenRun(home, "2026-11-30T03:30:00Z", 7);
+    await beside.done;
+    expect(markersOfPart6(home)).toEqual([]);
+    expect(beside.notified).toEqual([]);
+
+    const nextNight = greenRun(home, "2026-12-01T03:00:00Z", 1);
+    await nextNight.done;
+    expect(markersOfPart6(home)).toHaveLength(1);
+    expect(nextNight.notified).toHaveLength(1);
+  });
+
+  test("a new run of that same part reports the unfinished one before it replaces its record", async () => {
+    const home = homeWithUnfinishedPart();
+    const again = greenRun(home, "2026-12-01T03:00:00Z", 6);
+    expect(await again.done).toBe(0);
+    const markers = markersOfPart6(home);
+    expect(markers).toHaveLength(1);
+    const marker = JSON.parse(readFileSync(join(logs(home), markers[0] as string), "utf8"));
+    expect(marker.date).toBe(unfinishedDate);
+    expect(marker.failing).toEqual([failingFile]);
+    expect(again.notified).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(logs(home), "part6.json"), "utf8"))).toMatchObject({
+      pass: true,
+      date: "2026-12-01T03:00:00.000Z",
+    });
+  });
+
+  test("the failing tests come only from the unfinished run's own part of the log, not from an earlier run of that part and day", async () => {
+    const home = tempHome();
+    const partStep = "test:macos --part 6/7";
+    const record = join(logs(home), "part6.json");
+    const earlierFailure = "src/earlier.test.ts > failed in the first run of the day";
+    /** A red run of part 6 whose part command writes one `(fail)` line; `atPart` runs first. */
+    const redRun = (at: string, failure: string, atPart: () => void = () => {}) =>
+      runWeekly({
+        home,
+        now: new Date(at),
+        repoUrl: REPO_URL,
+        bun: "/bin/bun",
+        part: 6,
+        exec: (cmd, logFd) => {
+          if (cmd.name !== partStep) return 0;
+          atPart();
+          appendFileSync(logFd, `[pane-6of7] (fail) ${failure}\n`);
+          return 1;
+        },
+        notify: () => {},
+        revParse: () => "0123abc",
+      });
+    await redRun("2026-11-30T03:00:00Z", earlierFailure);
+    // The second run of that day is killed with its runner: what stays is the record it wrote at
+    // its start, and its lines after the first run's in the same log.
+    let atStart = "";
+    await redRun("2026-11-30T09:00:00Z", failingFile, () => {
+      atStart = readFileSync(record, "utf8");
+    });
+    expect(JSON.parse(atStart).finished).toBe(false);
+    writeFileSync(record, atStart);
+    for (const f of readdirSync(logs(home)).filter((f) => f.startsWith("RED-")))
+      rmSync(join(logs(home), f));
+
+    await greenRun(home, "2026-12-01T03:00:00Z", 7).done;
+    const markers = markersOfPart6(home);
+    expect(markers).toHaveLength(1);
+    const marker = JSON.parse(readFileSync(join(logs(home), markers[0] as string), "utf8"));
+    expect(marker.failing).toEqual([failingFile]);
+  });
+
+  test("a run with no unfinished part before it writes no marker and sends no notification", async () => {
+    const home = tempHome();
+    await greenRun(home, "2026-11-30T03:00:00Z", 6).done;
+    const next = greenRun(home, "2026-12-01T03:00:00Z", 7);
+    expect(await next.done).toBe(0);
+    expect(readdirSync(logs(home)).filter((f) => f.startsWith("RED-"))).toEqual([]);
+    expect(next.notified).toEqual([]);
+  });
 });
