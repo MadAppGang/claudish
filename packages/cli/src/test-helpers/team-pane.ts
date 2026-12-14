@@ -93,24 +93,38 @@ export const NAMED_ERROR_MARGIN_MS = 1_000;
 /**
  * One time limit for the steps of a test body, counted from its creation. A step given
  * the budget may use whatever is left of it, and reports the time it took.
+ *
+ * A step that fails on the budget's end spends the budget. The step's deadline and
+ * `left()` are two readings: the step waits a whole number of milliseconds, or on a timer,
+ * while `left()` reads the clock, so the clock can still be a fraction of a millisecond
+ * short of the end when the step has already failed on it. Without `spend()` the next
+ * step would be granted that fraction as a wait instead of failing at once by its own
+ * name.
  */
 export interface StepBudget {
   /** The whole budget. */
   readonly ms: number;
-  /** What is left of it now; 0 once it has run out. */
+  /** What is left of it now; 0 once it has run out or was spent. */
   left(): number;
+  /** Called by a step that failed on the budget's end: `left()` is 0 from then on. */
+  spend(): void;
   /** Called by a step when it ends, met or not. */
   record(step: string, ms: number): void;
   /** Every recorded step in order, as `<step> <ms> ms` joined by ", ". */
   used(): string;
 }
 
-export function stepBudget(ms: number): StepBudget {
-  const began = performance.now();
+/** A budget of `ms` from now, on the clock `now` (milliseconds; a test passes its own). */
+export function stepBudget(ms: number, now: () => number = () => performance.now()): StepBudget {
+  const began = now();
   const steps: string[] = [];
+  let spent = false;
   return {
     ms,
-    left: () => Math.max(0, ms - (performance.now() - began)),
+    left: () => (spent ? 0 : Math.max(0, ms - (now() - began))),
+    spend: () => {
+      spent = true;
+    },
     record: (step, took) => {
       steps.push(`${step} ${Math.round(took)} ms`);
     },
@@ -175,6 +189,7 @@ async function waitUntilWithin(
             : budgetLeft < ownMs
               ? `the ${budget.ms} ms budget ended ${Math.round(granted)} ms into this wait; used before it: ${usedBefore}`
               : `after its own ${ownMs} ms; of the ${budget.ms} ms budget, used before it: ${usedBefore}`;
+        if (budgetLeft <= 0 || budgetLeft < ownMs) budget.spend();
         const detail = typeof bounds === "number" ? undefined : bounds.detail;
         throw new Error(
           `timed out waiting for ${what} (${why})${detail ? detailSuffix(detail) : ""}`
@@ -315,24 +330,41 @@ export interface AbandonedStartsWait {
  * checks for leftovers, and removes the test's directories, under a start that is still
  * spawning panes. Never throws: the caller cleans up first and throws `error` after. A
  * start named in `error` is not listed again.
+ *
+ * The wait ends on the clock `now` (milliseconds; a test passes its own), not on its
+ * timer: a timer can fire a fraction of a millisecond before the clock has passed `ms`,
+ * and the wait then sleeps what is left. So a wait that names a late start never reports
+ * a `waitedMs` below `ms`. The starts are asked at least once, whatever `ms` is.
  */
 export async function abandonedTeamStartsEnded(
-  ms = ABANDONED_START_END_MS
+  ms = ABANDONED_START_END_MS,
+  now: () => number = () => performance.now()
 ): Promise<AbandonedStartsWait> {
   const pending = [...abandonedStarts];
   if (pending.length === 0) return { waitedMs: 0, error: null };
-  const began = performance.now();
+  const began = now();
+  const expired = Symbol("expired");
+  const allEnded = Promise.all(pending.map((a) => a.ended));
   let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.all(pending.map((a) => a.ended)),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ms);
-    }),
-  ]);
-  clearTimeout(timer);
+  try {
+    for (let left = ms; ; ) {
+      const first = await Promise.race([
+        allEnded,
+        new Promise<typeof expired>((resolve) => {
+          timer = setTimeout(() => resolve(expired), Math.max(0, Math.ceil(left)));
+        }),
+      ]);
+      clearTimeout(timer);
+      if (first !== expired) break;
+      left = ms - (now() - began);
+      if (left <= 0) break;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
   const late = pending.filter((a) => abandonedStarts.has(a));
   for (const a of late) abandonedStarts.delete(a);
-  const waitedMs = Math.round(performance.now() - began);
+  const waitedMs = Math.round(now() - began);
   if (late.length === 0) return { waitedMs, error: null };
   const starts = late
     .map((a) => `${a.sessionPath}: ${describeTeamSlots(a.sessionPath)}`)
@@ -381,6 +413,7 @@ export async function awaitTeamStart(
     clearTimeout(timer);
     budget?.record("the team start", performance.now() - began);
   }
+  budget?.spend();
   const message = `timed out after ${ms} ms waiting for the team start: ${describeTeamSlots(sessionPath)}; ${describeLoad()}`;
   endAbandonedStart(start, sessionPath, opts.abandonedWatchMs ?? ABANDONED_START_WATCH_MS);
   throw new Error(message);

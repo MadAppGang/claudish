@@ -218,6 +218,24 @@ describe("a start that was given up on", () => {
     expect(await abandonedTeamStartsEnded(0)).toEqual({ waitedMs: 0, error: null });
   });
 
+  test("a timer that fires before the clock has passed the bound does not end the wait", async () => {
+    setupSession(sessionPath, ["model-a"], "Answer.");
+    const got = await outcomeOf(new Promise<TeamHandle>(() => {}), 50);
+    expect(got.error).toBeInstanceOf(Error);
+    // Every reading after the first is 20 ms behind: a 150 ms timer fires at 130 ms on it.
+    let readings = 0;
+    const clock = () => performance.now() - (readings++ === 0 ? 0 : 20);
+    const began = performance.now();
+
+    const waited = await abandonedTeamStartsEnded(150, clock);
+    const realMs = performance.now() - began;
+
+    expect((waited.error as Error).message).toContain("timed out after 150 ms");
+    expect(waited.waitedMs).toBeGreaterThanOrEqual(150);
+    expect(realMs).toBeGreaterThanOrEqual(165);
+    expect(realMs).toBeLessThan(150 + GRACE_MS);
+  });
+
   test("with no start given up on, the wait takes no time", async () => {
     setupSession(sessionPath, ["model-a"], "Answer.");
     const handle = fakeHandle();
@@ -268,6 +286,66 @@ describe("stepBudget", () => {
     expect(ms).toBeGreaterThanOrEqual(granted);
     expect(ms).toBeLessThan(200 + GRACE_MS);
     expect(budget.left()).toBe(0);
+  });
+
+  test("a start that failed on the budget's end leaves no budget, whatever the clock reads after it", async () => {
+    setupSession(sessionPath, ["model-a"], "Answer.");
+    // The budget's clock is the test's: 50.9 ms are left when the start is awaited.
+    let at = 0;
+    const budget = stepBudget(200, () => at);
+    at = 149.1;
+
+    const { error } = await errorOf(() =>
+      awaitTeamStart(new Promise<TeamHandle>(() => {}), sessionPath, budget, {
+        abandonedWatchMs: WATCH_MS,
+      })
+    );
+    // The start was granted 50 whole ms; that long after, the clock is 0.9 ms short of the end.
+    at = 199.1;
+
+    expect((error as Error).message).toContain("timed out after 50 ms waiting for the team start");
+    expect(budget.left()).toBe(0);
+    // The next step is not granted the fraction: it asks once and fails by its own name.
+    let polls = 0;
+    const next = await errorOf(() =>
+      waitUntil(() => ++polls < 0, "a thing that never happens", { budget })
+    );
+    expect((next.error as Error).message).toMatch(
+      /^timed out waiting for a thing that never happens \(the 200 ms budget was used up before this wait began, by: the team start \d+ ms\)$/
+    );
+    expect(polls).toBe(1);
+  });
+
+  test("a wait that failed on the budget's end leaves no budget, whatever the clock reads after it", async () => {
+    let at = 0;
+    const budget = stepBudget(200, () => at);
+    at = 150.5;
+
+    const first = await errorOf(() => waitUntil(() => false, "the first thing", { budget }));
+    // The budget's clock reads 0.1 ms short of the end once the wait has given up.
+    at = 199.9;
+
+    expect((first.error as Error).message).toMatch(/the 200 ms budget ended \d+ ms into this wait/);
+    expect(budget.left()).toBe(0);
+    let polls = 0;
+    const next = await errorOf(() => waitUntil(() => ++polls < 0, "the second thing", { budget }));
+    expect((next.error as Error).message).toMatch(
+      /^timed out waiting for the second thing \(the 200 ms budget was used up before this wait began, by: the first thing \d+ ms\)$/
+    );
+    expect(polls).toBe(1);
+  });
+
+  test("a wait that failed on its own bound leaves the budget what its clock says", async () => {
+    let at = 0;
+    const budget = stepBudget(200, () => at);
+    at = 50;
+
+    const { error } = await errorOf(() =>
+      waitUntil(() => false, "a thing that never happens", { budget, ms: 30 })
+    );
+
+    expect((error as Error).message).toContain("after its own 30 ms");
+    expect(budget.left()).toBe(150);
   });
 
   test("a wait started with little budget left fails by its own name at the budget's end", async () => {
