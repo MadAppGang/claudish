@@ -308,6 +308,13 @@ const TURN_END_MISSING_FACTOR = 3;
 /** A resize reply, and the screen showing the new size after it. */
 const RESIZE_REPLY_MS = 10_000;
 const RESIZE_SCREEN_MS = 1_000;
+/**
+ * How many times the resize worker sends a size again, on one connection, after a request
+ * whose reply never came. One covers a single lost reply; each further one would extend the
+ * resize quiet window again for a magmux that is not answering. No caller waits for a resend:
+ * the callers of the request that timed out are answered `delivery_unavailable` at once.
+ */
+const RESIZE_LOST_REPLY_RESENDS = 1;
 /** A scroll send's reply (one raw `send`, no gate). */
 const SCROLL_REPLY_MS = 5_000;
 /** After a scroll's reply: wait at most this for the screen to change (`timings.scrollScreenMs`). */
@@ -892,6 +899,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private resizeDraining = false;
   /** the size of the worker's last send on this connection; null = none since the attach */
   private lastSentSize: PaneSize | null = null;
+  /** resends after a lost reply on this connection; an ok reply and a new connection reset it */
+  private resizeLostReplyResends = 0;
   /**
    * The resize quiet window [from, until): opened at a send, only ever extended (a lost
    * reply may follow an applied resize, so nothing retracts it); 0 = never opened.
@@ -1239,6 +1248,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     void this.checkViewSocket(client, caps.ok ? caps.result : null);
     // a size set while disconnected, or one whose reply was lost, is applied now
     this.lastSentSize = null;
+    this.resizeLostReplyResends = 0;
     if (this.supportsResize && !samePaneSize(this.appliedSize, this.desiredSize)) this.kickResize();
     await client.request({ type: "watch", pane: 0, mode: "frames", fps: WATCH_FPS });
     const bound = await this.awaitBoundPane(client, reconnect, magmuxVersion);
@@ -4934,7 +4944,9 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /**
    * A size no waiter carries is still owed: a `pending` one stored while the worker sat in
    * its screen wait, whose redial's `attach` kick found the worker running. Only a size the
-   * worker has not sent on this connection is owed, so a refused one is never resent.
+   * worker has not sent on this connection is owed, so a refused one is never resent. A send
+   * whose reply never came is forgotten (`lastSentSize` cleared) while resends remain, which
+   * makes its size owed again with no waiter: its callers were already refused.
    */
   private resizeOwed(): boolean {
     return (
@@ -5013,10 +5025,27 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
           answer(this.pendingOutcome(this.desiredSize));
           continue;
         }
+        // The reply never came and the connection is still open, so no redial will re-apply
+        // the size: while resends remain the send is forgotten, which makes the size owed, and
+        // the worker sends the latest desired size once more with no waiter. The waiters of
+        // this request are refused now and never held for the resend: a second reply wait
+        // outlasts a peer's `replay.resize` wait and a view claim, and the resend's `changed`
+        // cannot say whether this request changed the pane.
+        let resend = "";
+        if (
+          r.code === "client_timeout" &&
+          this.resizeLostReplyResends < RESIZE_LOST_REPLY_RESENDS
+        ) {
+          this.resizeLostReplyResends++;
+          this.lastSentSize = null;
+          resend = "; the latest requested size is sent once more, with no caller waiting for it";
+        }
         fail(
           new ContractErrorException(
             "delivery_unavailable",
-            `magmux did not resize the pane: ${r.code}${r.error ? `: ${r.error}` : ""}`
+            r.code === "client_timeout"
+              ? `magmux did not answer the resize within ${RESIZE_REPLY_MS} ms${resend}`
+              : `magmux did not resize the pane: ${r.code}${r.error ? `: ${r.error}` : ""}`
           )
         );
         continue;
@@ -5026,6 +5055,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         rows: typeof r.result.rows === "number" ? r.result.rows : want.rows,
       };
       this.appliedSize = set;
+      this.resizeLostReplyResends = 0;
       if (r.result.changed !== true) {
         answer({ ...set, changed: false, seq: this.screen.seq });
         continue;
