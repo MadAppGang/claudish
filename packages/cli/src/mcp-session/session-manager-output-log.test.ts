@@ -137,6 +137,19 @@ beforeEach(() => {
                 fs.write(fd, buffer, offset, length, position, done);
               }
             }),
+          // A stream with several chunks queued writes them in one writev call.
+          writev: (fd, buffers, position, done) =>
+            run("write", () => {
+              if (log.operation === "write") {
+                done(
+                  Object.assign(new Error("output log write failed"), { code: "EIO" }),
+                  0,
+                  buffers
+                );
+              } else {
+                fs.writev(fd, buffers, position, done);
+              }
+            }),
         },
       });
       // Observe an unhandled emit without adding an error listener that would handle it.

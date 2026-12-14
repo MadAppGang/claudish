@@ -2085,10 +2085,12 @@ the single logins, `usage` and every `--json` path are unchanged.
   ` · auto-switch stopped` (nothing with one account). `f` (offered as `f auto-switch`)
   opens the auto-switch screen.
 - **The auto-switch screen** (`picker/AutoSwitchScreen.tsx`; picker.md has its drawing). Entered
-  with `f` in the selector or `claudish autoswitch [claude]` (claude when no provider is named; it
-  takes no account; ``autoswitch works only with claude for now`` for codex; without a terminal it
-  exits 2 with ``autoswitch needs a terminal`` and reads nothing). The dispatcher runs it as
-  `switch claude` opened on the screen (`command.auto`, never read from argv); `switch` has no
+  with `f` in the selector or `claudish autoswitch [claude]`. With no provider named it asks
+  `autoswitch: which provider?` in the provider selector, which lists the table rows holding the
+  `autoswitch` verb (claude only: the Codex pool moves on by itself at a quota answer and has no
+  screen), and esc there leaves the command. It takes no account; `autoswitch codex` gets the one
+  ``not supported`` line; without a terminal it exits 2 with ``autoswitch needs a terminal`` and
+  reads nothing. The dispatcher runs it as `switch <provider>` opened on the screen (`command.auto`, never read from argv); `switch` has no
   `--auto` flag. Entering turns automatic switching on when
   it is off (`setFollow("on")`, its line printed). The dispatcher loops `inScreen`: `f` turns it
   off or on and the screen reopens with the setting's line (the title reads `auto-switch off`, the

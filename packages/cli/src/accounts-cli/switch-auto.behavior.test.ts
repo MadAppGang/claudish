@@ -50,7 +50,7 @@ function isolatedCli() {
 for (const { args, message } of [
   { args: ["autoswitch"], message: "autoswitch needs a terminal" },
   { args: ["autoswitch", "claude"], message: "autoswitch needs a terminal" },
-  { args: ["autoswitch", "codex"], message: "autoswitch works only with claude for now" },
+  { args: ["autoswitch", "codex"], message: "claudish autoswitch codex: not supported" },
   { args: ["switch", "claude", "--auto"], message: "unknown flag --auto." },
 ]) {
   test(`R3 R15: rejects unsupported noninteractive invocation: ${args.join(" ")}`, () => {
@@ -137,15 +137,22 @@ function spawnSelector(cli: ReturnType<typeof isolatedCli>) {
     cli.clean();
   }
 
-  return { proc, see, key, plain, settings, close };
+  /** `claudish autoswitch` first asks which provider, listing the ones it covers: claude. */
+  async function chooseClaude() {
+    await see(/autoswitch: which provider\?[\s\S]*claude/u);
+    key("\r");
+  }
+
+  return { proc, see, key, plain, settings, close, chooseClaude };
 }
 
 test("R1 R3 R7 R8 R15: auto opens a distinct screen, sets shared thresholds, and esc leaves the command", async () => {
-  const { proc, see, key, plain, settings, close } = spawnSelector(isolatedCli());
+  const { proc, see, key, plain, settings, close, chooseClaude } = spawnSelector(isolatedCli());
   try {
+    await chooseClaude();
     await see(/2 accounts · auto-switch on/u);
     await see(
-      /↑↓ {2}account\s+⏎ {2}use now\s+s {2}usage threshold\s+t {2}default threshold\s+f {2}auto-switch off\s+esc {2}back/u
+      /↑↓ {2}account\s+⏎ {2}use now\s+a {2}add\s+s {2}usage threshold\s+t {2}default threshold\s+f {2}stop auto-switch\s+esc {2}back/u
     );
     expect(settings().follow).toBe("on");
     expect(plain()).not.toMatch(/auto (?:on|off)|maximum/iu);
@@ -220,7 +227,7 @@ test("R1 R3 R7 R8 R15: auto opens a distinct screen, sets shared thresholds, and
       Bun.sleep(2_000).then(() => false),
     ]);
     expect(closed).toBe(true);
-    expect(plain()).not.toMatch(/a {2}add/u);
+    expect(plain()).not.toMatch(/c {2}copy table/u);
     expect(settings().follow).toBe("on");
   } finally {
     await close();
@@ -230,8 +237,9 @@ test("R1 R3 R7 R8 R15: auto opens a distinct screen, sets shared thresholds, and
 test("R7 R8 R15: out-of-range and nonnumeric switch-at values leave settings unchanged", async () => {
   for (const invalid of ["0", "101", "47.5", "not a number"]) {
     const cli = isolatedCli();
-    const { proc, see, key, close } = spawnSelector(cli);
+    const { proc, see, key, close, chooseClaude } = spawnSelector(cli);
     try {
+      await chooseClaude();
       await see(/2 accounts · auto-switch on/u);
       const before = readFileSync(cli.config, "utf8");
       key("t");

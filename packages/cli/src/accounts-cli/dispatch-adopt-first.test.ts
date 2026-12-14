@@ -53,6 +53,7 @@ async function dispatch(argv: string[], b: AccountBackend, order: string[]) {
   if (!parsed.ok) throw new Error(parsed.stderr);
   return runAccountCommand(parsed.command, {
     backendFor: async () => b,
+    selectProvider: async (_verb, entries) => entries[0] ?? null,
     terminal: TTY,
     selectAccount: async (): Promise<AccountChoice> => {
       order.push("selector");

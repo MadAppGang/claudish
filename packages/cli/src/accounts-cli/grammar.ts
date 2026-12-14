@@ -60,9 +60,6 @@ export type ParsedAccountArgv =
 
 const HOUR_MS = 3_600_000;
 
-/** The refusal for `autoswitch` on a provider other than claude. */
-export const AUTOSWITCH_ONLY = "autoswitch works only with claude for now";
-
 /** Flags that take a value, per verb. */
 const VALUE_FLAGS: Record<AccountVerb, readonly string[]> = {
   login: ["--id", "--rename"],
@@ -273,12 +270,7 @@ export function parseAccountArgv(argv: readonly string[]): ParsedAccountArgv {
       return { ok: true, command };
     }
     case "autoswitch": {
-      if (entry !== undefined && entry.key !== "claude") return refuse(AUTOSWITCH_ONLY);
       if (named) return refuse("takes no account.");
-      if (entry === undefined) {
-        const claude = resolveProvider("claude");
-        if (claude) command.provider = { typed: "claude", entry: claude };
-      }
       return { ok: true, command };
     }
     case "usage": {

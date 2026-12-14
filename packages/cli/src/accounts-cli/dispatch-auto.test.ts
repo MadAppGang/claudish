@@ -22,7 +22,8 @@ function noSecurity(): never {
 }
 setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecurity });
 const { runAccountCommand, AUTOSWITCH_NEEDS_TERMINAL } = await import("./dispatch.js");
-const { parseAccountArgv, AUTOSWITCH_ONLY } = await import("./grammar.js");
+const { parseAccountArgv } = await import("./grammar.js");
+const { providersSupporting } = await import("./capabilities.js");
 afterAll(() => setKeychainTestDeps(null));
 
 const TTY = { stdinTTY: true, stdoutTTY: true };
@@ -112,7 +113,11 @@ function dispatch(
 ) {
   const parsed = parseAccountArgv(argv);
   if (!parsed.ok) throw new Error(parsed.stderr);
-  return runAccountCommand(parsed.command, { ...deps, backendFor: async () => b });
+  return runAccountCommand(parsed.command, {
+    selectProvider: async (_verb, entries) => entries[0] ?? null,
+    ...deps,
+    backendFor: async () => b,
+  });
 }
 
 /** A screen that answers `choices` in turn, recording what each opening was handed. */
@@ -154,15 +159,51 @@ test("autoswitch with no terminal exits 2 with the refusal, and opens nothing", 
   expect(f.calls.follow).toEqual([]);
 });
 
-test("autoswitch: claude by default; codex, an account, or an old --auto flag are refused", () => {
+test("autoswitch covers claude only: the provider list names it alone", () => {
+  expect(providersSupporting("autoswitch").map((entry) => entry.key)).toEqual(["claude"]);
+});
+
+test("autoswitch in a terminal asks which provider, listing the covered ones, then opens its screen", async () => {
+  const f = backend("off");
+  const s = screen([{ kind: "back" }]);
+  const asked: { verb: string; keys: string[] }[] = [];
+  const result = await dispatch(["autoswitch"], f.backend, {
+    terminal: TTY,
+    selectAccount: noSelector,
+    selectProvider: async (verb, entries) => {
+      asked.push({ verb, keys: entries.map((entry) => entry.key) });
+      return entries[0] ?? null;
+    },
+    autoSwitch: s.autoSwitch,
+  });
+  expect(asked).toEqual([{ verb: "autoswitch", keys: ["claude"] }]);
+  expect(s.opened.length).toBe(1);
+  expect(result.exitCode).toBe(0);
+});
+
+test("esc on the provider question leaves autoswitch with no screen and no change", async () => {
+  const f = backend("off");
+  const s = screen([]);
+  const result = await dispatch(["autoswitch"], f.backend, {
+    terminal: TTY,
+    selectAccount: noSelector,
+    selectProvider: async () => null,
+    autoSwitch: s.autoSwitch,
+  });
+  expect(result).toEqual({ stdout: [], stderr: [], exitCode: 0 });
+  expect(s.opened).toEqual([]);
+  expect(f.calls.follow).toEqual([]);
+});
+
+test("autoswitch: no provider until one is chosen; codex, an account, or an old --auto flag are refused", () => {
   const plain = parseAccountArgv(["autoswitch"]);
-  expect(plain.ok && plain.command.provider?.entry.key).toBe("claude");
+  expect(plain.ok && plain.command.provider).toBeUndefined();
   const named = parseAccountArgv(["autoswitch", "claude"]);
   expect(named.ok && named.command.verb).toBe("autoswitch");
   const codex = parseAccountArgv(["autoswitch", "codex"]);
   expect(codex).toEqual({
     ok: false,
-    stderr: `claudish autoswitch codex: ${AUTOSWITCH_ONLY}`,
+    stderr: "claudish autoswitch codex: not supported",
     exitCode: 2,
   });
   const account = parseAccountArgv(["autoswitch", "claude", "work"]);

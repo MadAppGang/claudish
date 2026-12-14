@@ -129,7 +129,7 @@ Three structural rules follow, and each removes a class of defect:
    opens again on the account it added, so `claudish autoswitch` alone can add one, `s` asks that account's usage threshold, `t` the default threshold, `f`
    turns automatic switching off or on and the screen stays (it opens again with the setting:
    title, hint and, while off, the notice `Auto-switch is off: no account is switched
-   automatically.`), only `esc` goes back (to the selector when the selector's `f` opened it; out of the command when `claudish autoswitch` did, which opens the screen alone, titled `autoswitch <provider>` so its loading frame never reads as the selector), Ctrl+C leaves. A threshold question asks the 5-hour window, then
+   automatically.`), only `esc` goes back (to the selector when the selector's `f` opened it; out of the command when `claudish autoswitch` did, which first asks `autoswitch: which provider?` in the provider selector, listing only the providers auto-switch covers (`providersSupporting("autoswitch")`: claude), then opens the screen alone, titled `autoswitch <provider>` so its loading frame never reads as the selector), Ctrl+C leaves. A threshold question asks the 5-hour window, then
    the 7 days, on the notice line (`Default threshold, 5 hours %:`, `Usage threshold for
    <label>, 7 days %:`); an empty answer clears the window, a whole percent 1 to 100 sets it,
    anything else ends the question with `A threshold is a whole percent from 1 to 100` and

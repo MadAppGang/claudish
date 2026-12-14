@@ -58,7 +58,8 @@ export const ACCOUNT_PROVIDERS_TABLE: readonly ProviderAccounts[] = [
     provider: "openai-codex",
     displayName: "OpenAI Codex (ChatGPT Plus/Pro)",
     accounts: "pool",
-    verbs: POOL_VERBS,
+    // The pool moves to the next account on a quota answer by itself: there is no screen.
+    verbs: new Set(ACCOUNT_VERBS.filter((verb) => verb !== "autoswitch")),
     switchEffect: "priority",
     usage: { stateWindows: true, quotaAdapter: "openai-codex" },
   },

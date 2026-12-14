@@ -48,9 +48,10 @@ switch claude makes the account active for every Claude Code on this computer, i
   In the list, f opens the auto-switch screen.
   While auto-switch is on, claudish tells Claude Code not to ask before a session continues in
   another of your accounts; if that cannot be written, Claude Code asks as before.
-autoswitch opens the auto-switch screen for claude, turning automatic switching on (needs a
-  terminal). There t sets the default threshold, s the selected account's usage threshold,
-  and ⏎ uses the selected account now. Codex is not supported yet.
+autoswitch asks which provider, listing the providers auto-switch covers (claude), then opens
+  its auto-switch screen, turning automatic switching on (needs a terminal). There t sets the
+  default threshold, s the selected account's usage threshold, and ⏎ uses the selected account
+  now. Codex is not covered: its accounts take turns by themselves when one hits its limit.
   While auto-switch is on, claudish tells Claude Code not to ask before a session continues in
   another of your accounts; if that cannot be written, Claude Code asks as before.
 usage shows each account's usage now: percent used and time until it resets.

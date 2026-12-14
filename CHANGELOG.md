@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.3.0] - 2026-12-14
+
+### Documentation
+
+- describe the provider question claudish autoswitch asks *(accounts)* ([`eea07dc`](https://github.com/MadAppGang/claudish/commit/eea07dcff0b238e9d2af57570e6f5afbca269d34))
+- update CHANGELOG.md for v15.2.0([`3085c21`](https://github.com/MadAppGang/claudish/commit/3085c215af0f2e697dfef8fd9a1fe6587912a7fc))
+
+### New Features
+
+- ask which provider in claudish autoswitch, listing claude *(accounts)* ([`4f00832`](https://github.com/MadAppGang/claudish/commit/4f008327e0477cc5098a0fe2ed970deb3fd4ea02))
+
 ## [15.2.0] - 2026-12-11
 
 ### Bug Fixes
