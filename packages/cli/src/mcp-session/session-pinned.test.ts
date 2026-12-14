@@ -6,11 +6,11 @@ import {
   FAKE_CHILD,
   MAGMUX,
   NO_MAGMUX_MESSAGE,
-  killLeftovers,
+  WAIT_NO_ORPHANS_MS,
   makePaneTestEnv,
-  waitNoOrphans,
 } from "../pane/test-helpers/hermetic-env.js";
-import { waitUntil } from "../test-helpers/team-pane.js";
+import { finishPaneTest, waitUntil } from "../test-helpers/team-pane.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { SessionManager } from "./session-manager.js";
 import type { SessionCreateOptions } from "./types.js";
 
@@ -60,11 +60,11 @@ test.skipIf(!MAGMUX)(
         argv.filter((value) => value === "--model-pinned" || value.startsWith("--model-pinned="))
       ).toEqual([]);
     } finally {
-      await manager.shutdownAll();
-      const report = await waitNoOrphans({ sockRoot: t.sockRoot });
-      killLeftovers({ sockRoot: t.sockRoot });
-      t.cleanup();
-      expect(report).toEqual({ processes: [], files: [] });
+      await runTeardown(
+        () => manager.shutdownAll(),
+        async () =>
+          expect(await finishPaneTest(t, WAIT_NO_ORPHANS_MS)).toEqual({ processes: [], files: [] })
+      );
     }
   },
   30_000
@@ -91,11 +91,11 @@ test.each(["--model-pinned", "--model-pinned=true"])(
       ).rejects.toThrow(/--model-pinned/);
       expect(existsSync(sessionsDir) ? readdirSync(sessionsDir) : []).toEqual([]);
     } finally {
-      await manager.shutdownAll();
-      const report = await waitNoOrphans({ sockRoot: t.sockRoot });
-      killLeftovers({ sockRoot: t.sockRoot });
-      t.cleanup();
-      expect(report).toEqual({ processes: [], files: [] });
+      await runTeardown(
+        () => manager.shutdownAll(),
+        async () =>
+          expect(await finishPaneTest(t, WAIT_NO_ORPHANS_MS)).toEqual({ processes: [], files: [] })
+      );
     }
   }
 );
@@ -136,11 +136,14 @@ describe.skipIf(!MAGMUX)("REQ-107 RB-27: SessionCreateOptions.spawnPinned is exp
         expect(sessionArg).toBeGreaterThan(2);
         expect(argv[sessionArg + 1]).toBe(info.claudeSessionId);
       } finally {
-        await manager.shutdownAll();
-        const report = await waitNoOrphans({ sockRoot: t.sockRoot });
-        killLeftovers({ sockRoot: t.sockRoot });
-        t.cleanup();
-        expect(report).toEqual({ processes: [], files: [] });
+        await runTeardown(
+          () => manager.shutdownAll(),
+          async () =>
+            expect(await finishPaneTest(t, WAIT_NO_ORPHANS_MS)).toEqual({
+              processes: [],
+              files: [],
+            })
+        );
       }
     }, 30_000);
   }

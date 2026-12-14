@@ -13,6 +13,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { startPaneSession } from "./pane-session.js";
 import {
   MAGMUX,
@@ -27,11 +28,10 @@ const LIVE =
   process.env.CLAUDISH_PANE_LIVE === "1" && !!process.env.CLAUDE_CODE_OAUTH_TOKEN && !!MAGMUX;
 const INDEX = join(import.meta.dir, "..", "index.ts");
 const envs: PaneTestEnv[] = [];
-afterAll(() => {
-  for (const t of envs) {
-    killLeftovers({ sockRoot: t.sockRoot });
-    t.cleanup();
-  }
+afterAll(async () => {
+  await runTeardown(
+    ...envs.flatMap((t) => [() => killLeftovers({ sockRoot: t.sockRoot }), () => t.cleanup()])
+  );
 });
 
 async function live(

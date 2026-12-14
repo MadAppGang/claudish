@@ -46,6 +46,8 @@ import {
   transcriptLineWithToolUse,
   waitFor,
 } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 
 const T_TEST = 30_000;
 
@@ -58,10 +60,11 @@ beforeEach(() => {
   layout = makeTempLayout("spawn");
 });
 afterEach(async () => {
-  for (const s of servers.splice(0)) await s.close();
-  const report = await paneOrphans(layout);
-  layout.cleanup();
-  expect(report).toEqual({ processes: [], files: [] });
+  await finishStrictMcpTest({
+    close: () => runTeardown(...servers.splice(0).map((s) => () => s.close())),
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 }, 40_000);
 
 async function startServer(extraEnv: Record<string, string | undefined> = {}): Promise<McpServer> {

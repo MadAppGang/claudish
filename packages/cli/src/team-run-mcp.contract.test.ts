@@ -37,6 +37,7 @@ import {
   teamRecordDirs,
   waitFor,
 } from "./test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "./test-helpers/strict-mcp.js";
 
 const T_TEST = 30_000;
 const MODELS = ["contract-fake-a", "contract-fake-b"];
@@ -56,10 +57,11 @@ beforeEach(async () => {
   });
 }, MCP_START_HOOK_MS);
 afterEach(async () => {
-  await server.close();
-  const report = await paneOrphans(layout);
-  layout.cleanup();
-  expect(report).toEqual({ processes: [], files: [] });
+  await finishStrictMcpTest({
+    close: async () => server?.close(),
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 });
 
 async function run(input: string): Promise<string> {

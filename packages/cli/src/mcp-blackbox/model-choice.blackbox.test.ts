@@ -21,6 +21,7 @@ import {
   serverEnv,
 } from "../test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
 
 const sourceDir = join(import.meta.dir, "..");
 const dataDir = join(sourceDir, "test-fixtures");
@@ -58,13 +59,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  try {
-    await server?.close();
-    if (server) expect(server.proc.exitCode).toBe(0);
-    expect(await paneOrphans(layout)).toEqual({ processes: [], files: [] });
-  } finally {
-    layout.cleanup();
-  }
+  await finishStrictMcpTest({
+    close: async () => {
+      await server?.close();
+      if (server) expect(server.proc.exitCode).toBe(0);
+    },
+    orphans: () => paneOrphans(layout),
+    cleanup: () => layout.cleanup(),
+  });
 }, 30_000);
 
 async function start(extra: Record<string, string | undefined> = {}): Promise<McpServer> {

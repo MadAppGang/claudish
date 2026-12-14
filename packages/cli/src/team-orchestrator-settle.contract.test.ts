@@ -34,6 +34,7 @@ import {
   makePaneTestEnv,
   paneRunOptions,
 } from "./test-helpers/team-pane.js";
+import { runTeardown } from "./test-helpers/teardown.js";
 
 if (!MAGMUX) console.warn(NO_MAGMUX_MESSAGE);
 
@@ -55,9 +56,10 @@ afterEach(async () => {
   } catch {
     // no team directory in this test
   }
-  const report = await finishPaneTest(panes);
-  layout.cleanup();
-  expect(report).toEqual({ processes: [], files: [] });
+  await runTeardown(
+    async () => expect(await finishPaneTest(panes)).toEqual({ processes: [], files: [] }),
+    () => layout.cleanup()
+  );
 }, FINISH_PANE_TEST_HOOK_MS);
 
 async function settledWithin<T>(p: Promise<T>, ms: number, what: string): Promise<T> {

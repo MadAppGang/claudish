@@ -15,6 +15,8 @@ import {
   serverEnv,
 } from "../test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 
 useBlackboxEnv();
 
@@ -190,14 +192,15 @@ afterEach(async () => {
       ).toEqual([]);
     }
   } finally {
-    try {
-      await server?.close();
-      endpoint?.stop(true);
-      const report = await paneOrphans(layout);
-      expect(report).toEqual({ processes: [], files: [] });
-    } finally {
-      layout.cleanup();
-    }
+    await finishStrictMcpTest({
+      close: () =>
+        runTeardown(
+          () => server?.close(),
+          () => endpoint?.stop(true)
+        ),
+      orphans: () => paneOrphans(layout),
+      cleanup: () => layout.cleanup(),
+    });
   }
 });
 

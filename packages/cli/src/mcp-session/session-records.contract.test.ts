@@ -35,6 +35,7 @@ import {
   waitFor,
   waitPairingViolations,
 } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
 import { toMetaRecord } from "./session-manager.js";
 import type { SessionInfo } from "./types.js";
 
@@ -189,10 +190,11 @@ describe.skipIf(!MAGMUX_AVAILABLE)("live records", () => {
     server = await McpServer.start({ env: serverEnv(layout), cwd: layout.cwd });
   }, MCP_START_HOOK_MS);
   afterEach(async () => {
-    await server.close();
-    const report = await paneOrphans(layout);
-    layout.cleanup();
-    expect(report).toEqual({ processes: [], files: [] });
+    await finishStrictMcpTest({
+      close: async () => server?.close(),
+      orphans: () => paneOrphans(layout),
+      cleanup: () => layout.cleanup(),
+    });
   }, 40_000);
 
   describe("meta.json keeps the 10.4.0 keys with their 10.4.0 types in every terminal state", () => {

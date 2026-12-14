@@ -31,6 +31,7 @@ import {
   startStubUpstream,
   stubEndpointConfig,
 } from "../../test-helpers/stub-upstream.js";
+import { runTeardown } from "../../test-helpers/teardown.js";
 import { HookEngine } from "../engine.js";
 import type { JournalEntry } from "../journal.js";
 import type { HookDefinition, TurnAnnotation } from "../public.js";
@@ -41,12 +42,14 @@ const INDEX = join(import.meta.dir, "..", "..", "index.ts");
 const T = 90_000;
 
 const open = new Set<{ t: PaneTestEnv; stub: StubUpstream }>();
-afterAll(() => {
-  for (const o of open) {
-    o.stub.stop();
-    killLeftovers({ sockRoot: o.t.sockRoot });
-    o.t.cleanup();
-  }
+afterAll(async () => {
+  await runTeardown(
+    ...[...open].flatMap((o) => [
+      () => o.stub.stop(),
+      () => killLeftovers({ sockRoot: o.t.sockRoot }),
+      () => o.t.cleanup(),
+    ])
+  );
 });
 
 function ownerEngine(...defs: Array<Omit<HookDefinition, "apiVersion">>) {

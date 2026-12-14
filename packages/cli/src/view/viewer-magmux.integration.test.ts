@@ -24,6 +24,8 @@ import {
   serverEnv,
 } from "../test-helpers/contract-mcp.js";
 import { type TempLayout, makeTempLayout, waitFor } from "../test-helpers/contract-records.js";
+import { finishStrictMcpTest } from "../test-helpers/strict-mcp.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 
 type Json = Record<string, unknown>;
 const T = 120_000;
@@ -47,17 +49,28 @@ afterEach(async () => {
       // gone
     }
   }
-  if (outerDir) rmSync(outerDir, { recursive: true, force: true });
-  await server?.close();
-  if (layout) {
-    const report = await paneOrphans(layout);
-    layout.cleanup();
-    expect(report).toEqual({ processes: [], files: [] });
-  }
+  const ended = { server, layout, outerDir };
   layout = undefined;
   server = undefined;
   outer = undefined;
   outerDir = undefined;
+  await runTeardown(
+    () => {
+      if (ended.outerDir) rmSync(ended.outerDir, { recursive: true, force: true });
+    },
+    async () => {
+      const endedLayout = ended.layout;
+      if (!endedLayout) {
+        await ended.server?.close();
+        return;
+      }
+      await finishStrictMcpTest({
+        close: async () => ended.server?.close(),
+        orphans: () => paneOrphans(endedLayout),
+        cleanup: () => endedLayout.cleanup(),
+      });
+    }
+  );
 });
 
 async function sessionRow(id: string): Promise<Json | undefined> {

@@ -5,6 +5,7 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runTeardown } from "../../test-helpers/teardown.js";
 import type { MagmuxReply } from "../magmux-client.js";
 import { type PaneSession, type PaneSessionOptions, startPaneSession } from "../pane-session.js";
 import { fileTemplate, turnFilePath } from "../prompt-delivery.js";
@@ -180,14 +181,15 @@ export async function disposeGatePane(r: GateRun): Promise<void> {
     ids: [r.uuid],
     pgids: [r.s.snapshot().panePid ?? 0],
   });
-  try {
-    expect(report).toEqual({ processes: [], files: [] });
-  } finally {
-    open.delete(r);
-    unrouteOf.get(r)?.();
-    killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] });
-    r.t.cleanup();
-  }
+  await runTeardown(
+    () => expect(report).toEqual({ processes: [], files: [] }),
+    () => {
+      open.delete(r);
+      unrouteOf.get(r)?.();
+    },
+    () => killLeftovers({ sockRoot: r.t.sockRoot, ids: [r.uuid] }),
+    () => r.t.cleanup()
+  );
 }
 
 /**

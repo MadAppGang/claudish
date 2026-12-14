@@ -22,10 +22,10 @@ import {
   MAGMUX,
   NO_MAGMUX_MESSAGE,
   type PaneTestEnv,
-  killLeftovers,
   makePaneTestEnv,
-  waitNoOrphans,
 } from "../pane/test-helpers/hermetic-env.js";
+import { finishPaneTest } from "../test-helpers/team-pane.js";
+import { runTeardown } from "../test-helpers/teardown.js";
 import { SessionManager } from "./session-manager.js";
 
 describe.skipIf(!MAGMUX)(
@@ -48,11 +48,10 @@ describe.skipIf(!MAGMUX)(
     });
 
     afterAll(async () => {
-      await manager.shutdownAll();
-      const report = await waitNoOrphans({ sockRoot: t.sockRoot }, 15_000);
-      killLeftovers({ sockRoot: t.sockRoot });
-      t.cleanup();
-      expect(report).toEqual({ processes: [], files: [] });
+      await runTeardown(
+        () => manager.shutdownAll(),
+        async () => expect(await finishPaneTest(t, 15_000)).toEqual({ processes: [], files: [] })
+      );
     });
 
     async function spawnRecordTimeout(raw: unknown): Promise<unknown> {
