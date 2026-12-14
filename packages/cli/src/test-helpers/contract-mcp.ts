@@ -61,13 +61,30 @@ export function paneRootOf(layout: TempLayout): string {
   return root;
 }
 
-/** Wait until nothing of the layout's panes remains, then remove the pane root. */
+/**
+ * Wait until nothing of the layout's panes remains, then remove the pane root. The root is
+ * removed, and the layout unbound from it, whatever the leftover check did; a check that threw
+ * is rethrown unchanged.
+ */
 export async function paneOrphans(layout: TempLayout, ms = 10_000): Promise<OrphanReport> {
   const sockRoot = paneRootOf(layout);
-  const report = await waitNoOrphans({ sockRoot }, ms);
-  killLeftovers({ sockRoot });
-  rmSync(sockRoot, { recursive: true, force: true });
-  paneRoots.delete(layout.root);
+  const removeRoot = (): void => {
+    paneRoots.delete(layout.root);
+    rmSync(sockRoot, { recursive: true, force: true });
+  };
+  let report: OrphanReport;
+  try {
+    report = await waitNoOrphans({ sockRoot }, ms);
+    killLeftovers({ sockRoot });
+  } catch (error) {
+    try {
+      removeRoot();
+    } catch {
+      // The check's own error is the one to report.
+    }
+    throw error;
+  }
+  removeRoot();
   return report;
 }
 

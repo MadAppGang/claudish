@@ -6,17 +6,23 @@
  * `stepBudget` for the whole test body, and a start that was given up on can be waited
  * for by the teardown. No pane is started here: the start is a plain promise over a
  * session directory that was only set up.
+ *
+ * `finishPaneTest` removes the test environment's directories whatever its leftover check
+ * did: a check that throws must not leave the temp dir and the pane root behind.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withProcessTableUnavailable } from "../pane/test-helpers/hermetic-env.js";
 import { type TeamHandle, type TeamStatus, setupSession } from "../team-orchestrator.js";
 import {
   abandonedStartWatchCount,
   abandonedTeamStartsEnded,
   awaitTeamStart,
+  finishPaneTest,
+  makePaneTestEnv,
   stepBudget,
   waitUntil,
 } from "./team-pane.js";
@@ -482,5 +488,25 @@ describe("waitUntil", () => {
       },
     });
     expect(calls).toBe(0);
+  });
+});
+
+describe("finishPaneTest", () => {
+  test("removes the test environment's directories when the leftover check throws", async () => {
+    const t = makePaneTestEnv();
+    mkdirSync(t.sockRoot, { mode: 0o700 });
+    try {
+      const { error } = await withProcessTableUnavailable(() =>
+        errorOf(() => finishPaneTest(t, 300))
+      );
+
+      expect((error as Error | null)?.message).toBe("process table unavailable: ps could not run");
+      expect({ tmp: existsSync(t.tmp), sockRoot: existsSync(t.sockRoot) }).toEqual({
+        tmp: false,
+        sockRoot: false,
+      });
+    } finally {
+      t.cleanup();
+    }
   });
 });
