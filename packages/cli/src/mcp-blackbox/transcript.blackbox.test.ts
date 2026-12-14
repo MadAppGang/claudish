@@ -1303,7 +1303,12 @@ describe("additive transcript MCP surface", () => {
     });
     const team = tools.find((tool) => tool.name === "team")!;
     const props = team.inputSchema.properties;
-    expect((props.mode!.enum as string[]).slice(-3)).toEqual(["scroll", "transcript", "replay"]);
+    expect((props.mode!.enum as string[]).slice(-4)).toEqual([
+      "scroll",
+      "transcript",
+      "replay",
+      "answer",
+    ]);
     expect(props.since).toMatchObject({ type: "string" });
     expect(String(props.mode!.description)).toContain("cont");
     expect(String(props.mode!.description)).toMatch(/next answer/i);

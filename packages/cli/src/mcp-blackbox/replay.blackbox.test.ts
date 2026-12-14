@@ -501,6 +501,7 @@ describe("capability and MCP tool surface (REQ-1)", () => {
       "scroll",
       "transcript",
       "replay",
+      "answer",
     ]);
   });
 

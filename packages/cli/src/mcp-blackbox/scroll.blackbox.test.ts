@@ -230,6 +230,7 @@ describe("scroll additive public contract", () => {
       "scroll",
       "transcript",
       "replay",
+      "answer",
     ]);
     expect(props.by).toMatchObject({ type: "integer" });
     expect(props.to).toMatchObject({ enum: ["end"] });
