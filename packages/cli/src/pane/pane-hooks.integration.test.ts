@@ -13,9 +13,7 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HookEngine } from "../hooks/engine.js";
 import type { JournalEntry } from "../hooks/journal.js";
@@ -79,6 +77,36 @@ function slotTest(name: string, fn: () => Promise<void> | void, timeout = T): vo
   registered++;
   longestBudget = Math.max(longestBudget, timeout);
   test(name, () => slots.run(fn, timeout, Date.now() + outer), outer);
+}
+
+/**
+ * The settle latency (end-of-turn record to `settle()`) a row runs under. The rows below
+ * place a scripted child event (a re-wake, the child's exit) after the start of a hold with a
+ * gate file, so their outcome must not depend on how long the pane takes to settle. The held
+ * row shows that: `corroborationMs` delays every settle by a fixed amount and nothing else,
+ * the hold starts about 2.7 s after the end record, and the row must end as the plain one.
+ *
+ * Measured at `corroborationMs` 200 (every other row of this file): end record to `settle()`
+ * 328 to 701 ms, median 428 ms, over 54 holds of one whole-file run on 18 cores at load
+ * average 3 to 5. It is `corroborationMs` plus the 250 ms ticker plus one gate reading. At
+ * 1600 it measured 1822 to 1939 ms, at 2500 2655 to 2928 ms.
+ */
+interface SettleRow {
+  label: string;
+  timings: NonNullable<PaneSessionOptions["timings"]>;
+}
+const SETTLE_ROWS: SettleRow[] = [
+  { label: "", timings: {} },
+  { label: " [settle held by 2500 ms of corroboration]", timings: { corroborationMs: 2_500 } },
+];
+
+/** `slotTest`, once per settle latency of `SETTLE_ROWS`. */
+function slotTestPerSettle(
+  name: string,
+  fn: (settle: SettleRow) => Promise<void> | void,
+  timeout = T
+): void {
+  for (const row of SETTLE_ROWS) slotTest(`${name}${row.label}`, () => fn(row), timeout);
 }
 
 /* ───────────────────────────── the test double binding ───────────────────────────── */
@@ -168,7 +196,15 @@ interface TurnScript {
   };
   exitAfter?: number;
   exitDelayMs?: number;
+  exitGateFile?: string;
 }
+
+/**
+ * A file the fake child waits for (`rewake.gateFile`, `exitGateFile`): the test writes it
+ * once it has seen the hold, so the child's event follows the hold's start by order and not
+ * by a delay. It lies in the test's own env directory, which `cleanup()` removes.
+ */
+const gateFile = (t: PaneTestEnv) => join(t.tmp, "fake-gate");
 
 const openEnvs = new Set<PaneTestEnv>();
 afterAll(() => {
@@ -303,15 +339,6 @@ function magmuxPidOf(c: Chan): number {
   return rec.magmuxPid as number;
 }
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /* ───────────────────────────── team ───────────────────────────── */
 
 interface Team {
@@ -407,6 +434,9 @@ describe.skipIf(!MAGMUX)(`the settle hold (§11.5) ${MAGMUX ? "" : NO_MAGMUX_MES
         const c = await channel({
           script: [{ say: "ANS-ONE" }, { say: "ANS-NEVER" }],
           binding: ctl.binding,
+          // The hold must start inside these 5 s. Measured: `settle()` is called 2492 ms
+          // before the timeout (18 cores, load average 5), so a boot plus settle 2.5 s
+          // slower than that ends the session before the hold and fails "settle()".
           timeoutSeconds: 5,
         });
         try {
@@ -448,16 +478,18 @@ describe.skipIf(!MAGMUX)(`the settle hold (§11.5) ${MAGMUX ? "" : NO_MAGMUX_MES
       T
     );
 
-    slotTest(
+    slotTestPerSettle(
       "H-4 the child exits 0 during the hold (one-shot): COMPLETED on A1 with the exit note, never child_exited",
-      async () => {
+      async (settle) => {
         const ctl = controlled();
         const c = await channel({
-          script: [{ say: "ANS-ONE", exitAfter: 0, exitDelayMs: 2_000 }],
+          script: (t) => [{ say: "ANS-ONE", exitAfter: 0, exitGateFile: gateFile(t) }],
           binding: ctl.binding,
+          timings: settle.timings,
         });
         try {
           await until(() => ctl.calls.length === 1, "settle()");
+          writeFileSync(gateFile(c.t), "");
           const end = await c.terminal();
           expect(end.state).toBe("COMPLETED");
           expect(end.reason).toBeNull();
@@ -524,6 +556,10 @@ wait $child
         const c = await channel({
           script: [{ say: "ANS-ONE" }, { partial: "ANS-TWO-PART" }],
           binding: ctl.binding,
+          // The chain turn must be running inside these 6 s. Measured over 5 runs: the
+          // injected prompt is typed 3347 to 3591 ms before the timeout and the partial
+          // answer is in the transcript 3245 to 3488 ms before it (18 cores, load average 4
+          // to 5).
           timeoutSeconds: 6,
         });
         try {
@@ -550,6 +586,10 @@ wait $child
         const c = await channel({
           script: [{ say: "ANS-ONE" }, { say: "ANS-TWO" }],
           binding: ctl.binding,
+          // Both holds must start inside these 6 s. Measured: the second `settle()` is
+          // called 2713 ms before the timeout (18 cores, load average 5). Two settles share
+          // that margin: at a settle latency of 1.9 s (`corroborationMs` 1600) 261 ms of it
+          // were left, at 2.7 s (2500) the timeout came first and "settle() 2" failed.
           timeoutSeconds: 6,
         });
         try {
@@ -828,6 +868,9 @@ wait $child
           c.manager.sendInput(c.id, "Reply with the first answer.");
           await until(() => ctl.calls.length === 1, "settle()");
           ctl.calls[0]?.resolve(inject("HOOK-PING"));
+          // Measured: the anomaly 16181 ms after the resolve, which is HOOK_ADMIT_BOUND_MS
+          // (16000) plus 181 ms; 3819 ms of this wait's 20000 were left (18 cores, load
+          // average 5).
           await until(
             () => c.anomalies().includes("hook_injection_dropped:send_not_accepted"),
             "the anomaly"
@@ -1207,11 +1250,12 @@ wait $child
       T
     );
 
-    slotTest(
+    slotTestPerSettle(
       "H-24 re-wake during a hold (real binding): S dropped, the drained proxy P is delivered next; A1 and A1b once",
-      async () => {
+      async (settle) => {
         let idleCalls = 0;
         let firstSignal: AbortSignal | null = null;
+        let gate = "";
         const { engine } = engineOf({
           id: "idle",
           on: {
@@ -1219,6 +1263,12 @@ wait $child
               idleCalls++;
               if (idleCalls === 1) {
                 firstSignal = ctx.signal;
+                // The hold has started: only now may the child write its re-wake. What is
+                // left to time is this hook's own timeout (5000 ms, the sessionIdle default)
+                // against the re-wake reaching the pane. Measured from this call to the
+                // "rewake" abort: 573 ms, and 361 ms in the held row, so 4427 ms to spare
+                // (18 cores, load average 4.5).
+                writeFileSync(gate, "");
                 return new Promise((r) =>
                   ctx.signal.addEventListener("abort", () =>
                     r([{ type: "injectUserTurn", text: "S" }])
@@ -1230,12 +1280,16 @@ wait $child
           },
         });
         const c = await channel({
-          script: [
-            { say: "ANS-ONE", rewake: { delayMs: 1_500, say: "ANS-ONE-B" } },
-            { say: "ANS-P" },
-          ],
+          script: (t) => {
+            gate = gateFile(t);
+            return [
+              { say: "ANS-ONE", rewake: { gateFile: gate, delayMs: 100, say: "ANS-ONE-B" } },
+              { say: "ANS-P" },
+            ];
+          },
           engine,
           prompt: null,
+          timings: settle.timings,
         });
         try {
           await until(() => c.info().state === "AWAITING_INPUT", "boot");
@@ -1276,19 +1330,21 @@ wait $child
 
   describe.concurrent("the exit paths of a hold (M-1)", () => {
     for (const code of [0, 1]) {
-      slotTest(
+      slotTestPerSettle(
         `H-5 interactive, the child exits ${code} during the hold: ${code === 0 ? "COMPLETED through exit_clean" : "FAILED child_exited"}; A1 once`,
-        async () => {
+        async (settle) => {
           const ctl = controlled();
           const c = await channel({
-            script: [{ say: "ANS-ONE", exitAfter: code, exitDelayMs: 2_000 }],
+            script: (t) => [{ say: "ANS-ONE", exitAfter: code, exitGateFile: gateFile(t) }],
             binding: ctl.binding,
             prompt: null,
+            timings: settle.timings,
           });
           try {
             await until(() => c.info().state === "AWAITING_INPUT", "boot");
             c.manager.sendInput(c.id, "Reply with the first answer.");
             await until(() => ctl.calls.length === 1, "settle()");
+            writeFileSync(gateFile(c.t), "");
             const end = await c.terminal();
             if (code === 0) {
               expect(end.state).toBe("COMPLETED");
@@ -1351,20 +1407,28 @@ wait $child
       T
     );
 
-    slotTest(
+    slotTestPerSettle(
       "H-31 the hold ends inside the exit-capture window: dropped pane_exited, nothing typed, COMPLETED with the exit note",
-      async () => {
+      async (settle) => {
         const ctl = controlled();
         const c = await channel({
-          script: [{ say: "ANS-ONE", exitAfter: 0, exitDelayMs: 2_000 }],
+          script: (t) => [{ say: "ANS-ONE", exitAfter: 0, exitGateFile: gateFile(t) }],
           binding: ctl.binding,
-          timings: { exitCaptureDelayMs: 500 },
+          timings: { exitCaptureDelayMs: 500, ...settle.timings },
         });
         try {
           await until(() => ctl.calls.length === 1, "settle()");
-          const pid = c.info().panePid as number;
-          await until(() => !pidAlive(pid), "the child's exit", 10_000);
-          await Bun.sleep(100);
+          writeFileSync(gateFile(c.t), "");
+          // The resolve must land inside the exit-capture window (`exitCaptureDelayMs` 500).
+          // The window opens in the step that takes the pane's exit report, and that step
+          // stores the exit code, so a session row with an exit code is the window's start
+          // and the resolve follows it by order.
+          // Measured over 5 runs of each row (18 cores, load average 4 to 5): the resolve
+          // lands 0 to 72 ms after the exit code shows and 363 to 500 ms, median 485, before
+          // the window's end, the hold's "exit" abort. A resolve after that abort is not
+          // dropped as `pane_exited`: with 600 ms slept before it, both rows fail on the
+          // anomaly.
+          await until(() => c.info().exitCode !== null, "the pane's exit report", 10_000);
           ctl.calls[0]?.resolve(inject("HOOK-X"));
           const end = await c.terminal();
           expect(end.state).toBe("COMPLETED");
@@ -1796,19 +1860,21 @@ wait $child
   describe.concurrent("the hold's result is applied only on current evidence", () => {
     const screenShows = (c: Chan, text: string) =>
       (c.manager.captureSession(c.id) as CaptureResult).lines.some((l) => l.includes(text));
-    /** The fake starts its re-wake when this file exists: after the test saw the hold. */
-    const gateFile = () => join(tmpdir(), `claudish-rewake-gate-${randomUUID()}`);
 
     slotTest(
       "a re-wake whose working row shows before its records: the injection is never typed; its result is abandoned rewake",
       async () => {
         const ctl = controlled();
-        const gate = gateFile();
         const c = await channel({
-          script: [
+          script: (t) => [
             {
               say: "ANS-ONE",
-              rewake: { gateFile: gate, delayMs: 100, workingMs: 2_500, say: "ANS-ONE-B" },
+              rewake: {
+                gateFile: gateFile(t),
+                delayMs: 100,
+                workingMs: 2_500,
+                say: "ANS-ONE-B",
+              },
             },
             { say: "ANS-NEVER" },
           ],
@@ -1816,7 +1882,7 @@ wait $child
         });
         try {
           await until(() => ctl.calls.length === 1, "the hold");
-          writeFileSync(gate, "");
+          writeFileSync(gateFile(c.t), "");
           // The screen shows the re-woken turn working; the transcript has nothing of it yet.
           await until(() => screenShows(c, "Simmering"), "the re-wake's working row");
           ctl.calls[0]?.resolve(inject("HOOK-LATE"));
@@ -1835,7 +1901,6 @@ wait $child
           expect(lineCount(out, "ANS-ONE")).toBe(1);
           expect(lineCount(out, "ANS-ONE-B")).toBe(1);
         } finally {
-          rmSync(gate, { force: true });
           await done(c);
         }
       },
@@ -1846,12 +1911,16 @@ wait $child
       "a re-wake already in the transcript, with no frame since: the result arrives, the injection is never typed",
       async () => {
         const ctl = controlled();
-        const gate = gateFile();
         const c = await channel({
-          script: [
+          script: (t) => [
             {
               say: "ANS-ONE",
-              rewake: { gateFile: gate, delayMs: 100, quietMs: 3_000, say: "ANS-ONE-B" },
+              rewake: {
+                gateFile: gateFile(t),
+                delayMs: 100,
+                quietMs: 3_000,
+                say: "ANS-ONE-B",
+              },
             },
             { say: "ANS-NEVER" },
           ],
@@ -1859,7 +1928,7 @@ wait $child
         });
         try {
           await until(() => ctl.calls.length === 1, "the hold");
-          writeFileSync(gate, "");
+          writeFileSync(gateFile(c.t), "");
           const transcript = c.t.transcriptPathFor(c.info().claudeSessionId as string);
           // Resolve the instant the re-wake's records are on disk: the pane's last poll
           // (frame-debounced, or the 1 s backstop) is older than them.
@@ -1882,7 +1951,6 @@ wait $child
           expect((await c.terminal()).state).toBe("COMPLETED");
           expect(lineCount(c.output(), "ANS-ONE-B")).toBe(1);
         } finally {
-          rmSync(gate, { force: true });
           await done(c);
         }
       },
@@ -1893,13 +1961,12 @@ wait $child
       "a result that waited for a working row: a re-wake written as the row clears ends the hold; the injection is never typed",
       async () => {
         const ctl = controlled();
-        const gate = gateFile();
         const c = await channel({
-          script: [
+          script: (t) => [
             {
               say: "ANS-ONE",
               rewake: {
-                gateFile: gate,
+                gateFile: gateFile(t),
                 delayMs: 100,
                 workingMs: 1_500,
                 clearWithRecords: true,
@@ -1916,7 +1983,7 @@ wait $child
         });
         try {
           await until(() => ctl.calls.length === 1, "the hold");
-          writeFileSync(gate, "");
+          writeFileSync(gateFile(c.t), "");
           // The result arrives while the screen shows work, so it waits for the screen.
           await until(() => screenShows(c, "Simmering"), "the working row");
           ctl.calls[0]?.resolve(inject("HOOK-LATE"));
@@ -1932,7 +1999,6 @@ wait $child
           expect((await c.terminal()).state).toBe("COMPLETED");
           expect(lineCount(c.output(), "ANS-ONE-B")).toBe(1);
         } finally {
-          rmSync(gate, { force: true });
           await done(c);
         }
       },

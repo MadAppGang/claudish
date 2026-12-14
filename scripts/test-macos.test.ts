@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -11,7 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { discover, groupOf } from "../packages/cli/scripts/ci-tests.ts";
+import {
+  SLICE_DEADLINE_MS,
+  SLICE_GRACE_MS,
+  SLICE_INTERRUPT_GRACE_MS,
+  SLICE_LONGEST_MS,
+  SLICE_PIPE_WAIT_MS,
+  discover,
+  groupOf,
+} from "../packages/cli/scripts/ci-tests.ts";
 import { TEST_SLOT_HELD_ENV } from "../packages/cli/scripts/test-slots.ts";
 import { SCENARIOS, removeCanaryOutput } from "./boot-canary.output.ts";
 import {
@@ -23,6 +31,8 @@ import {
   LATEST_CANARY_STEP,
   LATEST_FACTS_STEP,
   NO_ENV_FILE,
+  STEP_GRACE_MS,
+  SURVIVOR_GRACE_MS,
   advisoryResults,
   assertUniqueStepNames,
   binaryKindOf,
@@ -34,6 +44,7 @@ import {
   compareVersions,
   fetchPinnedBun,
   finishStep,
+  forwardSignal,
   gateJobs,
   gateRed,
   gateTestBudget,
@@ -50,10 +61,13 @@ import {
   sliceConcurrency,
   startStep,
   stepEnv,
+  survivorGraceMs,
   verifySha256,
   waitWithDeadline,
   writeAdvisoryOut,
 } from "./test-macos.ts";
+import type { RunningStep, StepResult } from "./test-macos.ts";
+import { failingTests } from "./weekly-macos-tests.ts";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "test-macos-test-"));
@@ -1503,5 +1517,312 @@ describe("fetching Claude Code has time limits", () => {
     const message = withFakeNpm("exec sleep 30", () => npmLatestClaudeCodePin(thrower, 300));
     expect(message).toContain("npm view");
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+});
+
+describe("every step has a deadline", () => {
+  type Plan = [string, ReturnType<typeof planSteps>];
+  /**
+   * Every tier and every nightly part, as planned on 8, 10 and 18 cores (8 and 10 are what the
+   * Mac that runs the parts reports, 18 the other), and with `--jobs 1`, the longest queue.
+   */
+  const plans: Plan[] = [8, 10, 18].flatMap((cores) =>
+    [undefined, 1].flatMap((jobs) => {
+      const on = `${cores} cores${jobs ? `, --jobs ${jobs}` : ""}`;
+      const input = { ...PLAN_INPUT, cores, ...(jobs ? { jobs } : {}) };
+      return [
+        ...(["essential", "full"] as const).map(
+          (tier) => [`tier ${tier}, ${on}`, planSteps({ ...input, tier })] as Plan
+        ),
+        ...[1, 2, 3, 4, 5, 6, 7].map(
+          (k) =>
+            [
+              `part ${k}/7, ${on}`,
+              planSteps({ ...input, tier: "weekly", part: { k, n: 7 } }),
+            ] as Plan
+        ),
+      ];
+    })
+  );
+  const hermeticOf = (groups: ReturnType<typeof planSteps>) =>
+    groups.flatMap((g) => g.steps).filter((s) => s.name.startsWith("hermetic "));
+  const valueAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1] ?? "";
+
+  /**
+   * The longest one slice can keep ci-tests.ts's `runSlice`: its deadline, the grace of that
+   * stop, the wait for its output, and the grace of stopping what still holds the output.
+   */
+  const SLICE_MOST_MS = SLICE_DEADLINE_MS + SLICE_GRACE_MS + SLICE_PIPE_WAIT_MS + SLICE_GRACE_MS;
+
+  /**
+   * When the last of `slices` ends, each taking `SLICE_MOST_MS`, run as ci-tests.ts's `runPool`
+   * runs them: `jobs` at a time, the next one started when one ends.
+   */
+  function queueEndMs(slices: number, jobs: number): number {
+    const free = new Array<number>(Math.min(jobs, slices)).fill(0);
+    let end = 0;
+    for (let i = 0; i < slices; i++) {
+      const worker = free.indexOf(Math.min(...free));
+      free[worker] = (free[worker] ?? 0) + SLICE_MOST_MS;
+      end = Math.max(end, free[worker] ?? 0);
+    }
+    return end;
+  }
+
+  test("no tier and no nightly part plans a step without a deadlineMs", () => {
+    const without = plans.flatMap(([plan, groups]) =>
+      groups
+        .flatMap((g) => g.steps)
+        .filter((s) => !(typeof s.deadlineMs === "number" && s.deadlineMs > 0))
+        .map((s) => `${plan}: ${s.name}`)
+    );
+    expect(without).toEqual([]);
+  });
+
+  test("the longest a slice can take counts its deadline, both graces and the wait for its output", () => {
+    expect(SLICE_LONGEST_MS).toBe(SLICE_MOST_MS);
+  });
+
+  test("a signalled slice runner kills its slices before the gate kills the runner's own group", () => {
+    expect(SLICE_INTERRUPT_GRACE_MS).toBeLessThan(STEP_GRACE_MS);
+  });
+
+  test("after a signal to the gate, what is left of a step's group gets longer than the slice runner needs to kill its slices", () => {
+    // The slice runner is in the step's group and may be what is left of it.
+    expect(survivorGraceMs(true)).toBeGreaterThan(SLICE_INTERRUPT_GRACE_MS);
+    expect(survivorGraceMs(false)).toBe(SURVIVOR_GRACE_MS);
+  });
+
+  test("the queue the plans model: 17 slices in a tier and 3 in a part, a quarter of the cores at a time", () => {
+    const queueOf = (plan: string) => {
+      const args = hermeticOf(plans.find(([name]) => name === plan)?.[1] ?? [])[0]?.args ?? [];
+      return {
+        slices: valueAfter(args, "--run").split(",").length,
+        jobs: Number(valueAfter(args, "--jobs")),
+      };
+    };
+    expect(queueOf("tier essential, 18 cores")).toEqual({ slices: 17, jobs: 4 });
+    expect(queueOf("tier essential, 10 cores")).toEqual({ slices: 17, jobs: 2 });
+    expect(queueOf("tier full, 8 cores")).toEqual({ slices: 17, jobs: 2 });
+    expect(queueOf("part 6/7, 18 cores")).toEqual({ slices: 3, jobs: 3 });
+    expect(queueOf("part 6/7, 10 cores")).toEqual({ slices: 3, jobs: 2 });
+    expect(queueOf("part 6/7, 8 cores")).toEqual({ slices: 3, jobs: 2 });
+    expect(queueOf("tier essential, 18 cores, --jobs 1")).toEqual({ slices: 17, jobs: 1 });
+  });
+
+  test("the hermetic step's deadline covers its whole queue of slices, so every slice reaches its own deadline and names its file first", () => {
+    for (const [plan, groups] of plans) {
+      const hermetic = hermeticOf(groups);
+      expect({ plan, steps: hermetic.length }).toEqual({ plan, steps: 1 });
+      const step = hermetic[0];
+      const slices = valueAfter(step?.args ?? [], "--run").split(",").length;
+      const jobs = Number(valueAfter(step?.args ?? [], "--jobs"));
+      const queueEnd = queueEndMs(slices, jobs);
+      const deadline = step?.deadlineMs ?? 0;
+      expect({ plan, slices, jobs, covers: deadline > queueEnd }).toEqual({
+        plan,
+        slices,
+        jobs,
+        covers: true,
+      });
+      // The margin above the queue is the stated one: the deadline follows the plan.
+      expect({ plan, marginMs: deadline - queueEnd }).toEqual({ plan, marginMs: 120_000 });
+    }
+  });
+
+  test("every deadline is a whole number of seconds that ends within a day", () => {
+    for (const [, groups] of plans)
+      for (const s of groups.flatMap((g) => g.steps)) {
+        if (s.deadlineMs === undefined) continue;
+        expect(s.deadlineMs % 1000).toBe(0);
+        expect(s.deadlineMs).toBeLessThan(86_400_000);
+      }
+  });
+});
+
+describe("a required step past its deadline", () => {
+  /**
+   * A step whose leader exits on SIGTERM and whose group is still there for `lingerMs` after the
+   * first SIGKILL, as a killed group is until its last process has gone.
+   */
+  function lingeringStep(lingerMs: number) {
+    const signals: NodeJS.Signals[] = [];
+    let goneAt = Number.POSITIVE_INFINITY;
+    let end: (result: StepResult) => void = () => {};
+    const exited = new Promise<StepResult>((resolve) => {
+      end = resolve;
+    });
+    const running: RunningStep = {
+      exited,
+      signal(sig) {
+        signals.push(sig);
+        if (sig === "SIGTERM") end({ code: null, signal: "SIGTERM" });
+        if (sig === "SIGKILL" && goneAt === Number.POSITIVE_INFINITY)
+          goneAt = Date.now() + lingerMs;
+      },
+      groupAlive: () => Date.now() < goneAt,
+    };
+    return { running, signals };
+  }
+
+  /** Runs `work` and returns what it printed through console.log and console.error. */
+  async function printedBy(work: () => Promise<void>): Promise<string> {
+    const lines: string[] = [];
+    const keep = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    const log = spyOn(console, "log").mockImplementation(keep);
+    const error = spyOn(console, "error").mockImplementation(keep);
+    try {
+      await work();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    return lines.join("\n");
+  }
+
+  test("what is left of its group is stopped before finishStep returns", async () => {
+    const { running } = lingeringStep(200);
+    const step = { name: "hermetic idle@6/7,pane@6/7,rest@6/7", deadlineMs: 200 };
+    let aliveAtReturn: boolean | undefined;
+    let result: StepResult | undefined;
+    await printedBy(async () => {
+      result = await finishStep(step, running, {
+        interrupted: () => null,
+        deadlineGraceMs: 200,
+        cleanupGraceMs: 1_000,
+      });
+      aliveAtReturn = running.groupAlive();
+    });
+    expect(result).toEqual({ code: 2, signal: null, timedOut: true });
+    expect(aliveAtReturn).toBe(false);
+  });
+
+  test("it prints a (fail) line naming the step, which the nightly runner reads as a failing test", async () => {
+    const { running } = lingeringStep(0);
+    const step = { name: "hermetic idle@6/7,pane@6/7,rest@6/7", deadlineMs: 200 };
+    const printed = await printedBy(async () => {
+      await finishStep(step, running, {
+        interrupted: () => null,
+        deadlineGraceMs: 200,
+        cleanupGraceMs: 200,
+      });
+    });
+    expect(failingTests(printed)).toEqual([
+      "hermetic idle@6/7,pane@6/7,rest@6/7: timed out after 0.2 s, killed",
+    ]);
+  });
+
+  test("a required step that ends in time prints no (fail) line of its own", async () => {
+    const running: RunningStep = {
+      exited: Promise.resolve({ code: 1, signal: null }),
+      signal() {},
+      groupAlive: () => false,
+    };
+    const step = { name: "blind hook tests", deadlineMs: 10_000 };
+    let result: StepResult | undefined;
+    const printed = await printedBy(async () => {
+      result = await finishStep(step, running, { interrupted: () => null });
+    });
+    expect(result).toEqual({ code: 1, signal: null });
+    expect(failingTests(printed)).toEqual([]);
+  });
+});
+
+describe("a signal to the gate while a step runs", () => {
+  test("a leader that exits on the signal while a process of its group ignores it: that process is stopped before finishStep returns", async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, "member.pid");
+    const isAlive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // The shell ends on SIGTERM; the `sleep` it started ignores it and stays in the group.
+    const running = startStep(
+      ["/bin/sh", "-c", `(trap '' TERM; exec sleep 30) & echo $! > "$0"; wait`, pidFile],
+      { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir } }
+    );
+    let member: number | undefined;
+    try {
+      const until = Date.now() + 10_000;
+      while (Date.now() < until) {
+        if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "") break;
+        await Bun.sleep(25);
+      }
+      member = Number(readFileSync(pidFile, "utf8"));
+      expect(isAlive(member)).toBe(true);
+      let interrupted: NodeJS.Signals | null = null;
+      const finished = finishStep({ name: "hermetic idle@6/7,pane@6/7,rest@6/7" }, running, {
+        interrupted: () => interrupted,
+        cleanupGraceMs: 300,
+      });
+      interrupted = "SIGTERM";
+      // A grace far longer than the test: the leader's exit, not this timer, must end the wait.
+      forwardSignal(running, "SIGTERM", 20_000);
+      const outcome = await Promise.race([
+        finished,
+        Bun.sleep(5_000).then(() => "finishStep still waiting 5 s after the signal" as const),
+      ]);
+      expect(outcome).toMatchObject({ signal: "SIGTERM", interrupted: true });
+      expect({ groupAlive: running.groupAlive(), memberAlive: isAlive(member) }).toEqual({
+        groupAlive: false,
+        memberAlive: false,
+      });
+    } finally {
+      running.signal("SIGKILL");
+      if (member !== undefined && isAlive(member)) process.kill(member, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("a step whose whole group ignores SIGTERM is killed after the grace", async () => {
+    const dir = tempDir();
+    const ready = join(dir, "ready");
+    // The shell and every `sleep` it starts ignore SIGTERM: an ignored signal stays ignored.
+    const running = startStep(
+      ["/bin/sh", "-c", `trap '' TERM; : > "$0"; while :; do sleep 1; done`, ready],
+      { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir } }
+    );
+    try {
+      const until = Date.now() + 10_000;
+      while (!existsSync(ready) && Date.now() < until) await Bun.sleep(25);
+      expect(existsSync(ready)).toBe(true);
+      const started = Date.now();
+      forwardSignal(running, "SIGTERM", 300);
+      const outcome = await Promise.race([
+        running.exited,
+        Bun.sleep(4_000).then(() => "still running 4 s after the signal" as const),
+      ]);
+      expect(outcome).toEqual({ code: null, signal: "SIGKILL" });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+      const gone = Date.now() + 2_000;
+      while (running.groupAlive() && Date.now() < gone) await Bun.sleep(25);
+      expect(running.groupAlive()).toBe(false);
+    } finally {
+      running.signal("SIGKILL");
+      await running.exited;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("a step that exits on the signal gets it once and no SIGKILL", async () => {
+    const signals: NodeJS.Signals[] = [];
+    let alive = true;
+    const running: RunningStep = {
+      exited: new Promise(() => {}),
+      signal(sig) {
+        signals.push(sig);
+        alive = false;
+      },
+      groupAlive: () => alive,
+    };
+    forwardSignal(running, "SIGINT", 100);
+    await Bun.sleep(300);
+    expect(signals).toEqual(["SIGINT"]);
   });
 });

@@ -82,6 +82,7 @@ import {
 } from "node:fs";
 import { availableParallelism, constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { SLICE_LONGEST_MS } from "../packages/cli/scripts/ci-tests.ts";
 import { TEST_SLOT_HELD_ENV, takeTestSlot } from "../packages/cli/scripts/test-slots.ts";
 import { findMagmuxCandidates } from "../packages/cli/src/launcher/magmux-binary.ts";
 
@@ -294,6 +295,56 @@ export interface Step {
 /** The exit code a step killed at its deadline counts as. */
 export const TIMED_OUT_CODE = 2;
 
+/**
+ * Between SIGTERM and SIGKILL of a step's process group, at its deadline and when a signal to
+ * the gate is forwarded to it. The guard restores the files it guards on SIGTERM; SIGKILL is
+ * for a group that does not go.
+ */
+export const STEP_GRACE_MS = 10_000;
+
+/**
+ * Each step's wall-clock limit. The measured times are the slowest of 17 nightly runs on the
+ * Mac that runs them, unless a line names another run.
+ */
+/** `build:cli`: 5 s there, 27 s on the 18-core Mac. */
+export const BUILD_DEADLINE_MS = 120_000;
+/**
+ * What the hermetic step gets on top of its queue of slices: the start of the guard and of
+ * ci-tests.ts before the first slice, and their end after the last. The slowest step and its
+ * slowest slice both took 1068 s, so that is under a second; this is two minutes.
+ */
+export const HERMETIC_MARGIN_MS = 120_000;
+/**
+ * The hermetic step's limit, from its own plan. ci-tests.ts runs the step's `slices` at most
+ * `jobs` at a time and starts the next when one ends, and a slice's clock starts with the slice,
+ * not with the step. `jobs` at a time, each no longer than `SLICE_LONGEST_MS`, the last one ends
+ * within ceil(slices / jobs) times that. So every slice can reach its own deadline and name its
+ * file before the step is stopped, and a queue that is slow but moving is never stopped by the
+ * step. The slowest step took 1068 s, with every slice of it started at once.
+ */
+export function hermeticDeadlineMs(slices: number, jobs: number): number {
+  const atOnce = Math.max(1, Math.min(jobs, slices));
+  return Math.ceil(slices / atOnce) * SLICE_LONGEST_MS + HERMETIC_MARGIN_MS;
+}
+/** The blind hook tests: 101 s. */
+export const BLIND_DEADLINE_MS = 300_000;
+/** S1 hook loading: 1 s. */
+export const S1_DEADLINE_MS = 60_000;
+/** A boot canary, the pinned Claude Code or npm's latest: 18 s on npm's latest, fetch included. */
+export const CANARY_DEADLINE_MS = 300_000;
+/** The macos-bridge tests: 1.6 s on the 18-core Mac. */
+export const BRIDGE_DEADLINE_MS = 120_000;
+/** `scripts/*.test.ts`: 32 s on the 18-core Mac. */
+export const SCRIPT_TESTS_DEADLINE_MS = 600_000;
+/** The Antigravity HTTP client tests: 0.5 s on the 18-core Mac. */
+export const ANTIGRAVITY_DEADLINE_MS = 60_000;
+/**
+ * One fetch of a pinned Bun (`bunx`) or of the pinned magmux (`gh`), the limit `npm pack` of
+ * the pinned Claude Code has. Both are synchronous calls, during which no signal handler of the
+ * gate runs: without a limit a stalled fetch could not be stopped by a signal to the gate.
+ */
+export const FETCH_TIMEOUT_MS = 600_000;
+
 /** One Bun the gate runs steps under: the version asked of bunx, and its executable. */
 export interface PlannedBun {
   version: string;
@@ -404,6 +455,7 @@ export function planSteps(p: {
           cwd: p.root,
           args: [p.hermetic.exe, NO_ENV_FILE, "run", "build:cli"],
           stopOnFailure: true,
+          deadlineMs: BUILD_DEADLINE_MS,
         },
         {
           name: `hermetic ${GATE_RUNS}`,
@@ -422,17 +474,20 @@ export function planSteps(p: {
             NO_ENV_FILE,
             `--max-concurrency=${maxConcurrency}`,
           ],
+          deadlineMs: hermeticDeadlineMs(GATE_SLICE_COUNT, jobs),
         },
         {
           // The package's `test` script is `bun test`, started here directly.
           name: "macos-bridge tests",
           cwd: join(p.root, "packages", "macos-bridge"),
           args: [p.hermetic.exe, NO_ENV_FILE, "test"],
+          deadlineMs: BRIDGE_DEADLINE_MS,
         },
         {
           name: "script tests",
           cwd: p.root,
           args: [p.hermetic.exe, NO_ENV_FILE, "test", ...p.scriptTests],
+          deadlineMs: SCRIPT_TESTS_DEADLINE_MS,
         },
         {
           // Starts `magmux` by name: the pinned one, first on the step's PATH.
@@ -447,6 +502,7 @@ export function planSteps(p: {
             "--out",
             p.canary.out,
           ],
+          deadlineMs: CANARY_DEADLINE_MS,
         },
       ],
     },
@@ -459,6 +515,7 @@ export function planSteps(p: {
                 name: "blind hook tests",
                 cwd: cli,
                 args: [p.blind.exe, NO_ENV_FILE, "test", "src/hooks/blind"],
+                deadlineMs: BLIND_DEADLINE_MS,
               },
             ]
           : []),
@@ -471,6 +528,7 @@ export function planSteps(p: {
             "test",
             "src/providers/transport/antigravity-fetch.test.ts",
           ],
+          deadlineMs: ANTIGRAVITY_DEADLINE_MS,
         },
       ],
     },
@@ -484,6 +542,7 @@ export function planSteps(p: {
               name: "S1 hook loading",
               cwd: p.root,
               args: [p.release.exe, NO_ENV_FILE, "test", "packages/cli/src/hooks/s1-probe/"],
+              deadlineMs: S1_DEADLINE_MS,
             },
           ]
         : [],
@@ -519,7 +578,9 @@ function partSteps(p: {
   const cli = join(p.root, "packages", "cli");
   const runs = partRuns(p.part);
   const cores = p.cores ?? availableParallelism();
-  const groupJobs = gateJobs(cores, Object.keys(GATE_SLICES).length);
+  // One slice of each group.
+  const groupSlices = Object.keys(GATE_SLICES).length;
+  const groupJobs = gateJobs(cores, groupSlices);
   const maxConcurrency = sliceConcurrency(cores, groupJobs);
   const jobs = p.jobs ?? groupJobs;
   const last = p.part.k === p.part.n;
@@ -532,6 +593,7 @@ function partSteps(p: {
           cwd: p.root,
           args: [p.hermetic.exe, NO_ENV_FILE, "run", "build:cli"],
           stopOnFailure: true,
+          deadlineMs: BUILD_DEADLINE_MS,
         },
         {
           name: `hermetic ${runs}`,
@@ -550,6 +612,7 @@ function partSteps(p: {
             NO_ENV_FILE,
             `--max-concurrency=${maxConcurrency}`,
           ],
+          deadlineMs: hermeticDeadlineMs(groupSlices, jobs),
         },
         ...(p.part.k === ADVISORY_PART
           ? [
@@ -565,6 +628,7 @@ function partSteps(p: {
                   join(p.canary.out, "latest"),
                 ],
                 advisory: true as const,
+                deadlineMs: CANARY_DEADLINE_MS,
               },
             ]
           : []),
@@ -594,6 +658,7 @@ function partSteps(p: {
               name: "blind hook tests",
               cwd: cli,
               args: [p.blind.exe, NO_ENV_FILE, "test", "src/hooks/blind"],
+              deadlineMs: BLIND_DEADLINE_MS,
             },
           ]
         : [],
@@ -606,6 +671,7 @@ function partSteps(p: {
               name: "S1 hook loading",
               cwd: p.root,
               args: [p.release.exe, NO_ENV_FILE, "test", "packages/cli/src/hooks/s1-probe/"],
+              deadlineMs: S1_DEADLINE_MS,
             },
           ]
         : [],
@@ -697,7 +763,7 @@ export function fetchPinnedBun(
       bunxCachePlaceholder(io.cacheDir, io.readHead) !== null ||
       (r.status === 0 && exeKind === "placeholder");
     if (placeholder) {
-      if (run > 1) {
+      if (run >= BUNX_RUNS) {
         throw new Error(`${cause}, again after removing it and fetching bun@${version} once more`);
       }
       io.log(`[test:macos] ${cause}; removing it and fetching bun@${version} again`);
@@ -747,9 +813,19 @@ function pinnedBun(
             "-e",
             'console.log(Bun.version + "\\t" + process.execPath)',
           ],
-          { cwd: runDir, encoding: "utf8", env: { ...process.env } }
+          {
+            cwd: runDir,
+            encoding: "utf8",
+            env: { ...process.env },
+            timeout: FETCH_TIMEOUT_MS,
+            killSignal: "SIGKILL",
+          }
         );
-        return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+        return {
+          status: r.status,
+          stdout: r.stdout ?? "",
+          stderr: r.error ? `${r.error.message}\n${r.stderr ?? ""}` : (r.stderr ?? ""),
+        };
       },
       readHead: readFileHead,
       removeDir: (path) => rmSync(path, { recursive: true, force: true }),
@@ -847,11 +923,17 @@ export function installPinnedMagmux(pin: MagmuxPin, runDir: string): string {
       "--dir",
       download,
     ],
-    { cwd: runDir, encoding: "utf8", env: { ...process.env } }
+    {
+      cwd: runDir,
+      encoding: "utf8",
+      env: { ...process.env },
+      timeout: FETCH_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    }
   );
   if (gh.status !== 0) {
     fail(
-      `gh release download ${pin.tag} ${pin.asset} from MadAppGang/magmux failed (is gh signed in? gh auth login):\n${gh.stderr ?? gh.error?.message ?? ""}`
+      `gh release download ${pin.tag} ${pin.asset} from MadAppGang/magmux failed (is gh signed in? gh auth login):\n${gh.error?.message ?? gh.stderr ?? ""}`
     );
   }
   const archive = join(download, pin.asset);
@@ -1096,7 +1178,7 @@ export function startStep(
 export async function waitWithDeadline(
   step: RunningStep,
   deadlineMs: number,
-  graceMs = 10_000
+  graceMs = STEP_GRACE_MS
 ): Promise<StepResult> {
   let timedOut = false;
   let kill: ReturnType<typeof setTimeout> | undefined;
@@ -1114,8 +1196,66 @@ export async function waitWithDeadline(
   return { code: TIMED_OUT_CODE, signal: null, timedOut: true };
 }
 
+/**
+ * Sends the gate's own signal on to the running step's process group, and SIGKILL after
+ * `graceMs` when the group is still there, so a step that ignores the signal cannot keep the
+ * gate, and whoever waits for it, from ending.
+ */
+export function forwardSignal(
+  running: RunningStep,
+  sig: NodeJS.Signals,
+  graceMs = STEP_GRACE_MS
+): void {
+  running.signal(sig);
+  const kill = setTimeout(() => {
+    if (running.groupAlive()) running.signal("SIGKILL");
+  }, graceMs);
+  kill.unref();
+}
+
 /** How long a step's surviving processes get between SIGTERM and SIGKILL (`stopSurvivors`). */
 export const SURVIVOR_GRACE_MS = 2_000;
+/**
+ * The same grace after a signal to the gate. What is left of a hermetic step's group can then be
+ * the slice runner (the guard above it killed, or gone first), which kills its slices' process
+ * groups `SLICE_INTERRUPT_GRACE_MS` (5 s) after the signal: a SIGKILL sooner than that would
+ * take away the process that stops them. Seven seconds.
+ */
+export const INTERRUPT_SURVIVOR_GRACE_MS = 7_000;
+
+/** The grace `finishStep` stops a step's survivors with: longer once the gate was signalled. */
+export function survivorGraceMs(interrupted: boolean): number {
+  return interrupted ? INTERRUPT_SURVIVOR_GRACE_MS : SURVIVOR_GRACE_MS;
+}
+
+/** How many times `fetchPinnedBun` runs bunx at most for one Bun. */
+const BUNX_RUNS = 2;
+
+/**
+ * The longest a run of `groups` can take once it holds its test slot, summed from the plan
+ * itself: the fetches before the first step (magmux once; each Bun of the plan, bunx at most
+ * `BUNX_RUNS` times; the pinned Claude Code when the plan boots it), then for every step its
+ * deadline, the grace between SIGTERM and SIGKILL (`STEP_GRACE_MS`) and the bounded stop of what
+ * its group left (`stopSurvivors`, twice `SURVIVOR_GRACE_MS`). The wait for a test slot has no
+ * limit and is not in it, and neither are the local commands of under a second (`tar`, a
+ * `--version`).
+ */
+export function planLimitMs(groups: readonly StepGroup[]): number {
+  const steps = groups.flatMap((g) => g.steps);
+  const buns = new Set(groups.map((g) => g.bun.version)).size;
+  const fetchMs =
+    FETCH_TIMEOUT_MS +
+    buns * BUNX_RUNS * FETCH_TIMEOUT_MS +
+    (steps.some((s) => s.name === CANARY_STEP)
+      ? CLAUDE_CODE_FETCH_TIMEOUTS.packMs + CLAUDE_CODE_FETCH_TIMEOUTS.versionMs
+      : 0);
+  const stepsMs = steps.reduce(
+    (sum, s) =>
+      sum + (s.deadlineMs ?? Number.POSITIVE_INFINITY) + STEP_GRACE_MS + 2 * SURVIVOR_GRACE_MS,
+    0
+  );
+  return fetchMs + stepsMs;
+}
 
 /**
  * Stops what is left of a step's process group after its leader exited: SIGTERM, then SIGKILL
@@ -1143,14 +1283,20 @@ export async function stopSurvivors(
 }
 
 /**
- * Waits for a started step, under its deadline when it has one. An advisory step that ended by a
- * signal or at its deadline can leave processes of its group running (a killed guard's scan, an
- * `npm pack`), and the run goes on past it: they are stopped (`stopSurvivors`) before this
- * returns, so the next step never starts beside them. When the gate itself was signalled
- * (`interrupted()`), the step's own result is kept and marked `interrupted`.
+ * Waits for a started step, under its deadline when it has one. A step that ended at its
+ * deadline, and an advisory step that ended by a signal, can leave processes of its group
+ * running (a killed guard's scan, an `npm pack`, a slice's test process), and the run goes on
+ * past it: they are stopped (`stopSurvivors`) before this returns, so the next step never
+ * starts beside them. So are those of a step whose leader exited after a signal to the gate
+ * (`interrupted()`): the gate exits next, and a process that ignored the forwarded signal
+ * would outlive it; they get `INTERRUPT_SURVIVOR_GRACE_MS` unless `cleanupGraceMs` is given.
+ * A required step killed at its deadline also prints a `(fail)` line
+ * naming it, the form the nightly runner collects failing tests in, so a part that is red for
+ * that alone still names what failed. When the gate itself was signalled (`interrupted()`),
+ * the step's own result is kept and marked `interrupted`.
  */
 export async function finishStep(
-  step: { advisory?: true; deadlineMs?: number },
+  step: { name?: string; advisory?: true; deadlineMs?: number },
   running: RunningStep,
   opts: {
     interrupted: () => NodeJS.Signals | null;
@@ -1161,9 +1307,14 @@ export async function finishStep(
   const result = step.deadlineMs
     ? await waitWithDeadline(running, step.deadlineMs, opts.deadlineGraceMs)
     : await running.exited;
-  if (step.advisory && (result.signal || result.timedOut)) {
-    if (!(await stopSurvivors(running, opts.cleanupGraceMs)))
-      console.error("[test:macos] processes of the advisory step outlived SIGKILL");
+  if (result.timedOut && !step.advisory && step.name !== undefined)
+    console.log(
+      `[test:macos] (fail) ${step.name}: timed out after ${(step.deadlineMs ?? 0) / 1000} s, killed`
+    );
+  if (result.timedOut || (step.advisory && result.signal) || opts.interrupted()) {
+    const graceMs = opts.cleanupGraceMs ?? survivorGraceMs(opts.interrupted() !== null);
+    if (!(await stopSurvivors(running, graceMs)))
+      console.error("[test:macos] processes of the step outlived SIGKILL");
   }
   return opts.interrupted() ? { ...result, interrupted: true } : result;
 }
@@ -1358,8 +1509,12 @@ if (import.meta.main) {
       for (const s of steps) {
         const env = runsPackageScript(s) ? `BUN_OPTIONS=${NO_ENV_FILE} ` : "";
         const how = s.advisory ? "would run advisory" : "would run";
-        console.log(`[test:macos] ${how} (${s.cwd}): ${env}${s.args.join(" ")}`);
+        const limit = s.deadlineMs ? `, deadline ${s.deadlineMs / 1000} s` : "";
+        console.log(`[test:macos] ${how} (${s.cwd}${limit}): ${env}${s.args.join(" ")}`);
       }
+    console.log(
+      `[test:macos] every fetch and step at its limit, the run ends within ${planLimitMs(plan) / 1000} s of taking its test slot`
+    );
     process.exit(0);
   }
 
@@ -1376,14 +1531,15 @@ if (import.meta.main) {
   process.on("exit", () => rmSync(runDir, { recursive: true, force: true }));
 
   // A signal to the gate goes to the running step's process group; the gate waits for that
-  // step to exit (the guard restores what it guards), then stops with no further step. Between
-  // steps it exits at once.
+  // step to exit (the guard restores what it guards), stops what is left of the group
+  // (`finishStep`), then stops with no further step. A group any of which is still there
+  // `STEP_GRACE_MS` later is killed. Between steps the gate exits at once.
   let interrupted: NodeJS.Signals | null = null;
   let running: RunningStep | null = null;
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(sig, () => {
       interrupted ??= sig;
-      if (running) running.signal(sig);
+      if (running) forwardSignal(running, sig);
       else process.exit(128 + (osConstants.signals[sig] ?? 0));
     });
   }

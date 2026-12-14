@@ -45,7 +45,14 @@
  * is written once that file exists, so a test fixes the order itself. `CONTRACT_FAKE_MAX_MS`
  * (default 20 s) is a safety exit so a broken test never leaves a REPL behind.
  * `CONTRACT_FAKE_SIGTERM_MARKER` gets a `READY <scenario>` line once the SIGTERM and SIGHUP
- * handlers are installed, and the signal's name on each of them.
+ * handlers are installed, and the signal's name on each of them. A SIGWINCH leaves up to three
+ * lines there: `SIGWINCH enter`, `SIGWINCH stty status=<n>` (the exit status of `stty size`)
+ * and, once the screen is drawn again, `SIGWINCH render <cols>x<rows>`. Each of the three starts
+ * with the wall-clock time in ms and this process's id (`<Date.now()> pid=<pid> SIGWINCH enter`),
+ * so a reader can order them against another clock reading and tell two children apart. The
+ * `READY`, `SIGTERM` and `SIGHUP` lines carry neither: they are whole lines.
+ * `FAKE_SIGWINCH_NO_RENDER_FILE` names a file: while it exists, a SIGWINCH reads the new
+ * size and draws nothing, so a test can see what a lost redraw looks like from outside.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -643,9 +650,14 @@ interface TurnScript {
     gateFile?: string;
     clearWithRecords?: boolean;
   };
-  /** after the answer: exit with this code, `exitDelayMs` (default 20) later */
+  /**
+   * after the answer: exit with this code, `exitDelayMs` (default 20) later. `exitGateFile`:
+   * the exit waits for this file to exist before its `exitDelayMs`, so a test places the
+   * exit after a point it observed (a hold) instead of racing a delay against it.
+   */
   exitAfter?: number;
   exitDelayMs?: number;
+  exitGateFile?: string;
 }
 
 const SCRIPT: TurnScript[] = (() => {
@@ -908,6 +920,7 @@ async function runScripted(sc: TurnScript, d: Delivered): Promise<void> {
   showHistory(`⏺ ${text}`, finishedRow());
   if (sc.rewake) await rewakeAfter(sc.rewake);
   if (sc.exitAfter !== undefined) {
+    if (sc.exitGateFile) while (!existsSync(sc.exitGateFile)) await sleep(20);
     await sleep(sc.exitDelayMs ?? 20);
     return quit(sc.exitAfter);
   }
@@ -1706,14 +1719,21 @@ function markLine(line: string): void {
   }
 }
 
+/** A SIGWINCH line of the marker file: when it was written and by which process. */
+function markWinch(what: string): void {
+  markLine(`${Date.now()} pid=${process.pid} SIGWINCH ${what}`);
+}
+
 function installSignals(): void {
   process.on("SIGWINCH", () => {
+    markWinch("enter");
     try {
       // Bun's stdout dimensions can still be stale inside SIGWINCH; query the pty.
       const size = spawnSync("stty", ["size"], {
         env: { ...process.env },
         stdio: ["inherit", "pipe", "ignore"],
       });
+      markWinch(`stty status=${size.status}`);
       const match =
         size.status === 0
           ? size.stdout
@@ -1732,7 +1752,10 @@ function installSignals(): void {
     } catch {
       // Keep the current dimensions if the terminal size cannot be read.
     }
+    const noRender = env.FAKE_SIGWINCH_NO_RENDER_FILE;
+    if (noRender && existsSync(noRender)) return;
     render();
+    markWinch(`render ${COLS}x${ROWS}`);
   });
   const ignoreTerm = scenario === "ignore_term";
   const ignoreHup = scenario === "ignore_hup" || ignoreTerm;

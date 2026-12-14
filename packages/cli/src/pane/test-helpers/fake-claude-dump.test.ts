@@ -1,5 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +42,71 @@ test("the fake Claude replaces its env dump by rename, so a reader never sees a 
     expect(text).not.toBe("old");
     const parsed = JSON.parse(text) as { env: Record<string, string> };
     expect(parsed.env.FAKE_CLAUDE_DUMP).toBe(dump);
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+});
+
+// A scripted exit with `exitGateFile` is ordered by the test and not by a delay: the child
+// stays alive after its turn's end record until the file exists, then exits with the scripted
+// code. Code 3 tells the scripted exit from the safety exit (0) of CONTRACT_FAKE_MAX_MS.
+test("a scripted turn with exitGateFile exits only once the gate file exists", async () => {
+  const root = join(dir, "exit-gate");
+  const home = join(root, "home");
+  const config = join(root, "config");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(config);
+  const gate = join(root, "gate");
+  const session = "11111111-2222-4333-8444-555555555555";
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      FAKE_CHILD,
+      "--model",
+      "fake-scripted",
+      "--session-id",
+      session,
+    ],
+    {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        TMPDIR: root,
+        CLAUDE_CONFIG_DIR: config,
+        CONTRACT_FAKE_MAX_MS: "60000",
+        FAKE_INITIAL_PROMPT: "Reply with the first answer.",
+        FAKE_SCRIPT: JSON.stringify([
+          { say: "ANS-ONE", exitAfter: 3, exitDelayMs: 20, exitGateFile: gate },
+        ]),
+      },
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "pipe",
+    }
+  );
+  const turnEnded = (): boolean => {
+    try {
+      return (readdirSync(config, { recursive: true }) as string[])
+        .filter((f) => f.endsWith(`${session}.jsonl`))
+        .some((f) => readFileSync(join(config, f), "utf8").includes('"turn_duration"'));
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!turnEnded() && proc.exitCode === null && Date.now() < deadline) await Bun.sleep(20);
+    expect(turnEnded()).toBe(true);
+    // Without a gate the exit follows the end record by exitDelayMs (20 ms) and the 30 ms of
+    // the fake's own quit: 600 ms is twelve times that.
+    await Bun.sleep(600);
+    expect(proc.exitCode).toBeNull();
+    writeFileSync(gate, "");
+    const code = await Promise.race([proc.exited, Bun.sleep(10_000).then(() => "still running")]);
+    expect(code).toBe(3);
   } finally {
     proc.kill();
     await proc.exited;

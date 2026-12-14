@@ -52,6 +52,9 @@ export function makeTempLayout(label: string): TempLayout {
   return { ...layout, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/** How every `waitFor` timeout error starts. */
+export const WAIT_FOR_TIMEOUT_PREFIX = "timed out after ";
+
 /** Poll until `probe` yields a value that is not undefined/null/false. Never a guessed sleep. */
 export async function waitFor<T>(
   probe: () => T | undefined | null | false | Promise<T | undefined | null | false>,
@@ -63,7 +66,7 @@ export async function waitFor<T>(
     const value = await probe();
     if (value !== undefined && value !== null && value !== false) return value as T;
     if (Date.now() > deadline)
-      throw new Error(`timed out after ${timeoutMs} ms waiting for ${opts.what}`);
+      throw new Error(`${WAIT_FOR_TIMEOUT_PREFIX}${timeoutMs} ms waiting for ${opts.what}`);
     await Bun.sleep(opts.intervalMs ?? 25);
   }
 }
