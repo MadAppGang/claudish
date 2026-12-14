@@ -28,6 +28,9 @@ if (import.meta.main) {
     const descendant = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${Number(holdMs)})`], {
       stdio: ["ignore", "ignore", "inherit"],
       detached: true,
+      // The timer needs nothing from the environment, and an explicit env keeps the claudish
+      // session-identity variables out of a process that outlives the stand-in.
+      env: { PATH: process.env.PATH ?? "" },
     });
     descendant.unref();
     if (readyFile) writeFileSync(`${readyFile}.descendant`, String(descendant.pid));
