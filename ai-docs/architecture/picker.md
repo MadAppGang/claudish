@@ -32,8 +32,10 @@ Three structural rules follow, and each removes a class of defect:
    A switch or login chosen in the account selector returns to it (`inSelector`,
    `accounts-cli/dispatch.ts`): the selector closes, the action runs on the clean terminal, then
    the selector opens again on a fresh read of the account list, with the action's result line
-   (or its error) dim under the rule, hidden after `NOTICE_MS` like a copy's notice, and the
-   cursor on the account the action took. Esc ends it; every action's lines are printed once
+   dim under the rule, hidden after `NOTICE_MS` like a copy's notice, and the
+   cursor on the account the action took. An action that failed (`noticeFailed`) shows its error
+   whole instead: in the error colour, wrapped over as many rows as it needs
+   (`picker/failed-notice.tsx`, counted in the dialog's height), until the next key. Esc ends it; every action's lines are printed once
    the selector is gone, and the exit code is the last action's. A command that names its
    account opens no selector and stays one-shot. `remove` stays one-shot too.
 
@@ -85,7 +87,7 @@ Three structural rules follow, and each removes a class of defect:
    stop. No key handler awaits it. Each frame replaces the rows and header and keeps the cursor
    on its account. The status adds ` · auto-switch on`, ` · auto-switch off` or
    ` · auto-switch stopped`. The notice line shows, in this order: `Finishing the automatic
-   switch…` while a choice waits for a switch in flight, the line of a switch the view made
+   switch…` while a choice waits for a switch in flight, an action that failed, the line of a switch the view made
    (until the next key, not the 2 s timer), `Usage not refreshed: <reason>` until a good
    refresh, an action's result, and `Finish the switch: claudish switch claude --resume` while
    switching is stopped. Keys in the live list: `↑` `↓`, `⏎`, `esc`, Ctrl+C, `a`, `d`, `f`,
@@ -353,8 +355,9 @@ answers for the OpenTUI picker's credential sweep (`PickerDataSource.probeCreden
 use. Nothing else enumerates provider readiness for a picker.
 
 - Claude subscription: `hasClaudeCodeLogin()` (`auth/claude-code-login.ts`): a real
-  `CLAUDE_CODE_OAUTH_TOKEN`, `~/.claude/.credentials.json`, or Claude Code's macOS Keychain item,
-  probed by attributes only, so no secret is read and no access dialog opens. An Anthropic API key
+  `CLAUDE_CODE_OAUTH_TOKEN`, a `~/.claude/.credentials.json` not proven to hold no Claude login
+  (`claudeFileLogin`, keychain.md), or Claude Code's macOS Keychain item, probed by attributes
+  only, so no access dialog opens. An Anthropic API key
   never makes this row ready, because the Claude subscription is never signed with one, and the
   credential authority is not asked about `native-anthropic`.
 - Claude API and every other provider: the credential authority's `isAvailable`. For `anthropic`

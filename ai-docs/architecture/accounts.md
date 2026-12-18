@@ -2081,6 +2081,11 @@ the single logins, `usage` and every `--json` path are unchanged.
   claude --resume``, and the status turns ` · auto-switch stopped`. A skip says nothing (the debug log
   has it). The line stays on the notice line until the next key, and the same lines are printed
   on stdout once the selector is gone (`LiveAccounts.drain`, in `inSelector`).
+- **An action that failed.** An action chosen on either screen that throws (not a cancel) comes back
+  as `notice` with `noticeFailed`, and on the auto-switch screen a `pending` action or request whose
+  outcome is not `done` is shown the same way: the whole reason in the error colour, wrapped over as
+  many rows as it needs, above an automatic switch's line and a failed refresh, with no timer,
+  until the next key (`picker/failed-notice.tsx`).
 - **Status and keys.** The dialog's status adds ` · auto-switch on`, ` · auto-switch off` or
   ` · auto-switch stopped` (nothing with one account). `f` (offered as `f auto-switch`)
   opens the auto-switch screen.

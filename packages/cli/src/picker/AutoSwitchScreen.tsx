@@ -39,6 +39,8 @@
  *   lines with the cursor, the fields, the notice and the hints, built from the lines drawn,
  *   never read back from the terminal) through the selector's clipboard writer; the notice line
  *   says `copied N lines` (or why not) for {@link NOTICE_MS}, or until the next key.
+ * - A failed action's line (`noticeFailed`, or a `pending` one not done) is whole, in the error
+ *   colour, above an event or a failed refresh, and stays until the next key.
  * - Nothing here writes to a stream; the renderer owns the terminal.
  */
 
@@ -95,6 +97,7 @@ import {
   hintsWidth,
 } from "./chrome.js";
 import { writeClipboard } from "./clipboard.js";
+import { FailedNotice, cutNoticeLines, failedNoticeLines } from "./failed-notice.js";
 import { type FieldSpec, field, layoutFields } from "./field-layout.js";
 import { FieldRows, cutFieldLine, fieldLines } from "./field-lines.js";
 import { type LiveSource, startLiveRefresh } from "./live-refresh.js";
@@ -338,6 +341,8 @@ export interface AutoSwitchScreenProps {
   follow?: LiveFollowState;
   /** A line shown when the screen opens: the result of the last change. */
   notice?: string;
+  /** `notice` is a failure: drawn whole in the error colour until the next key. */
+  noticeFailed?: boolean;
   /** The account the cursor starts on. */
   focusId?: string;
   /** The panel's clock; `Date.now` by default. */
@@ -459,6 +464,7 @@ export function AutoSwitchScreen({
   accounts: openingAccounts = [],
   follow: openingFollow,
   notice: openingNotice,
+  noticeFailed = false,
   focusId,
   now = Date.now,
   pending,
@@ -499,7 +505,9 @@ export function AutoSwitchScreen({
   const [frame, setFrame] = useState<AutoSwitchFrame | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [event, setEvent] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(openingNotice ?? null);
+  const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(
+    openingNotice === undefined ? null : { text: openingNotice, failed: noticeFailed }
+  );
   // How fresh the view is, and a clock that redraws it every tickMs between refreshes: the title's
   // freshness mark and the panel's countdowns are computed from `now()` at each draw.
   const [refreshing, setRefreshing] = useState(false);
@@ -555,7 +563,10 @@ export function AutoSwitchScreen({
       .outcome(pending.id)
       .then((answer) => {
         if (over || answer === null) return;
-        setNotice(answer.notice ?? switchOutcomeText(pending, answer));
+        setNotice({
+          text: answer.notice ?? switchOutcomeText(pending, answer),
+          failed: answer.outcome !== "done",
+        });
       })
       .catch(() => {});
     localRef.current = settled;
@@ -574,7 +585,7 @@ export function AutoSwitchScreen({
       if (Date.now() - started >= waitMs) {
         over = true;
         clearInterval(poll);
-        setNotice(switchOutcomeText(pending, "timeout"));
+        setNotice({ text: switchOutcomeText(pending, "timeout"), failed: true });
         return;
       }
       void pending
@@ -583,7 +594,10 @@ export function AutoSwitchScreen({
           if (over || answer === null) return;
           over = true;
           clearInterval(poll);
-          setNotice(switchOutcomeText(pending, answer));
+          setNotice({
+            text: switchOutcomeText(pending, answer),
+            failed: answer.outcome !== "done",
+          });
         })
         .catch(() => {});
     }, pollMs);
@@ -741,7 +755,7 @@ export function AutoSwitchScreen({
         const value = switchAtAnswer(question.draft);
         if (value === undefined) {
           setQuestion(null);
-          setNotice(SWITCH_AT_REFUSAL);
+          setNotice({ text: SWITCH_AT_REFUSAL, failed: false });
           return;
         }
         if (question.window === "5h") {
@@ -773,6 +787,8 @@ export function AutoSwitchScreen({
       }
       return;
     }
+    // Any key clears a failure, the copy and the tab keys included, which keep other notices.
+    setNotice((n) => (n?.failed ? null : n));
     if (name === "c" && plain(key)) {
       copyScreen();
       return;
@@ -930,9 +946,15 @@ export function AutoSwitchScreen({
   // the panel when there is more than one tab. Taller than the terminal, the forecast is drawn one
   // page at a time, each page a tab, LEFT NOW (the account list) under every page. The tabs do not
   // change while the history is shown.
-  const chromeRows = 2 + 1 + 1 + 1;
   const stripRows = withHistory ? 2 : 0;
-  const paged = view !== null && chromeRows + stripRows + forecastWhole.length > termHeight;
+  const frameRows = 2 + 1 + 1;
+  const failedWhole =
+    settling === null && copied === null && question === null && notice?.failed
+      ? failedNoticeLines(notice.text, columns)
+      : null;
+  const paged =
+    view !== null &&
+    frameRows + (failedWhole?.length ?? 1) + stripRows + forecastWhole.length > termHeight;
   const { pages, left } = paged
     ? forecastPages({ view, ...panelInput })
     : { pages: [] as ForecastPage[], left: [] as PaneLine[] };
@@ -946,8 +968,17 @@ export function AutoSwitchScreen({
     history: withHistory ? forecastTabs.length : -1,
   };
   const strip: PaneLine[] = tabTitles.length > 1 ? [tabBar(tabTitles, tabShown, c), []] : [];
-  // A page taller than the rows left gives way at its bottom; the bar, LEFT NOW, the notice and
-  // the hints always keep their rows.
+  // A failed action's line takes the rows the tab strip and the account list under a page leave:
+  // the page or the history gives way to it.
+  const failedLines = failedWhole
+    ? cutNoticeLines(
+        failedWhole,
+        termHeight - frameRows - strip.length - (historyOpen ? 0 : left.length)
+      )
+    : null;
+  const chromeRows = frameRows + (failedLines?.length ?? 1);
+  // A page taller than the rows left gives way at its bottom, and whole to a failed action's line;
+  // the bar, LEFT NOW, the notice and the hints keep their rows.
   const keyRows = left.length > 0 ? left.length + 1 : 0;
   // The fields that fit, the first ones first, under a rule; none when not even one fits.
   // While paged the page gives way to them, down to MIN_PAGE_ROWS.
@@ -964,12 +995,15 @@ export function AutoSwitchScreen({
         )
       );
   const fieldBlock = fieldsShown > 0 ? fieldsShown + 1 : 0;
-  const pageRows = Math.max(1, pageRoom - fieldBlock);
-  const lines: PaneLine[] = historyOpen
+  const pageRows = Math.max(failedLines ? 0 : 1, pageRoom - fieldBlock);
+  const pageShown = paged ? pageLines(pages[shown], pageRows) : [];
+  const body: PaneLine[] = historyOpen
     ? [...strip, ...historyWhole]
     : paged
-      ? [...strip, ...pageLines(pages[shown], pageRows), ...(left.length > 0 ? [[], ...left] : [])]
+      ? [...strip, ...pageShown, ...(left.length > 0 && pageShown.length > 0 ? [[]] : []), ...left]
       : [...strip, ...forecastWhole];
+  // Over a failed action's line the panel is cut at its bottom, so the hints stay on the screen.
+  const lines = failedLines ? body.slice(0, Math.max(0, termHeight - chromeRows)) : body;
   const headerAt = view && !historyOpen ? leftNowHeaderAt(lines) : -1;
   const marked = headerAt >= 0 ? headerAt + 1 + cursor : undefined;
   const status = `${autoSwitchStatus(accounts.length, follow)}${switcherStatus(view?.switcher)}`;
@@ -991,6 +1025,7 @@ export function AutoSwitchScreen({
     cap,
     Math.max(
       widest + LIST_GUTTER,
+      ...(failedLines ?? []).map((line) => displayWidth(line) + LIST_GUTTER),
       hintsWidth(hints),
       displayWidth(title) + displayWidth(status) + 8,
       36
@@ -1015,10 +1050,11 @@ export function AutoSwitchScreen({
   const noticeText =
     settling ??
     copied?.text ??
+    (notice?.failed ? notice.text : undefined) ??
     event ??
     failure ??
     (frame?.panelFailure ? panelNotDrawn(frame.panelFailure) : undefined) ??
-    notice ??
+    notice?.text ??
     (follow === "stopped" ? FOLLOW_STOPPED_NOTICE : undefined) ??
     (follow === "off" ? FOLLOW_OFF_NOTICE : undefined);
   const fieldsDrawn = fields.slice(0, fieldsShown).map((l) => cutFieldLine(l, columns));
@@ -1067,6 +1103,8 @@ export function AutoSwitchScreen({
               <span fg={tokens.accent}>▍</span>
             </text>
           </box>
+        ) : failedLines ? (
+          <FailedNotice lines={failedLines} />
         ) : (
           <TextRow text={noticeText ?? ""} color={tokens.subtle} />
         )}
