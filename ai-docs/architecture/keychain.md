@@ -322,7 +322,19 @@ picks one of three backends from positive evidence only (`claudeCodeItemBackend`
 |---|---|---|---|
 | `keychain-file` | `CLAUDISH_KEYCHAIN_FILE` is defined, even empty | `security` with the file as the trailing argument of every call | the path must be absolute, an existing regular file with one name, inside a `CLAUDE_CONFIG_DIR` that is not the real home's `~/.claude`, not under any `Library/Keychains`, not the login keychain by `(dev, ino)`, the service must be the config directory's own (suffixed) one, and `HOME` must be a scratch directory, not the account database's home: when `security` cannot open the named file it searches the user's search list, which is empty only under a scratch `HOME` (measured below). A scratch `HOME` is not taken as proof: before every `security` call and before the writer's line, `security list-keychains -d user` runs under the grant's environment and any keychain it names refuses (the grant itself is synchronous, so the first check is the one before the first call) |
 | `credentials-file` | `CLAUDISH_DISABLE_KEYCHAIN=1` | `<CLAUDE_CONFIG_DIR>/.credentials.json`, no `security` at all | `CLAUDE_CONFIG_DIR` must be a scratch directory, not the real home's `~/.claude` |
-| `login-keychain` | neither | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no `<configDir>/.credentials.json` beside it (Claude Code may be using that file, and the Keychain copy would be stale) |
+| `login-keychain` | neither | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no Claude login in `<configDir>/.credentials.json` beside it (below) |
+
+**The file beside the login keychain.** Claude Code also keeps its MCP server logins in
+`.credentials.json` (`mcpOAuth`), so the file existing proves nothing about where its own login is.
+`claudeFileLogin` (`auth/claude-code-file-login.ts`) is the one rule for what the file holds:
+`absent` (`ENOENT` only), `none` (a JSON object without its own `claudeAiOauth` key), `login` (that key,
+whatever its value) or `unreadable` (everything else: empty or cut short, not strict UTF-8 JSON, not an
+object, a symlink, a directory or a FIFO, a read error, or a file whose device, inode, size, mtime
+or ctime changed during the read). The grant allows `absent` and `none`. It refuses `login`, because Claude Code
+may be using that file and the Keychain copy would be stale, and `unreadable`, because nothing is
+proven. No refusal quotes the file. The launch check (`auth/claude-code-login.ts`) calls the same
+function: `none` leaves the answer to the Keychain and the key stores, and `login` and `unreadable`
+count as a login.
 
 Every backend also refuses a control character in `HOME`, `CLAUDE_CONFIG_DIR`,
 `CLAUDISH_KEYCHAIN_FILE`, `$USER` or any binding field, and a binding that is not one certain item

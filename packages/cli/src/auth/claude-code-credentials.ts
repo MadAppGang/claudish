@@ -61,6 +61,7 @@ import {
   claudeCodeLockPaths,
   claudeCodeSecureStorageServices,
 } from "./claude-code-facts.js";
+import { claudeFileLogin } from "./claude-code-file-login.js";
 import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "./claude-oauth.js";
 
 // ---------------------------------------------------------------------------
@@ -496,17 +497,14 @@ function loginKeychainAllowed(
   const marker = markerOf(env);
   if (marker) refuse(`${marker} is set: a test never touches the login keychain.`);
   const file = join(binding.configDir, ".credentials.json");
-  let present = false;
-  try {
-    lstatSync(file);
-    present = true;
-  } catch {
-    present = false;
-  }
-  if (present) {
+  const held = claudeFileLogin(file);
+  if (held === "login") {
     refuse(
-      `${file} exists: Claude Code may be keeping its login in that file, and the Keychain copy may be stale.`
+      `${file} holds a Claude login: Claude Code may be using that file, and the Keychain copy may be stale.`
     );
+  }
+  if (held === "unreadable") {
+    refuse(`${file} could not be checked for a Claude login, so the Keychain copy may be stale.`);
   }
 }
 

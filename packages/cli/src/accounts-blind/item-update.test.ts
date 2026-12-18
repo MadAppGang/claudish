@@ -106,7 +106,8 @@ test.each(["test marker", "wrong home", "credentials file"])(
     if (kind === "test marker")
       Object.assign(env, { CLAUDISH_TEST_UPSTREAM: "http://127.0.0.1:1" });
     if (kind === "wrong home") env.HOME = f.configDir;
-    if (kind === "credentials file") writeFileSync(f.credentialsFile, "{}");
+    if (kind === "credentials file")
+      writeFileSync(f.credentialsFile, JSON.stringify({ claudeAiOauth: {} }));
     expect(() => grantClaudeCodeItemAccess(env, "write", deps)).toThrow(
       ClaudeCodeItemTargetRefusedError
     );
