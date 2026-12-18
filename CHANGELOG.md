@@ -2,6 +2,18 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.3.2] - 2026-12-18
+
+### Bug Fixes
+
+- keep a failed switch's reason on screen until a key press *(accounts)* ([`d4b4595`](https://github.com/MadAppGang/claudish/commit/d4b459561fb66a80018a7fb6c8223d020bada90a))
+- ignore an MCP-only credentials file in the Claude login check *(auth)* ([`203f627`](https://github.com/MadAppGang/claudish/commit/203f627c4fd33b12a5944eef5d83ac1bc409f2fe))
+- allow a Claude switch beside an MCP-only credentials file *(accounts)* ([`edae0cd`](https://github.com/MadAppGang/claudish/commit/edae0cd7fdc2f5ddd7bacebacb58fdca144905d1))
+
+### Documentation
+
+- update CHANGELOG.md for v15.3.1([`778bffa`](https://github.com/MadAppGang/claudish/commit/778bffa3e244babd2fb5546adb2dedc4d489ddee))
+
 ## [15.3.1] - 2026-12-14
 
 ### Bug Fixes
