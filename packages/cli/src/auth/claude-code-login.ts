@@ -1,10 +1,10 @@
 /**
  * Does this machine hold a Claude Code login? The readiness of the Claude
  * subscription: a non-empty `CLAUDE_CODE_OAUTH_TOKEN`, Claude Code's OAuth
- * credentials file, or its macOS login-Keychain item. No stored secret is read:
- * the environment token is checked only for being non-empty, the file only for
- * existence, and the Keychain probe reads item attributes, never data, so it
- * raises no access dialog.
+ * credentials file, or its macOS login-Keychain item. No stored secret is kept
+ * or returned: the environment token is checked only for being non-empty, the
+ * file only for holding a Claude login (`claudeFileLogin`), and the Keychain
+ * probe reads item attributes, never data, so it raises no access dialog.
  *
  * An Anthropic API key is NOT a Claude Code login: the Claude subscription is
  * never signed with one, so a key alone never makes it ready.
@@ -18,6 +18,7 @@ import {
   claudeCodeGlobalConfigPath,
   claudeCodeSecureStorageServices,
 } from "./claude-code-facts.js";
+import { claudeFileLogin } from "./claude-code-file-login.js";
 
 /**
  * Existence-only probe for an OS-credential-store Anthropic OAuth item. `env`
@@ -104,6 +105,23 @@ export function keychainLoginPresent(
   );
 }
 
+/**
+ * Whether Claude Code's `.credentials.json` counts as a login. A file proven to
+ * hold none (MCP server logins only) does not; one that cannot be checked does,
+ * a dangling symlink included. An injected `fileExists` decides alone whether
+ * there is a file.
+ */
+function credentialsFileLogin(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  fileExists?: (path: string) => boolean
+): boolean {
+  const file = join(claudeCodeConfigDir(env, cwd), ".credentials.json");
+  if (fileExists) return fileExists(file) && claudeFileLogin(file) !== "none";
+  const held = claudeFileLogin(file);
+  return held === "login" || held === "unreadable";
+}
+
 /** Injectable reads for {@link hasClaudeCodeLogin}; each defaults to the real one. */
 export interface ClaudeCodeLoginDeps {
   env?: NodeJS.ProcessEnv;
@@ -116,10 +134,10 @@ export interface ClaudeCodeLoginDeps {
 /**
  * True when Claude Code has a login it can sign the Claude subscription with: a
  * non-empty `CLAUDE_CODE_OAUTH_TOKEN` (claudish never sets a placeholder for
- * it), the
+ * it), a
  * `.credentials.json` in Claude Code's config directory (`CLAUDE_CONFIG_DIR`,
- * else `~/.claude`, both read from `env`), or its macOS Keychain item for that
- * directory. Existence only.
+ * else `~/.claude`, both read from `env`) that is not proven to hold no Claude
+ * login, or its macOS Keychain item for that directory. Presence only.
  *
  * TODO: Windows/Linux may also keep the OAuth in an OS credential store
  * (Credential Manager / libsecret) rather than the file; only the macOS Keychain
@@ -130,8 +148,7 @@ export function hasClaudeCodeLogin(deps: ClaudeCodeLoginDeps = {}): boolean {
   const cwd = deps.cwd ?? process.cwd();
   const token = env.CLAUDE_CODE_OAUTH_TOKEN;
   if (typeof token === "string" && token.trim().length > 0) return true;
-  const fileExists = deps.fileExists ?? existsSync;
-  if (fileExists(join(claudeCodeConfigDir(env, cwd), ".credentials.json"))) return true;
+  if (credentialsFileLogin(env, cwd, deps.fileExists)) return true;
   return (deps.keychainProbe ?? defaultKeychainAnthropicProbe)(env, cwd);
 }
 
@@ -193,7 +210,8 @@ export function defaultKeychainPresence(
  * The credential Claude Code would start with, as far as presence can tell:
  *
  * - `login`: a claude.ai login (a non-empty `CLAUDE_CODE_OAUTH_TOKEN`, the
- *   `.credentials.json` file, or the OAuth Keychain item);
+ *   `.credentials.json` file unless it is proven to hold no Claude login, or the
+ *   OAuth Keychain item);
  * - `api-key`: no login, but a stored Console key (`primaryApiKey` in Claude
  *   Code's global config, or its API-key Keychain item). Claude Code sends it
  *   as `x-api-key` and shows no login screen (measured on 2.1.325); `where`
@@ -221,8 +239,8 @@ export interface ClaudeCodeStartupCredentialDeps {
 
 /**
  * Which credential Claude Code holds, read at launch for a Claude subscription
- * session. Presence only: the config file is parsed to learn whether
- * `primaryApiKey` is set, and its value is neither kept nor returned; the
+ * session. Presence only: the credentials file and the config file are parsed to
+ * learn whether a login and `primaryApiKey` are set, and no value is kept or returned; the
  * Keychain is probed by service name, never read.
  */
 export function claudeCodeStartupCredential(
@@ -236,9 +254,7 @@ export function claudeCodeStartupCredential(
 
   const token = env.CLAUDE_CODE_OAUTH_TOKEN;
   if (typeof token === "string" && token.trim().length > 0) return { kind: "login" };
-  if (fileExists(join(claudeCodeConfigDir(env, cwd), ".credentials.json"))) {
-    return { kind: "login" };
-  }
+  if (credentialsFileLogin(env, cwd, deps.fileExists)) return { kind: "login" };
 
   // Only the names Claude Code itself uses: `CLAUDE_SECURESTORAGE_CONFIG_DIR`
   // decides alone when set. A login under any other name is not the one it

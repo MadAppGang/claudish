@@ -19,11 +19,14 @@ async function childEnvFor(
   const home = join(dir, "home");
   mkdirSync(home);
   // The user holds a Claude login, as a native Claude role needs: claudish refuses a Claude
-  // subscription launch whose Claude Code has none. Only the file's presence is checked. With no
-  // file, macOS answers `unknown` (the disabled Keychain did not answer) and the launch goes on,
-  // while Linux answers `none` and refuses it.
+  // subscription launch whose Claude Code has none. The file counts as one when it holds the
+  // `claudeAiOauth` key. With no file, macOS answers `unknown` (the disabled Keychain did not
+  // answer) and the launch goes on, while Linux answers `none` and refuses it.
   mkdirSync(join(home, ".claude"));
-  writeFileSync(join(home, ".claude", ".credentials.json"), "{}");
+  writeFileSync(
+    join(home, ".claude", ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "fake" } })
+  );
   const out = join(dir, "env.json");
   const standIn = join(dir, "claude");
   writeFileSync(

@@ -15,7 +15,9 @@
  *
  * Opened again after an action chosen in it, the selector shows that action's
  * result line where a copy's notice goes, and starts the cursor on the
- * account the action took. `a` (when offered) asks for a new account.
+ * account the action took. A failed action's line (`noticeFailed`) is whole, in
+ * the error colour, above anything the live view says, and stays until the next
+ * key. `a` (when offered) asks for a new account.
  *
  * `d` (when offered) asks, in the status area, whether to remove the account
  * under the cursor. Only `y` reports the removal; any other key ends the
@@ -66,6 +68,7 @@ import {
   Dialog,
   type Hint,
   Hints,
+  LIST_GUTTER,
   Rule,
   TextRow,
   dialogCap,
@@ -73,6 +76,7 @@ import {
 } from "./chrome.js";
 import { writeClipboard } from "./clipboard.js";
 import { markdownTable, tableCells } from "./copy-table.js";
+import { FailedNotice, cutNoticeLines, failedNoticeLines } from "./failed-notice.js";
 import { type FieldSpec, columnLabel, field, layoutFields } from "./field-layout.js";
 import { FieldRows, fieldLines } from "./field-lines.js";
 import { type LiveSource, startLiveRefresh } from "./live-refresh.js";
@@ -133,6 +137,8 @@ export interface AccountPickerProps {
    * notice is: the result of the action last chosen in it.
    */
   notice?: string;
+  /** `notice` is a failure: drawn whole in the error colour, with no timer, until the next key. */
+  noticeFailed?: boolean;
   /** The row the cursor starts on, when the command can take it. */
   focusId?: string;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
@@ -454,6 +460,7 @@ export function AccountPicker({
   copy,
   noticeMs = NOTICE_MS,
   notice: openingNotice,
+  noticeFailed = false,
   focusId,
   add,
   remove,
@@ -510,14 +517,14 @@ export function AccountPicker({
   const [problem, setProblem] = useState<string | null>(null);
   // The row the removal question is about, while it is asked.
   const [confirming, setConfirming] = useState<PickerAccountRow | null>(null);
-  const [notice, setNotice] = useState<{ text: string; seq: number } | null>(
-    openingNotice ? { text: openingNotice, seq: 0 } : null
+  const [notice, setNotice] = useState<{ text: string; seq: number; failed?: boolean } | null>(
+    openingNotice ? { text: openingNotice, seq: 0, failed: noticeFailed } : null
   );
   // Each copy restarts the notice's timer, even when its text repeats.
   const showNotice = (text: string) => setNotice((n) => ({ text, seq: (n?.seq ?? 0) + 1 }));
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || notice.failed) return;
     const timer = setTimeout(() => setNotice(null), noticeMs);
     return () => clearTimeout(timer);
   }, [notice, noticeMs]);
@@ -690,8 +697,12 @@ export function AccountPicker({
     view === "new"
       ? "new account"
       : `${accountCount(rows.length)}${live ? followStatus(followState) : ""}`;
-  // The line under the status area: what waits, what the view did, what failed,
-  // an action's result, then a stopped switch's remedy.
+  // The line under the status area: what waits, an action that failed, what the view
+  // did, a refresh that failed, an action's result, then a stopped switch's remedy.
+  const failedText =
+    settling === null && notice?.failed
+      ? failedNoticeLines(notice.text, dialogCap(termWidth) - DIALOG_FRAME_COLUMNS - LIST_GUTTER)
+      : null;
   const noticeText =
     settling ??
     event ??
@@ -703,6 +714,7 @@ export function AccountPicker({
   const rowWidths = [
     ...rows.map((row, i) => segmentsWidth(tableLines[i] ?? []) + displayWidth(reasonOf(row))),
     ...(header ? [segmentsWidth(header)] : []),
+    ...(failedText ?? []).map(displayWidth),
   ];
   const listHints: Hint[] = [
     { key: "↑↓", label: "move" },
@@ -732,13 +744,14 @@ export function AccountPicker({
     1,
     ...rows.map((row, i) => statusLines(tableLines[i] ?? [], fit.dropped, row.detail).length)
   );
-  // Border, then the list view's lines and rule, its status area's two lines and
-  // the hints; or the name input's two lines, the rule and the hints.
+  // Border, then the list view's lines and rule, its status area and the hints; a notice
+  // row is added below.
+  const listRows = 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + statusRows + 1;
+  const failedLines = failedText ? cutNoticeLines(failedText, termHeight - listRows) : null;
+  // The name input's dialog: border, its two lines, the rule and the hints.
   const dialogRows =
-    view === "new"
-      ? 2 + 2 + 2
-      : 2 + (header ? 1 : 0) + rows.length + (newAccount ? 1 : 0) + 1 + 2 + 1;
-  const logo = logoFor(termWidth, termHeight, dialogRows + statusRows - 1);
+    view === "new" ? 2 + 2 + 2 + statusRows - 1 : listRows + (failedLines?.length ?? 1);
+  const logo = logoFor(termWidth, termHeight, dialogRows);
   const statusArea = focused
     ? statusLines(tableLines[cursor] ?? [], fit.dropped, focused.detail).map((l) =>
         clipSegments(l, inner - 2)
@@ -843,6 +856,8 @@ export function AccountPicker({
               ))}
             </text>
           </box>
+        ) : failedLines ? (
+          <FailedNotice lines={failedLines} />
         ) : (
           <TextRow text={noticeText ?? ""} color={tokens.subtle} />
         )}

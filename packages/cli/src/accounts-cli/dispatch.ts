@@ -53,6 +53,8 @@ export const AUTOSWITCH_NEEDS_TERMINAL = "autoswitch needs a terminal";
 export interface SelectorExtras {
   /** The last action's result line, shown under the list. */
   notice?: string;
+  /** That action failed: its line stays until the next key. */
+  noticeFailed?: boolean;
   /** The row the cursor starts on. */
   focusId?: string;
   /** Offers the `add` key. */
@@ -86,6 +88,8 @@ export interface AccountDispatchDeps {
     rows: AccountRow[];
     live: LiveAccounts;
     notice?: string;
+    /** `notice` is a failed action's: it stays until the next key. */
+    noticeFailed?: boolean;
     focusId?: string;
     /** A request this screen waits on the owner for; it shows the answer when it comes. */
     pending?: PendingSwitch;
@@ -462,25 +466,35 @@ type SelectorAction = Exclude<
   { kind: "cancel" } | { kind: "remove" } | { kind: "auto" } | { kind: "priority" }
 >;
 
+/** An action's line as a reopened screen takes it; `noticeFailed` only when the action failed. */
+type ActionLine = Pick<SelectorExtras, "notice" | "noticeFailed">;
+
+function actionLine(ran: { notice: string | undefined; failed: boolean }): ActionLine {
+  if (ran.notice === undefined) return {};
+  return { notice: ran.notice, ...(ran.failed ? { noticeFailed: true } : {}) };
+}
+
 /** One chosen action's outcome, and the line the reopened selector shows for it. */
 async function runChosen(
   command: AccountCommand,
   run: () => Promise<string[]>
-): Promise<{ result: AccountCommandResult; notice: string | undefined; cancelled: boolean }> {
+): Promise<{
+  result: AccountCommandResult;
+  notice: string | undefined;
+  cancelled: boolean;
+  failed: boolean;
+}> {
   try {
     const lines = await run();
-    return { result: ok(lines), notice: resultLine(lines), cancelled: false };
+    return { result: ok(lines), notice: resultLine(lines), cancelled: false, failed: false };
   } catch (err) {
-    const notice =
-      err instanceof AccountCancelled
-        ? CANCELLED
-        : err instanceof Error
-          ? err.message
-          : String(err);
+    const cancelled = err instanceof AccountCancelled;
+    const notice = cancelled ? CANCELLED : err instanceof Error ? err.message : String(err);
     return {
       result: failure(command, err),
       notice,
-      cancelled: err instanceof AccountCancelled,
+      cancelled,
+      failed: !cancelled,
     };
   }
 }
@@ -588,7 +602,7 @@ async function inSelector(
       }
       extras = {
         ...offered,
-        ...(ran.notice === undefined ? {} : { notice: ran.notice }),
+        ...actionLine(ran),
         focusId: choice.focus,
       };
       continue;
@@ -620,7 +634,7 @@ async function inSelector(
         : actedOn(choice, before, current, notice);
     extras = {
       ...offered,
-      ...(notice === undefined ? {} : { notice }),
+      ...actionLine(ran),
       ...(focusId === undefined ? {} : { focusId }),
     };
   }
@@ -667,12 +681,12 @@ async function inScreen(
     await live.settle();
     out.stdout.push(...live.drain());
   };
-  let notice: string | undefined;
+  let line: ActionLine = {};
   const state = live.followState ? await live.followState().catch(() => undefined) : undefined;
   if (state === "off") {
     const ran = await runChosen(command, () => need(backend.setFollow).call(backend, "on"));
     record(ran);
-    if (ran.result.exitCode !== 0) notice = ran.notice;
+    if (ran.result.exitCode !== 0) line = actionLine(ran);
   }
   let current = rows;
   let focusId: string | undefined;
@@ -722,7 +736,7 @@ async function inScreen(
   ) => {
     const settled = runChosen(command, action).then(async (ran) => {
       record(ran);
-      notice = ran.notice;
+      line = actionLine(ran);
       await after(ran);
       try {
         current = await backend.rows();
@@ -733,7 +747,7 @@ async function inScreen(
     });
     running = settled.then(() => undefined);
     live.acting?.(running);
-    notice = o.running;
+    line = { notice: o.running };
     pending = {
       id: "here",
       owner: "this session",
@@ -758,7 +772,7 @@ async function inScreen(
         entry,
         rows: current,
         live,
-        ...(notice === undefined ? {} : { notice }),
+        ...line,
         ...(focusId === undefined ? {} : { focusId }),
         ...(pending === undefined ? {} : { pending }),
         ...(backend.loginDecidesAccount === true ? { add: true } : {}),
@@ -778,7 +792,7 @@ async function inScreen(
         const queued = await ask(on ? "follow-on" : "follow-off");
         if (queued) {
           pending = queued;
-          notice = askedNotice(queued);
+          line = { notice: askedNotice(queued) };
           continue;
         }
         runOpen(
@@ -808,7 +822,7 @@ async function inScreen(
           return backend.setPriority(order);
         });
         record(ran);
-        notice = ran.notice;
+        line = actionLine(ran);
         if (choice.focus !== undefined) focusId = choice.focus;
         try {
           current = await backend.rows();
@@ -823,7 +837,7 @@ async function inScreen(
         const before = current;
         const ran = await runChosen(command, () => act({ kind: "add" }));
         record(ran);
-        notice = ran.notice;
+        line = actionLine(ran);
         try {
           current = await backend.rows();
         } catch {
@@ -845,17 +859,17 @@ async function inScreen(
         const row = current.find((r) => r.id === choice.id);
         focusId = choice.id;
         if (!row) {
-          notice = `no ${entry.key} account has the id ${choice.id}.`;
+          line = { notice: `no ${entry.key} account has the id ${choice.id}.` };
           continue;
         }
         if (row.table.status === "active") {
-          notice = `${row.table.account} is already active.`;
+          line = { notice: `${row.table.account} is already active.` };
           continue;
         }
         const queued = await ask("use", row.id, row.table.account);
         if (queued) {
           pending = queued;
-          notice = askedNotice(queued);
+          line = { notice: askedNotice(queued) };
           continue;
         }
         // A login (a row to log in again) or a question runs in this terminal: the screen closes
@@ -873,7 +887,7 @@ async function inScreen(
         }
         const ran = await runChosen(command, () => act({ kind: "row", row }));
         record(ran);
-        notice = ran.notice;
+        line = actionLine(ran);
         try {
           current = await backend.rows();
         } catch {
@@ -887,7 +901,7 @@ async function inScreen(
           : need(backend.setMaximum).call(backend, { id: choice.id }, choice.change)
       );
       record(ran);
-      notice = ran.notice;
+      line = actionLine(ran);
       focusId = choice.scope === "account" ? choice.id : focusId;
       try {
         current = await backend.rows();

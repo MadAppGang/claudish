@@ -210,6 +210,7 @@ export async function selectAccount(
     header: table.header,
     rows: table.rows,
     ...(input.notice === undefined ? {} : { notice: input.notice }),
+    ...(input.noticeFailed ? { noticeFailed: true } : {}),
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.add ? { add: true } : {}),
     ...(input.remove ? { remove: true } : {}),
@@ -359,6 +360,7 @@ export async function openAutoSwitch(input: {
   rows: readonly AccountRow[];
   live: LiveAccounts;
   notice?: string;
+  noticeFailed?: boolean;
   focusId?: string;
   pending?: PendingSwitch;
   add?: boolean;
@@ -373,6 +375,7 @@ export async function openAutoSwitch(input: {
     accounts: input.rows.map(screenAccountOf),
     ...(follow ? { follow } : {}),
     ...(input.notice === undefined ? {} : { notice: input.notice }),
+    ...(input.noticeFailed ? { noticeFailed: true } : {}),
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.pending === undefined ? {} : { pending: input.pending }),
     ...(input.add === true ? { add: true } : {}),

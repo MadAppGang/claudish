@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -55,6 +55,8 @@ describe("stats module — showMonthlyBanner", () => {
   let stderrOutput = "";
 
   beforeEach(() => {
+    // A fresh home has no .claudish folder, and the tests write the config directly.
+    mkdirSync(CLAUDISH_DIR, { recursive: true });
     configBackup = backupFile(CONFIG_FILE);
     stderrOutput = "";
     // Capture stderr output
