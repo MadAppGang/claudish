@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.0] - 2026-12-19
+
+### Documentation
+
+- update CHANGELOG.md for v15.3.3([`e28a94a`](https://github.com/MadAppGang/claudish/commit/e28a94a73eb4472269441c83c1c830137a346683))
+
+### New Features
+
+- show a banner in a running session when switching fails *(accounts)* ([`4defe22`](https://github.com/MadAppGang/claudish/commit/4defe2214a9c073cfdb123e24b93922622962271))
+- show an error banner on the switch screens when switching fails *(accounts)* ([`8e9d192`](https://github.com/MadAppGang/claudish/commit/8e9d1924acf506e7c04826596735a00196c56e65))
+
 ## [15.3.3] - 2026-12-19
 
 ### Bug Fixes
