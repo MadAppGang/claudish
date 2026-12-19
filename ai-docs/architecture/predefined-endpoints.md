@@ -1,4 +1,4 @@
-> The 25-vendor bundled catalog: credential-gated activation, the registration seam, evidence tiers, and the no-model-data rule.
+> The 26-vendor bundled catalog: credential-gated activation, the registration seam, evidence tiers, and the no-model-data rule.
 >
 > Extracted from `CLAUDE.md` (v7.64.0). Indexed in [`README.md`](./README.md).
 
@@ -6,7 +6,7 @@
 
 A **predefined endpoint** is a `customEndpoints` entry that ships inside the package. The user gets `groq@llama-3.3-70b` with no config file at all, and adding vendor N+1 is appending one object literal to `providers/predefined-catalog.ts` — no new transport, no `provider-definitions.ts` entry, no other file touched. That constraint is the feature: a builtin provider whose handler is missing routes silently to OpenRouter, this project's documented worst failure class (the required `createHandler` field of `ProviderDefinition` now makes the compiler refuse that half-add), and a catalog row cannot create one because it never becomes a builtin. A row compiles into exactly the `CustomEndpointComplex` object a user would have hand-written and travels the same validate → definition → profile → register×3 path.
 
-25 vendors ship. PR #136 (@cerebrixos) proposed one of them — `tuningengines` — as a full built-in provider; it lands here as a data row instead, which is a better outcome for that PR than closing it.
+26 vendors ship. PR #136 (@cerebrixos) proposed one of them — `tuningengines` — as a full built-in provider; it lands here as a data row instead, which is a better outcome for that PR than closing it.
 
 ## Activation is gated on a LOCALLY-PRESENT credential
 
@@ -123,14 +123,14 @@ The override is read through **`baseUrlOverrideCandidates()`, the same chain `ge
 
 If the override is set but malformed, the row is **skipped with a warning** — from either source. It does NOT silently fall back to the bundled public URL. The reasoning is data egress: a user who exported `TUNING_ENGINES_BASE_URL` did so to keep their prompts inside their own network, and a typo that quietly redirected the traffic to a vendor's public host would send exactly the data they were isolating to exactly the place they were isolating it from. A provider that fails to appear is diagnosable in one warning line; a provider that appears and sends conversations somewhere unintended is not diagnosable at all. The check runs at the gate AND at handler build — at the gate so a bad override never produces a provider that cannot serve, at handler build so a URL exported AFTER startup is checked too.
 
-## Evidence tiers — ALL 25 rows are probe-verified. NONE is live-verified.
+## Evidence tiers — 25 rows are probe-verified, 1 is live-verified.
 
 Every row carries `evidence` and it is never read at run time; it exists for the catalog invariant test, `claudish providers --json`, and the reviewer of the next vendor PR.
 
-- `tier: "live"` — a real turn was driven through claudish with a real key. **No shipped row carries this tier.**
+- `tier: "live"` — a real turn was driven through claudish with a real key. Only `martllm` carries this tier: its auth layer answers 401 on every path, so the sibling-path comparison below cannot separate its route, and a real turn (`--probe martllm@deepseek/deepseek-v4.1-flash`) was run instead.
 - `tier: "probe"` — a POST to the CONFIGURED chat path with a deliberately invalid key was answered by the vendor's own auth layer (`verdict: "auth-realm"`, 401/403) or by its model gate (`verdict: "model-gate"`, the route resolved and rejected a nonexistent model), and the reply DIFFERED from a deliberately bogus sibling path.
 
-**25 of 25 are `probe`; 0 are `live`.** Live verification needs a paid account per vendor, and claudish holds a key for none of them. Say exactly what the probe method does and does not establish, because the difference decides what a bug report against one of these rows means:
+**25 of 26 are `probe`; 1 is `live` (`martllm`, run by its own contributor).** Live verification needs a paid account per vendor, and claudish holds a key for none of them. Say exactly what the probe method does and does not establish, because the difference decides what a bug report against one of these rows means:
 
 - It is **strong evidence about ROUTING** — that `baseUrl + apiPath` reaches a live endpoint which authenticates, and that the configured path is the vendor's real one rather than a catch-all. The sibling-path comparison is what buys that: a bogus sibling answering differently proves the route resolved. It exists because pass 1 ("401/403 with a JSON `error` object?") produced four false negatives, and because a status alone proves nothing about a route.
 - It is **weak evidence about the vendor's STREAMING DIALECT.** A 401 says nothing about SSE chunking, tool-call encoding, `finish_reason` vocabulary or error-body shape on a successful turn. Those remain untested per vendor until someone holding each key runs a turn.
