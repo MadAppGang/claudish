@@ -357,7 +357,7 @@ describe("switch claude --if-exhausted", () => {
     expect(out).toMatchObject({ kind: "outcome", expectedMatched: null });
   });
 
-  test("a manual switch is refused while another live session owns the switching", async () => {
+  test("a manual switch asks the live session that owns the switching, and reports its refusal", async () => {
     const s = await setup();
     // A live lease held by another process (pid 1 always runs).
     await s.state.commitSwitcher((current) => ({
@@ -371,13 +371,36 @@ describe("switch claude --if-exhausted", () => {
         renewedAt: Date.now(),
       },
     }));
+    // The owner: takes the request this command writes and answers it with a refusal.
+    let asked: { kind: string; accountId?: string } | undefined;
+    const owner = (async () => {
+      for (let i = 0; i < 200 && asked === undefined; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const waiting = s.state.switcherSnapshot({ force: true }).switchRequests ?? [];
+        const request = waiting[0];
+        if (!request) continue;
+        asked = request;
+        await s.state.commitSwitcher((current) => ({
+          ...current,
+          switchRequests: [],
+          requestOutcomes: [
+            ...(current.requestOutcomes ?? []),
+            { id: request.id, outcome: "refused", reason: "the target is locked", at: Date.now() },
+          ],
+        }));
+      }
+    })();
     const result = await accountsCli(["switch", "claude", "--id", T, "--yes"], {
       backendFor: async () =>
         claudeBackend({ grantAccess: (_env, mode) => s.fake.grant(mode), handoff: s.deps }),
       terminal: { stdinTTY: false, stdoutTTY: false },
     });
+    await owner;
+    expect(asked).toMatchObject({ kind: "use", accountId: T });
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.join("\n")).toContain("other screen switches Claude accounts");
+    expect(result.stderr.join("\n")).toContain("other screen did not switch to");
+    expect(result.stderr.join("\n")).toContain("the target is locked");
+    // Nothing was written behind the owner: T is still claudish's.
     expect(holder(s)).toBe("claudish");
   });
 
