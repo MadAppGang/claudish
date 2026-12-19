@@ -1724,7 +1724,13 @@ automatic switching on or off calls `requestSwitch`: under the lock it checks th
 and appends `{id, kind: "use" | "follow-on" | "follow-off", accountId?, from: {pid, session}, at}`
 to `switchRequests` (at most 16, oldest first out). With no live owner, or when it is the owner,
 the answer is `run-here` and the caller acts itself, as before (and an eligible caller then takes
-the lease). The owner looks every `SWITCH_REQUEST_POLL_MS` (2 s: a stat of `state.json`, the lock
+the lease). The selector's `⏎` and `switch claude <account>` ask the same way (`askSwitcher` in
+`backends/pool-claude.ts`, reached from `switchNow`): with another live owner they write a `use`
+request, read its outcome every second for up to `SWITCH_REQUEST_TTL_MS`, and print
+`<owner> switched to <name>.`, or fail with `<owner> did not switch to <name>: <reason>` (exit 3
+when the outcome is `unknown`) or `<owner> did not answer the switch to <name>.`. They used to refuse
+with "switch there, or close it first", which could name a session with no screen of its own (a
+headless panel slot), so a switch by hand failed while any claudish session ran. The owner looks every `SWITCH_REQUEST_POLL_MS` (2 s: a stat of `state.json`, the lock
 only when a request waits), takes them all in one compare-and-set, runs each, and appends
 `{id, outcome: done | refused | skipped | unknown | expired, reason?, at}` to `requestOutcomes`
 (at most 16) for `requestOutcomeOf(id)`. A request not taken in `SWITCH_REQUEST_TTL_MS` (2 min)
