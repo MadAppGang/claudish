@@ -188,6 +188,11 @@ export function describeLease(episodeId: string): {
  * the outage is holding (architecture §7.5, the delivery gate).
  */
 export function recoveryOverlayHeld(): boolean {
+  return outageOwnsOverlay() || alertLarge;
+}
+
+/** An outage or its "recovered" line owns the overlay: an alert waits for it. */
+function outageOwnsOverlay(): boolean {
   return state.tickTimer !== null || state.lingerTimer !== null || state.leases.size > 0;
 }
 
@@ -491,6 +496,47 @@ function startTick(): void {
     state.tickTimer = t;
   };
   loop();
+}
+
+// ─── An alert that is not an outage ──────────────────────────────────────────
+
+/** An alert is on the overlay, whole or as its one line. */
+let alertShown = false;
+/** It is whole: over enough of the screen to count as held. */
+let alertLarge = false;
+
+/**
+ * Draw `lines` over Claude Code's pane in the error style, wrapped here because magmux clips.
+ * `large` false: the one line that stays between whole banners. False when an outage owns the
+ * overlay or magmux did not take it. Grants no lease.
+ */
+export async function showAlertOverlay(lines: readonly string[], large: boolean): Promise<boolean> {
+  if (!installed || outageOwnsOverlay() || !(await ensureConnected())) return false;
+  const socket = state.control;
+  const pane = state.targetPane;
+  if (!socket || pane === null || outageOwnsOverlay()) return false;
+  const text = lines.flatMap((l) => (l === "" ? [""] : wrap(l, OVERLAY_WRAP_COLS))).join("\n");
+  const reply = await request(socket, { type: "overlay", pane, text, style: "error" });
+  if (reply?.ok !== true) return false;
+  alertShown = true;
+  alertLarge = large;
+  await request(socket, { type: "tint", pane, color: "red" });
+  return true;
+}
+
+/** Take the alert down, text and tint. An outage's own banner is left as it is. */
+export async function clearAlertOverlay(): Promise<void> {
+  const was = alertShown;
+  alertShown = false;
+  alertLarge = false;
+  const socket = state.control;
+  const pane = state.targetPane;
+  if (!was || !socket || pane === null || outageOwnsOverlay()) return;
+  // Both written before either reply: at exit nothing waits for them.
+  await Promise.all([
+    request(socket, { type: "overlay", pane, text: "", style: "" }),
+    request(socket, { type: "tint", pane, color: "reset" }),
+  ]);
 }
 
 // ─── The hooks ───────────────────────────────────────────────────────────────

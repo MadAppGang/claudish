@@ -7,10 +7,9 @@
  */
 
 import type { ReactNode } from "react";
+import { ErrorBanner } from "../tui/components/ErrorBanner.js";
 import { displayWidth, truncate } from "../tui/viz/text.js";
-import { tokens } from "../tui/viz/tokens.js";
 import { wrapWords } from "./DiscoveryNotice.js";
-import { TextRow } from "./chrome.js";
 
 /** The cells `wrapWords` wraps to at the least. */
 const MIN_WRAP_CELLS = 8;
@@ -51,10 +50,7 @@ export function cutNoticeLines(lines: readonly string[], maxRows: number): reado
   return [...lines.slice(0, most - 1), truncate(rest, widest)];
 }
 
-/** The rows of {@link failedNoticeLines}, in the error colour. */
+/** The rows of {@link failedNoticeLines}, as the app's error banner: its rule takes the gutter. */
 export function FailedNotice({ lines }: { lines: readonly string[] }): ReactNode {
-  return lines.map((line, i) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their place
-    <TextRow key={i} text={line} color={tokens.error} />
-  ));
+  return <ErrorBanner severity="error" lines={lines} />;
 }

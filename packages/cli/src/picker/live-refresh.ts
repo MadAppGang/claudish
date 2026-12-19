@@ -10,6 +10,7 @@
  */
 
 import type { LiveFollowState } from "../accounts-cli/backend.js";
+import type { SwitchAlert } from "../auth/accounts/switch-alert.js";
 import type { PickerAccountRow, RowSegment } from "./AccountPicker.js";
 
 /** One refreshed screen of the view. */
@@ -19,6 +20,8 @@ export interface LiveFrame {
   follow: LiveFollowState;
   /** What automatic switching did in this refresh; shown until the next key. */
   event?: string;
+  /** Switching does not work and sessions will stop for it: the red banner, until it is over. */
+  alert?: SwitchAlert;
 }
 
 export type LiveFrameResult =
