@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.3.3] - 2026-12-19
+
+### Bug Fixes
+
+- ask the switching session instead of refusing a switch *(accounts)* ([`3d935d5`](https://github.com/MadAppGang/claudish/commit/3d935d5df937c9378ea96801c53426c910379a66))
+
+### Documentation
+
+- update CHANGELOG.md for v15.3.2([`19ab2bd`](https://github.com/MadAppGang/claudish/commit/19ab2bdfc78021558ba24cec9a920bf70dfda7ea))
+
 ## [15.3.2] - 2026-12-18
 
 ### Bug Fixes
