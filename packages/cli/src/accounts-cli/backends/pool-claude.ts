@@ -997,10 +997,8 @@ async function switchNow(deps: ClaudeBackendDeps, id: string, yes: boolean): Pro
         process.ppid
       );
       if (owner) {
-        throw new AccountCommandError(
-          1,
-          `${owner.session} switches Claude accounts for every session: switch there, or close it first.`
-        );
+        const asked = await askSwitcher(handoff, id);
+        if (asked !== null) return [...added, ...asked];
       }
       const grant = await grantFor(deps, "write");
       // The account Claude Code's item holds before the switch: the `from` of a real switch.
@@ -1041,6 +1039,49 @@ async function switchNow(deps: ClaudeBackendDeps, id: string, yes: boolean): Pro
       return [...added, ...lines];
     },
   });
+}
+
+/** How often a switch asked of another session reads that session's answer. */
+const ASKED_SWITCH_POLL_MS = 1_000;
+
+/**
+ * Ask the session that switches for every session to switch Claude Code's login to `id`, and
+ * wait for its answer, as the auto-switch screen does. Null when no other session switches by
+ * the time the request is written: the caller then switches here. Every answer other than done
+ * is an error, with the switching session's reason.
+ */
+async function askSwitcher(handoff: ClaudeHandoffDeps, id: string): Promise<string[] | null> {
+  const { requestOutcomeOf, requestSwitch, sessionNameOf, SWITCH_REQUEST_TTL_MS } = await import(
+    "../../auth/accounts/switcher.js"
+  );
+  const state = await stateOf(handoff);
+  const now = handoff.now ?? Date.now;
+  const asked = await requestSwitch({
+    kind: "use",
+    accountId: id,
+    session: sessionNameOf(),
+    state,
+  });
+  if (asked.kind === "run-here") return null;
+  const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
+  const row = getAccountRegistry()
+    .snapshot("native-anthropic")
+    .accounts["native-anthropic"]?.find((r) => r.id === id);
+  const name = row?.label ?? id;
+  const owner = asked.owner.session;
+  const until = now() + SWITCH_REQUEST_TTL_MS;
+  while (now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, ASKED_SWITCH_POLL_MS));
+    const answer = requestOutcomeOf(asked.id, state);
+    if (answer === null) continue;
+    if (answer.outcome === "done") return [`${owner} switched to ${name}.`];
+    const why = answer.reason ? `: ${answer.reason}` : ".";
+    throw new AccountCommandError(
+      answer.outcome === "unknown" ? 3 : 1,
+      `${owner} did not switch to ${name}${why}`
+    );
+  }
+  throw new AccountCommandError(1, `${owner} did not answer the switch to ${name}.`);
 }
 
 /**
