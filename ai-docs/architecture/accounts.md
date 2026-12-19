@@ -1765,6 +1765,25 @@ live view wait `FOLLOW_REFUSED_BACKOFF_MS` (10 min), doubling to 2 h.
 All the earlier safety stays: the owner rule, grants, the follow claim and window, the 60 s
 spacing and the suspension.
 
+### When switching does not work
+
+`switchAlertOf` (`auth/accounts/switch-alert.ts`) is the one decision and the one wording. It answers
+an alert only with automatic switching on, and the account in use spent or not readable: a switch
+stopped halfway (always), a refusal newer than the longest retry wait, or no account left to go to
+with the one in use at a limit of Anthropic's. An account past a switch-at value the user set, with no other
+free, still serves: no alert. A refusal alone is not one either, since its record stays until a switch
+goes through.
+
+- The selector and the auto-switch screen draw it with the app's `ErrorBanner`, bordered, over the
+  dialog, from each refresh's facts (`picker/alert-banner.tsx`). It is state, not an event: no key and
+  no timer removes it. Its rows come off the terminal's, so the dialog under it keeps its hints. A
+  failed action's line is the same component without a border, until the next key.
+- Every interactive session with a pool scope polls the same facts each 15 s
+  (`launcher/switch-alert-watch.ts`), whichever process was refused, and draws magmux's `overlay`. The
+  whole text shows for 30 s and again every 5 minutes; between, its first line stays. The pane's red
+  tint is not enough between them: measured, a lone pane looks the same with and without it. An outage's banner
+  (`network-recovery.md`) has the overlay first. A session with no magmux to draw on shows nothing.
+
 ### The follow window
 
 After a switch from H to T, running Claude Code sessions keep sending H's bearer until their item

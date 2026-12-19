@@ -3565,6 +3565,19 @@ export async function runClaudeWithProxy(
     installRecoveryUi(null);
   }
 
+  // Sessions stop when the Claude account is spent and no switch works: say so over the pane.
+  if (surfaces.recoveryUi && !isPaneChild()) {
+    const { nativePoolScopeFor } = await import("./launcher/claude-launch.js");
+    if (nativePoolScopeFor(config, process.env)?.follow) {
+      const { startSwitchAlertWatch } = await import("./launcher/switch-alert-watch.js");
+      const stopWatch = startSwitchAlertWatch(async () =>
+        (await import("./accounts-cli/backends/pool-claude.js")).currentSwitchAlert()
+      );
+      if (wrap) wrap.onClaudeExit(stopWatch);
+      proc.once("exit", stopWatch);
+    }
+  }
+
   // The session-hook host of this launch: the driver on a pane, or the lifecycle-only
   // session when there is no pane (`sessionStart` now, `sessionEnd` at exit).
   let driver: InteractiveDriver | null = null;
