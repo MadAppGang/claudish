@@ -83,6 +83,7 @@ import {
   usageNotRefreshed,
 } from "./AccountPicker.js";
 import { AllowancePanelView } from "./AllowancePanelView.js";
+import { AlertBanner, alertLayout } from "./alert-banner.js";
 import {
   Centred,
   DIALOG_FRAME_COLUMNS,
@@ -480,7 +481,7 @@ export function AutoSwitchScreen({
   add = false,
   onDone: done,
 }: AutoSwitchScreenProps): ReactNode {
-  const { width: termWidth, height: termHeight } = useTerminalDimensions();
+  const { width: termWidth, height: fullHeight } = useTerminalDimensions();
   const renderer = useRenderer();
   // The copy's notice; `seq` restarts its timer when the same text repeats.
   const [copied, setCopied] = useState<{ text: string; seq: number } | null>(null);
@@ -503,6 +504,9 @@ export function AutoSwitchScreen({
     setCopied((p) => ({ text: ok ? copiedNotice(n) : COPY_REFUSED, seq: (p?.seq ?? 0) + 1 }));
   };
   const [frame, setFrame] = useState<AutoSwitchFrame | null>(null);
+  // The banner's rows come off the terminal's: everything under it fits what is left.
+  const banner = alertLayout(frame?.alert, termWidth, fullHeight);
+  const termHeight = fullHeight - (banner?.rows ?? 0);
   const [failure, setFailure] = useState<string | null>(null);
   const [event, setEvent] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(
@@ -1026,6 +1030,7 @@ export function AutoSwitchScreen({
     Math.max(
       widest + LIST_GUTTER,
       ...(failedLines ?? []).map((line) => displayWidth(line) + LIST_GUTTER),
+      (banner?.width ?? 0) - DIALOG_FRAME_COLUMNS,
       hintsWidth(hints),
       displayWidth(title) + displayWidth(status) + 8,
       36
@@ -1076,8 +1081,9 @@ export function AutoSwitchScreen({
   const logo = paged ? null : logoFor(termWidth, termHeight, dialogRows);
 
   return (
-    <Centred width={termWidth} height={termHeight}>
+    <Centred width={termWidth} height={fullHeight}>
       {logo ? <Wordmark compact={logo === "compact"} /> : null}
+      <AlertBanner layout={banner} width={width} />
       <Dialog title={title} status={titled} width={width} marginLeft={0}>
         <AllowancePanelView
           lines={lines}

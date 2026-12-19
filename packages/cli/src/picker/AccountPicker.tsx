@@ -59,8 +59,10 @@
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { LiveFollowState } from "../accounts-cli/backend.js";
+import type { SwitchAlert } from "../auth/accounts/switch-alert.js";
 import { displayWidth, padTo as padCells, truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
+import { AlertBanner, alertLayout } from "./alert-banner.js";
 import {
   Centred,
   DIALOG_FRAME_COLUMNS,
@@ -469,7 +471,11 @@ export function AccountPicker({
   follow: openingFollow,
   onDone: done,
 }: AccountPickerProps): ReactNode {
-  const { width: termWidth, height: termHeight } = useTerminalDimensions();
+  const { width: termWidth, height: fullHeight } = useTerminalDimensions();
+  // Switching does not work: the red banner, whose rows come off the terminal's.
+  const [alert, setAlert] = useState<SwitchAlert | null>(null);
+  const banner = alertLayout(alert, termWidth, fullHeight);
+  const termHeight = fullHeight - (banner?.rows ?? 0);
   const renderer = useRenderer();
   // The live view's latest frame; without `live` the rows are the props'.
   const [frame, setFrame] = useState<{
@@ -546,6 +552,7 @@ export function AccountPicker({
       const at = next.rows.findIndex((row) => row.id === focusedId);
       setFrame({ header: next.header, rows: next.rows });
       setFollowState(next.follow);
+      setAlert(next.alert ?? null);
       setRefreshFailure(null);
       if (next.event) setEvent(next.event);
       if (cursorRef.current < rowsRef.current.length) {
@@ -715,6 +722,7 @@ export function AccountPicker({
     ...rows.map((row, i) => segmentsWidth(tableLines[i] ?? []) + displayWidth(reasonOf(row))),
     ...(header ? [segmentsWidth(header)] : []),
     ...(failedText ?? []).map(displayWidth),
+    ...(banner ? [banner.width - DIALOG_FRAME_COLUMNS - LIST_GUTTER] : []),
   ];
   const listHints: Hint[] = [
     { key: "↑↓", label: "move" },
@@ -760,8 +768,9 @@ export function AccountPicker({
 
   if (view === "new") {
     return (
-      <Centred width={termWidth} height={termHeight}>
+      <Centred width={termWidth} height={fullHeight}>
         {logo ? <Wordmark compact={logo === "compact"} /> : null}
+        <AlertBanner layout={banner} width={width} />
         <Dialog title={title} status={status} width={width} marginLeft={0}>
           <box height={1} flexShrink={0}>
             <text>
@@ -788,8 +797,9 @@ export function AccountPicker({
   }
 
   return (
-    <Centred width={termWidth} height={termHeight}>
+    <Centred width={termWidth} height={fullHeight}>
       {logo ? <Wordmark compact={logo === "compact"} /> : null}
+      <AlertBanner layout={banner} width={width} />
       <Dialog title={title} status={status} width={width} marginLeft={0}>
         {header ? (
           <box height={1} flexShrink={0}>

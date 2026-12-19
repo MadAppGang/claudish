@@ -5,6 +5,7 @@
  */
 
 import type { AllowanceView } from "../allowance-panel/view.js";
+import type { SwitchAlert } from "../auth/accounts/switch-alert.js";
 import type { HistorySpan, SwitchHistory } from "../auth/accounts/switch-history.js";
 import type { AccountMaximum, AccountMaximumChange } from "../auth/accounts/types.js";
 import type { TableRow } from "./views/account-table.js";
@@ -96,6 +97,8 @@ export interface AutoSwitchFrame {
   follow: LiveFollowState;
   /** What automatic switching did in this refresh; shown until the next key. */
   event?: string;
+  /** Switching does not work and sessions will stop for it: the red banner, until it is over. */
+  alert?: SwitchAlert;
   /** Why the panel could not be drawn. */
   panelFailure?: string;
   /** Built from the stored readings while the usage reads run; the full refresh follows at once. */
@@ -164,6 +167,8 @@ export type LiveRefresh =
       nextId?: string;
       /** What automatic switching did in this refresh, one line each. */
       events: string[];
+      /** Switching does not work and sessions will stop for it. */
+      alert?: SwitchAlert;
       /** Present when the refresh was asked for the panel. */
       panel?: LivePanel;
       /**

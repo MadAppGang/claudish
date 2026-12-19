@@ -9,6 +9,7 @@
 
 import type { HistoryView } from "../allowance-panel/history.js";
 import type { AllowanceView } from "../allowance-panel/view.js";
+import type { SwitchAlert } from "../auth/accounts/switch-alert.js";
 import type { HistorySpan } from "../auth/accounts/switch-history.js";
 import type {
   AccountRow,
@@ -142,6 +143,7 @@ export type LiveSelectorFrame =
         rows: SelectorRow[];
         follow: LiveFollowState;
         event?: string;
+        alert?: SwitchAlert;
       };
     }
   | { kind: "failed"; reason: string };
@@ -177,6 +179,7 @@ export function liveSourceFor(
           rows: table.rows,
           follow: refreshed.follow,
           ...(event === undefined ? {} : { event }),
+          ...(refreshed.alert ? { alert: refreshed.alert } : {}),
         },
       };
     },
@@ -325,6 +328,7 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           accounts,
           follow: refreshed.follow,
           ...(event === undefined ? {} : { event }),
+          ...(refreshed.alert ? { alert: refreshed.alert } : {}),
           ...(panel?.kind === "failed" ? { panelFailure: panel.reason } : {}),
           ...(refreshed.early ? { early: true as const } : {}),
           ...(refreshed.forecastWanted ? { forecastWanted: true as const } : {}),

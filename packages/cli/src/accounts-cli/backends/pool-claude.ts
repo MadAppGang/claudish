@@ -32,6 +32,8 @@ import type {
 } from "../../auth/accounts/claude-management.js";
 import { poolSwitchAtFor } from "../../auth/accounts/policy.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
+import type { FollowRefusal } from "../../auth/accounts/state-store.js";
+import type { SwitchAlert } from "../../auth/accounts/switch-alert.js";
 import { type AccountMaximumChange, switchAtPercent } from "../../auth/accounts/types.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type {
@@ -778,7 +780,13 @@ async function itemBinding(deps: ClaudeBackendDeps) {
 async function readLiveFollow(
   deps: ClaudeBackendDeps,
   now: number
-): Promise<LiveFollowFacts & { rows: AccountDescription[]; realSwitch?: RealSwitch }> {
+): Promise<
+  LiveFollowFacts & {
+    rows: AccountDescription[];
+    realSwitch?: RealSwitch;
+    refusal?: FollowRefusal;
+  }
+> {
   const { getAccountPool } = await import("../../auth/accounts/pool.js");
   const { getAccountRegistry } = await import("../../auth/accounts/registry.js");
   const { getAllowanceService } = await import("../../auth/accounts/allowance-service.js");
@@ -801,9 +809,11 @@ async function readLiveFollow(
   const heldRow = held.length === 1 ? held[0] : undefined;
   const heldFacts = heldRow ? { id: heldRow.ref.id, ...spentFactsOfRow(heldRow) } : null;
   const shared = await sharedThresholds();
+  const refusal = snapshot.followRefusals?.at(-1);
   return {
     now,
     setting,
+    ...(refusal ? { refusal } : {}),
     accounts: pool.accounts.length,
     suspended: snapshot.followSuspended !== undefined,
     manualPick: snapshot.manualPick?.id ?? null,
@@ -910,6 +920,37 @@ async function livePanel(
 
 /** The last automatic switch that went through: the account it moved Claude Code's login to. */
 type RealSwitch = { to: string; at: number };
+
+/**
+ * The alert the facts call for. `refused`: a refusal this process just had, for the case where
+ * the state file did not take its record.
+ */
+async function alertOf(
+  facts: Awaited<ReturnType<typeof readLiveFollow>>,
+  refused?: FollowRefusal
+): Promise<SwitchAlert | null> {
+  const { switchAlertOf } = await import("../../auth/accounts/switch-alert.js");
+  const { printable } = await import("../../auth/accounts/types.js");
+  const refusal = facts.refusal ?? refused;
+  return switchAlertOf({
+    follow: facts,
+    ...(refusal ? { refusal } : {}),
+    nameOf: (id) => {
+      const row = facts.rows.find((r) => r.ref.id === id);
+      if (!row) return undefined;
+      const email = row.record.identity.email;
+      return email ? printable(email) : row.ref.label;
+    },
+  });
+}
+
+/**
+ * The alert for this process's Claude Code login as the files say it now; null when switching
+ * works or is not needed. Reads no usage, switches nothing. A running session polls it.
+ */
+export async function currentSwitchAlert(): Promise<SwitchAlert | null> {
+  return alertOf(await readLiveFollow({}, Date.now()));
+}
 
 /** Automatic switching as the view shows it. */
 function liveFollowStateOf(facts: Pick<LiveFollowFacts, "setting" | "accounts" | "suspended">) {
@@ -1315,11 +1356,13 @@ function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
       earlyReport = built;
       const panel = await built;
       if (panel.kind !== "view") return null;
+      const alert = await alertOf(facts);
       return {
         kind: "rows",
         rows,
         follow: liveFollowStateOf(facts),
         events: [],
+        ...(alert ? { alert } : {}),
         panel,
         early: true,
       };
@@ -1370,8 +1413,22 @@ function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
         row.id === nextId ? { ...row, table: { ...row.table, status: NEXT_STATUS } } : row
       );
       const line = switched ? await lineOf(switched.result, switched.step, rows) : undefined;
-      const events = line === undefined ? [] : [line];
-      pending.push(...events);
+      if (line !== undefined) pending.push(line);
+      const refused = switched?.result.outcome === "refused" ? switched.result : undefined;
+      const alert = await alertOf(
+        facts,
+        refused
+          ? {
+              at: Date.now(),
+              from: refused.from,
+              to: refused.to,
+              kind: refused.refusal ?? "other",
+              reason: refused.reason ?? "",
+            }
+          : undefined
+      );
+      // The banner says a refusal; its line is still printed when the screen closes.
+      const events = line === undefined || (refused && alert) ? [] : [line];
       // A switch since the last refresh: drawn now from the new account (the stored forecast under
       // the real switch), and a fresh forecast asked for at once.
       const changed = noteSwitches(facts);
@@ -1381,6 +1438,7 @@ function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
         follow,
         ...(nextId ? { nextId } : {}),
         events,
+        ...(alert ? { alert } : {}),
         ...(panel ? { panel: await fullPanel(withSeenSwitch(facts), { defer: changed }) } : {}),
         ...(changed && panel ? { forecastWanted: true as const } : {}),
       };
