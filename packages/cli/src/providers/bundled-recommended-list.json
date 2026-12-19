@@ -2305,7 +2305,7 @@
         }
       }
     },
-    "fetchedAt": "2026-12-19T01:26:35.671Z",
+    "fetchedAt": "2026-12-19T02:50:02.763Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
@@ -2411,11 +2411,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261218223311178-2651061c"
+      "generationId": "g-20261219020940107-95830dba"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261218223311178-2651061c",
+  "catalogGenerationId": "g-20261219020940107-95830dba",
   "entries": [
     {
       "aggregators": [
@@ -6380,7 +6380,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-18T22:33:11.178Z",
+  "lastUpdated": "2026-12-19T02:09:40.107Z",
   "models": [],
   "plans": [
     {
@@ -7562,46 +7562,6 @@
       "id": "ollama-cloud",
       "inclusions": [
         {
-          "externalModelId": "glm-5.3-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "glm-5.3-flash",
-            "status": "mapped"
-          },
-          "sourceText": "glm-5.3-flash"
-        },
-        {
-          "externalModelId": "kimi-k3.1-pro",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "kimi-k3.1-pro",
-            "status": "mapped"
-          },
-          "sourceText": "kimi-k3.1-pro"
-        },
-        {
-          "externalModelId": "deepseek-v4.1-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "deepseek-v4.1-flash",
-            "status": "mapped"
-          },
-          "sourceText": "deepseek-v4.1-flash"
-        },
-        {
-          "externalModelId": "mimo-v2.6-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-flash",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-flash"
-        },
-        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7620,6 +7580,46 @@
             "status": "mapped"
           },
           "sourceText": "glm-5.4"
+        },
+        {
+          "externalModelId": "kimi-k3.1-pro",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "kimi-k3.1-pro",
+            "status": "mapped"
+          },
+          "sourceText": "kimi-k3.1-pro"
+        },
+        {
+          "externalModelId": "mimo-v2.6-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-flash",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-flash"
+        },
+        {
+          "externalModelId": "glm-5.3-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "glm-5.3-flash",
+            "status": "mapped"
+          },
+          "sourceText": "glm-5.3-flash"
+        },
+        {
+          "externalModelId": "deepseek-v4.1-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "deepseek-v4.1-flash",
+            "status": "mapped"
+          },
+          "sourceText": "deepseek-v4.1-flash"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7864,7 +7864,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261218223311178-2651061c",
+    "generationId": "g-20261219020940107-95830dba",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",
