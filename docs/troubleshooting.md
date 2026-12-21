@@ -26,17 +26,19 @@ which claudish
 claudish --version
 ```
 
-### "Node.js version too old"
+### "env: 'bun': No such file or directory"
 
-Claudish requires Node.js 18+.
+Bun is not on your `PATH`. The `claudish` command starts with `env -S bun`, so it needs Bun even when you installed it with npm. Node.js is not needed.
 
 ```bash
-node --version  # Should be 18.x or higher
+# macOS / Linux
+curl -fsSL https://bun.sh/install | bash
 
-# Update Node.js
-nvm install 20
-nvm use 20
+# Windows
+powershell -c "irm bun.sh/install.ps1 | iex"
 ```
+
+Open a new shell, then check `bun --version`. On Windows, `bun install -g claudish` needs Bun 1.4.4 or newer; `npm install -g claudish` works with any Bun.
 
 ### "Claude Code not installed"
 
