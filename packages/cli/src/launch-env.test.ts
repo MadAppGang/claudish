@@ -116,6 +116,16 @@ describe("every claudish launch path turns Bun's env-file autoload off", () => {
     expect(first).toBe(`#!/usr/bin/env -S bun ${NO_ENV_FILE_FLAG}`);
   });
 
+  // The launcher must start Bun through env -S with --no-env-file, so no Node is needed and no .env is autoloaded.
+  test("the npm launcher's shebang starts Bun with --no-env-file", () => {
+    const require = createRequire(import.meta.url);
+    const { NO_ENV_FILE_FLAG: LAUNCHER_FLAG } = require("../bin/env-files.cjs") as {
+      NO_ENV_FILE_FLAG: string;
+    };
+    const first = readFileSync(join(CLI_ROOT, "bin", "claudish.cjs"), "utf-8").split("\n")[0];
+    expect(first).toBe(`#!/usr/bin/env -S bun ${LAUNCHER_FLAG}`);
+  });
+
   test("both compiled-binary builds pass --no-compile-autoload-dotenv", () => {
     const pkg = JSON.parse(readFileSync(join(CLI_ROOT, "package.json"), "utf-8"));
     expect(pkg.scripts["build:binary"]).toContain("--compile --no-compile-autoload-dotenv");
