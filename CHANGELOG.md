@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.1] - 2026-12-21
+
+### Bug Fixes
+
+- start the claudish command under bun instead of node *(launcher)* ([`73cb87e`](https://github.com/MadAppGang/claudish/commit/73cb87ec011335979eab05df028daebe7faa82f3))
+
+### Documentation
+
+- state that claudish needs Bun on PATH and env -S([`2cb08df`](https://github.com/MadAppGang/claudish/commit/2cb08df2feeeac8ef6ed0918263e06ecd91398a2))
+- update CHANGELOG.md for v15.4.0([`f3a6993`](https://github.com/MadAppGang/claudish/commit/f3a69937d4a5ee0227b8b6157f3ce33c6ba09fde))
+
 ## [15.4.0] - 2026-12-19
 
 ### Documentation
