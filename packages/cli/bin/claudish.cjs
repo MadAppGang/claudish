@@ -1,8 +1,18 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S bun --no-env-file
 
-// Launcher script: checks for Bun runtime before starting claudish.
+// Launcher script: starts the claudish CLI under Bun.
 // Claudish uses Bun-specific APIs (bun:ffi for TUI, Bun.spawn, etc.)
 // so it cannot run under Node.js directly.
+//
+// Line 1 runs this file under Bun, through `env -S`, with --no-env-file so
+// Bun does not load the caller's .env files. It is not `node`: npm -g and
+// bun -g install this bin as a symlink on Linux and macOS, so line 1 alone
+// picks the interpreter, and a machine with Bun but no Node could not start.
+// It is not a /bin/sh polyglot either: npm's cmd-shim and Bun's Windows shim
+// read line 1 to build their wrappers, and neither can run /bin/sh on Windows.
+// `env` finds bun on PATH, so bun must be on PATH for this start.
+// Started as `node bin/claudish.cjs`, the file runs under Node; findBun()
+// and the missing-Bun message below serve that path.
 //
 // ── Why this is spawn() and not spawnSync() ──────────────────────────────────
 //

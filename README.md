@@ -101,6 +101,9 @@ bun install -g claudish
 ### Prerequisites
 
 - [Claude Code](https://claude.com/claude-code) - Claude CLI must be installed
+- [Bun](https://bun.sh) on your `PATH`, whichever way you install: the `claudish` command starts with `env -S bun`. Node.js is not needed.
+  - Windows: `bun install -g` needs Bun 1.4.4 or newer (an older Bun writes a shim that cannot start claudish); `npm install -g` works with any Bun.
+  - Linux: `env` must support `-S` (GNU coreutils 8.30 or newer). BusyBox `env` on Alpine does not; run `bun --no-env-file <package>/dist/index.js` there.
 - At least one API key:
   - [OpenRouter API Key](https://openrouter.ai/keys) - Access 100+ models (free tier available)
   - [Google Gemini API Key](https://aistudio.google.com/apikey) - For direct Gemini access

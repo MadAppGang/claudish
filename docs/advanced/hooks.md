@@ -94,9 +94,10 @@ child process. A few environment variables steer claudish rather than configure 
 parent claudish that started the process. No file in the working directory can set them:
 
 - claudish starts Bun with `--no-env-file`: the npm `claudish` command, the `dist/index.js`
-  shebang, and every claudish child it spawns. The shebang uses `env -S`, which GNU and BSD `env`
-  have and BusyBox `env` (Alpine) does not: there, use the npm `claudish` command or run
-  `bun --no-env-file dist/index.js`. The release binary is built with Bun's `.env`
+  shebang, and every claudish child it spawns. The npm `claudish` command and the `dist/index.js`
+  shebang both use `env -S`, which GNU `env` (coreutils 8.30 or newer) and BSD `env` have and
+  BusyBox `env` (Alpine) does not: there, run `bun --no-env-file <package>/dist/index.js`, where
+  `<package>` is the installed `claudish` package. The release binary is built with Bun's `.env`
   autoload off. So Bun reads none of `.env`, `.env.local`, `.env.<NODE_ENV>` or
   `.env.<NODE_ENV>.local`.
 - claudish reads `.env` in the working directory itself, and takes only provider API keys and
