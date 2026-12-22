@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.3] - 2026-12-22
+
+### Bug Fixes
+
+- add a Claude account when Claude Code's login has expired *(accounts)* ([`bfc964a`](https://github.com/MadAppGang/claudish/commit/bfc964a09d781574e4150149513e5c7e456e357c))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.2([`a3df762`](https://github.com/MadAppGang/claudish/commit/a3df762e4154d70bd8172803af0b4064414ce909))
+
 ## [15.4.2] - 2026-12-22
 
 ### Bug Fixes
