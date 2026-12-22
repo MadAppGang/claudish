@@ -10,10 +10,13 @@
  *    scratch `CLAUDE_CONFIG_DIR`. The login keychain is then out of reach for the
  *    process: every `security` call names the file, and the file's conditions
  *    are checked again, on the file as it is then, before each call.
- * 2. `CLAUDISH_DISABLE_KEYCHAIN=1`: `<CLAUDE_CONFIG_DIR>/.credentials.json`. No
- *    `security` call at all.
- * 3. The login keychain, only when `HOME` is the account database's home and no
- *    test marker is set, checked again before every `security` call.
+ * 2. The login file, `<config directory>/.credentials.json`, with no `security`
+ *    call at all. `CLAUDISH_DISABLE_KEYCHAIN=1` selects it on every platform, only
+ *    in a scratch `CLAUDE_CONFIG_DIR`. Linux uses it without that variable too,
+ *    only when `HOME` is the account database's home and no test marker is set,
+ *    checked again before every read and write.
+ * 3. The login keychain, on macOS, under the same `HOME` and test marker
+ *    conditions, checked again before every `security` call.
  *
  * A read is never killed: `security` may be showing the access dialog, and a
  * `security` killed mid-transaction once restarted `securityd` for the whole
@@ -358,7 +361,7 @@ interface GrantState {
 /** Every grant this process made, with what its checks rest on. */
 const issued = new WeakMap<ClaudeCodeItemGrant, GrantState>();
 
-/** Set (even empty) means a test drives this process; it never reaches the login keychain. */
+/** Set (even empty) means a test drives this process; it never reaches the user's own login. */
 const TEST_MARKERS = [
   "NODE_ENV",
   "CLAUDISH_GUARD_RUN_HOME",
@@ -375,6 +378,11 @@ const CONTROL = {
 const ITEM_UNAVAILABLE =
   "claudish does not touch the Keychain with CLAUDISH_DISABLE_KEYCHAIN=1, and Claude Code keeps " +
   "its login there, so `import` and `use` are unavailable.";
+
+/** The same refusal where Claude Code keeps its login in a file. */
+const DEFAULT_LOGIN_FILE_REFUSED =
+  "With CLAUDISH_DISABLE_KEYCHAIN=1 claudish does not touch the login in ~/.claude. Unset " +
+  "CLAUDISH_DISABLE_KEYCHAIN, or set CLAUDE_CONFIG_DIR to a directory other than ~/.claude.";
 
 function isSymlink(path: string): boolean {
   try {
@@ -403,10 +411,11 @@ function markerOf(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /** Why `claudeCodeItemBinding` answered null, in the order it decides. */
-function bindingProblem(env: NodeJS.ProcessEnv, cwd: string): string {
+function bindingProblem(env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform): string {
   if (env.CLAUDE_CONFIG_DIR === "") return "CLAUDE_CONFIG_DIR is set but empty";
   if (claudeCodeSecureStorageServices("-credentials", env, cwd).length !== 1) {
-    return "the Keychain service Claude Code uses for this CLAUDE_CONFIG_DIR is not certain";
+    const used = platform === "darwin" ? "Keychain service" : "login";
+    return `the ${used} Claude Code uses for this CLAUDE_CONFIG_DIR is not certain`;
   }
   if (env.USER === undefined || !/^[a-zA-Z0-9._-]+$/.test(env.USER)) {
     return "$USER is unset or holds characters Claude Code replaces";
@@ -481,21 +490,36 @@ function keychainFileTarget(env: NodeJS.ProcessEnv, binding: ItemBinding, realHo
   }
 }
 
+/** The conditions of the user's own login, `target`: the real home and no test marker. */
+function ownLoginAllowed(env: NodeJS.ProcessEnv, realHome: string, target: string): void {
+  if (!env.HOME) refuse(`HOME is not set, so ${target} is not touched.`);
+  const home = realOrNull(env.HOME);
+  if (home === null || home !== (realOrNull(realHome) ?? realHome)) {
+    refuse(
+      `HOME (${env.HOME}) is not this user's home directory (${realHome}), so ${target} is not touched.`
+    );
+  }
+  const marker = markerOf(env);
+  if (marker) refuse(`${marker} is set: a test never touches ${target}.`);
+}
+
+/**
+ * The login file's conditions that can change after the grant. With
+ * `CLAUDISH_DISABLE_KEYCHAIN=1` there are none here: the grant allowed only a
+ * scratch directory.
+ */
+function loginFileAllowed(env: NodeJS.ProcessEnv, realHome: string): void {
+  if (env.CLAUDISH_DISABLE_KEYCHAIN === "1") return;
+  ownLoginAllowed(env, realHome, "Claude Code's login file");
+}
+
 /** The login keychain's conditions: the real home, no test marker, no file login beside it. */
 function loginKeychainAllowed(
   env: NodeJS.ProcessEnv,
   binding: ItemBinding,
   realHome: string
 ): void {
-  if (!env.HOME) refuse("HOME is not set, so the login keychain is not touched.");
-  const home = realOrNull(env.HOME);
-  if (home === null || home !== (realOrNull(realHome) ?? realHome)) {
-    refuse(
-      `HOME (${env.HOME}) is not this user's home directory (${realHome}), so the login keychain is not touched.`
-    );
-  }
-  const marker = markerOf(env);
-  if (marker) refuse(`${marker} is set: a test never touches the login keychain.`);
+  ownLoginAllowed(env, realHome, "the login keychain");
   const file = join(binding.configDir, ".credentials.json");
   const held = claudeFileLogin(file);
   if (held === "login") {
@@ -525,6 +549,9 @@ export function grantClaudeCodeItemAccess(
   const deps = given ?? realClaudeCodeItemDeps(grantEnv);
   const backend = claudeCodeItemBackend(env, deps.platform);
   if (backend === null) {
+    if (env.CLAUDISH_KEYCHAIN_FILE !== undefined) {
+      refuse("CLAUDISH_KEYCHAIN_FILE works only on macOS. Unset it to reach Claude Code's login.");
+    }
     refuse(
       "Claude Code's login is reached here only with CLAUDISH_DISABLE_KEYCHAIN=1 and CLAUDE_CONFIG_DIR set."
     );
@@ -538,7 +565,9 @@ export function grantClaudeCodeItemAccess(
   }
   const binding = claudeCodeItemBinding(env, cwd, { platform: deps.platform });
   if (binding === null)
-    refuse(`Claude Code's login item is not one certain item: ${bindingProblem(env, cwd)}.`);
+    refuse(
+      `Claude Code's login item is not one certain item: ${bindingProblem(env, cwd, deps.platform)}.`
+    );
   if (
     [binding.service, binding.keychainAccount, binding.configDir, binding.keychainFile ?? ""].some(
       (value) => CONTROL.test(value)
@@ -550,7 +579,10 @@ export function grantClaudeCodeItemAccess(
   if (backend === "keychain-file") {
     keychainFileTarget(env, binding, realHome);
   } else if (backend === "credentials-file") {
-    if (!scratchConfigDir(env, binding, realHome)) refuse(ITEM_UNAVAILABLE);
+    if (env.CLAUDISH_DISABLE_KEYCHAIN === "1" && !scratchConfigDir(env, binding, realHome)) {
+      refuse(deps.platform === "darwin" ? ITEM_UNAVAILABLE : DEFAULT_LOGIN_FILE_REFUSED);
+    }
+    loginFileAllowed(env, realHome);
   } else {
     loginKeychainAllowed(env, binding, realHome);
   }
@@ -706,6 +738,7 @@ export async function readClaudeCodeItem(
 ): Promise<ClaudeCodeItem | null> {
   const state = checked(grant, binding);
   if (binding.backend === "credentials-file") {
+    loginFileAllowed(state.env, state.realHome);
     const file = join(binding.configDir, ".credentials.json");
     if (!existsSync(file) && !isSymlink(file)) return null;
     const identity = loginFileIdentity(binding);
@@ -886,6 +919,7 @@ function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void
   } else if (binding.backend === "login-keychain") {
     loginKeychainAllowed(state.env, binding, state.realHome);
   } else {
+    loginFileAllowed(state.env, state.realHome);
     loginFileIdentity(binding);
   }
 }

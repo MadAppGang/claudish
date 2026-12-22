@@ -269,14 +269,14 @@
           ]
         }
       },
-      "claude-opus-5-5": {
+      "claude-opus-5-6": {
         "code_review": {
           "basis": "owner_choice",
           "effort": "medium",
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -288,7 +288,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -300,7 +300,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -312,31 +312,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "implementation": {
-          "basis": "benchmark_knee",
-          "effort": "max",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "long_context": {
-          "basis": "benchmark_knee",
-          "effort": "low",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -348,7 +324,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -360,19 +336,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "tool_automation": {
-          "basis": "benchmark_knee",
-          "effort": "max",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-opus-5-5",
+              "externalModelId": "claude-opus-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -1550,14 +1514,14 @@
           ]
         }
       },
-      "minimax-m4": {
+      "minimax-m3.1-flash": {
         "code_review": {
           "basis": "owner_choice",
           "effort": "max",
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1569,7 +1533,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1581,7 +1545,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1593,7 +1557,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1605,7 +1569,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1617,7 +1581,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1629,7 +1593,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1641,7 +1605,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1653,7 +1617,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1665,7 +1629,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1677,33 +1641,193 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M4",
+              "externalModelId": "MiniMax-M3.1-Flash",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
           ]
         }
       },
-      "muse-glimmer-1.5": {
+      "muse-spark-1.3": {
         "code_review": {
           "basis": "owner_choice",
           "effort": "xhigh",
-          "sendableOn": []
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
         },
         "debugging": {
           "basis": "owner_choice",
           "effort": "xhigh",
-          "sendableOn": []
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
         },
         "frontend_ui": {
           "basis": "owner_choice",
           "effort": "xhigh",
-          "sendableOn": []
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "implementation": {
+          "basis": "benchmark_knee",
+          "effort": "xhigh",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "long_context": {
+          "basis": "benchmark_knee",
+          "effort": "xhigh",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "planning": {
+          "basis": "owner_choice",
+          "effort": "max",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
         },
         "quick_edit": {
           "basis": "vendor_guidance",
           "effort": "low",
-          "sendableOn": []
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "research": {
+          "basis": "benchmark_knee",
+          "effort": "xhigh",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "terminal_ops": {
+          "basis": "benchmark_knee",
+          "effort": "xhigh",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
+        },
+        "tool_automation": {
+          "basis": "benchmark_knee",
+          "effort": "max",
+          "sendableOn": [
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            },
+            {
+              "encoding": "request_parameter",
+              "externalModelId": "muse-spark-1.3-contributor",
+              "routeId": "meta",
+              "routeProfileId": "muse-code-subscription"
+            }
+          ]
         }
       },
       "muse-wonder-full": {
@@ -1888,92 +2012,6 @@
           ]
         }
       },
-      "qwen4-35b-a3b": {
-        "code_review": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "debugging": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "default": {
-          "basis": "vendor_default",
-          "effort": "high",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "frontend_ui": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "implementation": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "planning": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        },
-        "research": {
-          "basis": "owner_choice",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "qwen4-35b-a3b",
-              "routeId": "qwen",
-              "routeProfileId": "dashscope-direct"
-            }
-          ]
-        }
-      },
       "qwen4-max": {
         "code_review": {
           "basis": "owner_choice",
@@ -2097,13 +2135,13 @@
         }
       }
     },
-    "fetchedAt": "2026-12-21T12:58:33.612Z",
+    "fetchedAt": "2026-12-22T08:08:04.701Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
       "entries": [
         {
-          "modelId": "claude-opus-5-5",
+          "modelId": "claude-opus-5-6",
           "tier": "flagship"
         },
         {
@@ -2127,7 +2165,7 @@
           "tier": "flagship"
         },
         {
-          "modelId": "minimax-m4",
+          "modelId": "minimax-m3.1-flash",
           "tier": "flagship"
         },
         {
@@ -2171,7 +2209,7 @@
           "tier": "lightweight"
         },
         {
-          "modelId": "muse-glimmer-1.5",
+          "modelId": "muse-spark-1.3",
           "tier": "lightweight"
         },
         {
@@ -2203,11 +2241,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261221122215717-bdb71324"
+      "generationId": "g-20261222055611056-467f2ca1"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261221122215717-bdb71324",
+  "catalogGenerationId": "g-20261222055611056-467f2ca1",
   "entries": [
     {
       "aggregators": [
@@ -2335,13 +2373,20 @@
               "status": "supported"
             },
             "speed": {
-              "status": "unknown"
+              "access": "open",
+              "default": "standard",
+              "echo": "/usage/speed",
+              "headers": [],
+              "path": "/speed",
+              "status": "supported",
+              "values": {
+                "fast": "fast",
+                "standard": "standard"
+              }
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -2358,7 +2403,8 @@
       "displayName": "Claude Fable 5.2",
       "endpoints": {
         "anthropic": {
-          "api": "anthropic-messages"
+          "api": "anthropic-messages",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -2644,10 +2690,10 @@
     {
       "aggregators": [
         {
-          "externalModelId": "claude-opus-5-5",
+          "externalModelId": "claude-opus-5-6",
           "reasoning": {
             "mode": {
-              "status": "rejected"
+              "status": "unknown"
             },
             "request": {
               "api": "anthropic-messages",
@@ -2693,30 +2739,22 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "path": "/reasoning/mode",
-                "status": "rejected"
+                "status": "unknown"
               },
               "status": "supported"
             },
             "speed": {
-              "access": "usage-credits",
-              "default": "standard",
-              "echo": "/usage/speed",
-              "headers": [],
-              "path": "/speed",
-              "status": "supported",
-              "values": {
-                "fast": "fast",
-                "standard": "standard"
-              }
+              "status": "unknown"
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": "ok"
+            "toolsWithReasoning": {
+              "status": "unknown"
+            }
           }
         },
         {
-          "externalModelId": "claude-opus-5-5",
+          "externalModelId": "claude-opus-5-6",
           "pricing": {
             "cachedRead": 0.2,
             "input": 4,
@@ -2725,7 +2763,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "rejected"
+              "status": "unknown"
             },
             "request": {
               "api": "anthropic-messages",
@@ -2771,44 +2809,31 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "path": "/reasoning/mode",
-                "status": "rejected"
+                "status": "unknown"
               },
               "status": "supported"
             },
             "speed": {
-              "access": "open",
-              "default": "standard",
-              "echo": "/usage/speed",
-              "headers": [],
-              "path": "/speed",
-              "status": "supported",
-              "values": {
-                "fast": "fast",
-                "standard": "standard"
-              }
+              "status": "unknown"
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": "ok"
+            "toolsWithReasoning": {
+              "status": "unknown"
+            }
           }
         }
       ],
       "aliases": [
-        "anthropic/claude-opus-5.5",
-        "claude-opus-5-5-low",
-        "claude-opus-5-5-medium",
-        "claude-opus-5-5-high",
-        "claude-opus-5-5-max",
-        "claude-opus-5-5-xhigh"
+        "anthropic/claude-opus-5.6",
+        "claude-opus-5.6"
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "Claude Opus 5.5",
+      "displayName": "Claude Opus 5.6",
       "endpoints": {
         "anthropic": {
-          "api": "anthropic-messages",
-          "toolsWithReasoning": "ok"
+          "api": "anthropic-messages"
         }
       },
       "inputModalities": [
@@ -2816,7 +2841,7 @@
         "text"
       ],
       "maxOutputTokens": 128000,
-      "modelId": "claude-opus-5-5",
+      "modelId": "claude-opus-5-6",
       "outputModalities": [
         "text"
       ],
@@ -2835,12 +2860,10 @@
         "supported": true,
         "supportsBudgetTokens": false
       },
-      "releaseDate": "2026-09-22",
+      "releaseDate": "2026-12-21",
       "status": "active",
       "subscriptionPlanIds": [
         "anthropic-claude-code",
-        "cognition-devin",
-        "google-antigravity",
         "llm-gateway-devpass"
       ],
       "supportsTools": true,
@@ -3025,9 +3048,9 @@
       "aliases": [
         "anthropic/claude-sonnet-5.5",
         "claude-sonnet-5.5",
-        "claude-sonnet-5-5-low",
-        "claude-sonnet-5-5-medium",
         "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-low",
         "claude-sonnet-5-5-max",
         "claude-sonnet-5-5-xhigh"
       ],
@@ -3285,9 +3308,7 @@
             "tokenParam": {
               "status": "not_applicable"
             },
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -3302,7 +3323,8 @@
       "displayName": "Gemini 4 Carbon",
       "endpoints": {
         "gemini": {
-          "api": "gemini"
+          "api": "gemini",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -3443,25 +3465,24 @@
             "tokenParam": {
               "status": "not_applicable"
             },
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
       "aliases": [
         "google/gemini-4-hydrogen",
         "gemini-4-hydrogen-high",
-        "gemini-4-hydrogen-xhigh",
         "gemini-4-hydrogen-low",
-        "gemini-4-hydrogen-medium"
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-xhigh"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
       "displayName": "Gemini 4 Hydrogen",
       "endpoints": {
         "gemini": {
-          "api": "gemini"
+          "api": "gemini",
+          "toolsWithReasoning": "ok"
         }
       },
       "maxOutputTokens": 65536,
@@ -3541,7 +3562,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "status": "rejected"
             },
             "request": {
               "api": "gemini",
@@ -3585,7 +3606,8 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "status": "unknown"
+                "path": "/reasoning/mode",
+                "status": "rejected"
               },
               "status": "supported"
             },
@@ -3602,10 +3624,10 @@
       ],
       "aliases": [
         "google/gemini-4-neon",
+        "gemini-4-neon-high",
         "gemini-4-neon-medium",
-        "gemini-4-neon-xhigh",
         "gemini-4-neon-low",
-        "gemini-4-neon-high"
+        "gemini-4-neon-xhigh"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3875,9 +3897,7 @@
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         },
         {
@@ -3954,7 +3974,8 @@
       "displayName": "GLM-5.4",
       "endpoints": {
         "openai": {
-          "api": "chat-completions"
+          "api": "chat-completions",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -4600,7 +4621,12 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "default": "standard",
+              "status": "supported",
+              "values": [
+                "standard",
+                "pro"
+              ]
             },
             "request": {
               "api": "responses",
@@ -4646,7 +4672,16 @@
                 "status": "unknown"
               },
               "mode": {
-                "status": "unknown"
+                "access": "open",
+                "default": "standard",
+                "echo": "/reasoning/mode",
+                "headers": [],
+                "path": "/reasoning/mode",
+                "status": "supported",
+                "values": {
+                  "pro": "pro",
+                  "standard": "standard"
+                }
               },
               "status": "supported"
             },
@@ -4655,9 +4690,7 @@
             },
             "status": "known",
             "tokenParam": "max_output_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -4674,7 +4707,8 @@
       "displayName": "GPT-6.2 Sol",
       "endpoints": {
         "openai": {
-          "api": "responses"
+          "api": "responses",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -4886,9 +4920,7 @@
             },
             "status": "known",
             "tokenParam": "max_output_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -4900,7 +4932,8 @@
       "displayName": "GPT-6.3-Astra",
       "endpoints": {
         "openai": {
-          "api": "responses"
+          "api": "responses",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -5057,6 +5090,7 @@
       ],
       "aliases": [
         "moonshotai/kimi-k3.1-pro",
+        "moonshotai/kimi-k3.1-pro:tee",
         "moonshotai/Kimi-K3.1-Pro",
         "accounts/fireworks/models/kimi-k3p1-pro",
         "k3.1-pro",
@@ -5329,7 +5363,7 @@
     {
       "aggregators": [
         {
-          "externalModelId": "MiniMax-M4",
+          "externalModelId": "MiniMax-M3.1-Flash",
           "reasoning": {
             "mode": {
               "status": "unknown"
@@ -5400,17 +5434,14 @@
           }
         },
         {
-          "externalModelId": "MiniMax-M4",
+          "externalModelId": "MiniMax-M3.1-Flash",
           "pricing": {
-            "cachedRead": 0.05,
-            "input": 0.8,
-            "output": 3.1,
+            "cachedRead": 0.015,
+            "input": 0.15,
+            "output": 0.6,
             "type": "flat"
           },
           "reasoning": {
-            "mode": {
-              "status": "unknown"
-            },
             "request": {
               "api": "chat-completions",
               "effort": {
@@ -5464,7 +5495,7 @@
                 }
               ],
               "mode": {
-                "status": "unknown"
+                "status": "not_applicable"
               },
               "status": "supported"
             },
@@ -5480,13 +5511,15 @@
         }
       ],
       "aliases": [
-        "minimax/minimax-m4",
-        "accounts/fireworks/models/minimax-m4",
-        "MiniMax-M4"
+        "minimax/minimax-m3.1-flash",
+        "MiniMaxAI/MiniMax-M3.1-Flash",
+        "accounts/fireworks/models/minimax-m3p1-flash",
+        "MiniMax-M3.1-Flash",
+        "minimax-m3.1-flash-e"
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "MiniMax M4",
+      "displayName": "MiniMax M3.1 Flash",
       "endpoints": {
         "openai": {
           "api": "chat-completions"
@@ -5497,7 +5530,7 @@
         "text",
         "video"
       ],
-      "modelId": "minimax-m4",
+      "modelId": "minimax-m3.1-flash",
       "outputModalities": [
         "text"
       ],
@@ -5515,11 +5548,12 @@
         "mandatory": true,
         "supported": true
       },
-      "releaseDate": "2026-12-03",
+      "releaseDate": "2026-10-19",
       "status": "active",
       "subscriptionPlanIds": [
         "llm-gateway-devpass",
         "minimax-token-plan",
+        "ollama-cloud",
         "opencode-go"
       ],
       "supportsTools": true,
@@ -5529,39 +5563,231 @@
       "videoOutput": false
     },
     {
-      "aggregators": [],
+      "aggregators": [
+        {
+          "contentUse": "standard",
+          "externalModelId": "muse-spark-1.3",
+          "pricing": {
+            "cachedRead": 0.15,
+            "input": 1.25,
+            "output": 4.25,
+            "type": "flat"
+          },
+          "reasoning": {
+            "request": {
+              "api": "responses",
+              "effort": {
+                "path": "/reasoning/effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max",
+                  "medium": "medium",
+                  "minimal": "minimal",
+                  "xhigh": "xhigh"
+                }
+              },
+              "status": "supported"
+            }
+          },
+          "route": {
+            "routeId": "meta",
+            "routeProfileId": "direct-api"
+          },
+          "routeStatus": "mapped",
+          "sourceProviderId": "meta",
+          "wire": {
+            "api": "responses",
+            "evidence": [],
+            "reasoning": {
+              "disable": {
+                "status": "unknown"
+              },
+              "effort": {
+                "default": {
+                  "status": "unknown"
+                },
+                "path": "/reasoning/effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max",
+                  "medium": "medium",
+                  "minimal": "minimal",
+                  "xhigh": "xhigh"
+                }
+              },
+              "enable": {
+                "status": "unknown"
+              },
+              "mode": {
+                "status": "not_applicable"
+              },
+              "status": "supported"
+            },
+            "speed": {
+              "status": "not_applicable"
+            },
+            "status": "known",
+            "tokenParam": "max_output_tokens",
+            "toolsWithReasoning": "ok"
+          }
+        },
+        {
+          "contentUse": "standard",
+          "externalModelId": "muse-spark-1.3",
+          "limits": {
+            "contextWindow": 1007997,
+            "maxOutputTokens": 128000
+          },
+          "reasoning": {
+            "request": {
+              "status": "unknown"
+            }
+          },
+          "route": {
+            "routeId": "meta",
+            "routeProfileId": "muse-code-subscription"
+          },
+          "routeStatus": "mapped",
+          "sourceProviderId": "meta-muse-code",
+          "wire": {
+            "api": "responses",
+            "evidence": [],
+            "reasoning": {
+              "disable": {
+                "status": "not_applicable"
+              },
+              "effort": {
+                "default": "high",
+                "path": "/reasoning/effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max",
+                  "medium": "medium",
+                  "minimal": "minimal",
+                  "xhigh": "xhigh"
+                }
+              },
+              "enable": {
+                "status": "not_applicable"
+              },
+              "mode": {
+                "status": "not_applicable"
+              },
+              "status": "supported"
+            },
+            "speed": {
+              "status": "not_applicable"
+            },
+            "status": "known",
+            "tokenParam": "max_output_tokens",
+            "toolsWithReasoning": "ok"
+          }
+        },
+        {
+          "contentUse": "contributor",
+          "externalModelId": "muse-spark-1.3-contributor",
+          "limits": {
+            "contextWindow": 1007997,
+            "maxOutputTokens": 128000
+          },
+          "reasoning": {
+            "request": {
+              "status": "unknown"
+            }
+          },
+          "route": {
+            "routeId": "meta",
+            "routeProfileId": "muse-code-subscription"
+          },
+          "routeStatus": "mapped",
+          "sourceProviderId": "meta-muse-code",
+          "wire": {
+            "api": "responses",
+            "evidence": [],
+            "reasoning": {
+              "disable": {
+                "status": "not_applicable"
+              },
+              "effort": {
+                "default": "high",
+                "path": "/reasoning/effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max",
+                  "medium": "medium",
+                  "minimal": "minimal",
+                  "xhigh": "xhigh"
+                }
+              },
+              "enable": {
+                "status": "not_applicable"
+              },
+              "mode": {
+                "status": "not_applicable"
+              },
+              "status": "supported"
+            },
+            "speed": {
+              "status": "not_applicable"
+            },
+            "status": "known",
+            "tokenParam": "max_output_tokens",
+            "toolsWithReasoning": "ok"
+          }
+        }
+      ],
       "aliases": [
-        "meta/muse-glimmer-1.5"
+        "meta/muse-spark-1.3",
+        "muse-spark-1.3-contributor"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
-      "displayName": "Muse Glimmer 1.5",
+      "displayName": "Muse Spark 1.3",
+      "endpoints": {
+        "openai": {
+          "api": "responses",
+          "toolsWithReasoning": "ok"
+        }
+      },
       "inputModalities": [
+        "audio",
+        "file",
         "image",
         "text",
         "video"
       ],
-      "modelId": "muse-glimmer-1.5",
+      "modelId": "muse-spark-1.3",
       "outputModalities": [
         "text"
       ],
       "provider": "meta",
       "reasoning": {
         "control": "effort",
-        "defaultEffort": "medium",
         "efforts": [
+          "max",
           "xhigh",
           "high",
           "medium",
-          "low"
+          "low",
+          "minimal"
         ],
         "mandatory": true,
         "supported": true
       },
-      "releaseDate": "2026-12-18",
+      "releaseDate": "2026-09-02",
       "status": "active",
+      "subscriptionPlanIds": [
+        "llm-gateway-devpass",
+        "meta-muse-code"
+      ],
+      "supportsThinking": true,
       "supportsTools": true,
       "supportsVision": true,
+      "tokenParam": "max_output_tokens",
       "videoInput": true,
       "videoOutput": false
     },
@@ -5792,6 +6018,35 @@
             "tokenParam": "max_completion_tokens",
             "toolsWithReasoning": "ok"
           }
+        },
+        {
+          "externalModelId": "qwen4-35b-a3b",
+          "reasoning": {
+            "request": {
+              "status": "unknown"
+            }
+          },
+          "route": {
+            "routeId": "qwen",
+            "routeProfileId": "qwencloud-token-plan"
+          },
+          "routeStatus": "mapped",
+          "sourceProviderId": "qwen-cloud",
+          "wire": {
+            "api": "chat-completions",
+            "evidence": [],
+            "reasoning": {
+              "status": "unknown"
+            },
+            "speed": {
+              "status": "not_applicable"
+            },
+            "status": "known",
+            "tokenParam": "max_completion_tokens",
+            "toolsWithReasoning": {
+              "status": "unknown"
+            }
+          }
         }
       ],
       "aliases": [
@@ -5832,6 +6087,8 @@
       "releaseDate": "2026-12-04",
       "status": "active",
       "subscriptionPlanIds": [
+        "alibaba-token-plan-individual",
+        "alibaba-token-plan-team-edition",
         "llm-gateway-devpass"
       ],
       "supportsThinking": true,
@@ -6006,7 +6263,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-21T12:22:15.717Z",
+  "lastUpdated": "2026-12-22T05:56:11.056Z",
   "models": [],
   "plans": [
     {
@@ -6034,6 +6291,16 @@
             "status": "mapped"
           },
           "sourceText": "qwen4-max"
+        },
+        {
+          "externalModelId": "qwen4-35b-a3b",
+          "kind": "provider_model",
+          "provider": "qwencloud",
+          "resolution": {
+            "modelId": "qwen4-35b-a3b",
+            "status": "mapped"
+          },
+          "sourceText": "qwen4-35b-a3b"
         },
         {
           "externalModelId": "glm-5.4",
@@ -6079,6 +6346,16 @@
           "sourceText": "qwen4-max"
         },
         {
+          "externalModelId": "qwen4-35b-a3b",
+          "kind": "provider_model",
+          "provider": "qwencloud",
+          "resolution": {
+            "modelId": "qwen4-35b-a3b",
+            "status": "mapped"
+          },
+          "sourceText": "qwen4-35b-a3b"
+        },
+        {
           "externalModelId": "deepseek-v4.1-flash",
           "kind": "provider_model",
           "provider": "qwencloud",
@@ -6122,6 +6399,26 @@
       "id": "anthropic-claude-code",
       "inclusions": [
         {
+          "externalModelId": "claude-opus-5-6",
+          "kind": "provider_model",
+          "provider": "anthropic",
+          "resolution": {
+            "modelId": "claude-opus-5-6",
+            "status": "mapped"
+          },
+          "sourceText": "Opus 5.6"
+        },
+        {
+          "externalModelId": "claude-haiku-5-5",
+          "kind": "provider_model",
+          "provider": "anthropic",
+          "resolution": {
+            "modelId": "claude-haiku-5-5",
+            "status": "mapped"
+          },
+          "sourceText": "Haiku 5.5"
+        },
+        {
           "externalModelId": "claude-fable-5-2",
           "kind": "provider_model",
           "provider": "anthropic",
@@ -6132,16 +6429,6 @@
           "sourceText": "claude-fable-5-2"
         },
         {
-          "externalModelId": "claude-haiku-5-5",
-          "kind": "provider_model",
-          "provider": "anthropic",
-          "resolution": {
-            "modelId": "claude-haiku-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-haiku-5-5"
-        },
-        {
           "externalModelId": "claude-sonnet-5-5",
           "kind": "provider_model",
           "provider": "anthropic",
@@ -6150,16 +6437,6 @@
             "status": "mapped"
           },
           "sourceText": "claude-sonnet-5-5"
-        },
-        {
-          "externalModelId": "claude-opus-5-5",
-          "kind": "provider_model",
-          "provider": "anthropic",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-opus-5-5"
         }
       ],
       "modelDiscovery": "catalog",
@@ -6293,56 +6570,6 @@
             "status": "mapped"
           },
           "sourceText": "Claude Haiku 5.5 XHigh"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-high",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Opus 5.5 High"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-low",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Opus 5.5 Low"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-max",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Opus 5.5 Max"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-medium",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Opus 5.5 Medium"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-xhigh",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Opus 5.5 XHigh"
         },
         {
           "externalModelId": "claude-sonnet-5-5-high",
@@ -6687,6 +6914,16 @@
       "id": "google-antigravity",
       "inclusions": [
         {
+          "externalModelId": "gemini-4-neon-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-neon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-neon-high"
+        },
+        {
           "externalModelId": "gemini-4-carbon-medium",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -6707,26 +6944,6 @@
           "sourceText": "gemini-4-neon-medium"
         },
         {
-          "externalModelId": "claude-sonnet-5-5-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-low"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-medium"
-        },
-        {
           "externalModelId": "gemini-4-hydrogen-high",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -6735,106 +6952,6 @@
             "status": "mapped"
           },
           "sourceText": "gemini-4-hydrogen-high"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-xhigh",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-xhigh"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-low"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-opus-5-5-low"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-low"
-        },
-        {
-          "externalModelId": "gemini-4-neon-xhigh",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-neon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-neon-xhigh"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-high"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-opus-5-5-medium"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-high"
-        },
-        {
-          "externalModelId": "claude-opus-5-5-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-opus-5-5-high"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-medium"
         },
         {
           "externalModelId": "gemini-4-neon-low",
@@ -6847,14 +6964,94 @@
           "sourceText": "gemini-4-neon-low"
         },
         {
-          "externalModelId": "gemini-4-neon-high",
+          "externalModelId": "gemini-4-carbon-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-low"
+        },
+        {
+          "externalModelId": "claude-sonnet-5-5-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "claude-sonnet-5-5",
+            "status": "mapped"
+          },
+          "sourceText": "claude-sonnet-5-5-high"
+        },
+        {
+          "externalModelId": "gemini-4-neon-xhigh",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
             "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-neon-high"
+          "sourceText": "gemini-4-neon-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-low"
+        },
+        {
+          "externalModelId": "claude-sonnet-5-5-medium",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "claude-sonnet-5-5",
+            "status": "mapped"
+          },
+          "sourceText": "claude-sonnet-5-5-medium"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-medium",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-medium"
+        },
+        {
+          "externalModelId": "claude-sonnet-5-5-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "claude-sonnet-5-5",
+            "status": "mapped"
+          },
+          "sourceText": "claude-sonnet-5-5-low"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-xhigh",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-high"
         }
       ],
       "modelDiscovery": "client",
@@ -6893,6 +7090,16 @@
       "id": "llm-gateway-devpass",
       "inclusions": [
         {
+          "externalModelId": "claude-opus-5-6",
+          "kind": "provider_model",
+          "provider": "llmgateway",
+          "resolution": {
+            "modelId": "claude-opus-5-6",
+            "status": "mapped"
+          },
+          "sourceText": "claude-opus-5-6"
+        },
+        {
           "externalModelId": "gpt-6.3-astra",
           "kind": "provider_model",
           "provider": "llmgateway",
@@ -6911,16 +7118,6 @@
             "status": "mapped"
           },
           "sourceText": "qwen4-35b-a3b"
-        },
-        {
-          "externalModelId": "minimax-m4",
-          "kind": "provider_model",
-          "provider": "llmgateway",
-          "resolution": {
-            "modelId": "minimax-m4",
-            "status": "mapped"
-          },
-          "sourceText": "minimax-m4"
         },
         {
           "externalModelId": "glm-5.4",
@@ -7003,6 +7200,16 @@
           "sourceText": "kimi-k3.1-pro"
         },
         {
+          "externalModelId": "minimax-m3.1-flash",
+          "kind": "provider_model",
+          "provider": "llmgateway",
+          "resolution": {
+            "modelId": "minimax-m3.1-flash",
+            "status": "mapped"
+          },
+          "sourceText": "minimax-m3.1-flash"
+        },
+        {
           "externalModelId": "gpt-6.1-terra",
           "kind": "provider_model",
           "provider": "llmgateway",
@@ -7043,16 +7250,6 @@
           "sourceText": "gpt-6-luna"
         },
         {
-          "externalModelId": "claude-opus-5-5",
-          "kind": "provider_model",
-          "provider": "llmgateway",
-          "resolution": {
-            "modelId": "claude-opus-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-opus-5-5"
-        },
-        {
           "externalModelId": "mimo-v2.6-flash",
           "kind": "provider_model",
           "provider": "llmgateway",
@@ -7081,6 +7278,16 @@
             "status": "mapped"
           },
           "sourceText": "deepseek-v4.1-flash"
+        },
+        {
+          "externalModelId": "muse-spark-1.3",
+          "kind": "provider_model",
+          "provider": "llmgateway",
+          "resolution": {
+            "modelId": "muse-spark-1.3",
+            "status": "mapped"
+          },
+          "sourceText": "muse-spark-1.3"
         },
         {
           "externalModelId": "glm-5.3-flash",
@@ -7121,6 +7328,26 @@
             "status": "mapped"
           },
           "sourceText": "muse-wonder-full-1.0"
+        },
+        {
+          "externalModelId": "muse-spark-1.3-contributor",
+          "kind": "provider_model",
+          "provider": "meta-muse-code",
+          "resolution": {
+            "modelId": "muse-spark-1.3",
+            "status": "mapped"
+          },
+          "sourceText": "muse-spark-1.3-contributor"
+        },
+        {
+          "externalModelId": "muse-spark-1.3",
+          "kind": "provider_model",
+          "provider": "meta-muse-code",
+          "resolution": {
+            "modelId": "muse-spark-1.3",
+            "status": "mapped"
+          },
+          "sourceText": "muse-spark-1.3"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7136,14 +7363,14 @@
       "id": "minimax-token-plan",
       "inclusions": [
         {
-          "externalModelId": "MiniMax-M4",
+          "externalModelId": "MiniMax-M3.1-Flash",
           "kind": "provider_model",
           "provider": "minimax",
           "resolution": {
-            "modelId": "minimax-m4",
+            "modelId": "minimax-m3.1-flash",
             "status": "mapped"
           },
-          "sourceText": "MiniMax-M4"
+          "sourceText": "MiniMax-M3.1-Flash"
         }
       ],
       "modelDiscovery": "hybrid",
@@ -7167,36 +7394,6 @@
       "contractVersion": 3,
       "id": "ollama-cloud",
       "inclusions": [
-        {
-          "externalModelId": "mimo-v2.6-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-flash",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-flash"
-        },
-        {
-          "externalModelId": "mimo-v2.6-pro",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-pro",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-pro"
-        },
-        {
-          "externalModelId": "glm-5.4",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "glm-5.4",
-            "status": "mapped"
-          },
-          "sourceText": "glm-5.4"
-        },
         {
           "externalModelId": "kimi-k3.1-pro",
           "kind": "provider_model",
@@ -7226,6 +7423,46 @@
             "status": "mapped"
           },
           "sourceText": "glm-5.3-flash"
+        },
+        {
+          "externalModelId": "glm-5.4",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "glm-5.4",
+            "status": "mapped"
+          },
+          "sourceText": "glm-5.4"
+        },
+        {
+          "externalModelId": "minimax-m3.1-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "minimax-m3.1-flash",
+            "status": "mapped"
+          },
+          "sourceText": "minimax-m3.1-flash"
+        },
+        {
+          "externalModelId": "mimo-v2.6-pro",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-pro",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-pro"
+        },
+        {
+          "externalModelId": "mimo-v2.6-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-flash",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-flash"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7324,16 +7561,6 @@
           "sourceText": "kimi-k3.1-pro"
         },
         {
-          "externalModelId": "minimax-m4",
-          "kind": "provider_model",
-          "provider": "opencode",
-          "resolution": {
-            "modelId": "minimax-m4",
-            "status": "mapped"
-          },
-          "sourceText": "minimax-m4"
-        },
-        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "opencode",
@@ -7352,6 +7579,16 @@
             "status": "mapped"
           },
           "sourceText": "claude-haiku-5-5"
+        },
+        {
+          "externalModelId": "minimax-m3.1-flash",
+          "kind": "provider_model",
+          "provider": "opencode",
+          "resolution": {
+            "modelId": "minimax-m3.1-flash",
+            "status": "mapped"
+          },
+          "sourceText": "minimax-m3.1-flash"
         },
         {
           "externalModelId": "gpt-6-luna",
@@ -7470,7 +7707,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261221122215717-bdb71324",
+    "generationId": "g-20261222055611056-467f2ca1",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",
