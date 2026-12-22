@@ -49,8 +49,10 @@ function runCommand(
     autoSwitch: async (input) => (await import("./select.js")).openAutoSwitch(input),
     selectProvider: async (verb, entries) =>
       (await import("./select.js")).selectProvider(verb, entries),
-    loginRunner: (title) => async (binary, args, env) =>
-      (await import("./select.js")).loginRunner(title)(binary, args, env),
+    loginRunner:
+      (title) =>
+      async (...call) =>
+        (await import("./select.js")).loginRunner(title)(...call),
     terminal: {
       stdinTTY: process.stdin.isTTY === true,
       stdoutTTY: process.stdout.isTTY === true,

@@ -7,8 +7,11 @@
  *
  * 1. The account the item holds now (H) is saved to claudish first, so its
  *    tokens survive the login that replaces them: a registered H gets the item's
- *    login in its store; an unregistered H is adopted as a row.
- * 2. Claude Code's login runs as a child on this terminal.
+ *    login in its store; an unregistered H is adopted as a row. An H that cannot
+ *    be named or saved does not stop the login; the user is told first.
+ * 2. Claude Code's login runs as a child on this terminal. It refreshes an
+ *    expired H as it starts, which ends the tokens saved in step 1, so the
+ *    refreshed login is saved in their place.
  * 3. The item is read again; its account (N) is bound as held by Claude Code
  *    (a new row, or a registered row whose stored login is replaced), and H,
  *    when it is another account, becomes claudish's in the same commit.
@@ -21,22 +24,29 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { input } from "@inquirer/prompts";
+import { log } from "../../logger.js";
 import {
   type ClaudeCodeItem,
+  ClaudeCodeItemCheckError,
   type ClaudeCodeItemGrant,
   ITEM_READ_TIMEOUT_MS,
   accountOfItem,
+  itemFingerprints,
+  itemLoginKey,
   itemTokens,
+  missingLoginField,
   readClaudeCodeItem,
 } from "../claude-code-credentials.js";
-import type { ClaudeProfile } from "../claude-oauth.js";
+import { type ClaudeProfile, ClaudeProfileError } from "../claude-oauth.js";
 import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account-label.js";
 import { captureConfigAccount } from "./claude-config-account.js";
-import { type ClaudeAccountKey, findClaudeRow } from "./claude-identity.js";
+import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import {
   ClaudeAccountImport,
   type ClaudeImportDeps,
+  ClaudeLoginUnusableError,
   fillClaudeIdentity,
+  hasForeignClient,
   saveProfileIdentity,
 } from "./claude-import.js";
 import { ClaudeNoticeError, acceptClaudeNotice } from "./claude-management.js";
@@ -69,9 +79,22 @@ export const NEEDS_TERMINAL =
 /** Claude Code's login exited non-zero, or saved no login. */
 export const LOGIN_NOT_FINISHED = "Login didn't finish. Nothing changed.";
 
+/** Shown with the sign-in when the login it replaces could not be named or saved. */
+export const CURRENT_LOGIN_NOT_SAVED =
+  "Current login not saved. To keep it, cancel and open claude once.";
+
 /** Claude Code's login dropped the item's MCP logins (`mcpOAuth`). */
 export const MCP_LOGINS_DROPPED =
   "Your MCP logins are gone after this login. Log in to them again in Claude Code.";
+
+/** The current login is watched during the sign-in when it expires within this long. */
+const EXPIRES_SOON_MS = 10 * 60_000;
+/** The watch reads the item this often, for at most this long, each read capped. */
+const WATCH_INTERVAL_MS = 1_000;
+const WATCH_MS = 10_000;
+const WATCH_READ_TIMEOUT_MS = 3_000;
+/** The watch ends after this many failed reads: each may be an access dialog the user refused. */
+const WATCH_FAILED_READS = 3;
 
 /** A row as messages name it: its email, else its name. */
 function shownName(row: { label: string; identity?: { email?: string } }): string {
@@ -95,11 +118,18 @@ export interface ClaudeHarnessLoginDeps extends Omit<ClaudeImportDeps, "grant"> 
   interactive: boolean;
   /** Claude Code's binary, as launches find it; null when there is none. */
   findClaude?: (env: NodeJS.ProcessEnv) => Promise<string | null>;
-  /** Runs Claude Code's login with this terminal; resolves to its exit code. */
-  runLogin?: (binary: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number>;
+  /** Runs Claude Code's login with this terminal, showing `note` first; resolves to its exit code. */
+  runLogin?: (
+    binary: string,
+    args: readonly string[],
+    env: NodeJS.ProcessEnv,
+    note?: string
+  ) => Promise<number>;
   /** Asks the name of a new account; `defaultLabel` is the profile's email. */
   askLabel?: (defaultLabel: string) => Promise<string>;
   confirm?: (message: string) => Promise<boolean>;
+  /** The wait between two reads of the item during the sign-in. */
+  sleep?: (ms: number) => Promise<void>;
   /** One line on stderr. */
   warn?: (line: string) => void;
 }
@@ -112,12 +142,21 @@ async function findClaudeDefault(env: NodeJS.ProcessEnv): Promise<string | null>
 function runLoginDefault(
   binary: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  note?: string
 ): Promise<number> {
+  if (note) console.error(note);
   return new Promise((resolve, reject) => {
     const child = spawn(binary, [...args], { stdio: "inherit", env });
     child.on("error", reject);
     child.on("exit", (code) => resolve(code ?? 1));
+  });
+}
+
+function sleepDefault(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    // The process may end while a wait is pending.
+    setTimeout(resolve, ms).unref();
   });
 }
 
@@ -218,21 +257,28 @@ export class ClaudeHarnessLogin {
     // top-level keys (MCP logins among them) are remembered by name only.
     const before = await this.readItem();
     const keysBefore = Object.keys(before?.item ?? {});
-    const held = await this.saveHeld(before);
+    const saved = await this.saveHeld(before);
+    const held = saved === "not-saved" ? undefined : saved;
 
-    // Step 2. Nothing is printed before Claude Code's own output.
+    // Step 2. Only the note is printed before Claude Code's own output.
     let code: number;
+    let watch: Promise<void> | undefined;
     try {
-      code = await (this.deps.runLogin ?? runLoginDefault)(
+      const login = (this.deps.runLogin ?? runLoginDefault)(
         binary,
         CLAUDE_CODE_LOGIN_ARGS,
-        this.env
+        this.env,
+        saved === "not-saved" ? CURRENT_LOGIN_NOT_SAVED : undefined
       );
+      if (held && before) watch = this.keepRefreshed(held, before, login);
+      code = await login;
     } catch (err) {
       if (err instanceof LoginCancelledError) throw err;
       throw new ClaudeHarnessLoginError(
         `Claude Code's login couldn't start: ${errorText(err)}. Nothing changed.`
       );
+    } finally {
+      await watch;
     }
     if (code !== 0) throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
 
@@ -299,21 +345,29 @@ export class ClaudeHarnessLogin {
    * Step 1. No login in the item: nothing to save. A registered H held by
    * Claude Code for this item, or with no owner, gets the item's login in its
    * store; a registered H claudish holds keeps its own. An unregistered H is
-   * adopted, which stores its login and binds it as held.
+   * adopted, which stores its login and binds it as held. `not-saved`: the
+   * login cannot be named, or lacks a field a saved login needs.
    */
-  private async saveHeld(item: ClaudeCodeItem | null): Promise<Held | undefined> {
+  private async saveHeld(item: ClaudeCodeItem | null): Promise<Held | "not-saved" | undefined> {
     const tokens = itemTokens(item);
     if (!item || !tokens) return undefined;
     const rows = this.entry().accounts;
     const snapshot = this.state().ownershipSnapshot({ force: true });
     let key: ClaudeAccountKey | null;
+    let byIds = false;
     try {
       key = await accountOfItem(item, snapshot, {
         rows: rows.map(asRecord),
         ...(this.deps.profile ? { profile: this.deps.profile } : {}),
         onProfile: (profile) => saveProfileIdentity(this.deps.configPath(), rows, profile, item),
+        itemIds: () => {
+          byIds = true;
+        },
       });
     } catch (err) {
+      if (err instanceof ClaudeProfileError || err instanceof ClaudeCodeItemCheckError) {
+        return "not-saved";
+      }
       throw new ClaudeHarnessLoginError(`${errorText(err)} Nothing changed.`);
     }
     const access = fingerprintOf(tokens.access);
@@ -323,8 +377,13 @@ export class ClaudeHarnessLogin {
     if (!row) {
       // The name given is the new login's; the held one gets a derived label.
       // Nothing is printed about it: the login's one line names the new account.
-      const adopted = await this.importer().adopt({});
-      return { row: adopted.row, access, release: true };
+      try {
+        const adopted = await this.importer().adopt({});
+        return { row: adopted.row, access, release: true };
+      } catch (err) {
+        if (err instanceof ClaudeLoginUnusableError) return "not-saved";
+        throw err;
+      }
     }
     // The account Claude Code's config file shows for H, before the login replaces it.
     captureConfigAccount(this.env, row.id, {
@@ -349,15 +408,101 @@ export class ClaudeHarnessLogin {
         `claudish couldn't read its account file (${this.state().path()}). Nothing changed.`
       );
     }
-    await this.saveItemLogin(row, item, holder.kind === "claude-code" ? "claude-code" : undefined);
+    if (missingLoginField(item) !== null || hasForeignClient(item)) return "not-saved";
+    await this.saveItemLogin(
+      row,
+      item,
+      holder.kind === "claude-code" ? "claude-code" : undefined,
+      byIds
+    );
     return { row, access, release: true };
   }
 
-  /** The item's login into `row`'s store at generation + 1, read back, under its gate. */
+  /**
+   * Claude Code's login refreshes an expired H before the user signs in, and the tokens saved
+   * from `before` stop working: the refreshed login is saved in their place. Its ids must match
+   * both H's row and `before`, so no other account's login is saved as H's. An item whose ids
+   * already disagreed with the row is not watched. Never throws.
+   */
+  private async keepRefreshed(
+    held: Held,
+    before: ClaudeCodeItem,
+    login: Promise<unknown>
+  ): Promise<void> {
+    const { identity } = held.row;
+    const idsBefore = itemLoginKey(before);
+    if (!held.release || (idsBefore && !sameClaudeAccount(identity, idsBefore))) return;
+    try {
+      const item = await this.changedItem(before, login);
+      const now = itemFingerprints(item);
+      if (!item || !now) return;
+      const ids = itemLoginKey(item);
+      // The row may lack its organization; the item read before then names it.
+      const known = idsBefore ?? identity;
+      const sameLogin = sameClaudeAccount(known, ids) && sameClaudeAccount(identity, ids);
+      if (!known?.organizationUuid || !sameLogin) throw new Error("another login");
+      if (hasForeignClient(item)) throw new Error("another app's login");
+      const snapshot = this.state().ownershipSnapshot({ force: true });
+      const holder = claudeOwnership(snapshot, asRecord(held.row));
+      const ours =
+        holder.kind === "claude-code" && sameItemBinding(holder.item, this.deps.grant.binding);
+      if (!ours && !(holder.kind === "unknown" && holder.reason === "owner-absent")) {
+        throw new Error("another holder");
+      }
+      await this.saveItemLogin(held.row, item, ours ? "claude-code" : undefined, true);
+      held.access = now.access;
+    } catch {
+      log("[accounts] native-anthropic: the login read during the sign-in was not saved");
+    }
+  }
+
+  /**
+   * The item once its tokens differ from `before`'s, read again until `login` settles or the
+   * watch's time is over (null). An item without both tokens is read again; the last of
+   * {@link WATCH_FAILED_READS} failed reads ends the watch. Only an expired login is read again:
+   * on macOS each read can show an access dialog.
+   */
+  private async changedItem(
+    before: ClaudeCodeItem,
+    login: Promise<unknown>
+  ): Promise<ClaudeCodeItem | null> {
+    const expiresAt = before.oauth?.expiresAt;
+    if (typeof expiresAt !== "number" || expiresAt > this.now() + EXPIRES_SOON_MS) return null;
+    let over = false;
+    const end = () => {
+      over = true;
+    };
+    const ended = login.then(end, end);
+    const { grant } = this.deps;
+    const old = itemFingerprints(before);
+    const deadline = this.now() + WATCH_MS;
+    let failed = 0;
+    for (let left = WATCH_MS / WATCH_INTERVAL_MS; left > 0 && this.now() < deadline; left--) {
+      await Promise.race([(this.deps.sleep ?? sleepDefault)(WATCH_INTERVAL_MS), ended]);
+      if (over) return null;
+      const item = await readClaudeCodeItem(grant, grant.binding, WATCH_READ_TIMEOUT_MS).catch(
+        () => {
+          failed++;
+          return null;
+        }
+      );
+      if (failed === WATCH_FAILED_READS) break;
+      const now = itemFingerprints(item);
+      if (now && (now.access !== old?.access || now.refresh !== old.refresh)) return item;
+    }
+    if (!over) log("[accounts] native-anthropic: the watch of the sign-in saw no new login");
+    return null;
+  }
+
+  /**
+   * The item's login into `row`'s store at generation + 1, read back, under its gate.
+   * `byIds`: only the item's ids named the login, so it may be an older copy of the stored one.
+   */
   private async saveItemLogin(
     row: ConfigRow,
     item: ClaudeCodeItem,
-    owner: AccountOwner | undefined
+    owner: AccountOwner | undefined,
+    byIds: boolean
   ): Promise<void> {
     const ref = asRecord(row);
     const oauth = item.oauth ?? {};
@@ -381,6 +526,15 @@ export class ClaudeHarnessLogin {
           );
         }
         const previous = await store.read(ref, { uncached: true });
+        // With no owner, the later of the two logins is the one to keep.
+        if (
+          byIds &&
+          owner === undefined &&
+          previous &&
+          previous.expiresAt > (oauth.expiresAt as number)
+        ) {
+          return;
+        }
         const record: StoredTokenRecord = {
           accessToken: tokens.access,
           refreshToken: tokens.refresh,

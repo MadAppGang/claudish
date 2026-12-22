@@ -34,7 +34,8 @@ export async function runLoginDialog(
   title: string,
   binary: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  note?: string
 ): Promise<number> {
   setStderrQuiet(true);
   let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
@@ -51,7 +52,9 @@ export async function runLoginDialog(
     const closed = new Promise<void>((resolve) => {
       close = resolve;
     });
-    mounted.render(<LoginSessionDialog title={title} session={session} onClose={close} />);
+    mounted.render(
+      <LoginSessionDialog title={title} session={session} onClose={close} note={note} />
+    );
     const code = await session.done;
     // A login the user cancelled is a cancel, never a failed login.
     if (session.cancelled) throw new LoginCancelledError();

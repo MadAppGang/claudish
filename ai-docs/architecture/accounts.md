@@ -1038,6 +1038,54 @@ organization's stored login. A row registered before rows kept the organization 
 next profile read of `add`, `login` or `--from-claude-code` (`fillClaudeIdentity`), which changes
 nothing it already names.
 
+**When the profile read fails.** An expired access token gets a 401, and claudish never refreshes
+the login in Claude Code's item. The item's own `accountUuid` and `organizationUuid` then name the
+login (`itemLoginKey`), only when both are uuids; a profile read that works always wins. Two places
+use them: the adoption (`ClaudeAccountImport.readLogin`) and the save of the current login before a
+sign-in (`ClaudeHarnessLogin.saveHeld`, through `accountOfItem`'s `itemIds`). The switch, the check
+after a change and the usage read do not: the switch overwrites the item and marks the login it
+saved as verified, so there a failed read still refuses. A new row takes its email and organization
+name from Claude Code's config file, only when that file names the same account and the same
+organization; a registered row keeps its display fields. A login named this way settles no request
+for a new login, because nothing proved that it works.
+
+An adoption by ids binds the row to that access token (`boundAccess`), as any adoption does. A later
+switch therefore recognises the item's login by its fingerprint, with no profile read.
+`storedLoginVerified` means that the stored copy equals what the item held, not that Anthropic
+accepted it.
+
+The item can also hold an older copy of a login claudish stores in a later version. When the ids
+alone named the login, and a row Claude Code does not already hold (claudish holds it, or it has no
+recorded owner) has a stored `expiresAt` later than the item's, the adoption refuses
+(`refuseOlderCopy`, checked again under the row's gate). The owner and the stored login stay as they
+were; only a missing organization id of the row may have been filled in. Before a sign-in,
+`saveHeld` keeps the later stored login of a row with no owner and goes on.
+
+**A refresh during the sign-in.** Measured on Claude Code 2.1.354: `claude auth login` refreshes an
+expired login about 0.5 s after it starts, before the user signs in. It takes `.oauth_refresh.lock`
+and rewrites the item with a new access token and a new refresh token, so the copy `saveHeld` stored
+just before no longer works. When the login saved from the item had expired or expires within 10
+minutes, claudish reads the item again about once a second, for at most 10 s, while the sign-in runs
+(`ClaudeHarnessLogin.keepRefreshed`). An item without both tokens is read again within that
+limit; so is a failed read, but the third one ends the watch, because each may be an access dialog
+the user refused. At the first change of the tokens, the item's ids must name the account
+and organization of both the row and the item read before the sign-in; a row stored without its
+organization takes it from that item, and an item whose ids already disagreed with the row is not
+watched. The login is then saved in place of the first copy, and its access fingerprint is the one
+bound when the row becomes claudish's. Another login, another app's login, a row another holder has
+taken or a failed save ends the watch with one debug line, and the first copy stays. The watch ends
+with the sign-in, after a save in flight. It never writes the item and never refreshes a token. A
+login that has not expired is not read again, because each read can show an access dialog on macOS.
+A refresh the watch does not see leaves the saved copy unusable, and that account needs a new
+sign-in; a watch that ends on its limit or on failed reads writes one debug line.
+
+A current login that cannot be named, that lacks a field a saved login needs, or that another app's
+OAuth client made (`clientId`), does not stop `add` or `login`: the sign-in replaces it anyway. The
+user sees ``Current login not saved. To keep it, cancel and open claude once.`` before signing in,
+on stderr or as a fixed row of the login dialog. A failed store write, a busy lock, an open switch,
+an unreadable state, or a current account that is active in another Claude Code config folder still
+refuses.
+
 The organization's name is kept beside it as `identity.orgName`, for display only: the profile's
 `organization.name` (the `profile organization name` fact; Claude Code shows it as
 `organizationName`, `claude auth status` as `orgName`), read only when it prints as itself (no
@@ -1051,7 +1099,7 @@ organization's uuid is never shown in its place. `identity` is kept whole by `lo
 | Verb | What it does |
 |---|---|
 | `add claude [label] --from-claude-code` | Asks the owned-accounts notice until it is accepted (`acceptClaudeNotice`, shared with `login` and `switch`; without a terminal an unaccepted notice refuses: ``Use only accounts you own and pay for. Run this in a terminal once to accept.``); checks Claude Code's facts (groups `item`, `locks`); runs recovery first when a handoff is open; reads the item, registers its account, then under the account gates and Claude Code's locks re-reads the item (its fingerprints must be unchanged) and commits `owner: "claude-code"` with `heldItem` and `boundAccess`. An account it displaces from the item (one Claude Code held in that item before) becomes `owner: "claudish"` in the same commit, its stored login untouched and its `storedLoginVerified` record dropped, as the adopted row's is (below, *Switching Claude Code's login*, step 5a): Claude Code no longer holds that login, so claudish's copy is the only one, and a copy Anthropic refuses is marked for a new login on its first refresh. `login claude` reaches the same commit when its first step adopts an unregistered login. Prints one line: ``Added <email>.``, or ``<email> is already added.`` for a registered account. A displaced account is not mentioned |
-| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). Nothing is printed before Claude Code's own output. A non-zero exit: exit 1, ``Login didn't finish. Nothing changed.``, H still held. (c) Re-reads the item: no tokens is the same exit 1 and line. A dropped `mcpOAuth` is said on stderr as ``Your MCP logins are gone after this login. Log in to them again in Claude Code.`` (any other dropped top-level key by name), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`). One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints one line, naming N by its email (its name when it has none): ``Added <email>.`` for a new N, ``Logged in again as <email>.`` for a registered one; nothing about H, and nothing when H is saved first |
+| `add claude [name]` = `login claude [name]` | Claude Code's own login, read by claudish, never written (`ClaudeHarnessLogin`, `claude-harness-login.ts`). No terminal on stdin and stdout: exit 2 with the usage line, before any grant, read or child. Asks the owned-accounts notice once; checks the facts (`item`, `locks`); refuses while a handoff is open or `state.json` is unreadable, and when no Claude Code binary is found (`findClaudeBinary`: `CLAUDE_PATH`, the local install, PATH). (a) Reads the item and names its account H (`accountOfItem`: the `boundAccess` match, else the profile read, else the ids the item itself names; below, *When the profile read fails*). A registered H that Claude Code holds for this item, or that has no owner, gets the item's login in its store at generation + 1 under its gate (re-checking the owner there); one claudish holds keeps its own login and its owner. An unregistered H is adopted first (the `--from-claude-code` path, label derived). The item's top-level key names are kept in memory. (b) Runs `claude auth login --claudeai` with this terminal (no `--email`; it takes no token; claudish never runs `claude auth logout`, which deletes the whole item, MCP logins included). Nothing is printed before Claude Code's own output, except the note that H was not saved. A non-zero exit: exit 1, ``Login didn't finish. Nothing changed.``, H still held. (c) Re-reads the item: no tokens is the same exit 1 and line. A dropped `mcpOAuth` is said on stderr as ``Your MCP logins are gone after this login. Log in to them again in Claude Code.`` (any other dropped top-level key by name), never by value and never put back; the command still exits 0. N is named by the profile read (`accountUuid`), else by the item's ids. One `adopt` commit under the account gates (N, H, every row held for the item) and Claude Code's locks, after the item's fingerprints are re-checked: N `owner: "claude-code"` with `heldItem` and `boundAccess`; H, when it is another account, `owner: "claudish"` with the access fingerprint it was saved with. A new N becomes a row under `[name]`, or the name asked on the terminal with the profile's email offered; a registered N's stored login is replaced by the item's only AFTER that commit, still under its gate, so claudish never refreshes a login Claude Code holds. `login claude <row>` names no label: a new N is asked its name. Prints one line, naming N by its email (its name when it has none): ``Added <email>.`` for a new N, ``Logged in again as <email>.`` for a registered one; nothing about H, and nothing when H is saved first |
 | `account remove\|rename\|enable\|disable claude` | Under the account's gate; `remove` and `disable` are refused while a handoff names the account, and while `state.json` cannot be read or understood (who holds it is then unknown). The held account may be removed only as the last Claude account; Claude Code's own login is never changed |
 
 ## Switching Claude Code's login, as built

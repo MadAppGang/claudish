@@ -40,12 +40,14 @@ export type SignInTarget = { ref: AccountRef } | { newLabel?: string };
 /**
  * Runs a provider's own login program (`claude auth login`); resolves to its
  * exit code. Handed to `signIn` when the login was started from the selector,
- * so its progress shows in a dialog instead of on the terminal.
+ * so its progress shows in a dialog instead of on the terminal. `note` is a line
+ * the user must see before signing in.
  */
 export type LoginRunner = (
   binary: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  note?: string
 ) => Promise<number>;
 
 /**
