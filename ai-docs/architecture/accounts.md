@@ -935,7 +935,9 @@ never replaced: it may be the only record of who holds a Claude account.
 `ItemBinding` (`claude-code-facts.ts`) names the one item Claude Code uses on this launch:
 `{backend, service, keychainAccount, configDir, keychainFile?}`, with `backend` one of
 `login-keychain`, `keychain-file`, `credentials-file` (`claudeCodeItemBackend`; keychain.md,
-*Claude Code's login item*). `claudeCodeItemBinding(env, cwd)` is null, and nothing is pooled or
+*Claude Code's login item*). On Linux the backend is `credentials-file`, the login file
+`<configDir>/.credentials.json`, so a Linux launch has a binding as a macOS one does.
+`claudeCodeItemBinding(env, cwd)` is null, and nothing is pooled or
 switched, when any of these hold: no backend; more than one candidate service; `CLAUDE_CONFIG_DIR`
 set but empty; `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to anything but the config directory; a path
 with no realpath; `$USER` unset or outside `^[a-zA-Z0-9._-]+$` (Claude Code rewrites other

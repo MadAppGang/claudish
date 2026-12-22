@@ -331,8 +331,9 @@ export interface ItemBinding {
 /**
  * Where Claude Code's login item is reached. `CLAUDISH_KEYCHAIN_FILE` decides
  * first, empty included, so a process given a keychain file never reaches the
- * login keychain; then `CLAUDISH_DISABLE_KEYCHAIN=1`, the one backend that is
- * not macOS only.
+ * login keychain; then `CLAUDISH_DISABLE_KEYCHAIN=1`, the login file on every
+ * platform. With neither, macOS uses the login keychain, Linux the login file,
+ * and any other platform has no backend.
  */
 export function claudeCodeItemBackend(
   env: NodeJS.ProcessEnv = process.env,
@@ -341,7 +342,8 @@ export function claudeCodeItemBackend(
   if (env.CLAUDISH_KEYCHAIN_FILE !== undefined)
     return platform === "darwin" ? "keychain-file" : null;
   if (env.CLAUDISH_DISABLE_KEYCHAIN === "1") return "credentials-file";
-  return platform === "darwin" ? "login-keychain" : null;
+  if (platform === "darwin") return "login-keychain";
+  return platform === "linux" ? "credentials-file" : null;
 }
 
 /** Account names Claude Code uses as they are; it replaces any other. Static. */

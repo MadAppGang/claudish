@@ -303,9 +303,10 @@ item, or reuses it when it already holds the same fingerprint and generation.
 
 ## Claude Code's login item
 
-Claude Code keeps its login in a generic password item: service `Claude Code-credentials` with a
+On macOS, Claude Code keeps its login in a generic password item: service `Claude Code-credentials` with a
 `-<sha256(configDir)[0:8]>` suffix whenever `CLAUDE_CONFIG_DIR` is set, account `$USER`, data a JSON
-object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*).
+object whose `claudeAiOauth` key holds the tokens (`accounts.md`, *Claude Code's OAuth facts*). On
+Linux the same JSON object is the file `<configDir>/.credentials.json`, called the item here too.
 `add claude --from-claude-code` reads it and `switch claude` writes it. Nothing else in claudish
 touches it, and only `auth/claude-code-credentials.ts` does, through a **grant**. claudish reads
 the item's data, never Claude Code's binary: an item is accepted when `claudeAiOauth` has a
@@ -321,10 +322,22 @@ picks one of three backends from positive evidence only (`claudeCodeItemBackend`
 | Backend | Chosen when | Reached through | Extra refusals |
 |---|---|---|---|
 | `keychain-file` | `CLAUDISH_KEYCHAIN_FILE` is defined, even empty | `security` with the file as the trailing argument of every call | the path must be absolute, an existing regular file with one name, inside a `CLAUDE_CONFIG_DIR` that is not the real home's `~/.claude`, not under any `Library/Keychains`, not the login keychain by `(dev, ino)`, the service must be the config directory's own (suffixed) one, and `HOME` must be a scratch directory, not the account database's home: when `security` cannot open the named file it searches the user's search list, which is empty only under a scratch `HOME` (measured below). A scratch `HOME` is not taken as proof: before every `security` call and before the writer's line, `security list-keychains -d user` runs under the grant's environment and any keychain it names refuses (the grant itself is synchronous, so the first check is the one before the first call) |
-| `credentials-file` | `CLAUDISH_DISABLE_KEYCHAIN=1` | `<CLAUDE_CONFIG_DIR>/.credentials.json`, no `security` at all | `CLAUDE_CONFIG_DIR` must be a scratch directory, not the real home's `~/.claude` |
-| `login-keychain` | neither | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no Claude login in `<configDir>/.credentials.json` beside it (below) |
+| `credentials-file` | `CLAUDISH_DISABLE_KEYCHAIN=1` on any platform, or neither variable on Linux | `<configDir>/.credentials.json`, no `security` at all | with `CLAUDISH_DISABLE_KEYCHAIN=1`: `CLAUDE_CONFIG_DIR` must be a scratch directory, not the real home's `~/.claude`. Without it: `HOME` must be the account database's home (`getent passwd` field 6) and no test marker set, as for `login-keychain`; `CLAUDE_CONFIG_DIR` may be unset or name any directory |
+| `login-keychain` | neither variable, on macOS | `security` against the default search list | `HOME` must be the account database's home (`/usr/bin/id -P` field 9 on macOS), no test marker set (`NODE_ENV=test`, `CLAUDISH_GUARD_RUN_HOME`, `CLAUDISH_TEST_UPSTREAM`, `CLAUDISH_ACCOUNTS_FAULT`), and no Claude login in `<configDir>/.credentials.json` beside it (below) |
 
-**The file beside the login keychain.** Claude Code also keeps its MCP server logins in
+`CLAUDISH_KEYCHAIN_FILE` defined off macOS, even empty, has no backend and refuses: it never falls
+through to the login file. With neither variable, a platform other than macOS and Linux has no
+backend either.
+
+**The login file on Linux.** The `HOME` and test marker conditions run at the grant, before each read
+of the file, before the writer is made and again right before the rename (`loginFileAllowed`), so a
+`HOME` link that moves after the grant refuses. Measured on Claude Code 2.1.354 on Ubuntu, with an
+invented expired login in a scratch config directory: a refresh makes the same three lock folders
+(`claudeCodeLockPaths`) and replaces the login file with a new inode. Not measured on Linux: whether
+it waits for a lock another program holds, and whether a running session notices that the file was
+replaced. The nightly probe runs on macOS only.
+
+**The file beside the login keychain.** On macOS, Claude Code also keeps its MCP server logins in
 `.credentials.json` (`mcpOAuth`), so the file existing proves nothing about where its own login is.
 `claudeFileLogin` (`auth/claude-code-file-login.ts`) is the one rule for what the file holds:
 `absent` (`ENOENT` only), `none` (a JSON object without its own `claudeAiOauth` key), `login` (that key,
