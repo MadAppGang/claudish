@@ -31,7 +31,16 @@ const RUNNING: LoginState = {
   exit: null,
 };
 
-async function mount(state: LoginState) {
+/** The dialog's text with its border removed, one entry per row. */
+const rowsOf = (frame: string) =>
+  frame.split("\n").map((line) =>
+    line
+      .replace(/^[^│]*│\s?/, "")
+      .replace(/\s*│[^│]*$/, "")
+      .trim()
+  );
+
+async function mount(state: LoginState, opts: { note?: string; width?: number } = {}) {
   const calls = { submit: [] as string[], cancel: 0, close: 0, copied: [] as string[] };
   const setup = await testRender(
     <LoginDialog
@@ -44,8 +53,9 @@ async function mount(state: LoginState) {
         calls.copied.push(text);
         return true;
       }}
+      note={opts.note}
     />,
-    { width: 100, height: 30 }
+    { width: opts.width ?? 100, height: 30 }
   );
   const render = async () => {
     await act(async () => {
@@ -94,6 +104,23 @@ test("the dialog shows the title and the login's lines, the URL whole across lin
       .replace(/\s+/g, "");
     expect(joined).toContain(URL);
     expect(frame).not.toContain("…END");
+  } finally {
+    await ui.destroy();
+  }
+});
+
+test.each([100, 60])("the note stays above the login's lines, %i columns", async (width) => {
+  const note = "Current login not saved. To keep it, cancel and open claude once.";
+  const lines = [...Array.from({ length: 30 }, (_, i) => `earlier line ${i}`), ...RUNNING.lines];
+  const ui = await mount({ ...RUNNING, lines }, { note, width });
+  try {
+    await ui.render();
+    const rows = rowsOf(ui.setup.captureCharFrame());
+    const text = rows.filter((row) => row !== "").join(" ");
+    expect(text).toContain(note);
+    expect(text.indexOf(note)).toBeLessThan(text.indexOf("earlier line"));
+    expect(rows.join("")).toContain(URL);
+    expect(rows.some((row) => row.includes("cancel") && row.includes("copy link"))).toBe(true);
   } finally {
     await ui.destroy();
   }

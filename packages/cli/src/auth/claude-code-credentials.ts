@@ -1494,12 +1494,24 @@ export async function itemAccount(
   return accountOfItem(item, snapshot, opts);
 }
 
-const ORGANIZATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The organization the item's `claudeAiOauth` names, when it is a uuid. */
 export function itemOrganizationUuid(item: ClaudeCodeItem | null): string | undefined {
   const value = item?.oauth?.organizationUuid;
-  return typeof value === "string" && ORGANIZATION_UUID.test(value) ? value : undefined;
+  return typeof value === "string" && UUID.test(value) ? value : undefined;
+}
+
+/**
+ * The login the item's own ids name, only when account and organization are both uuids: an
+ * account alone would match a row of any of its organizations.
+ */
+export function itemLoginKey(item: ClaudeCodeItem | null): Required<ClaudeAccountKey> | null {
+  const accountUuid = item?.oauth?.accountUuid;
+  const organizationUuid = itemOrganizationUuid(item);
+  return typeof accountUuid === "string" && UUID.test(accountUuid) && organizationUuid
+    ? { accountUuid, organizationUuid }
+    : null;
 }
 
 /**
@@ -1516,6 +1528,11 @@ export async function accountOfItem(
     profile?: (accessToken: string) => Promise<ClaudeProfile>;
     /** Called with the profile when one was read, so the caller can save its display fields. */
     onProfile?: (profile: ClaudeProfile) => void;
+    /**
+     * Lets a failed profile read fall back to the item's own ids; called when they named the
+     * login. Without it a failed read throws: ids are no proof that the login still works.
+     */
+    itemIds?: () => void;
   }
 ): Promise<ClaudeAccountKey | null> {
   const tokens = itemTokens(item);
@@ -1535,6 +1552,11 @@ export async function accountOfItem(
       ...(organizationUuid ? { organizationUuid } : {}),
     };
   } catch (err) {
+    const named = opts.itemIds && err instanceof ClaudeProfileError ? itemLoginKey(item) : null;
+    if (named) {
+      opts.itemIds?.();
+      return named;
+    }
     if (err instanceof ClaudeProfileError && err.status === 401) {
       throw new ClaudeCodeItemCheckError(
         "Claude Code's login was not accepted: open Claude Code once so it refreshes its login, then retry."

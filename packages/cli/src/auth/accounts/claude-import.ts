@@ -15,6 +15,7 @@
 
 import { randomBytes } from "node:crypto";
 import { log } from "../../logger.js";
+import { configAccountIds, readClaudeCodeConfig } from "../claude-code-config-file.js";
 import {
   CLAUDE_CODE_FIRST_LOCK_WAIT_MS,
   CLAUDE_CODE_LATER_LOCK_WAIT_MS,
@@ -22,6 +23,7 @@ import {
   type ClaudeCodeItemGrant,
   ITEM_READ_TIMEOUT_MS,
   itemFingerprints,
+  itemLoginKey,
   itemOrganizationUuid,
   itemTokens,
   missingLoginField,
@@ -34,8 +36,15 @@ import {
   CLAUDE_CODE_OAUTH_ITEM_KEY,
   CLAUDE_OAUTH_CLIENT_ID,
   type ItemBinding,
+  claudeCodeGlobalConfigPath,
 } from "../claude-code-facts.js";
-import { type ClaudeProfile, ClaudeProfileError, fetchClaudeProfile } from "../claude-oauth.js";
+import {
+  type ClaudeProfile,
+  ClaudeProfileError,
+  fetchClaudeProfile,
+  isEmail,
+  isOrgName,
+} from "../claude-oauth.js";
 import { ACCOUNT_LABEL_RULE, deriveAccountLabel, labelTaken } from "./account-label.js";
 import { captureConfigAccount, configAccountFromProfile } from "./claude-config-account.js";
 import {
@@ -87,6 +96,10 @@ export const NO_CLAUDE_CODE_LOGIN =
 
 const RUN_AGAIN = "Nothing changed. Run it again: claudish add claude --from-claude-code";
 
+const LOGIN_NOT_ACCEPTED =
+  "Anthropic didn't accept Claude Code's login. Open Claude Code once so it renews it, " +
+  "then run this again.";
+
 /** Claude Code's first lock, then each later lock, is waited for this long, before the import's clock starts. */
 const FIRST_LOCK_WAIT_MS = CLAUDE_CODE_FIRST_LOCK_WAIT_MS;
 const LATER_LOCK_WAIT_MS = CLAUDE_CODE_LATER_LOCK_WAIT_MS;
@@ -105,6 +118,9 @@ export class ClaudeImportError extends Error {
     this.name = "ClaudeImportError";
   }
 }
+
+/** The login in the item cannot be named, or lacks what a saved login needs. */
+export class ClaudeLoginUnusableError extends ClaudeImportError {}
 
 export interface ClaudeImportDeps {
   grant: ClaudeCodeItemGrant;
@@ -291,6 +307,12 @@ function heldFor(doc: StateDoc, binding: ItemBinding): string[] {
   return ids;
 }
 
+/** The item's login was made by another app's OAuth client, so claudish cannot keep it. */
+export function hasForeignClient(item: ClaudeCodeItem): boolean {
+  const clientId = item.oauth?.clientId;
+  return clientId !== undefined && clientId !== CLAUDE_OAUTH_CLIENT_ID;
+}
+
 /**
  * The login an import may adopt: a `claudeAiOauth` with both tokens and an
  * `expiresAt`, from Claude Code's own OAuth client. Refuses anything else by name.
@@ -309,18 +331,39 @@ function importableLogin(item: ClaudeCodeItem | null): {
   if (item === null || item.oauth === null) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
   const missing = missingLoginField(item);
   if (missing !== null) {
-    throw new ClaudeImportError(
+    throw new ClaudeLoginUnusableError(
       `Claude Code's login has no ${missing}, so claudish can't add it. Nothing changed.`
     );
   }
   const oauth = item.oauth;
   const tokens = itemTokens(item) as { access: string; refresh: string };
-  if (oauth.clientId !== undefined && oauth.clientId !== CLAUDE_OAUTH_CLIENT_ID) {
-    throw new ClaudeImportError(
+  if (hasForeignClient(item)) {
+    throw new ClaudeLoginUnusableError(
       "Claude Code is logged in through another app's login (clientId), so claudish can't add it."
     );
   }
   return { oauth, tokens };
+}
+
+/**
+ * Stands in for the profile of a login named by the item's ids. Email and organization name come
+ * from Claude Code's config file, only when it names the same account and the same organization.
+ */
+function profileFromIds(
+  env: NodeJS.ProcessEnv,
+  key: { accountUuid: string; organizationUuid: string }
+): ClaudeProfile {
+  const read = readClaudeCodeConfig(claudeCodeGlobalConfigPath(env));
+  const block = read.kind === "ok" ? read.account : null;
+  const ids = configAccountIds(block);
+  if (!ids.organizationUuid || !sameClaudeAccount(ids, key)) return key;
+  const email = ids.emailAddress;
+  const orgName = block?.organizationName;
+  return {
+    ...key,
+    ...(email && isEmail(email) ? { email } : {}),
+    ...(typeof orgName === "string" && isOrgName(orgName) ? { orgName } : {}),
+  };
 }
 
 /** An open switch recovery could not settle, which this import closes. */
@@ -408,6 +451,8 @@ export class ClaudeAccountImport {
     oauth: Record<string, unknown>;
     tokens: { access: string; refresh: string };
     profile: ClaudeProfile;
+    /** The profile read failed, and the item's own ids named the login. */
+    byIds: boolean;
   }> {
     let item: ClaudeCodeItem | null;
     try {
@@ -417,18 +462,23 @@ export class ClaudeAccountImport {
     }
     const { oauth, tokens } = importableLogin(item);
     let profile: ClaudeProfile;
+    let byIds = false;
     try {
       profile = await (this.deps.profile ?? fetchClaudeProfile)(tokens.access);
     } catch (err) {
-      if (err instanceof ClaudeProfileError && err.status === 401) {
-        throw new ClaudeImportError(
-          "Anthropic didn't accept Claude Code's login. Open Claude Code once so it renews it, " +
-            "then run this again."
+      if (!(err instanceof ClaudeProfileError)) {
+        throw new ClaudeImportError(`${errorText(err)} Nothing changed.`);
+      }
+      const key = itemLoginKey(item);
+      if (!key) {
+        throw new ClaudeLoginUnusableError(
+          err.status === 401 ? LOGIN_NOT_ACCEPTED : `${errorText(err)} Nothing changed.`
         );
       }
-      throw new ClaudeImportError(`${errorText(err)} Nothing changed.`);
+      profile = profileFromIds(this.env, key);
+      byIds = true;
     }
-    return { item: item as ClaudeCodeItem, oauth, tokens, profile };
+    return { item: item as ClaudeCodeItem, oauth, tokens, profile, byIds };
   }
 
   private newId(rows: readonly ConfigRow[]): string {
@@ -493,7 +543,7 @@ export class ClaudeAccountImport {
         this.deps.configPath(),
         existing.id,
         key,
-        displayFieldsOf(profile, login.item)
+        login.byIds ? {} : displayFieldsOf(profile, login.item)
       );
       return { row: filled ?? existing, added: false };
     }
@@ -714,6 +764,27 @@ export class ClaudeAccountImport {
     }
   }
 
+  /**
+   * A login named only by the item's ids may be an old copy, restored by another program, of one
+   * claudish stores in a later version. Handing the row to Claude Code then would let the old copy
+   * replace the working stored login, so it is refused. A row Claude Code already holds is not
+   * checked: its current login is the item's, whatever claudish stores.
+   */
+  private async refuseOlderCopy(
+    r: ConfigRow,
+    login: Awaited<ReturnType<ClaudeAccountImport["readLogin"]>>
+  ): Promise<void> {
+    if (!login.byIds) return;
+    const { accounts } = this.state.ownershipSnapshot({ force: true });
+    if (accounts[r.id]?.owner === "claude-code") return;
+    const ref = claudeRecord(r);
+    const store = this.deps.store?.(ref.store) ?? storeFor(ref.store, this.env);
+    const stored = await store.read(ref, { uncached: true });
+    if (stored && stored.expiresAt > (login.oauth.expiresAt as number)) {
+      throw new ClaudeImportError(LOGIN_NOT_ACCEPTED);
+    }
+  }
+
   /** The owned-accounts notice, asked once; refused without a terminal, a cancel when declined. */
   private async acceptNotice(): Promise<void> {
     try {
@@ -757,6 +828,7 @@ export class ClaudeAccountImport {
     // before it is about the login it replaced.
     const savedAt = this.now();
     const { row: r, added } = await this.register(login, opts.label, opts.askLabel);
+    await this.refuseOlderCopy(r, login);
     const release = opts.release && opts.release.id !== r.id ? opts.release : undefined;
     const fingerprints = itemFingerprints(login.item);
     if (!fingerprints) throw new ClaudeImportError(NO_CLAUDE_CODE_LOGIN);
@@ -785,6 +857,8 @@ export class ClaudeAccountImport {
     const displaced: string[] = [];
 
     await this.underGates([...gateSet], rows, async (holds) => {
+      // Again under `r`'s gate, where no refresh can change its stored login.
+      await this.refuseOlderCopy(r, login);
       const ledger = claudeCodeLockLedger(this.state);
       this.removeLeftLocks(binding, ledger, kept);
       await withClaudeCodeLocks(
@@ -850,9 +924,12 @@ export class ClaudeAccountImport {
     // mentioned: claudish keeps its login and can switch to it.
     const lines = [added ? `Added ${shown}.` : `${shown} is already added.`];
     // `r`'s login is Claude Code's current one, saved at `savedAt`: a refusal that asked for its
-    // new login, decided before then, is settled.
-    const { clearReloginRefusals } = await import("./claude-follow.js");
-    await clearReloginRefusals(this.state, r.id, savedAt);
+    // new login, decided before then, is settled. A login named by its ids alone was not proven
+    // to work, so it settles nothing.
+    if (!login.byIds) {
+      const { clearReloginRefusals } = await import("./claude-follow.js");
+      await clearReloginRefusals(this.state, r.id, savedAt);
+    }
     return { row: r, added, displaced, lines };
   }
 

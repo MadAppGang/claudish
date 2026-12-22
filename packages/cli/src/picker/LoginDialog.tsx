@@ -4,7 +4,8 @@
  * selector's frame, for a login started from the selector.
  *
  * - The login's lines show in order, each one whole: a line wider than the
- *   dialog (the sign-in URL) is wrapped, never cut with `…`.
+ *   dialog (the sign-in URL) is wrapped, never cut with `…`. A `note` stays above
+ *   them, so the login's own lines never scroll it away.
  * - While the login waits on a prompt, a one-line field takes the code, typed
  *   or pasted, shown masked; Enter hands it over.
  * - `^Y` copies the sign-in link; a mouse selection is copied as in the
@@ -18,6 +19,7 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { truncate } from "../tui/viz/text.js";
 import { tokens } from "../tui/viz/tokens.js";
+import { wrapWords } from "./DiscoveryNotice.js";
 import { Centred, Dialog, type Hint, Hints, Rule } from "./chrome.js";
 import { writeClipboard } from "./clipboard.js";
 import type { LoginSession, LoginState } from "./login-session.js";
@@ -31,6 +33,8 @@ export interface LoginDialogProps {
   onClose: () => void;
   /** Puts text on the clipboard; false when the terminal did not take it. */
   copy?: (text: string) => boolean;
+  /** What the user must know before signing in. */
+  note?: string;
 }
 
 /** Columns the border and the padding take from the dialog's width. */
@@ -66,6 +70,7 @@ export function LoginDialog({
   onCancel,
   onClose,
   copy,
+  note,
 }: LoginDialogProps): ReactNode {
   const { width: termWidth, height: termHeight } = useTerminalDimensions();
   const renderer = useRenderer();
@@ -158,8 +163,9 @@ export function LoginDialog({
   const wrapped = state.lines.flatMap((line) =>
     wrapLine(line, inner).map((text) => ({ text, link: LINK.test(line) }))
   );
-  // Border 2, the field 1 when asking, the rule, the notice line and the hints.
-  const chrome = 2 + (asking ? 1 : 0) + 1 + 1 + 1;
+  const noteRows = note ? wrapWords(note, inner) : [];
+  // Border 2, the note, the field 1 when asking, the rule, the notice line and the hints.
+  const chrome = 2 + noteRows.length + (asking ? 1 : 0) + 1 + 1 + 1;
   const logo =
     termHeight >= chrome + Math.min(wrapped.length, 12) + wordmarkRows(term < WORDMARK_WIDTH + 4)
       ? term >= WORDMARK_WIDTH + 4
@@ -181,6 +187,13 @@ export function LoginDialog({
     <Centred width={termWidth} height={termHeight}>
       {logo ? <Wordmark compact={logo === "compact"} /> : null}
       <Dialog title={title} status={statusOf(state)} width={width} marginLeft={0}>
+        {noteRows.map((text) => (
+          <box key={text} height={1} flexShrink={0}>
+            <text>
+              <span fg={tokens.warn}>{text}</span>
+            </text>
+          </box>
+        ))}
         {shown.map((line, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: lines have no identity beyond their place
           <box key={i} height={1} flexShrink={0}>
@@ -216,11 +229,13 @@ export function LoginSessionDialog({
   session,
   onClose,
   copy,
+  note,
 }: {
   title: string;
   session: LoginSession;
   onClose: () => void;
   copy?: (text: string) => boolean;
+  note?: string;
 }): ReactNode {
   const state = useSyncExternalStore(
     (listener) => session.subscribe(listener),
@@ -234,6 +249,7 @@ export function LoginSessionDialog({
       onCancel={() => session.cancel()}
       onClose={onClose}
       {...(copy ? { copy } : {})}
+      note={note}
     />
   );
 }

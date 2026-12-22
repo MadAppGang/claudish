@@ -405,8 +405,8 @@ export async function selectProvider(
  * a dynamic import as the selector's is.
  */
 export function loginRunner(title: string): LoginRunner {
-  return async (binary, args, env) => {
+  return async (...call) => {
     const { runLoginDialog } = await import("../picker/login-dialog-run.js");
-    return runLoginDialog(title, binary, args, env);
+    return runLoginDialog(title, ...call);
   };
 }

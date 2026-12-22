@@ -68,11 +68,12 @@ const MAX_EMAIL_LENGTH = 254;
 const MAX_ORG_NAME_LENGTH = 100;
 
 /** A name that prints as itself: no control characters, not blank, not long. */
-function isOrgName(value: string): boolean {
+export function isOrgName(value: string): boolean {
   return value.length <= MAX_ORG_NAME_LENGTH && value.trim() !== "" && printable(value) === value;
 }
 
-function isEmail(value: string): boolean {
+/** An email address that prints as itself. */
+export function isEmail(value: string): boolean {
   return (
     value.length <= MAX_EMAIL_LENGTH && printable(value) === value && value.split("@").length === 2
   );
