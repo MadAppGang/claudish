@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.2] - 2026-12-22
+
+### Bug Fixes
+
+- add and switch Claude accounts on Linux *(accounts)* ([`63bca1f`](https://github.com/MadAppGang/claudish/commit/63bca1f2823b8904ef9baceaa21405f324c1afa1))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.1([`b81f501`](https://github.com/MadAppGang/claudish/commit/b81f50150d2e5f1991bb9fa63e1b1048c6f1fb4b))
+
 ## [15.4.1] - 2026-12-21
 
 ### Bug Fixes
