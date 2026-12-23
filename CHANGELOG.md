@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.4] - 2026-12-23
+
+### Bug Fixes
+
+- keep the switch chart without token data or a next switch *(accounts)* ([`893232a`](https://github.com/MadAppGang/claudish/commit/893232aa969a4e34fa5c15d42e136af27b6ccffb))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.3([`205487f`](https://github.com/MadAppGang/claudish/commit/205487f3253336917f3d2e4c338572523e634026))
+
 ## [15.4.3] - 2026-12-22
 
 ### Bug Fixes
