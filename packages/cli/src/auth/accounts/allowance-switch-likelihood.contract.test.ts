@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
+import { ALLOWANCE_DARK } from "../../allowance-panel/colors.js";
+import { switchCardLines } from "../../allowance-panel/forecast.js";
+import { profileColor } from "../../allowance-panel/row.js";
+import { switchChartRows, textOf } from "../../allowance-panel/test-views.js";
+import { viewOfReport } from "../../allowance-panel/view-of-report.js";
 import { setConfigFileOverride } from "../../config-override.js";
 import {
   type AllowanceReport,
@@ -9,6 +15,7 @@ import {
   allowanceStatusAnswerSchema,
 } from "./allowance-report-schema.js";
 import { AllowanceService, _setAllowanceServiceForTests } from "./allowance-service.js";
+import type { SnapshotRow } from "./ledger/ledger-row.js";
 import { _resetLedgerWriterForTests, flushUsageLedger } from "./ledger/ledger-writer.js";
 import { AccountRegistry, setAccountRegistryForTests } from "./registry.js";
 
@@ -75,7 +82,11 @@ function seed(used = [0.97, 0.01], resetHours = [72, 96], rate = 1e6) {
   for (let i = 7 * 24; i > 0; i--) rows.push(row(T - i * H + H / 2, A, rate));
   for (const [i, id] of [A, B].entries())
     rows.push(row(T - H / 4, id, 0, [window(used[i]!, T + resetHours[i]! * H)]));
-  const days = new Map<string, ReturnType<typeof row>[]>();
+  writeRows(rows);
+}
+
+function writeRows(rows: (SnapshotRow | ReturnType<typeof row>)[]) {
+  const days = new Map<string, typeof rows>();
   for (const r of rows) {
     const day = new Date(r.at).toISOString().slice(0, 10);
     days.set(day, [...(days.get(day) ?? []), r]);
@@ -169,6 +180,130 @@ afterEach(async () => {
   else process.env.CLAUDISH_ACCOUNTS_DIR = oldAccounts;
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("a window-only report carries the drawn path in hourlyFraction without changing v1 hourly", async () => {
+  const pastPeak = 0.25;
+  writeRows(
+    (
+      [
+        [A, T - 2 * H, 0.88 - pastPeak, T + 72 * H],
+        [A, T - H / 4, 0.88, T + 72 * H],
+        [B, T - H / 4, 0.01, T + 96 * H],
+      ] as const
+    ).map(
+      ([accountId, at, used, resetAt]): SnapshotRow => ({
+        v: 1,
+        kind: "snapshot",
+        at,
+        provider: "openai-codex",
+        accountId,
+        windows: [window(used, resetAt)],
+      })
+    )
+  );
+
+  const r = await report();
+  expect(r.unit).toBe("account-fraction");
+  expect(r.trajectory.takeovers?.some((takeover) => takeover.accountId === B)).toBe(true);
+  const start = z.iso.datetime({ offset: true });
+  const nonNegative = z.number().min(0);
+  // An older v1 reader ignores new trajectory keys but validates the existing hourly field.
+  const legacyTrajectory = z.object({
+    hourly: z
+      .object({
+        start,
+        stepHours: z.literal(1),
+        served: z.array(z.array(z.object({ accountId: z.string(), tokens: nonNegative }).strict())),
+        demand: z
+          .object({
+            p10: z.array(nonNegative),
+            p50: z.array(nonNegative),
+            p90: z.array(nonNegative),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+  });
+  const fractionSample = {
+    start: new Date(T).toISOString(),
+    stepHours: 1,
+    served: [[{ accountId: A, accountFraction: 0.1 }]],
+  };
+  const reportHourly = allowanceReportSchema.shape.trajectory.shape.hourly;
+  const tokenSample = {
+    ...fractionSample,
+    served: [[{ accountId: A, tokens: 100 }]],
+    demand: { p10: [100], p50: [150], p90: [200] },
+  };
+  expect(reportHourly.parse(tokenSample)).toEqual(
+    legacyTrajectory.parse({ hourly: tokenSample }).hourly
+  );
+  expect({
+    olderReaderAccepts: legacyTrajectory.safeParse(r.trajectory).success,
+    hasHourly: Object.hasOwn(r.trajectory, "hourly"),
+    hasHourlyFraction: Object.hasOwn(r.trajectory, "hourlyFraction"),
+    hourlyAcceptsFractions: reportHourly.safeParse(fractionSample).success,
+  }).toEqual({
+    olderReaderAccepts: true,
+    hasHourly: false,
+    hasHourlyFraction: true,
+    hourlyAcceptsFractions: false,
+  });
+
+  const hourly = z
+    .object({
+      start,
+      stepHours: z.literal(1),
+      served: z.array(
+        z.array(z.object({ accountId: z.string(), accountFraction: nonNegative }).strict())
+      ),
+    })
+    .strict()
+    .parse("hourlyFraction" in r.trajectory ? r.trajectory.hourlyFraction : undefined);
+  const view = viewOfReport(r, { vendor: "Codex" });
+  const numbers = new Map(r.accounts.map(({ id }, i) => [id, view.accounts[i]!.number]));
+  const servedIds = new Set<string>();
+  const served = hourly.served.map((parts) =>
+    parts.map((part) => {
+      expect(part.accountFraction).toBeGreaterThan(0);
+      expect(part.accountFraction).toBe(Number(part.accountFraction.toPrecision(4)));
+      servedIds.add(part.accountId);
+      return { account: numbers.get(part.accountId)!, amount: part.accountFraction };
+    })
+  );
+  expect(servedIds).toEqual(new Set([A, B]));
+  expect(view.hourly).toEqual({ start: Date.parse(hourly.start), served });
+
+  const c = ALLOWANCE_DARK;
+  const lines = switchCardLines(view, T, 160, c);
+  const chart = switchChartRows(lines);
+  const colours = chart
+    .flat()
+    .flatMap((part) => (typeof part !== "string" && /[▁-█]/u.test(part.text) ? [part.color] : []));
+  expect(colours).toContain(profileColor(numbers.get(A)!, c));
+  expect(colours).toContain(profileColor(numbers.get(B)!, c));
+
+  const axis = lines.map(textOf).find((line) => /─{4}/u.test(line) && line.includes("now"))!;
+  const nowColumn = axis.indexOf("now");
+  const rows = chart.map(textOf);
+  const eighths = " ▁▂▃▄▅▆▇█";
+  const heights = Array.from({ length: rows[0]!.length }, (_, col) =>
+    rows.reduce((height, line) => height + Math.max(0, eighths.indexOf(line[col]!)), 0)
+  );
+  const futurePeak = Math.max(
+    ...hourly.served.map((parts) => parts.reduce((sum, part) => sum + part.accountFraction, 0))
+  );
+  const fullHeight = rows.length * 8;
+  const futureHeight = Math.round((futurePeak / pastPeak) * fullHeight);
+  // The two peaks must differ by at least one eighth and both must be visible.
+  expect(futureHeight).toBeGreaterThan(0);
+  expect(futureHeight).toBeLessThan(fullHeight);
+  expect(Math.max(...heights.slice(0, nowColumn))).toBe(fullHeight);
+  expect(Math.max(...heights.slice(nowColumn))).toBe(futureHeight);
+  expect(lines.map(textOf).join("\n")).not.toMatch(/▲|soonest|latest/u);
+}, 30000);
 
 describe("MTL-299 switch likelihood black-box contract", () => {
   test("L1 each takeover has a peak-normalised hourly curve with at most three decimals", async () => {

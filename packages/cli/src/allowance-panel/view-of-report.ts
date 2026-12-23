@@ -15,7 +15,6 @@ import type {
   AllowanceGap,
   AllowanceHistory,
   AllowanceHourly,
-  AllowanceLikelihood,
   AllowancePoint,
   AllowanceRefill,
   AllowanceSpan,
@@ -275,15 +274,6 @@ function forecastOf(points: Trajectory["forecast"]): AllowancePoint[] {
   return out;
 }
 
-/** A takeover's likelihood → its start and shape; null when it does not decode (no curve). */
-function likelihoodOf(raw: ReportSwitch["likelihood"]): AllowanceLikelihood | null {
-  if (raw === undefined) return null;
-  const start = time(raw.start);
-  if (start === null || raw.stepHours !== 1) return null;
-  if (raw.p.length === 0 || !raw.p.every((v) => num(v) !== null)) return null;
-  return { start, p: [...raw.p] };
-}
-
 /** The takeovers, by number; null when the report has none listed. An unknown account is dropped. */
 function switchesOf(
   switches: readonly ReportSwitch[] | undefined,
@@ -296,14 +286,12 @@ function switchesOf(
     const [soonest, at, latest] = [time(s.soonest), time(s.usual), time(s.latest)];
     if (account === undefined || soonest === null || at === null || latest === null) continue;
     const probability = fraction(s.probability);
-    const likelihood = likelihoodOf(s.likelihood);
     out.push({
       account,
       at,
       soonest,
       latest,
       ...(probability !== null ? { probability } : {}),
-      ...(likelihood !== null ? { likelihood } : {}),
     });
   }
   return out;
@@ -371,13 +359,13 @@ function weekUnusedOf(raw: unknown): AllowanceWeekUnused | null {
   };
 }
 
-/** The most hours of `trajectory.hourly` the view keeps: a week. */
+/** The most hours of an hourly series the view keeps: a week. */
 const HOURLY_MAX = 168;
 
 /**
- * The trajectory's `hourly` → the view's: per hour the parts served by account number, a part of
- * an account the view does not list or with no finite token count dropped; null when absent or
- * its start does not decode.
+ * The trajectory's `hourly` or `hourlyFraction` → the view's: per hour the parts served by account
+ * number, each part's `tokens` or `accountFraction` as its `amount`. A part of an account the view does not
+ * list, or with no finite amount, is dropped; null when absent or its start does not decode.
  */
 function hourlyOf(raw: unknown, byId: Numbering): AllowanceHourly | null {
   if (raw === null || typeof raw !== "object") return null;
@@ -386,12 +374,13 @@ function hourlyOf(raw: unknown, byId: Numbering): AllowanceHourly | null {
   if (start === null || r.stepHours !== 1 || !Array.isArray(r.served)) return null;
   const served = r.served.slice(0, HOURLY_MAX).map((parts: unknown) =>
     Array.isArray(parts)
-      ? parts.flatMap((p: { accountId?: unknown; tokens?: unknown }) => {
+      ? parts.flatMap((p: { accountId?: unknown; tokens?: unknown; accountFraction?: unknown }) => {
           const account = typeof p?.accountId === "string" ? byId.get(p.accountId) : undefined;
-          const tokens = typeof p?.tokens === "number" ? num(p.tokens) : null;
-          return account === undefined || tokens === null || tokens < 0
+          const sent = p?.tokens ?? p?.accountFraction;
+          const amount = typeof sent === "number" ? num(sent) : null;
+          return account === undefined || amount === null || amount < 0
             ? []
-            : [{ account, tokens }];
+            : [{ account, amount }];
         })
       : []
   );
@@ -488,8 +477,11 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
   }
   if (report.accounts.some((a) => (a as { priorityPinned?: unknown }).priorityPinned === true))
     view.priorityPinned = true;
-  const hourly = hourlyOf((trajectory as { hourly?: unknown }).hourly, byId);
+  const series = trajectory as { hourly?: unknown; hourlyFraction?: unknown };
+  const hourly = hourlyOf(series.hourly ?? series.hourlyFraction, byId);
   if (hourly !== null) view.hourly = hourly;
+  const horizonHours = num(report.horizonHours);
+  if (horizonHours !== null) view.horizonHours = horizonHours;
   const weekUnused = weekUnusedOf((trajectory as { weekUnused?: unknown }).weekUnused);
   if (weekUnused !== null) view.weekUnused = weekUnused;
   const history = historyOf(trajectory.historyByAccount, byId);

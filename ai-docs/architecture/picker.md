@@ -190,14 +190,21 @@ Three structural rules follow, and each removes a class of defect:
      gauge shows `∞`; a window with no value of its own reads the pool's value in force, the default
      switch-at (99) when none is set (`switchAtOptionsOf` resolves it through `thresholdFor`).
    - **NEXT SWITCH** labels its big number `switch in`, never "usual" (also `switch in 17h 1m`). Its
-     chart, where the run sends `trajectory.hourly`, is the predicted tokens per hour for the next 7
-     days, each column as tall as its busiest hour and in the colour of the account the drawn path
-     serves from then, so a switch is a colour change; the real past use stays on the left, on the
-     same height scale; no likelihood hill and no soonest / latest marks. Without it, the range
-     chart as before. On a wide card, a big speedometer sits at the top right (`bigSpeedometer`:
-     the small gauge's cells, colours and lit cells three rows tall and three columns per cell, the
-     rate in big digits, `safe <rate>` under it), only where the block beside it keeps its room;
-     the small gauge then gives way. Narrower, the small gauge.
+     chart is what the drawn path serves per hour for the next 7 days (`trajectory.hourly`, in
+     tokens; `trajectory.hourlyFraction`, shares of an account's window, while no window size is
+     measured), each column as tall as its busiest hour and in the colour of the account the drawn
+     path serves from then, so a switch is a colour change; the real past use stays on the left, on
+     the same height scale. A report with neither leaves the future side empty. On a wide card, a big speedometer sits at the top
+     right (`bigSpeedometer`: the small gauge's cells, colours and lit cells three rows tall and
+     three columns per cell, the rate in big digits, `safe <rate>` under it), only where the block
+     beside it keeps its room; the small gauge then gives way. Narrower, the small gauge. With no
+     next switch the card is still drawn: its frame in the colour of the account in use, that
+     account's chip and name with no arrow, `no switch this week` in place of the number and the
+     side column, then the speedometer and the same chart. Where no card fits, and in the
+     overview's short form, it is one line: the title, the account in use, `no switch this week`.
+     A forecast that reaches less than 144 hours (`horizonHours`) says `no switch in the next
+     <time>` instead. Neither line is drawn while a takeover is still ahead (`sequenceAhead`): an
+     account taking over again has no next switch of its own to count down to.
    - **Priority fill.** The accounts are listed in the order the switching rule uses them
      (`accounts[].priority`, sorted in `view-of-report.ts`; the screen's ids follow it,
      `viewAccountIds`); the selector lists them in the pinned order (`inPinnedOrder`, the account
@@ -236,8 +243,8 @@ Three structural rules follow, and each removes a class of defect:
      section it explains, one blank line below it, with a dim `key` in the label column of its
      first line; the screen and the mod draw the same lines. It explains only the marks drawn, in
      groups: the lane's state (`▓ predicted`, `░ no data`, `╳ nothing left`, `━ exhausted until
-     refill`), refills (`┃ weekly refill`, `◆ 5-hour refill`, `↻ refills in`), switching (`├─┼─┤
-     will switch, likely between`), and the card's bare hill (`▲ soonest · switch · latest`). An
+     refill`), refills (`┃ weekly refill`, `◆ 5-hour refill`, `↻ refills in`) and switching (`├─┼─┤
+     will switch, likely between`). An
      entry is its sample, one space, its words; 3 spaces between entries, 6 between groups. Whole
      groups share a line where they fit; a group too wide for a line wraps at an entry onto lines
      of its own, and an entry wider than a line is left out, never cut. Each sample is the chart's

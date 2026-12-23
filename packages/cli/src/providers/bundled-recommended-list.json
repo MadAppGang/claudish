@@ -2135,7 +2135,7 @@
         }
       }
     },
-    "fetchedAt": "2026-12-22T14:48:34.979Z",
+    "fetchedAt": "2026-12-23T09:35:39.827Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
@@ -2241,11 +2241,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261222142815380-2f91d7a0"
+      "generationId": "g-20261223084945829-44da40a3"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261222142815380-2f91d7a0",
+  "catalogGenerationId": "g-20261223084945829-44da40a3",
   "entries": [
     {
       "aggregators": [
@@ -2322,7 +2322,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "status": "rejected"
             },
             "request": {
               "api": "anthropic-messages",
@@ -2368,7 +2368,8 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "status": "unknown"
+                "path": "/reasoning/mode",
+                "status": "rejected"
               },
               "status": "supported"
             },
@@ -2748,9 +2749,7 @@
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         },
         {
@@ -2818,9 +2817,7 @@
             },
             "status": "known",
             "tokenParam": "max_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -2833,7 +2830,8 @@
       "displayName": "Claude Opus 5.6",
       "endpoints": {
         "anthropic": {
-          "api": "anthropic-messages"
+          "api": "anthropic-messages",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -3048,8 +3046,8 @@
       "aliases": [
         "anthropic/claude-sonnet-5.5",
         "claude-sonnet-5.5",
-        "claude-sonnet-5-5-high",
         "claude-sonnet-5-5-low",
+        "claude-sonnet-5-5-high",
         "claude-sonnet-5-5-medium",
         "claude-sonnet-5-5-max",
         "claude-sonnet-5-5-xhigh"
@@ -3255,7 +3253,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "status": "rejected"
             },
             "request": {
               "api": "gemini",
@@ -3297,7 +3295,8 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "status": "unknown"
+                "path": "/reasoning/mode",
+                "status": "rejected"
               },
               "status": "supported"
             },
@@ -3314,9 +3313,9 @@
       ],
       "aliases": [
         "google/gemini-4-carbon",
-        "gemini-4-carbon-medium",
         "gemini-4-carbon-low",
-        "gemini-4-carbon-high"
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-medium"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3410,7 +3409,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "status": "rejected"
             },
             "request": {
               "api": "gemini",
@@ -3454,7 +3453,8 @@
                 "status": "not_applicable"
               },
               "mode": {
-                "status": "unknown"
+                "path": "/reasoning/mode",
+                "status": "rejected"
               },
               "status": "supported"
             },
@@ -3471,10 +3471,10 @@
       ],
       "aliases": [
         "google/gemini-4-hydrogen",
+        "gemini-4-hydrogen-xhigh",
         "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-high",
-        "gemini-4-hydrogen-low",
-        "gemini-4-hydrogen-xhigh"
+        "gemini-4-hydrogen-low"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3624,10 +3624,10 @@
       ],
       "aliases": [
         "google/gemini-4-neon",
-        "gemini-4-neon-high",
-        "gemini-4-neon-medium",
+        "gemini-4-neon-xhigh",
         "gemini-4-neon-low",
-        "gemini-4-neon-xhigh"
+        "gemini-4-neon-high",
+        "gemini-4-neon-medium"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3822,7 +3822,7 @@
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "GLM-5.3-Flash",
+      "displayName": "glm-5.3-flash",
       "endpoints": {
         "openai": {
           "api": "chat-completions",
@@ -3890,10 +3890,30 @@
             "api": "chat-completions",
             "evidence": [],
             "reasoning": {
-              "status": "unknown"
+              "disable": {
+                "status": "not_applicable"
+              },
+              "effort": {
+                "default": {
+                  "status": "unknown"
+                },
+                "path": "/reasoning_effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max"
+                }
+              },
+              "enable": {
+                "status": "not_applicable"
+              },
+              "mode": {
+                "status": "not_applicable"
+              },
+              "status": "supported"
             },
             "speed": {
-              "status": "unknown"
+              "status": "not_applicable"
             },
             "status": "known",
             "tokenParam": "max_tokens",
@@ -3971,7 +3991,7 @@
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "GLM-5.4",
+      "displayName": "glm-5.4",
       "endpoints": {
         "openai": {
           "api": "chat-completions",
@@ -4631,7 +4651,6 @@
             "request": {
               "api": "responses",
               "effort": {
-                "default": "medium",
                 "path": "/reasoning/effort",
                 "values": {
                   "high": "high",
@@ -4658,7 +4677,9 @@
                 "status": "unknown"
               },
               "effort": {
-                "default": "medium",
+                "default": {
+                  "status": "unknown"
+                },
                 "path": "/reasoning/effort",
                 "values": {
                   "high": "high",
@@ -4864,7 +4885,7 @@
           },
           "reasoning": {
             "mode": {
-              "status": "unknown"
+              "status": "rejected"
             },
             "request": {
               "api": "responses",
@@ -4911,7 +4932,8 @@
                 "status": "unknown"
               },
               "mode": {
-                "status": "unknown"
+                "path": "/reasoning/mode",
+                "status": "rejected"
               },
               "status": "supported"
             },
@@ -4981,7 +5003,17 @@
           },
           "reasoning": {
             "request": {
-              "status": "unknown"
+              "api": "chat-completions",
+              "effort": {
+                "default": "max",
+                "path": "/reasoning_effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max"
+                }
+              },
+              "status": "supported"
             }
           },
           "route": {
@@ -4994,7 +5026,25 @@
             "api": "chat-completions",
             "evidence": [],
             "reasoning": {
-              "status": "unknown"
+              "disable": {
+                "status": "not_applicable"
+              },
+              "effort": {
+                "default": "max",
+                "path": "/reasoning_effort",
+                "values": {
+                  "high": "high",
+                  "low": "low",
+                  "max": "max"
+                }
+              },
+              "enable": {
+                "status": "not_applicable"
+              },
+              "mode": {
+                "status": "not_applicable"
+              },
+              "status": "supported"
             },
             "speed": {
               "status": "unknown"
@@ -5916,9 +5966,6 @@
             "type": "flat"
           },
           "reasoning": {
-            "mode": {
-              "status": "unknown"
-            },
             "request": {
               "api": "chat-completions",
               "disable": [
@@ -5977,7 +6024,7 @@
                 }
               ],
               "mode": {
-                "status": "unknown"
+                "status": "not_applicable"
               },
               "status": "supported"
             },
@@ -6078,9 +6125,6 @@
             "type": "flat"
           },
           "reasoning": {
-            "mode": {
-              "status": "unknown"
-            },
             "request": {
               "api": "responses",
               "effort": {
@@ -6121,12 +6165,12 @@
                 "status": "unknown"
               },
               "mode": {
-                "status": "unknown"
+                "status": "not_applicable"
               },
               "status": "supported"
             },
             "speed": {
-              "status": "unknown"
+              "status": "not_applicable"
             },
             "status": "known",
             "tokenParam": "max_output_tokens",
@@ -6233,7 +6277,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-22T14:28:15.380Z",
+  "lastUpdated": "2026-12-23T08:49:45.829Z",
   "models": [],
   "plans": [
     {
@@ -6884,14 +6928,64 @@
       "id": "google-antigravity",
       "inclusions": [
         {
-          "externalModelId": "gemini-4-neon-high",
+          "externalModelId": "claude-sonnet-5-5-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "claude-sonnet-5-5",
+            "status": "mapped"
+          },
+          "sourceText": "claude-sonnet-5-5-low"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-xhigh",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-low"
+        },
+        {
+          "externalModelId": "gemini-4-neon-xhigh",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
             "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-neon-high"
+          "sourceText": "gemini-4-neon-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-high"
+        },
+        {
+          "externalModelId": "gemini-4-neon-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-neon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-neon-low"
         },
         {
           "externalModelId": "gemini-4-hydrogen-medium",
@@ -6902,6 +6996,16 @@
             "status": "mapped"
           },
           "sourceText": "gemini-4-hydrogen-medium"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-medium",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-medium"
         },
         {
           "externalModelId": "gemini-4-hydrogen-high",
@@ -6934,66 +7038,6 @@
           "sourceText": "claude-sonnet-5-5-high"
         },
         {
-          "externalModelId": "claude-sonnet-5-5-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-low"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-medium"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-low"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-xhigh",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-xhigh"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-high"
-        },
-        {
-          "externalModelId": "gemini-4-neon-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-neon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-neon-medium"
-        },
-        {
           "externalModelId": "claude-sonnet-5-5-medium",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -7004,24 +7048,24 @@
           "sourceText": "claude-sonnet-5-5-medium"
         },
         {
-          "externalModelId": "gemini-4-neon-low",
+          "externalModelId": "gemini-4-neon-high",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
             "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-neon-low"
+          "sourceText": "gemini-4-neon-high"
         },
         {
-          "externalModelId": "gemini-4-neon-xhigh",
+          "externalModelId": "gemini-4-neon-medium",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
             "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-neon-xhigh"
+          "sourceText": "gemini-4-neon-medium"
         }
       ],
       "modelDiscovery": "client",
@@ -7365,26 +7409,6 @@
       "id": "ollama-cloud",
       "inclusions": [
         {
-          "externalModelId": "glm-5.4",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "glm-5.4",
-            "status": "mapped"
-          },
-          "sourceText": "glm-5.4"
-        },
-        {
-          "externalModelId": "mimo-v2.6-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-flash",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-flash"
-        },
-        {
           "externalModelId": "deepseek-v4.1-flash",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7403,6 +7427,16 @@
             "status": "mapped"
           },
           "sourceText": "mimo-v2.6-pro"
+        },
+        {
+          "externalModelId": "glm-5.3-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "glm-5.3-flash",
+            "status": "mapped"
+          },
+          "sourceText": "glm-5.3-flash"
         },
         {
           "externalModelId": "minimax-m3.1-flash",
@@ -7425,14 +7459,24 @@
           "sourceText": "kimi-k3.1-pro"
         },
         {
-          "externalModelId": "glm-5.3-flash",
+          "externalModelId": "glm-5.4",
           "kind": "provider_model",
           "provider": "ollamacloud",
           "resolution": {
-            "modelId": "glm-5.3-flash",
+            "modelId": "glm-5.4",
             "status": "mapped"
           },
-          "sourceText": "glm-5.3-flash"
+          "sourceText": "glm-5.4"
+        },
+        {
+          "externalModelId": "mimo-v2.6-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-flash",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-flash"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7677,7 +7721,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261222142815380-2f91d7a0",
+    "generationId": "g-20261223084945829-44da40a3",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",

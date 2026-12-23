@@ -336,6 +336,22 @@ const trajectorySchema = z.object({
     })
     .strict()
     .optional(),
+  /**
+   * `hourly` for a simulation with no measured window size, which has no token count to send: the
+   * same hours and parts, each `accountFraction`, the share of one account's governing window
+   * served that hour (every account counted as the same size), and no demand. A report carries
+   * `hourly` or `hourlyFraction`, never both.
+   */
+  hourlyFraction: z
+    .object({
+      start: iso,
+      stepHours: z.literal(1),
+      served: z.array(
+        z.array(z.object({ accountId: z.string(), accountFraction: nonNegative }).strict())
+      ),
+    })
+    .strict()
+    .optional(),
   accountsNeeded: z
     .object({
       add: z.number().int().nonnegative(),

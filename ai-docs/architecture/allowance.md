@@ -776,6 +776,12 @@ and, from `pathOutlook` (`trajectory.ts`):
 - `trajectory.hourly`: per hour of the horizon, the drawn path's served tokens by account (an hour
   split at a switch has two parts) and demand (served + unserved) p10/p50/p90 across all paths.
   Tokens only.
+- `trajectory.hourlyFraction`: the same hours and parts where no window has a measured size, sent
+  instead of `hourly`: each part is `accountFraction`, the share of one account's governing window
+  served that hour, at 4 significant digits (rounded to a whole number it would be 0), with no
+  demand. It is a sibling field because v1 fields are only added, and a reader of `hourly` requires
+  `tokens`. Which of the two is sent follows the trajectory's own unit, not the report's `unit`,
+  which comes from the stored forecast when there is one.
 
 **The drawn path is a typical path.** Each account's median takeover is taken over ALL paths, a
 path where it never takes over counting as the horizon's end; an account used on fewer than half

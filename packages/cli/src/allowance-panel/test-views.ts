@@ -9,6 +9,7 @@ import {
   GOLDEN_ALLOWANCE_NO_EVIDENCE_ANSWER,
   GOLDEN_ALLOWANCE_WARN_ANSWER,
 } from "../auth/accounts/allowance-status-golden.js";
+import { CHART_ROWS } from "./forecast.js";
 import type { PaneLine } from "./lines.js";
 import { type ViewOfReportOptions, viewOfReport } from "./view-of-report.js";
 import type { AllowanceView } from "./view.js";
@@ -98,7 +99,6 @@ export function eightAccountView(): AllowanceView {
     soonest: now + inMs - HOUR,
     latest: now + inMs + HOUR,
     probability: 0.9,
-    likelihood: { start: now + inMs - HOUR, p: [0.5, 1, 0.5] },
   });
   return {
     ...base,
@@ -130,6 +130,14 @@ export function eightAccountView(): AllowanceView {
 /** A line's text, styles dropped. */
 export function textOf(line: PaneLine): string {
   return line.map((p) => (typeof p === "string" ? p : p.text)).join("");
+}
+
+/** The fixed-height rows above the time axis, including blank chart rows. */
+export function switchChartRows(lines: readonly PaneLine[]): PaneLine[] {
+  const axis = lines.findIndex(
+    (line) => /─{4}/u.test(textOf(line)) && textOf(line).includes("now")
+  );
+  return axis < CHART_ROWS ? [] : lines.slice(axis - CHART_ROWS, axis);
 }
 
 /** A line's width in cells (code points). */

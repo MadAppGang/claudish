@@ -99,7 +99,6 @@ function forecastView(): AllowanceView {
         at: now + hour,
         soonest: now + hour / 2,
         latest: now + 2 * hour,
-        likelihood: { start: now, p: [0, 0.3, 0.7, 1, 0.7, 0.3, 0] },
       },
     ],
     history: [{ account: 1, points: [{ at: now - hour, remaining: 0.5, observed: true }] }],
@@ -324,9 +323,11 @@ test("R13: renderedAnswer drops relay before reducing width and reports the widt
 test("R5: window-only evidence shows actual account usage without a timed forecast or fabricated rate", () => {
   const output = linesText(forecastLines({ view: windowOnly(), now, columns: 120, c }));
   expect(output).toContain("ACCOUNT");
+  expect(output).toMatch(/NEXT SWITCH[^\n]*Held/u);
+  expect(output).toContain("no switch this week");
   expect(output).toMatch(/Held[^\n]*active/u);
   expect(output).toMatch(/Reserve[^\n]*\bnext\b/u);
-  expect(output).not.toMatch(/NEXT SWITCH|SPEED|UNUSED AT REFILL|THRESHOLD|◀|▶/u);
+  expect(output).not.toMatch(/switch in|likely|safe |SPEED|UNUSED AT REFILL|THRESHOLD|◀|▶/u);
 });
 
 test("R5: insufficient evidence produces a single dim notice and no band row", () => {

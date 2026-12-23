@@ -3,21 +3,29 @@ import { ALLOWANCE_DARK, ALLOWANCE_LIGHT } from "./colors.js";
 import {
   COMPACT_COLUMNS,
   FORECAST_TEXT,
+  bigSpeedometer,
   blockedNowText,
   forecastLines,
+  forecastPages,
   gapLines,
   leftNowLines,
   nextSwitch,
   relayLines,
+  sequenceAhead,
+  speedometer,
+  switchCardLines,
   untilText,
 } from "./forecast.js";
 import type { PaneLine, PaneSegment } from "./lines.js";
+import { profileColor } from "./row.js";
 import {
   GOLDEN_NOW,
   eightAccountView,
   noEvidenceReport,
+  switchChartRows,
   textOf,
   textOfAll,
+  warnReport,
   warnView,
   widthOf,
 } from "./test-views.js";
@@ -40,11 +48,206 @@ function noForecast(view: AllowanceView): AllowanceView {
   };
 }
 
+describe("NEXT SWITCH with no switch ahead", () => {
+  const view = (): AllowanceView => {
+    const base = eightAccountView();
+    return {
+      ...base,
+      accounts: [{ ...base.accounts[0]!, label: "Held" }],
+      pathStart: 1,
+      gaps: [],
+      switches: [],
+      takeovers: [],
+      accountsNeeded: null,
+      rate: { short: 149e6, long: null, safe: 314e6 },
+      history: [
+        {
+          account: 1,
+          points: [
+            { at: GOLDEN_NOW - 2 * H, remaining: 100_000_000, observed: true },
+            { at: GOLDEN_NOW - H, remaining: 50_000_000, observed: true },
+          ],
+        },
+      ],
+      hourly: {
+        start: GOLDEN_NOW,
+        served: Array.from({ length: 168 }, () => [{ account: 1, amount: 100_000_000 }]),
+      },
+    };
+  };
+
+  test("keeps the framed usage chart and speed meter without a switch ahead", () => {
+    const input = view();
+    const lines = switchCardLines(input, GOLDEN_NOW, 200, c, { autoSwitchOff: true });
+    const rows = lines.map(textOf);
+    const text = rows.join("\n");
+
+    expect(rows[0] ?? "").toMatch(/^\s*┏━+┓$/u);
+    expect(rows.at(-1) ?? "").toMatch(/^\s*┗━+┛$/u);
+    const titleAt = rows.findIndex((row) => row.includes("NEXT SWITCH"));
+    expect(rows[titleAt]).toMatch(/NEXT SWITCH · auto-switch off\s+1\s+Held/u);
+    expect(segments([lines[titleAt]!])).toContainEqual(
+      expect.objectContaining({ text: " 1 ", backgroundColor: profileColor(1, c) })
+    );
+    expect(rows.some((row) => /^\s*┃\s*no switch this week(?:\s|┃)/u.test(row))).toBe(true);
+    expect(text).not.toMatch(/━▶|switch in|likely/u);
+
+    const chart = switchChartRows(lines);
+    let aboveChart = textOfAll(lines.slice(0, lines.indexOf(chart[0]!)));
+    for (const row of bigSpeedometer(input, c).map(textOf)) {
+      const gaugeRow = row.trim();
+      expect(aboveChart).toContain(gaugeRow);
+      aboveChart = aboveChart.replace(gaugeRow, "");
+    }
+    expect(aboveChart).not.toMatch(/[▀▄█]/u);
+
+    const axis = rows.find((row) => /─{4}/u.test(row) && row.includes("now"));
+    expect(axis?.match(/now|\d+d/gu)).toEqual(["now", "1d", "2d", "3d", "4d", "5d", "6d"]);
+    const nowAt = axis!.indexOf("now");
+    const hasBar = (side: "past" | "future", color: string) =>
+      chart.some((line) => {
+        let column = 0;
+        return line.some((part) => {
+          const start = column;
+          const text = typeof part === "string" ? part : part.text;
+          column += text.length;
+          if (typeof part === "string" || part.color !== color) return false;
+          const split = Math.max(0, nowAt - start);
+          return /[▁-█]/u.test(side === "past" ? text.slice(0, split) : text.slice(split));
+        });
+      });
+    expect(hasBar("past", c.dim)).toBe(true);
+    expect(hasBar("future", profileColor(1, c))).toBe(true);
+
+    const small = textOfAll(switchCardLines(input, GOLDEN_NOW, 52, c));
+    expect(small).toContain(textOf(speedometer(input, c)));
+    expect(small).not.toContain("149M tok/h");
+
+    const noPace: AllowanceView = { ...input, rate: { ...input.rate, safe: null } };
+    const withoutGauge = textOfAll(switchCardLines(noPace, GOLDEN_NOW, 200, c));
+    expect(withoutGauge).toContain("no switch this week");
+    expect(withoutGauge).not.toMatch(/149M|safe /u);
+  });
+
+  test("wraps the no-switch summary where a card cannot fit", () => {
+    const columns = 28;
+    const lines = switchCardLines(view(), GOLDEN_NOW, columns, c);
+    const text = textOfAll(lines).replace(/\s+/gu, " ").trim();
+
+    expect(text).toMatch(/^NEXT SWITCH.*\bHeld\b.*\bno switch this week\b/u);
+    expect(text).not.toMatch(/┏|┃|┛|━▶|switch in|likely/u);
+    for (const line of lines) expect(widthOf(line)).toBeLessThanOrEqual(columns);
+  });
+
+  test("keeps the no-switch card in the overview and the summary in its short form", () => {
+    const { pages } = forecastPages({ view: view(), now: GOLDEN_NOW, columns: 200, c });
+    const overview = pages.find((page) => page.id === "overview");
+
+    const full = textOfAll(overview?.lines ?? []);
+    const short = textOfAll(overview?.short ?? []);
+    expect({ full, short }).toEqual({
+      full: expect.stringMatching(/^\s*┏━+┓$[\s\S]*no switch this week/mu),
+      short: expect.stringMatching(/NEXT SWITCH.*Held.*no switch this week/u),
+    });
+    expect(short).not.toMatch(/┏|┃|┛|149M/u);
+  });
+
+  test("omits the no-switch line when a repeat takeover is still ahead", () => {
+    const start = GOLDEN_NOW;
+    const now = start + 3 * H;
+    const firstTakeovers = [
+      { account: 2, at: start + H },
+      { account: 1, at: start + 2 * H },
+    ];
+    const repeat = { account: 2, at: start + 4 * H };
+    const base = view();
+    const input: AllowanceView = {
+      ...base,
+      accounts: [...base.accounts, { ...eightAccountView().accounts[1]!, label: "Returning" }],
+      switches: firstTakeovers.map((t) => ({ ...t, soonest: t.at, latest: t.at })),
+      takeovers: [...firstTakeovers, repeat],
+    };
+
+    expect(nextSwitch(input, now)).toBeUndefined();
+    expect(sequenceAhead(input, now)).toEqual([repeat]);
+
+    const card = textOfAll(switchCardLines(input, now, 200, c));
+    const short = textOfAll(switchCardLines(input, now, 28, c));
+    expect(card).toMatch(/^\s*┏━+┓$/mu);
+    expect(card).toContain("NEXT SWITCH");
+    expect(card).toContain("149M tok/h");
+    expect(card).toMatch(/now─+1d/u);
+    expect(short).toContain("NEXT SWITCH");
+    expect({ card: card.includes("no switch"), short: short.includes("no switch") }).toEqual({
+      card: false,
+      short: false,
+    });
+  });
+
+  test("reports the forecast horizon in the no-switch line and its short form", () => {
+    const report = warnReport();
+    const noHorizon: AllowanceView & { horizonHours?: number } = view();
+    delete noHorizon.horizonHours;
+    const cases = [
+      { hours: undefined, line: "no switch this week" },
+      { hours: 5, line: "no switch in the next 5h" },
+      { hours: 24, line: "no switch in the next 1d" },
+      { hours: 72, line: "no switch in the next 3d" },
+      { hours: 143, line: "no switch in the next 5d23h" },
+      { hours: 144, line: "no switch this week" },
+      { hours: 168, line: "no switch this week" },
+    ];
+    const message = (lines: readonly PaneLine[]) =>
+      textOfAll(lines)
+        .replace(/\s+/gu, " ")
+        .match(/no switch (?:this week|in the next [\dhmd]+)/u)?.[0];
+    const rendered = cases.map(({ hours }) => {
+      const input =
+        hours === undefined
+          ? noHorizon
+          : viewOfReport(
+              {
+                ...report,
+                horizonHours: hours,
+                trajectory: { ...report.trajectory, switches: [], takeovers: [] },
+              },
+              { vendor: "Codex" }
+            );
+      return {
+        hours: "horizonHours" in input ? input.horizonHours : undefined,
+        card: message(switchCardLines(input, GOLDEN_NOW, 200, c)),
+        short: message(switchCardLines(input, GOLDEN_NOW, 28, c)),
+      };
+    });
+
+    expect(rendered).toEqual(cases.map(({ hours, line }) => ({ hours, card: line, short: line })));
+  });
+
+  test("draws the frame and time axis with no accounts or switch ahead", () => {
+    const input: AllowanceView = {
+      ...view(),
+      accounts: [],
+      pathStart: undefined,
+      history: [],
+      hourly: undefined,
+      rate: { short: null, long: null, safe: null },
+    };
+
+    const rows = switchCardLines(input, GOLDEN_NOW, 200, c).map(textOf);
+
+    expect(rows[0]).toMatch(/^\s*┏━+┓$/u);
+    expect(rows.at(-1)).toMatch(/^\s*┗━+┛$/u);
+    expect(rows.join("\n")).toMatch(/NEXT SWITCH\s*┃[\s\S]*no switch this week/u);
+    expect(rows.find((row) => row.includes("now"))).toMatch(/now─+1d─+2d/u);
+  });
+});
+
 describe("forecastLines on the golden WARN report", () => {
   test("draws the headline, NEXT SWITCH, the relay strip, next, SPEED and LEFT NOW, and no SESSIONS", () => {
     const text = textOfAll(forecastLines({ view: warnView(), now: GOLDEN_NOW, columns: 120, c }));
     expect(text).toContain("Codex runs out in");
     expect(text).toContain(FORECAST_TEXT.nextSwitch);
+    expect(text).not.toContain("no switch this week");
     expect(text).toContain("THIS WEEK");
     expect(text).toContain("▶ predicted");
     expect(text).toContain("SPEED");
@@ -134,12 +337,13 @@ describe("with no forecast (switches null)", () => {
     expect(lines.some((l) => textOf(l).startsWith("active"))).toBe(true);
   });
 
-  test("forecastLines leaves out NEXT SWITCH, next and SPEED", () => {
+  test("forecastLines keeps the card without timed switch details or SPEED", () => {
     const text = textOfAll(
       forecastLines({ view: noForecast(warnView()), now: GOLDEN_NOW, columns: 120, c })
     );
-    expect(text).not.toContain(FORECAST_TEXT.nextSwitch);
-    expect(text).not.toContain("SPEED");
+    expect(text).toContain(FORECAST_TEXT.nextSwitch);
+    expect(text).toContain("no switch this week");
+    expect(text).not.toMatch(/switch in|likely|SPEED/u);
     expect(text).toContain("ACCOUNT");
   });
 

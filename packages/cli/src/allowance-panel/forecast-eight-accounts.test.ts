@@ -159,16 +159,22 @@ describe.each([120, 160])("eight email-labelled accounts at %i columns", (column
     // LEFT NOW's `↻` explains itself: no key under it, nor anywhere.
     const leftNow = sectionOf(lines, left).map(textOf);
     expect(leftNow.join("\n")).not.toContain("refills in");
-    // The card's hill marks carry their own words where the card is wide enough; the key
-    // `soonest · switch · latest` is drawn only under a card whose marks are bare.
-    const card = lines.findIndex((l) => textOf(l).includes("┗"));
-    const labelled = lines.some((l) => /soonest ▲/u.test(textOf(l)));
-    const keyAt = lines.findIndex((l) => textOf(l).includes("soonest · switch · latest"));
-    expect(keyAt).toBe(labelled ? -1 : card + 2);
-    // a key appears once, under its own section
     const all = lines.map(textOf).join("\n");
     expect(all).not.toContain("refills in");
     expect(all.split("no data").length).toBe(2);
+  });
+
+  test("a switch near now has no switch chart key", () => {
+    const at = GOLDEN_NOW + 3_600_000;
+    const view: AllowanceView = {
+      ...eightAccountView(),
+      history: null,
+      switches: [{ account: 2, at, soonest: GOLDEN_NOW, latest: at + 3_600_000 }],
+      takeovers: [{ account: 2, at }],
+    };
+    const output = forecastLines({ view, now: GOLDEN_NOW, columns, c }).map(textOf).join("\n");
+    expect(output).toContain("NEXT SWITCH");
+    expect(output.includes("soonest · switch · latest")).toBe(false);
   });
 
   test("the account key's chips line up per grid column", () => {

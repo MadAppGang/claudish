@@ -752,8 +752,7 @@ export function trajectory(
     historyByAccount,
     ...(outlook && outlook.gaps.length > 0 ? { gaps: outlook.gaps } : {}),
     ...(outlook ? { weekUnused: outlook.weekUnused, accountsNeeded: outlook.accountsNeeded } : {}),
-    // In tokens only: an account-fraction hour is not a token count.
-    ...(outlook && unit === "cu" ? { hourly: outlook.hourly } : {}),
+    ...(outlook ? { hourly: outlook.hourly } : {}),
   };
 }
 
@@ -859,10 +858,10 @@ export function pathOutlook(
   const served: TrajectoryHourly["served"] = Array.from({ length: hours }, () => []);
   for (const d of rep.decisions) {
     if (d.account === null || d.cu <= 0 || d.k >= hours) continue;
-    const parts = served[d.k] as { account: AccountId; tokens: number }[];
+    const parts = served[d.k] as { account: AccountId; amount: number }[];
     const prior = parts.find((p) => p.account === d.account);
-    if (prior) prior.tokens += d.cu;
-    else parts.push({ account: d.account, tokens: d.cu });
+    if (prior) prior.amount += d.cu;
+    else parts.push({ account: d.account, amount: d.cu });
   }
   const demand: TrajectoryHourly["demand"] = { p10: [], p50: [], p90: [] };
   for (let k = 0; k < hours; k++) {

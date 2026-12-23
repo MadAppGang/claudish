@@ -1,18 +1,19 @@
 /**
  * The NEXT SWITCH card's chart reads past → now → future: left of `now`, the allowance used per
- * hour over the recent past (every account's drop in remaining, summed), dim, in the same eighths
- * and on the same hours-per-column scale as the likelihood hill; a `−Nh` tick; the future as before.
+ * hour over the recent past (every account's drop in remaining, summed), dim, on the same
+ * hours-per-column scale as the future bars, with a `−Nh` tick.
  * No usage in the history: the chart starts at `now`, as without history.
  */
 import { describe, expect, test } from "bun:test";
 import { ALLOWANCE_DARK } from "./colors.js";
-import { forecastLines, pastSpan, pastUsageRows, switchCardLines } from "./forecast.js";
-import { GOLDEN_NOW, textOf, warnView, widthOf } from "./test-views.js";
+import * as forecast from "./forecast.js";
+import { GOLDEN_NOW, switchChartRows, textOf, warnView, widthOf } from "./test-views.js";
 import type { AllowanceHistory, AllowanceView } from "./view.js";
 
 const HOUR = 3_600_000;
 const now = GOLDEN_NOW;
 const c = ALLOWANCE_DARK;
+const { forecastLines, pastSpan, switchCardLines } = forecast;
 
 /** Account 1 over the last 6 hours: 0.1 used in the hour to −5h, 0.2 to −3h, 0.1 to −1h. */
 const ledger: AllowanceHistory[] = [
@@ -26,13 +27,15 @@ const ledger: AllowanceHistory[] = [
   },
 ];
 
-describe("pastUsageRows", () => {
-  test("each column is as tall as the usage of its hour, the largest at full height", () => {
-    const rows = pastUsageRows(ledger, now, 6, 6);
-    expect(rows).not.toBeNull();
-    // bottom row: the three hours with usage; top row: only the largest (0.2)
-    expect(rows![1]).toBe("█ █ █ ");
-    expect(rows![0]).toBe("  █   ");
+function expectUsage(actual: number[] | null, expected: number[]) {
+  expect(actual).toHaveLength(expected.length);
+  expected.forEach((value, i) => expect(actual![i]).toBeCloseTo(value, 10));
+}
+
+describe("pastUsageValues", () => {
+  test("each column holds its largest hour's use, not the sum of its hours", () => {
+    expectUsage(forecast.pastUsageValues(ledger, now, 6, 6), [0.1, 0, 0.2, 0, 0.1, 0]);
+    expectUsage(forecast.pastUsageValues(ledger, now, 6, 2), [0.2, 0.1]);
   });
 
   test("usage of several accounts in one hour is summed; a refill is not usage", () => {
@@ -48,16 +51,14 @@ describe("pastUsageRows", () => {
         ],
       },
     ];
-    const rows = pastUsageRows(two, now, 6, 6)!;
-    // −1h now holds 0.1 + 0.1 = 0.2, as tall as −3h
-    expect(rows[0]).toBe("  █ █ ");
+    expectUsage(forecast.pastUsageValues(two, now, 6, 6), [0.1, 0, 0.2, 0, 0.2, 0]);
   });
 
   test("no history, one point, or no drop: nothing to draw", () => {
-    expect(pastUsageRows(undefined, now, 6, 6)).toBeNull();
-    expect(pastUsageRows([], now, 6, 6)).toBeNull();
+    expect(forecast.pastUsageValues(undefined, now, 6, 6)).toBeNull();
+    expect(forecast.pastUsageValues([], now, 6, 6)).toBeNull();
     const flat = [{ account: 1, points: [{ at: now - HOUR, remaining: 0.5, observed: true }] }];
-    expect(pastUsageRows(flat, now, 6, 6)).toBeNull();
+    expect(forecast.pastUsageValues(flat, now, 6, 6)).toBeNull();
     const idle = [
       {
         account: 1,
@@ -68,7 +69,7 @@ describe("pastUsageRows", () => {
         })),
       },
     ];
-    expect(pastUsageRows(idle, now, 6, 6)).toBeNull();
+    expect(forecast.pastUsageValues(idle, now, 6, 6)).toBeNull();
   });
 });
 
@@ -106,9 +107,9 @@ describe("pastSpan", () => {
   });
 });
 
-function cardWith(history: AllowanceHistory[] | undefined, columns: number): string[] {
+function cardWith(history: AllowanceHistory[] | undefined, columns: number) {
   const view: AllowanceView = { ...warnView(), history: history ?? null };
-  return switchCardLines(view, now, columns, c).map(textOf);
+  return switchCardLines(view, now, columns, c);
 }
 
 /** The axis row and the column of `now` in it. */
@@ -120,22 +121,17 @@ function axisOf(lines: string[]) {
 describe("the card's chart", () => {
   test("the past sits left of now, its columns following the ledger, with a −Nh tick", () => {
     const lines = cardWith(ledger, 120);
-    const { axis, at } = axisOf(lines);
-    const start = axis.indexOf("─");
-    expect(at).toBeGreaterThan(start + 4);
-    expect(axis.slice(start, at)).toMatch(/−\d+h/u);
-    // The chart rows: usage blocks only left of now's column
-    const chart = lines.filter((l) => /[▁▂▃▄▅▆▇█]/u.test(l) && !l.includes("switch in"));
-    const left = chart.map((l) => l.slice(start, at));
-    expect(left.some((l) => l.includes("█"))).toBe(true);
-    // the largest hour (0.2) is full height on the top row, so the top row has a block left of now
-    expect(left[0]).toMatch(/█/u);
+    const { axis, at } = axisOf(lines.map(textOf));
+    expect(at).toBeGreaterThan(4);
+    expect(axis.slice(0, at)).toMatch(/−\d+h/u);
+    const chart = switchChartRows(lines).map(textOf);
+    // The largest hour reaches the top row. Without hourly data, every bar is left of now.
+    expect(chart[0]?.slice(0, at)).toMatch(/█/u);
+    expect(chart.map((line) => line.slice(at)).join("")).not.toMatch(/[▁-█]/u);
   });
 
   test("the past is dim", () => {
-    const view: AllowanceView = { ...warnView(), history: ledger };
-    const lines = switchCardLines(view, now, 120, c);
-    const blocks = lines.flatMap((l) =>
+    const blocks = switchChartRows(cardWith(ledger, 120)).flatMap((l) =>
       l.flatMap((s) =>
         typeof s !== "string" && /^[ █▁-▇]+$/u.test(s.text) && s.text.includes("█") ? [s] : []
       )
@@ -145,7 +141,7 @@ describe("the card's chart", () => {
 
   test("an empty ledger draws no past: the axis starts at now", () => {
     for (const h of [undefined, [] as AllowanceHistory[]]) {
-      const { axis } = axisOf(cardWith(h, 120));
+      const { axis } = axisOf(cardWith(h, 120).map(textOf));
       expect(axis).not.toMatch(/−\d+h/u);
       expect(axis.replace(/^[┃\s]+/u, "").startsWith("now")).toBe(true);
     }
