@@ -123,8 +123,8 @@ describe("the panel's gaps, week line and accounts needed come from the drawn pa
     const h = out.hourly;
     expect(h.start).toBe(NOW);
     expect(h.served.length).toBe(48);
-    expect(h.served[0]).toEqual([{ account: A, tokens: 1e6 }]);
-    expect(h.served[15]).toEqual([{ account: B, tokens: 1e6 }]);
+    expect(h.served[0]).toEqual([{ account: A, amount: 1e6 }]);
+    expect(h.served[15]).toEqual([{ account: B, amount: 1e6 }]);
     expect(h.served[25]).toEqual([]);
     // Hour 25: two of four paths blocked with 50M unserved, two idle.
     expect(h.demand.p10[25]).toBe(0);

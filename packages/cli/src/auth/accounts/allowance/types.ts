@@ -846,15 +846,18 @@ export interface Trajectory {
   weekUnused?: WeekUnused;
   /** Accounts like the pool's typical one that would serve the drawn path's unserved demand. */
   accountsNeeded?: { add: number; at: "week" | "5h"; pace: "long" };
-  /** Per hour of the horizon: the drawn path's served tokens by account, and demand across paths. */
+  /** Per hour of the horizon: what the drawn path served by account, and demand across paths. */
   hourly?: TrajectoryHourly;
 }
 
 export interface TrajectoryHourly {
   /** The hour the first entry covers. */
   start: Ms;
-  /** Per hour, the drawn path's parts in serving order; [] for an hour nothing served. */
-  served: { account: AccountId; tokens: number }[][];
+  /**
+   * Per hour, the drawn path's parts in serving order; [] for an hour nothing served. `amount` is
+   * in the forecast's unit.
+   */
+  served: { account: AccountId; amount: number }[][];
   /** Per hour, demand (served + unserved) across all paths. */
   demand: { p10: number[]; p50: number[]; p90: number[] };
 }

@@ -95,13 +95,6 @@ export type AllowancePoint = {
 };
 
 /**
- * A takeover's likelihood per hour: `p[i]` is the relative likelihood that it falls in the hour
- * starting at `start + i h`. Peak-normalised (max 1); shape only, never where to mark the takeover
- * (that is the switch's `at`). `[1]` is a takeover at a fixed refill.
- */
-export type AllowanceLikelihood = { start: number; p: number[] };
-
-/**
  * When an account takes over (its first takeover inside the horizon): `at` the usual time,
  * `soonest`..`latest` its likely window, `probability` the share of paths where it happens.
  */
@@ -111,7 +104,6 @@ export type AllowanceSwitch = {
   soonest: number;
   latest: number;
   probability?: number;
-  likelihood?: AllowanceLikelihood | null;
 };
 
 /** One hour of an account's own remaining allowance: `observed` read, not inferred from a refill. */
@@ -124,12 +116,14 @@ export type AllowanceHistory = { account: number; points: AllowanceHistoryPoint[
 export type AllowanceTakeover = { account: number; at: number };
 
 /**
- * The drawn path's tokens per hour (the report's `trajectory.hourly`): `start` the hour the first
- * entry covers (ms), then per hour the parts served, by account number, in serving order ([] idle).
+ * What the drawn path serves per hour (the report's `trajectory.hourly` or `hourlyFraction`):
+ * `start` the hour the first entry covers (ms), then per hour the parts served, by account number,
+ * in serving order ([] idle). `amount` is in the forecast's unit: tokens, or a share of an
+ * account's window.
  */
 export type AllowanceHourly = {
   start: number;
-  served: { account: number; tokens: number }[][];
+  served: { account: number; amount: number }[][];
 };
 
 export type AllowanceWeekUnused = {
@@ -228,8 +222,10 @@ export type AllowanceView = {
   weekUnused?: AllowanceWeekUnused;
   /** the priority order is the user's own (pinned), not the measured one */
   priorityPinned?: true;
-  /** the drawn path's tokens per hour for the coming week, from the one simulation run */
+  /** what the drawn path serves per hour for the coming week, from the one simulation run */
   hourly?: AllowanceHourly;
+  /** how many hours ahead the forecast reaches (the report's `horizonHours`); absent when not known */
+  horizonHours?: number;
   /**
    * the times that future has an account unable to serve, a window spent, from the end of its use
    * to the window's refill (the report's `trajectory.exhaustedByAccount`), with the window's used

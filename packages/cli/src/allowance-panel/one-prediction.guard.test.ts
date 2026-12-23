@@ -1,10 +1,11 @@
 /**
  * One prediction: every graph and figure the panel draws comes from the one trajectory. view-of-report
  * builds the view from `report.trajectory` (the prediction) and `report.accounts` (the readings),
- * plus the report's measurements and state that predict nothing (the clock, status, evidence, unit,
- * burn rates, the pool's size now, blockedNow, the switcher and the refused switch). It never reads
- * a second simulation: `paceForecast`, the alerts' own gap runs, the slower scenario or
- * `accountsNeeded` at the report's top level. This test reads the source and names any other source.
+ * plus the report's measurements and state that predict nothing (the clock, the length in hours of
+ * the one simulation run, status, evidence, unit, burn rates, the pool's size now, blockedNow, the
+ * switcher and the refused switch). It never reads a second simulation: `paceForecast`, the alerts'
+ * own gap runs, the slower scenario or `accountsNeeded` at the report's top level. This test reads
+ * the source and names any other source.
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ const ALLOWED_REPORT_FIELDS = new Set([
   "trajectory",
   "accounts",
   "generatedAt",
+  "horizonHours",
   "status",
   "evidence",
   "unit",

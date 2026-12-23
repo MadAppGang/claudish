@@ -2057,6 +2057,44 @@ function apiPriceSpanView(s: ApiPriceSpan) {
   };
 }
 
+/** The significant digits of an hour's share of an account's window. */
+const HOURLY_DIGITS = 4;
+
+/**
+ * The drawn path's hours as the report's trajectory carries them. In `cu`, `hourly`: whole tokens,
+ * and the demand. In account-fraction, `hourlyFraction`: a part is a share of an account's window,
+ * far below 1, so it keeps significant digits instead, and there is no demand.
+ */
+function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, unit: Trajectory["unit"]) {
+  const head = { start: iso(hourly.start), stepHours: 1 as const };
+  if (unit !== "cu") {
+    return {
+      hourlyFraction: {
+        ...head,
+        served: hourly.served.map((parts) =>
+          parts.map((p) => ({
+            accountId: p.account,
+            accountFraction: toSignificant(p.amount, HOURLY_DIGITS),
+          }))
+        ),
+      },
+    };
+  }
+  return {
+    hourly: {
+      ...head,
+      served: hourly.served.map((parts) =>
+        parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.amount) }))
+      ),
+      demand: {
+        p10: hourly.demand.p10.map((x) => Math.round(x)),
+        p50: hourly.demand.p50.map((x) => Math.round(x)),
+        p90: hourly.demand.p90.map((x) => Math.round(x)),
+      },
+    },
+  };
+}
+
 /**
  * The `AllowanceReport` from the pure core's outputs (§3.1): ms → ISO, ids
  * cut to 8 characters, evidence `none` → a valid report with empty arrays.
@@ -2321,22 +2359,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
           }
         : {}),
       ...(traj.accountsNeeded ? { accountsNeeded: traj.accountsNeeded } : {}),
-      ...(traj.hourly
-        ? {
-            hourly: {
-              start: iso(traj.hourly.start),
-              stepHours: 1,
-              served: traj.hourly.served.map((parts) =>
-                parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.tokens) }))
-              ),
-              demand: {
-                p10: traj.hourly.demand.p10.map((x) => Math.round(x)),
-                p50: traj.hourly.demand.p50.map((x) => Math.round(x)),
-                p90: traj.hourly.demand.p90.map((x) => Math.round(x)),
-              },
-            },
-          }
-        : {}),
+      ...(traj.hourly ? hourlyView(traj.hourly, traj.unit) : {}),
       spark48: sparkline(
         {
           ...traj,

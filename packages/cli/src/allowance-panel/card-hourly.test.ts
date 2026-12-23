@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { ALLOWANCE_DARK as c, tint } from "./colors.js";
 import { bigSpeedometer, speedometer, switchCardLines } from "./forecast.js";
 import { profileColor } from "./row.js";
-import { GOLDEN_NOW, eightAccountView, textOf, warnReport } from "./test-views.js";
+import { GOLDEN_NOW, eightAccountView, switchChartRows, textOf, warnReport } from "./test-views.js";
 import { viewOfReport } from "./view-of-report.js";
 import type { AllowanceView } from "./view.js";
 
@@ -32,9 +32,9 @@ function hourlyView(): AllowanceView {
     start,
     served: Array.from({ length: 168 }, (_, h) =>
       h < 30
-        ? [{ account: 1, tokens: 1000 + (h % 5) * 400 }]
+        ? [{ account: 1, amount: 1000 + (h % 5) * 400 }]
         : h < 90
-          ? [{ account: 2, tokens: 2000 + (h % 7) * 300 }]
+          ? [{ account: 2, amount: 2000 + (h % 7) * 300 }]
           : []
     ),
   };
@@ -44,7 +44,7 @@ function hourlyView(): AllowanceView {
 /** The chart's bar cells after the card's left padding, by colour. */
 function barColours(lines: ReturnType<typeof switchCardLines>): string[] {
   const out: string[] = [];
-  for (const l of lines)
+  for (const l of switchChartRows(lines))
     for (const p of l)
       if (typeof p !== "string" && /[▁▂▃▄▅▆▇█]/u.test(p.text) && p.color !== undefined)
         out.push(p.color);
@@ -60,7 +60,7 @@ describe("the card's hourly chart", () => {
     expect(colours).toContain(one);
     expect(colours).toContain(two);
     // On the chart's rows, every account-1 cell comes before every account-2 cell.
-    const chart = lines.filter((l) =>
+    const chart = switchChartRows(lines).filter((l) =>
       l.some(
         (p) =>
           typeof p !== "string" && (p.color === one || p.color === two) && /[▁-█]/u.test(p.text)
@@ -87,7 +87,7 @@ describe("the card's hourly chart", () => {
   test("bars that differ by hour: not one flat level", () => {
     const lines = switchCardLines(hourlyView(), GOLDEN_NOW, 160, c);
     const glyphs = new Set(
-      lines.flatMap((l) =>
+      switchChartRows(lines).flatMap((l) =>
         l.flatMap((p) =>
           typeof p !== "string" && p.color === profileColor(2, c)
             ? [...p.text].filter((g) => /[▁-█]/u.test(g))
@@ -98,11 +98,23 @@ describe("the card's hourly chart", () => {
     expect(glyphs.size).toBeGreaterThan(1);
   });
 
-  test("without hourly data the card keeps its range chart", () => {
+  test("without history or hourly data the card draws an empty chart with day ticks", () => {
     const view = hourlyView();
+    const switchWithCurve = {
+      ...view.switches![0]!,
+      likelihood: { start: GOLDEN_NOW + 28 * H, p: [0.25, 0.75, 1, 0.75, 0.25] },
+    };
+    view.switches = [switchWithCurve];
+    view.history = null;
     delete view.hourly;
-    const text = switchCardLines(view, GOLDEN_NOW, 160, c).map(textOf).join("\n");
-    expect(text).toMatch(/▲/u);
+
+    const lines = switchCardLines(view, GOLDEN_NOW, 160, c);
+    const text = lines.map(textOf);
+    expect(text.join("\n").match(/▲|soonest|latest/gu)).toBeNull();
+    const axis = text.find((line) => /─{4}/u.test(line) && line.includes("now"));
+    expect(axis).toMatch(/^\s*┃\s*now/u);
+    expect(axis?.match(/\d+d/gu)).toEqual(["1d", "2d", "3d", "4d", "5d", "6d"]);
+    expect(switchChartRows(lines).map(textOf).join("\n")).not.toMatch(/[▁-█]/u);
   });
 
   test("view-of-report reads trajectory.hourly with account numbers", () => {
@@ -117,7 +129,7 @@ describe("the card's hourly chart", () => {
     const view = viewOfReport(report, { vendor: "Claude" });
     expect(view.hourly).toEqual({
       start: Date.parse(start),
-      served: [[{ account: view.accounts[1]!.number, tokens: 500 }], [], []],
+      served: [[{ account: view.accounts[1]!.number, amount: 500 }], [], []],
     });
   });
 });

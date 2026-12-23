@@ -7,7 +7,7 @@
 // The panel names accounts by their label, in their profile colour; the band row keeps the
 // profile numbers, and the legend's profile key maps one to the other.
 // One function per section; each returns [] when the view carries nothing for it, so a part the
-// report does not hold (a switch's likelihood curve, who served each past hour, any
+// report does not hold (what an hour ahead serves, who served each past hour, any
 // forecast at all) is simply absent, never computed here. No I/O, no clock, no
 // colour but AllowanceColors.
 //
@@ -45,7 +45,6 @@ import {
 import { EXHAUSTED_TINTS, exhaustedTintOf } from "./switch-at-scale.js";
 import type {
   AllowanceHistory,
-  AllowanceLikelihood,
   AllowanceSpan,
   AllowanceSwitch,
   AllowanceView,
@@ -69,11 +68,13 @@ export const SPEED_CELLS = 36;
 export const SPEED_MIN = 8;
 /**
  * The NEXT SWITCH card's widest and narrowest (frame included); narrower than CARD_MIN it is one
- * line. Up to CARD_MAX the card, its hill and its axis use the panel's whole width; the cap keeps
+ * line. Up to CARD_MAX the card, its chart and its axis use the panel's whole width; the cap keeps
  * a very wide answer under the MCP render's byte budget.
  */
 export const CARD_MAX = 200;
 export const CARD_MIN = 40;
+/** The forecast's reach, in hours, from which "this week" describes it: six of the seven days. */
+const WEEK_HORIZON_HOURS = 144;
 /** Below this many columns the panel is compact: no card fits, so no relay strip or SPEED either. */
 export const COMPACT_COLUMNS = INDENT.length + CARD_MIN;
 /** The relay strip's span: this week's Monday 00:00 (local) to the end of next Monday. */
@@ -112,6 +113,10 @@ export const FORECAST_TEXT = {
   nextSwitch: "NEXT SWITCH",
   /** after NEXT SWITCH while automatic switching is off: the card then forecasts when the account runs out */
   autoSwitchOff: "auto-switch off",
+  /** what the NEXT SWITCH card says, and its one-line form, while no switch is ahead */
+  noSwitch: "no switch this week",
+  /** the same where the forecast reaches less of the week; the time it reaches follows */
+  noSwitchWithin: "no switch in the next",
   /** the first of the amber lines while the last automatic switch was refused (switchBlockedLines) */
   switchBlocked: "auto-switch is blocked: ",
   /** the account list's first column: the account (the table is the screen's account list) */
@@ -143,8 +148,8 @@ export function blockedNowText(vendor: AllowanceView["vendor"]): string {
   return `${vendor} has nothing left now`;
 }
 
-/** The legend's groups, in the order they are drawn: the lane's state, refills, switching, the card's hill. */
-export type LegendGroup = "state" | "refill" | "switch" | "card";
+/** The legend's groups, in the order they are drawn: the lane's state, refills, switching. */
+export type LegendGroup = "state" | "refill" | "switch";
 
 /**
  * The marks the legend can explain, each with its words and its group, in legend order (each
@@ -160,10 +165,8 @@ export const LEGEND: readonly (readonly [mark: LegendMark, text: string, group: 
   ["◆", "5-hour refill", "refill"],
   ["↻", "refills in", "refill"],
   ["┼", "will switch, likely between", "switch"],
-  // only where the card's hill marks are bare (their labels did not all fit)
-  ["▲", "soonest · switch · latest", "card"],
 ];
-export type LegendMark = "▓" | "░" | "╳" | "━" | "┃" | "◆" | "┼" | "↻" | "▲";
+export type LegendMark = "▓" | "░" | "╳" | "━" | "┃" | "◆" | "┼" | "↻";
 
 // ── small parts ───────────────────────────────────────────────────────────────
 
@@ -469,6 +472,27 @@ export function nextSwitch(view: AllowanceView, now: number): AllowanceSwitch | 
   );
 }
 
+/**
+ * What the card says without a next switch: that none is ahead this week, or within the shorter
+ * time the forecast reaches. null while a takeover is still ahead (an account taking over again):
+ * a switch is coming then.
+ */
+function noSwitchText(view: AllowanceView, now: number): string | null {
+  if (sequenceAhead(view, now).length > 0) return null;
+  const hours = view.horizonHours;
+  return hours === undefined || hours >= WEEK_HORIZON_HOURS
+    ? FORECAST_TEXT.noSwitch
+    : `${FORECAST_TEXT.noSwitchWithin} ${roughUntil(hours * HOUR_MS)}`;
+}
+
+/** The card's block without a next switch: `said`, then the speedometer, each where there is one. */
+function quietBlock(said: string | null, speedo: PaneLine, c: AllowanceColors): PaneLine[] {
+  const lines: PaneLine[] = said === null ? [] : [["  ", text(said, c)]];
+  if (speedo.length === 0) return lines;
+  const gauge: PaneLine = ["  ", ...speedo];
+  return lines.length === 0 ? [gauge] : [...lines, [], gauge];
+}
+
 // ── B1 the alert headline ─────────────────────────────────────────────────────
 
 /**
@@ -557,18 +581,6 @@ export function bigDigits(label: string): [string, string, string] {
   return [0, 1, 2].map((r) => glyphs.map((g) => g[r]).join(" ")) as [string, string, string];
 }
 
-/** The card's axis: a step that gives at most 8 marks, and an end one step past `hours`. */
-function axisOf(hours: number): { step: number; end: number } {
-  // Capped at 8 × 48 h: a far-future `latest` from claudish otherwise grows the label loop without
-  // bound (year 100000 measured 1.6 s per draw). A mark past the end sits at the right edge.
-  const h = Math.min(Math.max(0, hours), 8 * 48 - 1);
-  for (const step of [1, 2, 3, 6, 12, 24, 48]) {
-    const n = Math.floor(h / step) + 1;
-    if (n <= 8) return { step, end: n * step };
-  }
-  return { step: 48, end: 8 * 48 };
-}
-
 /**
  * A duration as the NEXT SWITCH card says it, rounded to what can be acted on: minutes under an
  * hour (`45m`), whole hours under a day (`11h`), then days and hours (`2d4h`, `4d`).
@@ -590,53 +602,10 @@ export function rangeText(s: AllowanceSwitch, now: number): string {
   return lo === hi ? lo : `${lo} – ${hi}`;
 }
 
-/** The hill's glyphs, by eighths of a row: blank to full. */
+/** The block glyphs by eighths of a row: blank to full. */
 const EIGHTHS = " ▁▂▃▄▅▆▇█";
-/** The hill's height in rows of eighths (the design's two: 16 levels). */
-export const HILL_ROWS = 2;
-
-/**
- * A takeover's likelihood as HILL_ROWS rows of eighths (top row first, trailing blanks trimmed)
- * over `axisCells` columns, on the card axis's x scale: column i stands for the hours from now
- * that round to it (`i × end / (axisCells − 1)` ± half a column), and is as tall as the highest
- * hour of `p` overlapping them (the max, not the sum, so the peak stays full height). A curve of
- * one value (a takeover at a fixed refill) is a spike: one full-height column at its hour. The
- * height is p alone, not scaled by the takeover's probability. null when nothing would show
- * (every column under half an eighth, e.g. the curve lies past the axis).
- */
-export function hillRows(
-  likelihood: AllowanceLikelihood,
-  now: number,
-  end: number,
-  axisCells: number
-): string[] | null {
-  if (axisCells < 1 || !(end > 0)) return null;
-  const from = (likelihood.start - now) / HOUR_MS; // the first hour's start, in hours from now
-  const perCol = axisCells > 1 ? end / (axisCells - 1) : end;
-  const level = new Array<number>(axisCells).fill(0);
-  if (likelihood.p.length === 1) {
-    const i = Math.round(Math.min(1, Math.max(0, from) / end) * (axisCells - 1));
-    if (from + 1 > -perCol / 2 && from <= end) level[i] = HILL_ROWS * 8;
-  } else {
-    for (let i = 0; i < axisCells; i++) {
-      const lo = (i - 0.5) * perCol;
-      const hi = (i + 0.5) * perCol;
-      const first = Math.max(0, Math.floor(lo - from));
-      const last = Math.min(likelihood.p.length - 1, Math.ceil(hi - from) - 1);
-      let peak = 0;
-      for (let j = first; j <= last; j++) peak = Math.max(peak, clamp01(likelihood.p[j]!));
-      level[i] = Math.round(peak * HILL_ROWS * 8);
-    }
-  }
-  if (level.every((l) => l === 0)) return null;
-  return Array.from({ length: HILL_ROWS }, (_, k) => {
-    const floor = (HILL_ROWS - 1 - k) * 8;
-    return level
-      .map((l) => EIGHTHS[Math.max(0, Math.min(8, l - floor))]!)
-      .join("")
-      .trimEnd();
-  });
-}
+/** The card chart's height in rows of eighths (the design's two: 16 levels). */
+export const CHART_ROWS = 2;
 
 /** The past left of `now` on the card's chart: at least and at most these hours where the width allows. */
 const PAST_MIN_HOURS = 6;
@@ -660,31 +629,13 @@ export function pastSpan(axisCells: number, end: number): { cells: number; hours
 }
 
 /**
- * The allowance used per hour over the last `hours`, as HILL_ROWS rows of eighths over `cells`
- * columns (top row first, each exactly `cells` wide): column j covers the hours from
- * `now − (cells − j) × hours / cells` to the next column's start, and is as tall as the largest
- * hour's use in it, the largest of the span at full height. An hour's use is every account's drop
- * in remaining to that hour's point, summed (a rise, a refill, is no use). null when nothing was
- * used in the span, or there is no history.
+ * The allowance used over the last `hours`, one value per column of `cells`: column j covers the
+ * hours from `now − (cells − j) × hours / cells` to the next column's start, and holds the largest
+ * hour's use in it. An hour's use is every account's drop in remaining to that hour's point,
+ * summed (a rise, a refill, is no use). null when nothing was used in the span, or there is no
+ * history.
  */
-export function pastUsageRows(
-  history: readonly AllowanceHistory[] | null | undefined,
-  now: number,
-  hours: number,
-  cells: number
-): string[] | null {
-  const value = pastUsageValues(history, now, hours, cells);
-  if (value === null) return null;
-  const peak = Math.max(...value);
-  const level = value.map((v) => Math.round((v / peak) * HILL_ROWS * 8));
-  return Array.from({ length: HILL_ROWS }, (_, k) => {
-    const floor = (HILL_ROWS - 1 - k) * 8;
-    return level.map((l) => EIGHTHS[Math.max(0, Math.min(8, l - floor))]!).join("");
-  });
-}
-
-/** The values {@link pastUsageRows} draws: per column the largest hour's use; null with none. */
-function pastUsageValues(
+export function pastUsageValues(
   history: readonly AllowanceHistory[] | null | undefined,
   now: number,
   hours: number,
@@ -867,22 +818,18 @@ export function speedometer(view: AllowanceView, c: AllowanceColors): PaneSegmen
  * NEXT SWITCH (design B3), for nextSwitch: a frame in the next account's colour, CARD_MAX wide at
  * most (columns − INDENT), indented. Inside: `NEXT SWITCH  [in use] ━━━━━━━━━▶ [next]` (the
  * accounts' name chips, accountChip, or their number chips where the names do not fit; the first
- * left out without an account in use); then the likely range in hours from now as three-row
- * digits (`soonest-latest h`, one number when they round equal) with, by the user's call, a side
- * column beside them, one line per digit row: the account in use's badge, the next account's
- * (one aligned table, badgeTable, fitted by badgeLines), the speedometer, then `usual: switch in <dur>` under it,
- * all from one column; all under the digits where the speedometer does not fit beside; where the
- * digits themselves do not fit, one line `rangeText` instead, the side under it. Then the chart,
- * past → now → future on one hours-per-column scale: left of `now` (pastSpan: about a fifth of it,
- * 6 to 24 hours), the allowance used per hour over the recent past, dim (pastUsageRows, the
- * view's history; none without usage, and the axis then starts at `now`), with a `−12h` tick; from
- * `now`, the switch's likelihood hill (hillRows, two rows of
- * eighths: in the next account's colour from soonest to latest, grey outside) where claudish sends
- * a curve, else a range row `├──┼──┤` (soonest, usual, latest); under the axis `soonest ▲`,
- * `▲ usual` (always the usual time, never the hill's peak), `▲ latest` where all three fit, else
- * three bare `▲` the legend explains. The design's speed
- * marks and sentence need speed scenarios claudish does not send; they are not drawn. Narrower
- * than CARD_MIN: switchLine. [] without a next switch.
+ * left out without an account in use); then the time to the switch as three-row digits (`11h`,
+ * `2d4h`) with, by the user's call, a side column beside them, one line per digit row: the account
+ * in use's badge, the next account's (one aligned table, badgeTable, fitted by badgeLines), the
+ * speedometer, then `switch in <dur>` and `likely <range>` under it, all from one column; all under
+ * the digits where the speedometer does not fit beside; where the digits themselves do not fit,
+ * one line `switch in <dur>  likely <range>` instead, the side under it. Then the chart, past →
+ * now → future (hourlyChart). The design's speed marks and sentence need speed scenarios claudish
+ * does not send; they are not drawn. Narrower than CARD_MIN: switchLine.
+ *
+ * Without a next switch: the frame in the colour of the account in use, its chips after the heading
+ * with no arrow, noSwitchText (where it says anything) in place of the digits and the side column,
+ * the speedometer (the big one where it fits, else the small one below), and the same chart.
  */
 export function switchCardLines(
   view: AllowanceView,
@@ -892,26 +839,26 @@ export function switchCardLines(
   opts: CardOptions = {}
 ): PaneLine[] {
   const s = nextSwitch(view, now);
-  if (s === undefined) return [];
   const width = Math.min(CARD_MAX, columns - INDENT.length);
   if (width < CARD_MIN) return switchLine(view, s, now, columns, c, opts);
   const inner = width - 3;
-  const hue = profileColor(s.account, c);
+  const from = currentAccount(view, now);
+  // The frame is the next account's; without a switch ahead, the account in use's.
+  const framed = s?.account ?? from?.number;
+  const hue = framed === undefined ? c.dim : profileColor(framed, c);
   const side = (t: string) => unmarked({ text: t, color: hue });
   const out: PaneLine[] = [[INDENT, side(`┏${"━".repeat(width - 2)}┓`)]];
   const row = (body: PaneLine) => {
     if (cells(body) <= inner) out.push([INDENT, side("┃"), " ", ...padTo(body, inner), side("┃")]);
   };
 
-  const from = currentAccount(view, now);
-  const handOff = (chip: (n: number) => PaneSegment[]): PaneLine => [
-    ...cardHeading(c, opts),
-    "   ",
-    ...(from !== undefined
-      ? [...chip(from.number), " ", { text: "━━━━━━━━━▶", color: hue }, " "]
-      : []),
-    ...chip(s.account),
-  ];
+  const handOff = (chip: (n: number) => PaneSegment[]): PaneLine => {
+    const lead: PaneLine = [...cardHeading(c, opts), "   "];
+    if (from === undefined) return s === undefined ? lead : [...lead, ...chip(s.account)];
+    const held: PaneLine = [...lead, ...chip(from.number)];
+    if (s === undefined) return held;
+    return [...held, " ", { text: "━━━━━━━━━▶", color: hue }, " ", ...chip(s.account)];
+  };
   // Each account a two-tone badge (the user's): its number chip, straight into its name on the
   // profile colour's first tint in the text colour; the number chip alone without a label, and for
   // both where the names do not fit the card.
@@ -934,24 +881,25 @@ export function switchCardLines(
   row(cells(named) <= inner ? named : handOff((n) => [profileChip(n, c)]));
   row([]);
 
-  const hoursTo = (t: number) => Math.max(0, (t - now) / HOUR_MS);
-  // The big digits are the time to the switch (`11h`, `2d4h`), small `switch in` beside them; the
-  // likely range is a line of the side column (`likely 6h – 4d`).
-  const usualAt = Math.max(now, s.at);
-  const big = bigDigits(roughUntil(usualAt - now));
-  const digits: PaneLine[] = big.map((r, k) => [
-    { text: r, color: hue },
-    ...(k === 0 ? [" ", dim("switch in", c)] : []),
-  ]);
-  const digitCells = Math.max(...digits.map(cells));
   // The side, both lines starting in one column: the band's speedometer (its pace gauge, the rate in
   // the gauge tip's colour, `safe …` dim; none without a rate and a safe pace) on the digits' bottom
   // row, then the usual time right under it, `usual: switch in <dur>` (none when the usual time is
   // not ahead). Without a speedometer, the usual line takes its place.
-  // The block of digits and side lines, with the small speedometer or without it (`small`).
+  // The block of digits and side lines, with the small speedometer or without it (`small`). Without
+  // a next switch there are neither (quietBlock).
   const blockOf = (small: boolean): PaneLine[] => {
-    const lines: PaneLine[] = [];
     const speedo = small ? speedometer(view, c) : [];
+    if (s === undefined) return quietBlock(noSwitchText(view, now), speedo, c);
+    const lines: PaneLine[] = [];
+    // The big digits are the time to the switch (`11h`, `2d4h`), small `switch in` beside them;
+    // the likely range is a line of the side column (`likely 6h – 4d`).
+    const usualAt = Math.max(now, s.at);
+    const big = bigDigits(roughUntil(usualAt - now));
+    const digits: PaneLine[] = big.map((r, k) => [
+      { text: r, color: hue },
+      ...(k === 0 ? [" ", dim("switch in", c)] : []),
+    ]);
+    const digitCells = Math.max(...digits.map(cells));
     const usual: PaneLine =
       Number.isFinite(s.at) && s.at > now
         ? [dim("switch in ", c), heading(untilText(s.at - now), c)]
@@ -1012,6 +960,7 @@ export function switchCardLines(
   // On a wide card, the big speedometer at the top right, where the block leaves room without
   // squeezing it; then the small one gives way. Else the block with the small one.
   const dial = bigSpeedometer(view, c);
+  const blockAt = out.length;
   const bigCells = Math.max(0, ...dial.map(cells));
   const bare = blockOf(false);
   const bareCells = Math.max(0, ...bare.map(cells));
@@ -1022,95 +971,10 @@ export function switchCardLines(
   } else {
     for (const l of blockOf(true)) row(l);
   }
-  row([]);
+  // With nothing between the heading and the chart, the one blank row above already parts them.
+  if (out.length > blockAt) row([]);
 
-  // The chart reads past, now, future. Left of now, the allowance used per hour over the recent
-  // past (pastUsageRows, dim; none without usage in the history); from now on, claudish's
-  // likelihood hill where it sends one, else the range ├ soonest, ┼ usual, ┤ latest. One hours-per-
-  // column scale for both sides.
-  const axisCells = inner - 6;
-  if (view.hourly !== undefined && view.hourly.served.length > 0) {
-    for (const l of hourlyChart(view, now, axisCells, c)) row(l);
-    out.push([INDENT, side(`┗${"━".repeat(width - 2)}┛`)]);
-    return out;
-  }
-  const { step, end } = axisOf(hoursTo(s.latest));
-  const span = pastSpan(axisCells, end);
-  const past = span ? pastUsageRows(view.history, now, span.hours, span.cells) : null;
-  const pastCells = past && span ? span.cells : 0;
-  const futureCells = axisCells - pastCells;
-  const col = (h: number) => pastCells + Math.round(Math.min(1, h / end) * (futureCells - 1));
-  const [a, u, b] = [col(hoursTo(s.soonest)), col(hoursTo(s.at)), col(hoursTo(s.latest))];
-  const hill = s.likelihood ? hillRows(s.likelihood, now, end, futureCells) : null;
-  // Inside the likely span (soonest to latest) in the next account's colour; outside it, and the
-  // past, grey (the design's).
-  const tone = (i: number) => (i >= a && i <= b ? hue : c.dim);
-  const chartRow = (r: string) => {
-    const segs: PaneSegment[] = [];
-    [...r].forEach((g, i) => {
-      const last = segs[segs.length - 1];
-      if (last !== undefined && last.color === tone(i)) last.text += g;
-      else segs.push({ text: g, color: tone(i) });
-    });
-    row(r === "" ? [] : ["  ", ...segs]);
-  };
-  if (hill !== null) {
-    hill.forEach((r, k) => {
-      chartRow(`${past?.[k] ?? ""}${r}`.trimEnd());
-    });
-  } else {
-    for (const r of past ?? []) chartRow(r.trimEnd());
-    const range: PaneLine = Array.from({ length: b + 1 }, (_, i): PaneLine[number] => {
-      if (i === u) return strong("┼", hue);
-      if (i < a) return " ";
-      return { text: i === a ? "├" : i === b ? "┤" : "─", color: hue };
-    });
-    row(["  ", ...range]);
-  }
-
-  const axis = Array.from({ length: axisCells + 4 }, () => "─");
-  const put = (i: number, label: string) => {
-    if (i < 0 || i + label.length > axis.length) return;
-    if (axis.slice(Math.max(0, i - 1), i + label.length + 1).some((ch) => ch !== "─")) return;
-    [...label].forEach((ch, k) => {
-      axis[i + k] = ch;
-    });
-  };
-  put(pastCells, "now");
-  for (let h = step; h <= end; h += step) put(col(h), step >= 24 ? `${h / 24}d` : `${h}h`);
-  // The past's tick: the furthest of 24, 12, 6, 3, 2 or 1 hours back the past reaches.
-  if (span && pastCells > 0) {
-    const perCol = span.hours / span.cells;
-    const back = [24, 12, 6, 3, 2, 1].find((h) => h <= span.hours + perCol / 2);
-    if (back !== undefined) put(Math.max(0, pastCells - Math.round(back / perCol)), `−${back}h`);
-  }
-  row(["  ", dim(axis.join(""), c)]);
-
-  // The three marks, labelled (`soonest ▲`, `▲ usual`, `▲ latest`) when every one fits without
-  // touching another; else all three bare `▲` at their columns, which the legend then explains
-  // (a bare ▲ is a legend mark; a labelled one is not). Never a subset of the labels.
-  const marks: (PaneSegment | null)[] = Array.from({ length: inner - 2 }, () => null);
-  const mark = (start: number, label: string, seg: (t: string) => PaneSegment): boolean => {
-    if (start < 0 || start + label.length > marks.length) return false;
-    if (marks.slice(Math.max(0, start - 1), start + label.length + 1).some((m) => m !== null))
-      return false;
-    [...label].forEach((ch, k) => {
-      marks[start + k] = unmarked(seg(ch));
-    });
-    return true;
-  };
-  let labelled = mark(u, "▲ switch", (ch) => strong(ch, hue));
-  if (a < u)
-    labelled = mark(a - "soonest ▲".length + 1, "soonest ▲", (ch) => dim(ch, c)) && labelled;
-  if (b > u) labelled = mark(b, "▲ latest", (ch) => dim(ch, c)) && labelled;
-  if (!labelled) {
-    marks.fill(null);
-    for (const i of [a, b]) marks[i] = dim("▲", c);
-    marks[u] = strong("▲", hue);
-  }
-  let last = marks.length;
-  while (last > 0 && marks[last - 1] === null) last--;
-  row(["  ", ...marks.slice(0, last).map((m) => m ?? " ")]);
+  for (const l of hourlyChart(view, now, inner - 6, c)) row(l);
   out.push([INDENT, side(`┗${"━".repeat(width - 2)}┛`)]);
   return out;
 }
@@ -1119,11 +983,14 @@ export function switchCardLines(
 export const HOURLY_CHART_HOURS = 168;
 
 /**
- * The card's chart from the one simulation run (view.hourly): left of `now`, the real use per hour
- * over the recent past (as pastUsageRows), dim; from `now`, the predicted tokens per hour for the
- * next 7 days, each column as tall as the busiest hour it covers, in the colour of the account
- * the drawn path serves most from in it (dim where it serves none), so a switch is a colour
- * change. One height scale for both sides. Then the axis: `−Nh`, `now`, and a tick per day.
+ * The card's chart, past → now → future on one hours-per-column scale. Left of `now` (pastSpan:
+ * about a fifth of it, 6 to 24 hours), the real use per hour over the recent past
+ * (pastUsageValues, the view's history), dim; none without usage, and the axis then starts at
+ * `now`. From `now`, what the drawn path serves per hour for the next 7 days (view.hourly, from the
+ * one simulation run), each column as tall as the busiest hour it covers, in the colour of the
+ * account the path serves most from in it (dim where it serves none), so a switch is a colour
+ * change; empty without view.hourly. One height scale for both sides. Then the axis: `−Nh`,
+ * `now`, and a tick per day.
  */
 function hourlyChart(
   view: AllowanceView,
@@ -1131,8 +998,8 @@ function hourlyChart(
   axisCells: number,
   c: AllowanceColors
 ): PaneLine[] {
-  const hourly = view.hourly!;
-  const { step, end } = axisOf(HOURLY_CHART_HOURS - 1);
+  const hourly = view.hourly ?? { start: now, served: [] };
+  const end = HOURLY_CHART_HOURS;
   const span = pastSpan(axisCells, end);
   const past = span ? pastUsageValues(view.history, now, span.hours, span.cells) : null;
   const pastCells = past && span ? span.cells : 0;
@@ -1147,8 +1014,8 @@ function hourlyChart(
     const i = Math.min(futureCells - 1, Math.max(0, Math.floor(Math.max(0, at) / perCol)));
     let total = 0;
     for (const p of parts) {
-      total += p.tokens;
-      byAccount[i]!.set(p.account, (byAccount[i]!.get(p.account) ?? 0) + p.tokens);
+      total += p.amount;
+      byAccount[i]!.set(p.account, (byAccount[i]!.get(p.account) ?? 0) + p.amount);
     }
     value[i] = Math.max(value[i]!, total);
   });
@@ -1163,10 +1030,10 @@ function hourlyChart(
     return best;
   });
   const peak = Math.max(0, ...value, ...(past ?? []));
-  const levelOf = (v: number) => (peak > 0 ? Math.round((v / peak) * HILL_ROWS * 8) : 0);
+  const levelOf = (v: number) => (peak > 0 ? Math.round((v / peak) * CHART_ROWS * 8) : 0);
   const out: PaneLine[] = [];
-  for (let k = 0; k < HILL_ROWS; k++) {
-    const floor = (HILL_ROWS - 1 - k) * 8;
+  for (let k = 0; k < CHART_ROWS; k++) {
+    const floor = (CHART_ROWS - 1 - k) * 8;
     const glyph = (v: number) => EIGHTHS[Math.max(0, Math.min(8, levelOf(v) - floor))]!;
     const segs: PaneSegment[] = [];
     const push = (text: string, color: string) => {
@@ -1191,7 +1058,7 @@ function hourlyChart(
   };
   const col = (h: number) => pastCells + Math.round(Math.min(1, h / end) * (futureCells - 1));
   put(pastCells, "now");
-  for (let h = step; h < end; h += step) put(col(h), step >= 24 ? `${h / 24}d` : `${h}h`);
+  for (let h = 24; h < end; h += 24) put(col(h), `${h / 24}d`);
   if (span && pastCells > 0) {
     const perPast = span.hours / span.cells;
     const back = [24, 12, 6, 3, 2, 1].find((h) => h <= span.hours + perPast / 2);
@@ -1272,38 +1139,50 @@ function cardHeading(c: AllowanceColors, opts: CardOptions): PaneLine {
 }
 
 /**
- * NEXT SWITCH where no card fits: `NEXT SWITCH  [in use] ━▶ [next]  usual <dur> · likely <rangeText>`, wrapped at a
- * piece to `columns`.
+ * NEXT SWITCH where no card fits: `NEXT SWITCH  [in use] ━▶ [next]  switch in <dur> · likely
+ * <rangeText>`, wrapped at a piece to `columns`. Without a next switch: `NEXT SWITCH  [in use]`,
+ * then noSwitchText where it says anything.
  */
 function switchLine(
   view: AllowanceView,
-  s: AllowanceSwitch,
+  s: AllowanceSwitch | undefined,
   now: number,
   columns: number,
   c: AllowanceColors,
   opts: CardOptions = {}
 ): PaneLine[] {
   const from = currentAccount(view, now);
-  const chipsOf = (chip: (n: number) => PaneSegment): PaneLine => [
-    ...(from !== undefined
-      ? [chip(from.number), " ", { text: "━▶", color: profileColor(s.account, c) }, " "]
-      : []),
-    chip(s.account),
-  ];
+  const chipsOf = (chip: (n: number) => PaneSegment): PaneLine => {
+    if (from === undefined) return s === undefined ? [] : [chip(s.account)];
+    if (s === undefined) return [chip(from.number)];
+    const arrow: PaneSegment = { text: "━▶", color: profileColor(s.account, c) };
+    return [chip(from.number), " ", arrow, " ", chip(s.account)];
+  };
   // The accounts' names where they fit the line, else their number chips.
   const named = chipsOf((n) => accountChip(view, n, c));
   const chips = cells(named) <= columns ? named : chipsOf((n) => profileChip(n, c));
-  const atoms: Atom[] = [
-    { gap: ["  "], body: chips },
-    // Separate pieces, so a narrow line wraps between them; the range itself never splits.
-    {
-      gap: ["  "],
-      body: [dim("switch in ", c), heading(roughUntil(Math.max(now, s.at) - now), c)],
-    },
-    { gap: [dim(" · ", c)], body: [dim("likely ", c)] },
-    { gap: [], body: [heading(rangeText(s, now), c)] },
-  ];
-  return flow(cardHeading(c, opts), atoms, columns, "");
+  const none = s === undefined ? noSwitchText(view, now) : null;
+  // The sentence stays whole where one line holds it, else it wraps at a word.
+  const quiet: Atom[] =
+    none === null
+      ? []
+      : cells([none]) <= columns
+        ? [{ gap: ["  "], body: [text(none, c)] }]
+        : words(none, (t) => text(t, c), ["  "]);
+  // Separate pieces, so a narrow line wraps between them; the range itself never splits.
+  const said: Atom[] =
+    s === undefined
+      ? quiet
+      : [
+          {
+            gap: ["  "],
+            body: [dim("switch in ", c), heading(roughUntil(Math.max(now, s.at) - now), c)],
+          },
+          { gap: [dim(" · ", c)], body: [dim("likely ", c)] },
+          { gap: [], body: [heading(rangeText(s, now), c)] },
+        ];
+  const who: Atom[] = chips.length > 0 ? [{ gap: ["  "], body: chips }] : [];
+  return flow(cardHeading(c, opts), [...who, ...said], columns, "");
 }
 
 // ── B4 the relay strip ────────────────────────────────────────────────────────
@@ -2296,7 +2175,7 @@ const LEGEND_GROUP_GAP = "      ";
  * A mark's legend sample, segment for segment as the week chart draws it: `░`, `╳`, `━` at its
  * strongest red, `◆`, the switch window `├─┼─┤` (dim, `┼` bold, one segment per cell) and the lost
  * tag's `↻`. A mark the chart draws in each account's own colour (`▓`, `┃`) takes the same rule on
- * the neutral text colour. `▲` is the card's bare soonest / latest mark.
+ * the neutral text colour.
  */
 function legendSample(mark: LegendMark, c: AllowanceColors): PaneSegment[] {
   switch (mark) {
@@ -2322,8 +2201,6 @@ function legendSample(mark: LegendMark, c: AllowanceColors): PaneSegment[] {
         { text: "─", color: c.dim },
         { text: "┤", color: c.dim },
       ];
-    case "▲":
-      return [dim("▲", c)];
   }
 }
 
@@ -2477,7 +2354,6 @@ const MARK_SECTION: Record<LegendMark, PanelSection> = {
   "┃": "relay",
   "◆": "relay",
   "┼": "relay",
-  "▲": "card",
   "↻": "relay",
 };
 
@@ -2616,14 +2492,13 @@ export function forecastPages(input: ForecastInput): {
       .filter((b) => names.includes(b.name))
       .flatMap((b, i) => (i === 0 ? b.lines : [[], ...b.lines]));
   const s = nextSwitch(input.view, input.now);
-  const oneLine = s
-    ? switchLine(input.view, s, input.now, input.columns, input.c, {
-        autoSwitchOff: input.autoSwitchOff,
-      })
-    : [];
+  const oneLine = switchLine(input.view, s, input.now, input.columns, input.c, {
+    autoSwitchOff: input.autoSwitchOff,
+  });
   const shortOverview = [
     ...of(["header"]),
-    ...(oneLine.length > 0 ? [[], ...oneLine] : []),
+    [],
+    ...oneLine,
     ...(of(["next"]).length > 0 ? [[], ...of(["next"])] : []),
   ];
   // The overview also says how many accounts to add, which SPEED's first row says on a full panel.
