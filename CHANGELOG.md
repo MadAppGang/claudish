@@ -2,6 +2,18 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.7] - 2026-12-24
+
+### Bug Fixes
+
+- raise the active account row to 4.5:1 text contrast *(accounts)* ([`f110a57`](https://github.com/MadAppGang/claudish/commit/f110a57558fa29efcedf0a7aafc8f74d57754960))
+- raise green gauge text to 4.5:1 contrast on light *(accounts)* ([`cb828b6`](https://github.com/MadAppGang/claudish/commit/cb828b65054c6b7ac034686b32d6f0e88ed96beb))
+- raise unselected tab text to 4.5:1 contrast on dark *(accounts)* ([`b8ffe8f`](https://github.com/MadAppGang/claudish/commit/b8ffe8f441a15bc2cc51a6a15ebac9c9d3fb8d00))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.6([`b7e47c3`](https://github.com/MadAppGang/claudish/commit/b7e47c3c5c006e2d72acb08ae8f27808805bced3))
+
 ## [15.4.6] - 2026-12-24
 
 ### Bug Fixes
