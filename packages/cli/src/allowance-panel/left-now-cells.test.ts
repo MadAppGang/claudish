@@ -188,15 +188,25 @@ describe("a 5-hour slot with no window open shows ∞, never a blank", () => {
     return view;
   };
 
-  test("the NEXT SWITCH card's badge keeps the 5h slot with a dim ∞", () => {
+  test("the NEXT SWITCH card's badge keeps the 5h slot with an ∞", () => {
     const card = switchCardLines(onlyWeek(), GOLDEN_NOW, 160, c);
     const row = card.find((l) => textOf(l).includes(" 2  5h "))!;
     expect(textOf(row)).toMatch(/ 2 {2}5h +∞ +7d /u);
     const mark = row.find((p) => typeof p !== "string" && p.text.trim() === "∞");
-    expect(mark).toMatchObject({ color: c.dim });
+    // dim does not read on account 2's tint in dark, so the mark takes the text colour
+    expect(mark).toMatchObject({ color: c.text });
     // the slot is as wide as account 1's 5h cell, so the 7d column stays aligned
     const one = card.find((l) => textOf(l).includes(" 1  5h "))!;
     expect(textOf(row).indexOf(" 7d ")).toBe(textOf(one).indexOf(" 7d "));
+  });
+
+  test("the NEXT SWITCH card's ∞ is dim where dim reads on the account's tint", () => {
+    const view = eightAccountView();
+    view.accounts[0]!.windows = view.accounts[0]!.windows.filter((w) => w.span === "week");
+    const card = switchCardLines(view, GOLDEN_NOW, 160, c);
+    const row = card.find((l) => textOf(l).includes(" 1  5h "))!;
+    const mark = row.find((p) => typeof p !== "string" && p.text.trim() === "∞");
+    expect(mark).toMatchObject({ color: c.dim });
   });
 
   test("the band row keeps a 5h mini meter with a dim ∞", () => {

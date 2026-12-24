@@ -277,3 +277,13 @@ The pill costs one cell more per hint than the block did, which is not free:
 `Hints` sets `overflow="hidden"`, so at 80 columns the six-hint footer silently
 clipped to `esc provider`. `hintsWidth` exists so that budget is arithmetic with
 a test rather than a screenshot, and two labels were shortened to pay for it.
+
+## The allowance panel's badges take their ink from their own background
+
+A tinted badge half (`allowance-panel/`: the lost share, the NEXT SWITCH card's name, window label
+and window value) picks its ink with `badgeInk(background, c, preferred)`: the preferred ink at
+4.5:1 or more, else the text colour, else `chipInkFor`. A solid chip uses `chipInkFor`. The account
+colour is never text on its own tint: that measured 1.26:1 in light and 3.13:1 in dark at worst.
+Minimums over the 20 account colours, dark / light: lost share 5.43 / 14.34, name and window label
+4.57 / 7.29, window value 7.16 / 14.34, no-window mark 4.53 / 5.80, solid chips 4.63 / 4.81.
+`badge-contrast.test.ts` holds every account colour to 4.5:1 in both themes.

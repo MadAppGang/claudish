@@ -18,9 +18,9 @@
  * so the first are the most distinct: the nearest pair among the first 8 is 27.4 apart (dark) and
  * 29.6 (light), among all 20 15.8 (dark) and 20.9 (light). The account colours may sit near the
  * meters' amber: they colour chips and names, never a gauge. A chip's text takes whichever ink
- * reads better on its colour ({@link chipInkFor}, 4.5:1 or more on every colour); a name drawn in
- * its colour on the page falls back to the text colour where that colour reads under 3:1
- * ({@link readsOnPage}).
+ * reads better on its colour ({@link chipInkFor}, 4.5:1 or more on every colour); text on a tint of
+ * the colour takes an ink that reads on that tint ({@link badgeInk}); a name drawn in its colour on
+ * the page falls back to the text colour where that colour reads under 3:1 ({@link readsOnPage}).
  */
 export const PROFILE_COUNT = 20;
 
@@ -42,9 +42,9 @@ export type AllowanceColors = {
   tintBadge: number;
   tintFaded: number;
   /**
-   * The NEXT SWITCH card's account badge: the name on the solid profile colour, then its windows on
-   * two steps of that colour toward the page (the first window, then the rest), written in `text`
-   * (the profile colour on its own mid tint reads under 3:1).
+   * The NEXT SWITCH card's account badge: the account's number on the solid profile colour, then two
+   * steps of that colour toward the page: its name and each window's label on the first, each
+   * window's value on the second, each written in the ink {@link badgeInk} picks for it.
    */
   tintSegment: readonly [first: number, rest: number];
   /** How far the active account's row background travels from its profile colour toward the page. */
@@ -204,6 +204,19 @@ export function contrastRatio(a: string, b: string): number {
 export function chipInkFor(color: string): string {
   const [dark, light] = CHIP_INKS;
   return contrastRatio(color, dark) >= contrastRatio(color, light) ? dark : light;
+}
+
+/** The least contrast a badge's text must have on its own background (WCAG AA). */
+export const BADGE_MIN_CONTRAST = 4.5;
+
+/**
+ * The ink of text on a badge's tinted `background`: `preferred` where it reads there
+ * (BADGE_MIN_CONTRAST or more), else the text colour where that reads, else chipInkFor's.
+ */
+export function badgeInk(background: string, c: AllowanceColors, preferred = c.text): string {
+  for (const ink of [preferred, c.text])
+    if (contrastRatio(ink, background) >= BADGE_MIN_CONTRAST) return ink;
+  return chipInkFor(background);
 }
 
 /** The least contrast a name drawn in its own colour on the page must have, else it takes the text colour. */

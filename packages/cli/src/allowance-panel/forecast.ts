@@ -25,7 +25,7 @@ import { shellWord } from "../auth/accounts/account-label.js";
 import { switchAtPercent } from "../auth/accounts/types.js";
 import { truncate } from "../tui/viz/text.js";
 import { SWEEP_CELLS, lightLine, spendSweepHead, sweepHead, sweepTintAt } from "./active-sweep.js";
-import { type AllowanceColors, tint } from "./colors.js";
+import { type AllowanceColors, badgeInk, tint } from "./colors.js";
 import { type PaneLine, type PaneSegment, lineCells, padLine } from "./lines.js";
 import {
   MINUS,
@@ -733,9 +733,10 @@ function badgeRow(view: AllowanceView, n: number, now: number): BadgeRow {
  * the solid profile colour in chip ink, bold, padded inside the chip to the widest number; then one
  * column per window span any row has, 5h then 7d, one plain space between two columns, the first
  * straight after the chip. A cell is a two-tone badge: ` <span> ` on the profile colour tinted by
- * tintSegment[0], straight into ` <NN%> <dur> ` tinted by tintSegment[1], both in the text colour,
- * the percent right-aligned and the time left-aligned to the column's widest (no time column when
- * `time` is false or no row has one). A row without the window leaves the cell blank, untinted.
+ * tintSegment[0], straight into ` <NN%> <dur> ` tinted by tintSegment[1], each in the ink that reads
+ * on its tint (badgeInk; dim first for a window not open), the percent right-aligned and the time
+ * left-aligned to the column's widest (no time column when `time` is false or no row has one). A
+ * row without the window leaves the cell blank, untinted.
  */
 function badgeTable(
   _view: AllowanceView,
@@ -761,6 +762,8 @@ function badgeTable(
     });
   return rows.map((r, i): PaneLine => {
     const hue = profileColor(r.n, c);
+    const labelTint = tint(hue, c, c.tintSegment[0]);
+    const valueTint = tint(hue, c, c.tintSegment[1]);
     const line: PaneLine = [
       {
         text: ` ${names[i]!.padEnd(nameCells)} `,
@@ -780,13 +783,13 @@ function badgeTable(
       line.push(
         {
           text: ` ${SPAN_LABEL[col.span]} `,
-          color: c.text,
-          backgroundColor: tint(hue, c, c.tintSegment[0]),
+          color: badgeInk(labelTint, c),
+          backgroundColor: labelTint,
         },
         {
           text: ` ${value} `,
-          color: w.open === false ? c.dim : c.text,
-          backgroundColor: tint(hue, c, c.tintSegment[1]),
+          color: badgeInk(valueTint, c, w.open === false ? c.dim : c.text),
+          backgroundColor: valueTint,
         }
       );
     });
@@ -897,18 +900,19 @@ export function switchCardLines(
     return [...held, " ", { text: "━━━━━━━━━▶", color: hue }, " ", ...chip(s.account)];
   };
   // Each account a two-tone badge (the user's): its number chip, straight into its name on the
-  // profile colour's first tint in the text colour; the number chip alone without a label, and for
-  // both where the names do not fit the card.
+  // profile colour's first tint, in the ink that reads on it (badgeInk); the number chip alone
+  // without a label, and for both where the names do not fit the card.
   const numberAndName = (n: number): PaneSegment[] => {
     const l = labelOf(view, n);
+    const nameTint = tint(profileColor(n, c), c, c.tintSegment[0]);
     return [
       profileChip(n, c),
       ...(l !== null
         ? [
             {
               text: ` ${l} `,
-              color: c.text,
-              backgroundColor: tint(profileColor(n, c), c, c.tintSegment[0]),
+              color: badgeInk(nameTint, c),
+              backgroundColor: nameTint,
             },
           ]
         : []),
