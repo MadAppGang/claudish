@@ -1860,10 +1860,10 @@ export const NO_WINDOW_MARK = NO_WINDOW;
 /**
  * A 5H/7D gauge: METER_CELLS cells on their own background, lit for what is left (the meter's
  * colour: green from half, amber from a quarter, red below) or unlit (the track colour), with the
- * share left centred in them: `chipInk` bold on a lit cell, the text colour on an unlit one, so it
- * reads over both. No window open (Claude opens the 5-hour window with a session's first request):
- * the cells on the track colour dimmed toward the page (`tintNoWindow`), `∞` centred in the dim
- * colour.
+ * share left centred in them: bold on a lit cell, in `chipInk` where that reads on the meter's
+ * colour (badgeInk), and the text colour on an unlit one, so it reads over both. No window open
+ * (Claude opens the 5-hour window with a session's first request): the cells on the track colour
+ * dimmed toward the page (`tintNoWindow`), `∞` centred in the dim colour.
  */
 export function windowGauge(w: AllowanceWindow | undefined, c: AllowanceColors): PaneSegment[] {
   if (w === undefined) {
@@ -1878,12 +1878,13 @@ export function windowGauge(w: AllowanceWindow | undefined, c: AllowanceColors):
   const left = 1 - clamp01(w.usedFraction);
   const lit = Math.round(left * METER_CELLS);
   const hue = eighthsColor(lit, c);
+  const ink = badgeInk(hue, c, c.chipInk);
   const label = [...percent(left)];
   const start = Math.floor((METER_CELLS - label.length) / 2);
   return Array.from({ length: METER_CELLS }, (_, i): PaneSegment => {
     const ch = label[i - start] ?? " ";
     return i < lit
-      ? { text: ch, color: c.chipInk, backgroundColor: hue, bold: true }
+      ? { text: ch, color: ink, backgroundColor: hue, bold: true }
       : { text: ch, color: c.text, backgroundColor: c.track };
   });
 }
