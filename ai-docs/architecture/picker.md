@@ -193,8 +193,17 @@ Three structural rules follow, and each removes a class of defect:
      chart is what the drawn path serves per hour for the next 7 days (`trajectory.hourly`, in
      tokens; `trajectory.hourlyFraction`, shares of an account's window, while no window size is
      measured), each column as tall as its busiest hour and in the colour of the account the drawn
-     path serves from then, so a switch is a colour change; the real past use stays on the left, on
-     the same height scale. A report with neither leaves the future side empty. On a wide card, a big speedometer sits at the top
+     path serves from then, so a switch is a colour change. A report with neither leaves the future
+     side empty. The real past use is on the left, on the same height scale, so it must be the same
+     quantity as the future. Beside `trajectory.hourly` with evidence `partial` or `full`, whose
+     level is this machine's ledger rate, the past is the ledger's hours (`usage`, all its accounts
+     summed; `view.pastUse`), and without `usage` there is no past. In every other case
+     (`window-only`, `trajectory.hourlyFraction`) the level is the windows' rate, and the past is the
+     accounts' drops in remaining (`view.history`). The drops count every machine and book a whole
+     reading gap into one hour: on a measured pool they put 621.5M tokens in one hour where the
+     ledger's busiest hour had 53.4M, and beside them a predicted peak of 39.4M drew 1 of the
+     chart's 16 levels (12 beside the ledger's hours). An hour with any use draws at least the
+     lowest block; only an idle hour is blank. On a wide card, a big speedometer sits at the top
      right (`bigSpeedometer`: the small gauge's cells, colours and lit cells three rows tall and
      three columns per cell, the rate in big digits, `safe <rate>` under it), only where the block
      beside it keeps its room; the small gauge then gives way. Narrower, the small gauge. With no

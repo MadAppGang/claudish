@@ -224,6 +224,14 @@ export type AllowanceView = {
   priorityPinned?: true;
   /** what the drawn path serves per hour for the coming week, from the one simulation run */
   hourly?: AllowanceHourly;
+  /**
+   * this machine's own tokens per past hour, from its ledger, every account summed (the report's
+   * `usage`): the past beside a forecast in tokens whose level came from that ledger. `used[i]`
+   * covers the hour from `start` + i hours (ms). null: such a forecast without the ledger's hours,
+   * so no past is drawn; absent: the forecast's level came from the windows, and the past is the
+   * drop in `history`
+   */
+  pastUse?: { start: number; used: number[] } | null;
   /** how many hours ahead the forecast reaches (the report's `horizonHours`); absent when not known */
   horizonHours?: number;
   /**
