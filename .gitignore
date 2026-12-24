@@ -142,4 +142,3 @@ junit-*.xml
 # Runtime lock files are local process state and should be regenerated locally.
 .claude/scheduled_tasks.lock
 # Local claudemem indexes are generated from the repo and should not be committed.
-.claudemem/
