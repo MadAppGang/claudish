@@ -835,6 +835,11 @@ on every report: `buildReport` builds `usage` unconditionally and MCP projects t
   day was compacted. Forecast demand (`ledgerDays`) still reads `demand`.
 - **Order.** `accounts[]` first, in order, all zeros when unused; then any disabled or removed
   account that served in the span. `unit` is always `tok`, even in `account-fraction`.
+- **Reader.** The NEXT SWITCH card's chart draws it, all accounts summed, as the past beside
+  `trajectory.hourly` when `evidence` is `partial` or `full`: both are then this machine's tokens per
+  hour. The drops in `trajectory.historyByAccount` are not: on a measured pool they put 621.5M
+  tokens in one hour where the ledger's busiest hour had 53.4M, beside a predicted peak of 39.4M
+  (`picker.md`, NEXT SWITCH).
 - **Measured** (compact): 2,481 bytes for 2 accounts on a realistic 14 days, 6,250 when every cell
   has 8 digits; +3,060 per further 8-digit account, +707 per unused one, +387 for 48 censored hours.
 - **Schema compatibility.** Without `sections`, `allowanceStatusAnswerSchema` requires only the six

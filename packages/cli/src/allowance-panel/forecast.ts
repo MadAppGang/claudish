@@ -117,6 +117,8 @@ export const FORECAST_TEXT = {
   noSwitch: "no switch this week",
   /** the same where the forecast reaches less of the week; the time it reaches follows */
   noSwitchWithin: "no switch in the next",
+  /** the same where the report holds too little for a forecast, so no switch ahead proves nothing */
+  noForecast: "not enough data to forecast yet",
   /** the first of the amber lines while the last automatic switch was refused (switchBlockedLines) */
   switchBlocked: "auto-switch is blocked: ",
   /** the account list's first column: the account (the table is the screen's account list) */
@@ -473,12 +475,20 @@ export function nextSwitch(view: AllowanceView, now: number): AllowanceSwitch | 
 }
 
 /**
- * What the card says without a next switch: that none is ahead this week, or within the shorter
- * time the forecast reaches. null while a takeover is still ahead (an account taking over again):
- * a switch is coming then.
+ * What the card says without a next switch: that there is too little data to forecast (under a day
+ * of ledger, or no forecast in the report), else that none is ahead this week, or within the
+ * shorter time the forecast reaches. null while a takeover is still ahead (an account taking over
+ * again): a switch is coming then.
  */
 function noSwitchText(view: AllowanceView, now: number): string | null {
   if (sequenceAhead(view, now).length > 0) return null;
+  if (
+    view.evidence === "none" ||
+    view.evidence === "window-only" ||
+    view.switches === null ||
+    view.forecast.length === 0
+  )
+    return FORECAST_TEXT.noForecast;
   const hours = view.horizonHours;
   return hours === undefined || hours >= WEEK_HORIZON_HOURS
     ? FORECAST_TEXT.noSwitch
@@ -632,8 +642,9 @@ export function pastSpan(axisCells: number, end: number): { cells: number; hours
  * The allowance used over the last `hours`, one value per column of `cells`: column j covers the
  * hours from `now − (cells − j) × hours / cells` to the next column's start, and holds the largest
  * hour's use in it. An hour's use is every account's drop in remaining to that hour's point,
- * summed (a rise, a refill, is no use). null when nothing was used in the span, or there is no
- * history.
+ * summed (a rise, a refill, is no use), so it counts every machine's use: the past beside a
+ * forecast whose level came from the windows. null when nothing was used in the span, or there is
+ * no history.
  */
 export function pastUsageValues(
   history: readonly AllowanceHistory[] | null | undefined,
@@ -658,6 +669,32 @@ export function pastUsageValues(
     const j = cells - 1 - Math.floor(back / perCol);
     value[j] = Math.max(value[j]!, v);
   }
+  return Math.max(...value) > 0 ? value : null;
+}
+
+/**
+ * This machine's tokens over the last `hours` from its ledger (the view's `pastUse`), in the columns
+ * of pastUsageValues: the past beside a forecast whose level came from that ledger. An hour is
+ * placed by its end, the current one by `now`, and counts what it has so far. A column is at least
+ * one hour here: under that, an hourly series leaves columns no hour ends in. null when nothing was
+ * used in the span, or there are no ledger hours.
+ */
+function ledgerUsageValues(
+  pastUse: AllowanceView["pastUse"],
+  now: number,
+  hours: number,
+  cells: number
+): number[] | null {
+  if (!pastUse || cells < 1 || !(hours > 0)) return null;
+  const perCol = Math.max(HOUR_MS, (hours * HOUR_MS) / cells);
+  const value = new Array<number>(cells).fill(0);
+  pastUse.used.forEach((v, i) => {
+    const start = pastUse.start + i * HOUR_MS;
+    const back = now - Math.min(start + HOUR_MS, now);
+    if (start >= now || back >= cells * perCol) return;
+    const j = cells - 1 - Math.floor(back / perCol);
+    value[j] = Math.max(value[j]!, v);
+  });
   return Math.max(...value) > 0 ? value : null;
 }
 
@@ -984,13 +1021,18 @@ export const HOURLY_CHART_HOURS = 168;
 
 /**
  * The card's chart, past → now → future on one hours-per-column scale. Left of `now` (pastSpan:
- * about a fifth of it, 6 to 24 hours), the real use per hour over the recent past
- * (pastUsageValues, the view's history), dim; none without usage, and the axis then starts at
- * `now`. From `now`, what the drawn path serves per hour for the next 7 days (view.hourly, from the
- * one simulation run), each column as tall as the busiest hour it covers, in the colour of the
- * account the path serves most from in it (dim where it serves none), so a switch is a colour
- * change; empty without view.hourly. One height scale for both sides. Then the axis: `−Nh`,
- * `now`, and a tick per day.
+ * about a fifth of it, 6 to 24 hours), the real use per hour over the recent past, dim: this
+ * machine's ledger (ledgerUsageValues, the view's pastUse) where the forecast's level came from it,
+ * else the drops in remaining (pastUsageValues, the view's history); none without usage, and the
+ * axis then starts at `now`. From `now`, what the drawn path serves per hour for the next 7 days
+ * (view.hourly, from the one simulation run), each column as tall as the busiest hour it covers, in
+ * the colour of the account the path serves most from in it (dim where it serves none), so a switch
+ * is a colour change; empty without view.hourly. Then the axis: `−Nh`, `now`, and a tick per day.
+ *
+ * One height scale for both sides, because both are the same quantity: beside a forecast from the
+ * ledger, this machine's tokens per hour. The drops in remaining are not that quantity: they count
+ * every machine and book a whole reading gap into one hour, and one such hour would flatten the
+ * predicted ones to nothing.
  */
 function hourlyChart(
   view: AllowanceView,
@@ -1001,7 +1043,11 @@ function hourlyChart(
   const hourly = view.hourly ?? { start: now, served: [] };
   const end = HOURLY_CHART_HOURS;
   const span = pastSpan(axisCells, end);
-  const past = span ? pastUsageValues(view.history, now, span.hours, span.cells) : null;
+  const past = !span
+    ? null
+    : view.pastUse === undefined
+      ? pastUsageValues(view.history, now, span.hours, span.cells)
+      : ledgerUsageValues(view.pastUse, now, span.hours, span.cells);
   const pastCells = past && span ? span.cells : 0;
   const futureCells = Math.max(1, axisCells - pastCells);
   const perCol = end / futureCells;
@@ -1030,7 +1076,9 @@ function hourlyChart(
     return best;
   });
   const peak = Math.max(0, ...value, ...(past ?? []));
-  const levelOf = (v: number) => (peak > 0 ? Math.round((v / peak) * CHART_ROWS * 8) : 0);
+  // Any use draws at least the lowest block: rounded to blank, a small hour would read as an idle one.
+  const levelOf = (v: number) =>
+    peak > 0 && v > 0 ? Math.max(1, Math.round((v / peak) * CHART_ROWS * 8)) : 0;
   const out: PaneLine[] = [];
   for (let k = 0; k < CHART_ROWS; k++) {
     const floor = (CHART_ROWS - 1 - k) * 8;

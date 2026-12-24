@@ -342,7 +342,7 @@ describe("with no forecast (switches null)", () => {
       forecastLines({ view: noForecast(warnView()), now: GOLDEN_NOW, columns: 120, c })
     );
     expect(text).toContain(FORECAST_TEXT.nextSwitch);
-    expect(text).toContain("no switch this week");
+    expect(text).toContain("not enough data to forecast yet");
     expect(text).not.toMatch(/switch in|likely|SPEED/u);
     expect(text).toContain("ACCOUNT");
   });

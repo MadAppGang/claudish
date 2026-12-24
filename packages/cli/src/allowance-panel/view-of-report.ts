@@ -387,6 +387,27 @@ function hourlyOf(raw: unknown, byId: Numbering): AllowanceHourly | null {
   return { start, served };
 }
 
+/**
+ * The report's `usage` → the view's `pastUse`: the ledger's tokens per hour, summed over every
+ * account it lists. An account the view does not list counts too: its use is in the forecast's
+ * level. A cell that is no positive number adds nothing; null when absent or its start does not decode.
+ */
+function pastUseOf(raw: unknown): AllowanceView["pastUse"] {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = raw as { start?: unknown; stepHours?: unknown; accounts?: unknown };
+  const start = typeof r.start === "string" ? time(r.start) : null;
+  if (start === null || r.stepHours !== 1 || !Array.isArray(r.accounts)) return null;
+  const used: number[] = [];
+  for (const a of r.accounts as ({ cu?: unknown } | null)[]) {
+    if (!Array.isArray(a?.cu)) continue;
+    a.cu.forEach((v: unknown, i) => {
+      const tokens = typeof v === "number" ? num(v) : null;
+      used[i] = (used[i] ?? 0) + Math.max(0, tokens ?? 0);
+    });
+  }
+  return { start, used };
+}
+
 /** The report's account ids in the order `view` lists its accounts (by account number). */
 export function viewAccountIds(report: AllowanceReport, view: AllowanceView): string[] {
   const { byId } = numbering(report.accounts);
@@ -480,6 +501,10 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
   const series = trajectory as { hourly?: unknown; hourlyFraction?: unknown };
   const hourly = hourlyOf(series.hourly ?? series.hourlyFraction, byId);
   if (hourly !== null) view.hourly = hourly;
+  // With a day or more of ledger, a forecast in tokens takes its level from the ledger, not the windows.
+  const fromLedger = report.evidence === "partial" || report.evidence === "full";
+  if (fromLedger && series.hourly !== undefined && series.hourly !== null)
+    view.pastUse = pastUseOf(report.usage);
   const horizonHours = num(report.horizonHours);
   if (horizonHours !== null) view.horizonHours = horizonHours;
   const weekUnused = weekUnusedOf((trajectory as { weekUnused?: unknown }).weekUnused);
