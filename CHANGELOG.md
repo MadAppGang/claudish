@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.5] - 2026-12-24
+
+### Bug Fixes
+
+- keep the switch chart's predicted bars beside a busy past *(accounts)* ([`4a5dea8`](https://github.com/MadAppGang/claudish/commit/4a5dea8fb76f0a741ed17b8346935cd5527ed647))
+- say when there is too little data to forecast a switch *(accounts)* ([`6647e92`](https://github.com/MadAppGang/claudish/commit/6647e9257a7b9b82e53478603fd3f297a8ff583d))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.4([`8b52b28`](https://github.com/MadAppGang/claudish/commit/8b52b287ecd6daf9b76c07216e5678972530e819))
+
 ## [15.4.4] - 2026-12-23
 
 ### Bug Fixes
