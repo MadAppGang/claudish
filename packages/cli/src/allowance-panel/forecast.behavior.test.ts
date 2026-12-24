@@ -324,7 +324,7 @@ test("R5: window-only evidence shows actual account usage without a timed foreca
   const output = linesText(forecastLines({ view: windowOnly(), now, columns: 120, c }));
   expect(output).toContain("ACCOUNT");
   expect(output).toMatch(/NEXT SWITCH[^\n]*Held/u);
-  expect(output).toContain("no switch this week");
+  expect(output).toContain("not enough data to forecast yet");
   expect(output).toMatch(/Held[^\n]*active/u);
   expect(output).toMatch(/Reserve[^\n]*\bnext\b/u);
   expect(output).not.toMatch(/switch in|likely|safe |SPEED|UNUSED AT REFILL|THRESHOLD|◀|▶/u);

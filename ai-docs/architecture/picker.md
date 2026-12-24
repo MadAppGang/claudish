@@ -203,8 +203,12 @@ Three structural rules follow, and each removes a class of defect:
      side column, then the speedometer and the same chart. Where no card fits, and in the
      overview's short form, it is one line: the title, the account in use, `no switch this week`.
      A forecast that reaches less than 144 hours (`horizonHours`) says `no switch in the next
-     <time>` instead. Neither line is drawn while a takeover is still ahead (`sequenceAhead`): an
-     account taking over again has no next switch of its own to count down to.
+     <time>` instead. Where the report holds too little for a forecast (evidence `none` or
+     `window-only`, no `switches`, or an empty `forecast`), the line is `not enough data to forecast
+     yet`: no switch ahead then proves nothing. With evidence `window-only` the chart may still draw
+     the simulated hours beside that line, since the simulation runs from the windows' rate. None of
+     these lines is drawn while a takeover is still ahead (`sequenceAhead`): an account taking over
+     again has no next switch of its own to count down to.
    - **Priority fill.** The accounts are listed in the order the switching rule uses them
      (`accounts[].priority`, sorted in `view-of-report.ts`; the screen's ids follow it,
      `viewAccountIds`); the selector lists them in the pinned order (`inPinnedOrder`, the account

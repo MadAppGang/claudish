@@ -117,6 +117,8 @@ export const FORECAST_TEXT = {
   noSwitch: "no switch this week",
   /** the same where the forecast reaches less of the week; the time it reaches follows */
   noSwitchWithin: "no switch in the next",
+  /** the same where the report holds too little for a forecast, so no switch ahead proves nothing */
+  noForecast: "not enough data to forecast yet",
   /** the first of the amber lines while the last automatic switch was refused (switchBlockedLines) */
   switchBlocked: "auto-switch is blocked: ",
   /** the account list's first column: the account (the table is the screen's account list) */
@@ -473,12 +475,20 @@ export function nextSwitch(view: AllowanceView, now: number): AllowanceSwitch | 
 }
 
 /**
- * What the card says without a next switch: that none is ahead this week, or within the shorter
- * time the forecast reaches. null while a takeover is still ahead (an account taking over again):
- * a switch is coming then.
+ * What the card says without a next switch: that there is too little data to forecast (under a day
+ * of ledger, or no forecast in the report), else that none is ahead this week, or within the
+ * shorter time the forecast reaches. null while a takeover is still ahead (an account taking over
+ * again): a switch is coming then.
  */
 function noSwitchText(view: AllowanceView, now: number): string | null {
   if (sequenceAhead(view, now).length > 0) return null;
+  if (
+    view.evidence === "none" ||
+    view.evidence === "window-only" ||
+    view.switches === null ||
+    view.forecast.length === 0
+  )
+    return FORECAST_TEXT.noForecast;
   const hours = view.horizonHours;
   return hours === undefined || hours >= WEEK_HORIZON_HOURS
     ? FORECAST_TEXT.noSwitch
