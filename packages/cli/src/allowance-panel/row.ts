@@ -8,7 +8,7 @@
 // comes only from the report's verdict: its alerts (the view's gaps) and blockedNow; never from the
 // forecast's pBlocked or its projected blocked runs.
 
-import { type AllowanceColors, chipInkFor, readsOnPage, tint } from "./colors.js";
+import { type AllowanceColors, badgeInk, chipInkFor, readsOnPage, tint } from "./colors.js";
 import { type PaneSegment, SHOW_CELLS, lineCells } from "./lines.js";
 import type { AllowanceView, AllowanceWindow } from "./view.js";
 
@@ -209,8 +209,9 @@ export function rateCells(
 
 /**
  * Badge K (design band.ts, style K): the account's number on its own colour, then `−NN%` (U+2212,
- * the share rounded to a whole percent) on that colour's tint (tintBadge) in the colour itself,
- * all bold, one segment per cell. [] when the share is null, not finite, or rounds below 1 %.
+ * the share rounded to a whole percent) on that colour's tint (tintBadge) in an ink that reads on
+ * it (badgeInk), all bold, one segment per cell. [] when the share is null, not finite, or rounds
+ * below 1 %.
  */
 export function kBadgeCells(
   account: number,
@@ -220,11 +221,12 @@ export function kBadgeCells(
   const share = lostShare === null || !Number.isFinite(lostShare) ? 0 : Math.round(lostShare * 100);
   if (!(share >= 1)) return [];
   const hue = profileColor(account, c);
+  const shareTint = tint(hue, c, c.tintBadge);
   return [
     ...perCell(`${account}`, { color: chipInkFor(hue), backgroundColor: hue, bold: true }),
     ...perCell(`${MINUS}${share}%`, {
-      color: hue,
-      backgroundColor: tint(hue, c, c.tintBadge),
+      color: badgeInk(shareTint, c),
+      backgroundColor: shareTint,
       bold: true,
     }),
   ];
