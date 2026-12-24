@@ -45,10 +45,12 @@ describe("the share a refill throws away reads as a loss", () => {
       const head = textOf(lines[0]!);
       expect(head).toMatch(/\bLOST\b/u);
       expect(head).not.toMatch(/UNUSED/u);
-      // Account 1 loses 12 % at its refill in 4d0h (eightAccountView).
-      const row = lines[1]!;
-      expect(textOf(row)).toMatch(/−12% ↻4d0h/u);
-      const pct = row.find((p) => typeof p !== "string" && p.text === "−12%");
+      // Account 1 loses 12 % at its refill in 4d0h, account 2 40 % in 6d0h (eightAccountView).
+      expect(textOf(lines[1]!)).toMatch(/−12% ↻4d0h/u);
+      // Account 2 is not in use: its row has no tint, so the share keeps the lost colour.
+      const row = lines[2]!;
+      expect(textOf(row)).toMatch(/−40% ↻6d0h/u);
+      const pct = row.find((p) => typeof p !== "string" && p.text === "−40%");
       expect(typeof pct === "object" && pct !== null ? pct.color : undefined).toBe(c.lost);
     });
 

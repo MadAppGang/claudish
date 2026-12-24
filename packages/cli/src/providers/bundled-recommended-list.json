@@ -2135,7 +2135,7 @@
         }
       }
     },
-    "fetchedAt": "2026-12-24T06:59:43.176Z",
+    "fetchedAt": "2026-12-24T08:02:21.572Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
@@ -2241,11 +2241,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261224063856871-3a593adf"
+      "generationId": "g-20261224072715857-2484ef24"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261224063856871-3a593adf",
+  "catalogGenerationId": "g-20261224072715857-2484ef24",
   "entries": [
     {
       "aggregators": [
@@ -6272,7 +6272,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-24T06:38:56.871Z",
+  "lastUpdated": "2026-12-24T07:27:15.857Z",
   "models": [],
   "plans": [
     {
@@ -7404,44 +7404,14 @@
       "id": "ollama-cloud",
       "inclusions": [
         {
-          "externalModelId": "kimi-k3.1-pro",
+          "externalModelId": "deepseek-v4.1-flash",
           "kind": "provider_model",
           "provider": "ollamacloud",
           "resolution": {
-            "modelId": "kimi-k3.1-pro",
+            "modelId": "deepseek-v4.1-flash",
             "status": "mapped"
           },
-          "sourceText": "kimi-k3.1-pro"
-        },
-        {
-          "externalModelId": "glm-5.4",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "glm-5.4",
-            "status": "mapped"
-          },
-          "sourceText": "glm-5.4"
-        },
-        {
-          "externalModelId": "mimo-v2.6-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-flash",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-flash"
-        },
-        {
-          "externalModelId": "glm-5.3-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "glm-5.3-flash",
-            "status": "mapped"
-          },
-          "sourceText": "glm-5.3-flash"
+          "sourceText": "deepseek-v4.1-flash"
         },
         {
           "externalModelId": "minimax-m3.1-flash",
@@ -7454,6 +7424,16 @@
           "sourceText": "minimax-m3.1-flash"
         },
         {
+          "externalModelId": "kimi-k3.1-pro",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "kimi-k3.1-pro",
+            "status": "mapped"
+          },
+          "sourceText": "kimi-k3.1-pro"
+        },
+        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7464,14 +7444,34 @@
           "sourceText": "mimo-v2.6-pro"
         },
         {
-          "externalModelId": "deepseek-v4.1-flash",
+          "externalModelId": "glm-5.3-flash",
           "kind": "provider_model",
           "provider": "ollamacloud",
           "resolution": {
-            "modelId": "deepseek-v4.1-flash",
+            "modelId": "glm-5.3-flash",
             "status": "mapped"
           },
-          "sourceText": "deepseek-v4.1-flash"
+          "sourceText": "glm-5.3-flash"
+        },
+        {
+          "externalModelId": "mimo-v2.6-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-flash",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-flash"
+        },
+        {
+          "externalModelId": "glm-5.4",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "glm-5.4",
+            "status": "mapped"
+          },
+          "sourceText": "glm-5.4"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7716,7 +7716,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261224063856871-3a593adf",
+    "generationId": "g-20261224072715857-2484ef24",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",

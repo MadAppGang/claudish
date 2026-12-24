@@ -31,10 +31,11 @@ const window = (usedFraction: number): AllowanceWindow => ({
   observed: true,
 });
 
+// The ink on the meter's green: chip ink, or the text colour where chip ink does not read on it.
 describe.each([
-  ["dark", ALLOWANCE_DARK],
-  ["light", ALLOWANCE_LIGHT],
-] as const)("the 5H/7D gauge (%s)", (_name, c) => {
+  ["dark", ALLOWANCE_DARK, ALLOWANCE_DARK.chipInk],
+  ["light", ALLOWANCE_LIGHT, ALLOWANCE_LIGHT.text],
+] as const)("the 5H/7D gauge (%s)", (_name, c, inkOnGreen) => {
   test.each([
     [0.08, "  92%   ", 7],
     [0.97, "   3%   ", 0],
@@ -45,9 +46,9 @@ describe.each([
     expect(cells.map((s) => s.text).join("")).toBe(said);
     cells.forEach((cell, i) => {
       if (i < lit) {
-        // a lit cell: the meter's colour behind, chip ink in front, bold
+        // a lit cell: the meter's colour behind, the ink that reads on it in front, bold
         expect([c.ok, c.warn, c.bad]).toContain(cell.backgroundColor!);
-        expect(cell.color).toBe(c.chipInk);
+        expect(cell.color).toBe(inkOnGreen);
         expect(cell.bold).toBe(true);
       } else {
         // an unlit cell: the track behind, the text colour in front

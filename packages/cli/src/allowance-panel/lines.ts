@@ -24,6 +24,11 @@ export function lineCells(line: readonly (string | PaneSegment)[]): number {
   return n;
 }
 
+/** Whether `text` is only drawn marks (box, block and geometric glyphs) and blanks; a `·` is text. */
+export function isGraphic(text: string): boolean {
+  return /^[\s\u2500-\u25FF]*$/u.test(text);
+}
+
 /** The line padded with spaces to `n` display cells (never cut). */
 export function padLine(line: PaneLine, n: number): PaneLine {
   const gap = n - lineCells(line);
