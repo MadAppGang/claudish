@@ -170,12 +170,12 @@ test("h opens the history (7 days), d shows 14, esc goes back to the forecast, n
   }
 });
 
-test("the tab strip: the shown tab in the page colour on the text colour, the others dim on the track", () => {
+test("the tab strip: the shown tab in the page colour on the text colour, the others in the text colour on the track", () => {
   const c = ALLOWANCE_DARK;
   const line = tabBar(["forecast", "history"], 1, c);
   const tabs = line.filter((s) => typeof s !== "string" && s.backgroundColor !== undefined);
   expect(tabs).toEqual([
-    { text: " 1 forecast ", color: c.dim, backgroundColor: c.track },
+    { text: " 1 forecast ", color: c.text, backgroundColor: c.track },
     { text: " 2 history ", color: c.page, backgroundColor: c.text, bold: true },
   ]);
 });

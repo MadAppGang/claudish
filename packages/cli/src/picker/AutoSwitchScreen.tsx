@@ -57,7 +57,7 @@ import type {
   SwitchAtAnswer,
 } from "../accounts-cli/backend.js";
 import { SPEND_FRAME_MS, isSpending } from "../allowance-panel/active-sweep.js";
-import type { AllowanceColors } from "../allowance-panel/colors.js";
+import { type AllowanceColors, badgeInk } from "../allowance-panel/colors.js";
 import {
   type AccountColumn,
   FORECAST_TEXT,
@@ -115,8 +115,9 @@ export type {
 
 /**
  * The tab strip: each tab ` 1 overview ` on a fill of its own, the one shown in the page colour on
- * the text colour and bold, the others dim on the meter track's colour; then `tab next` dim. The
- * keys live here and not in the hint row, which is already as wide as the dialog.
+ * the text colour and bold, the others on the meter track's colour, dim where that reads there, else
+ * in the text colour (badgeInk); then `tab next` dim. The keys live here and not in the hint row,
+ * which is already as wide as the dialog.
  */
 export function tabBar(titles: readonly string[], current: number, c: AllowanceColors): PaneLine {
   const line: PaneLine = [];
@@ -126,7 +127,7 @@ export function tabBar(titles: readonly string[], current: number, c: AllowanceC
     line.push(
       i === current
         ? { text: said, color: c.page, backgroundColor: c.text, bold: true }
-        : { text: said, color: c.dim, backgroundColor: c.track }
+        : { text: said, color: badgeInk(c.track, c, c.dim), backgroundColor: c.track }
     );
   });
   line.push("   ", { text: "tab", color: c.text, bold: true }, { text: " next", color: c.dim });
