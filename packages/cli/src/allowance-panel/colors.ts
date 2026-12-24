@@ -19,8 +19,9 @@
  * 29.6 (light), among all 20 15.8 (dark) and 20.9 (light). The account colours may sit near the
  * meters' amber: they colour chips and names, never a gauge. A chip's text takes whichever ink
  * reads better on its colour ({@link chipInkFor}, 4.5:1 or more on every colour); text on a tint of
- * the colour takes an ink that reads on that tint ({@link badgeInk}); a name drawn in its colour on
- * the page falls back to the text colour where that colour reads under 3:1 ({@link readsOnPage}).
+ * the colour, a badge's or the active row's, takes an ink that reads on that tint
+ * ({@link badgeInk}); a name drawn in its colour on the page falls back to the text colour where
+ * that colour reads under 3:1 ({@link readsOnPage}).
  */
 export const PROFILE_COUNT = 20;
 
@@ -206,12 +207,13 @@ export function chipInkFor(color: string): string {
   return contrastRatio(color, dark) >= contrastRatio(color, light) ? dark : light;
 }
 
-/** The least contrast a badge's text must have on its own background (WCAG AA). */
+/** The least contrast text must have on a background the panel draws under it (WCAG AA). */
 export const BADGE_MIN_CONTRAST = 4.5;
 
 /**
- * The ink of text on a badge's tinted `background`: `preferred` where it reads there
- * (BADGE_MIN_CONTRAST or more), else the text colour where that reads, else chipInkFor's.
+ * The ink of text on a `background` the panel draws under it (a badge's tint, the active row's, a
+ * gauge cell, a tab): `preferred` where it reads there (BADGE_MIN_CONTRAST or more), else the text
+ * colour where that reads, else chipInkFor's.
  */
 export function badgeInk(background: string, c: AllowanceColors, preferred = c.text): string {
   for (const ink of [preferred, c.text])

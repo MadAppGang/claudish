@@ -26,7 +26,7 @@ import { switchAtPercent } from "../auth/accounts/types.js";
 import { truncate } from "../tui/viz/text.js";
 import { SWEEP_CELLS, lightLine, spendSweepHead, sweepHead, sweepTintAt } from "./active-sweep.js";
 import { type AllowanceColors, badgeInk, tint } from "./colors.js";
-import { type PaneLine, type PaneSegment, lineCells, padLine } from "./lines.js";
+import { type PaneLine, type PaneSegment, isGraphic, lineCells, padLine } from "./lines.js";
 import {
   MINUS,
   NO_WINDOW,
@@ -381,14 +381,24 @@ export function activeRowColor(n: number, c: AllowanceColors): string {
   return tint(profileColor(n, c), c, c.tintActiveRow);
 }
 
-/** `line` on the active row's background: every cell without a background of its own (chips keep theirs). */
+/**
+ * `line` on the active row's background: every cell without a background of its own (chips keep
+ * theirs). Text keeps its colour where that reads on the tint and takes badgeInk's ink where it does
+ * not; `dim` reads on every active tint, so the lane's idle `·` stays `dim`. Drawn marks (isGraphic)
+ * keep theirs, as their colour is their meaning. Plain string parts are blank padding and take the
+ * tint only.
+ */
 function onActiveRow(line: PaneLine, n: number, c: AllowanceColors): PaneLine {
   const backgroundColor = activeRowColor(n, c);
   return line.map((part) =>
     typeof part === "string"
       ? { text: part, backgroundColor }
       : part.backgroundColor === undefined
-        ? { ...part, backgroundColor }
+        ? {
+            ...part,
+            backgroundColor,
+            ...(isGraphic(part.text) ? {} : { color: badgeInk(backgroundColor, c, part.color) }),
+          }
         : part
   );
 }
@@ -1268,12 +1278,14 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
  * over 95 %, over 90 %); and `−NN% lost` in the dim reddish `lost` colour, no fill, over the latest
  * run of cells after now and before its lostAt refill that carry no mark and where the takeovers do
  * not have it in use, shortened to `−NN%` when it does not fit, left out when neither does. The now
- * column is `┃` on every row from the third.
+ * column is `┃` on every row from the third. The lane of the account in use is drawn on its tint
+ * (onActiveRow), where a text colour that does not read there gives way to one that does.
  * The past `in use`, `how busy` and `switch` rows and the lanes before history starts need data claudish does not send; they are blank or left out.
  * With `spend` (the auto-switch screen's animation frame), a light sweeps along the lane of the
- * account in use while it spends tokens (activeLight): its cells keep their glyphs and brighten
- * under it, an idle `·` is drawn as the light; the label and the now line are never lit. Without
- * `spend`, or while nothing is spent, the strip is the same on every draw.
+ * account in use while it spends tokens (activeLight): its cells keep their glyphs and move toward
+ * the light's colour under it, text only where that reads on the row's tint, an idle `·` is drawn as
+ * the light; the label and the now line are never lit. Without `spend`, or while nothing is spent,
+ * the strip is the same on every draw.
  * [] without an account, with nothing to place (no takeover, refill or history in the span), or
  * where even the coarsest cells do not fit.
  */
@@ -2189,7 +2201,8 @@ function leftNowLayout(
  * THRESHOLD column: each account's value in force per window, `90% · 100%`, its own value bold in
  * the text colour, one that follows the pool dim. Once claudish reports lost share for some account,
  * a LOST column: the share its next refill throws away as a loss, `−52%` in the dim reddish `lost`
- * colour, with `↻ <dur>` to that refill (lostAt); a dim `–` when it rounds to nothing; `no reading`
+ * colour (the text colour on the active row where `lost` does not read on its tint), with
+ * `↻ <dur>` to that refill (lostAt); a dim `–` when it rounds to nothing; `no reading`
  * where unknown. Narrower than `columns`, whole columns go (LEFT_RUNGS): the API price column, the threshold column (USED/WK with it), the lost column, the 5-hour
  * text, the week text, the state; the meters stay. [] with no account.
  */
@@ -2227,8 +2240,8 @@ const LEGEND_GROUP_GAP = "      ";
 /**
  * A mark's legend sample, segment for segment as the week chart draws it: `░`, `╳`, `━` at its
  * strongest red, `◆`, the switch window `├─┼─┤` (dim, `┼` bold, one segment per cell) and the lost
- * tag's `↻`. A mark the chart draws in each account's own colour (`▓`, `┃`) takes the same rule on
- * the neutral text colour.
+ * tag's `↻` in `lost` (the active lane's may take the text colour, onActiveRow). A mark the chart
+ * draws in each account's own colour (`▓`, `┃`) takes the same rule on the neutral text colour.
  */
 function legendSample(mark: LegendMark, c: AllowanceColors): PaneSegment[] {
   switch (mark) {

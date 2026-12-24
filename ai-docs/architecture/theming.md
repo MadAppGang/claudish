@@ -287,3 +287,24 @@ colour is never text on its own tint: that measured 1.26:1 in light and 3.13:1 i
 Minimums over the 20 account colours, dark / light: lost share 5.43 / 14.34, name and window label
 4.57 / 7.29, window value 7.16 / 14.34, no-window mark 4.53 / 5.80, solid chips 4.63 / 4.81.
 `badge-contrast.test.ts` holds every account colour to 4.5:1 in both themes.
+
+The same rule covers every other text on a background in the panel, checked where the colour and the
+background meet:
+
+- the account in use's week chart lane and ACCOUNT row (`onActiveRow`): text on the account's tint
+  keeps its colour (name, `lost`, `bad`, `dim`) where that reads there, else takes the text colour;
+- the 5H/7D gauge (`windowGauge`): `chipInk` on a lit cell, else the text colour (the light theme's
+  green, where white measures 3.30:1);
+- the auto-switch screen's tab strip (`tabBar`): `dim` on the track, else the text colour (dark);
+- the spend light (`litCell`): it mixes the text toward its own colour after the ink was picked, so
+  the check runs again on the mixed colour. A check made only before the mix is undone by it.
+
+Minimums over the 20 account colours, dark / light: active row 4.53 / 4.91, gauge percent on lit
+cells 11.12 / 5.02 and on unlit cells 7.70 / 13.54, `∞` 5.51 / 6.67, tabs not shown 7.70 / 5.48;
+under the light, active row 4.50 / 4.53, number chip 4.51 / 4.50, gauge 4.56 / 4.52.
+
+Drawn marks (`isGraphic`: box, block and geometric glyphs) are left out: their colour is their meaning
+(whose lane, a refill, exhausted), and the ratio is a rule for text. A `·` is text, as it separates a
+THRESHOLD cell's two values. The lane's idle `·` passes the same check unchanged, because `dim` reads
+on every active row's tint (lowest 4.70 dark, 6.55 light); it must stay `dim`, the colour the light
+recognises it by to draw itself there.
