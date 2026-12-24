@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.4.6] - 2026-12-24
+
+### Bug Fixes
+
+- raise unreadable account badge text to 4.5:1 contrast *(accounts)* ([`ea70dfa`](https://github.com/MadAppGang/claudish/commit/ea70dfafb9a6a534f91b732afd9504aa7f32c22d))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.5([`2e76cb0`](https://github.com/MadAppGang/claudish/commit/2e76cb065515e7284c3b1e759275dc2f839a2b58))
+
 ## [15.4.5] - 2026-12-24
 
 ### Bug Fixes
