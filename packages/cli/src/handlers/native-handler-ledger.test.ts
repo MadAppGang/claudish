@@ -53,7 +53,11 @@ type Setup = Awaited<ReturnType<typeof nativePoolSetup>>;
 const setups: Setup[] = [];
 let accountsDir = "";
 let n = 0;
-beforeEach(() => {
+beforeEach(async () => {
+  // The ledger's queue is shared by the process and picks a row's directory when
+  // it is drained, so a row queued earlier is written out before each new directory.
+  process.env.CLAUDISH_ACCOUNTS_DIR = join(scratch, "earlier-rows");
+  await flushUsageLedger();
   accountsDir = join(scratch, `ledger-${++n}`);
   process.env.CLAUDISH_ACCOUNTS_DIR = accountsDir;
 });

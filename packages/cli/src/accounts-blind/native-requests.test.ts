@@ -10,9 +10,16 @@ setKeychainTestDeps({
     throw new Error("unexpected keychain spawn");
   },
 });
+const { afterAll, expect, test } = await import("bun:test");
+// A queued ledger row picks its directory when it is drained. Registered before
+// `installScratch`, whose own hook restores the environment, so the rows still
+// queued are written to the scratch directory and not to the default ledger.
+afterAll(async () => {
+  const { flushUsageLedger } = await import("../auth/accounts/ledger/ledger-writer.js");
+  await flushUsageLedger();
+});
 const { installScratch } = await import("./scratch.js");
 installScratch();
-const { afterAll, expect, test } = await import("bun:test");
 const { Hono } = await import("hono");
 const { NativeHandler } = await import("../handlers/native-handler.js");
 const { setNativePoolScope } = await import("../handlers/shared/native-account-swap.js");
