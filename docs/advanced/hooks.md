@@ -964,6 +964,11 @@ Set the gateway URL in the global config. It must be a loopback address (`127.x.
 claudish points Claude Code's `ANTHROPIC_BASE_URL` at this URL. It adds an `X-Target-URL` header
 that names claudish's own proxy, so one gateway serves every session.
 
+The `X-Target-URL` value has a path: `http://127.0.0.1:<port>/<token>`. The gateway must keep that
+path and add the request's own path after it (`/<token>/v1/messages`). Without the token claudish
+answers 403. Treat the value as a secret: whoever has it can send requests on your credentials until
+the session ends, so do not log it. Context-Gateway v0.5.3 keeps the path.
+
 claudish does not start the gateway. Start it yourself, and always pass `--config`:
 
 ```bash
@@ -995,6 +1000,12 @@ different model.
 
 **Launches that ignore `harnessGateway`.** A monitor session (see above), an `--advisor` session
 with no `--model`, and MCP `run_prompt` on a Claude model keep claudish's proxy URL. claudish writes one debug log line when it ignores the key.
+
+A session that keeps your Claude login (for example `--model-sonnet claude-sonnet-5`) also ignores
+the key when a Claude Code settings file, managed settings included, sets `ANTHROPIC_BASE_URL` in its
+`env` block. Claude Code then sends its requests to that address, and the `X-Target-URL` header would
+hand it the token of claudish's proxy. The startup line names the file: `harnessGateway is not used because <file> sets
+ANTHROPIC_BASE_URL`. Remove the setting to use the gateway.
 
 **Recommended config: local only.** The gateway shortens tool results itself and sends no
 conversation text to any other service. It still checks api.github.com for a newer release when it

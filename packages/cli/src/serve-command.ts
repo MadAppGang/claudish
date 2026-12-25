@@ -15,6 +15,10 @@
  * Usage:
  *   claudish serve --port <n> --models <path-to-json>
  *
+ * A client must send the gateway's token as its API key (`Authorization: Bearer`
+ * or `x-api-key`): the CLAUDISH_SERVE_TOKEN value, or the one printed at startup
+ * when that variable is unset.
+ *
  * models.json shape (written by the profiles app):
  *   [
  *     { "slot": "claude-sonnet-4-6", "model": "grok-4.20-beta", "provider": "x-ai" },
@@ -35,6 +39,7 @@ import { LOGIN_ONLY_SIGNING } from "./handlers/shared/anthropic-forward.js";
 import { ensureEndpointsRegistered } from "./providers/endpoint-registration.js";
 import { parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
+import { newCallerToken } from "./proxy-caller-guard.js";
 import { type ProxyServerOptions, type SlotRoute, createProxyServer } from "./proxy-server.js";
 
 interface ServeArgs {
@@ -178,12 +183,34 @@ export function serveProxyOptions(
   };
 }
 
+/** URL-path safe, and long enough that it cannot be guessed or be an ordinary word. */
+const SERVE_TOKEN_RULE = /^[A-Za-z0-9_-]{32,}$/;
+
+/**
+ * CLAUDISH_SERVE_TOKEN, or undefined when it is unset or empty. The variable is
+ * removed from the environment, so no process `serve` starts inherits it. The
+ * error never repeats the value.
+ */
+function takeServeToken(): string | undefined {
+  const token = process.env.CLAUDISH_SERVE_TOKEN;
+  delete process.env.CLAUDISH_SERVE_TOKEN;
+  if (!token) return undefined;
+  if (!SERVE_TOKEN_RULE.test(token)) {
+    throw new Error(
+      "CLAUDISH_SERVE_TOKEN must be at least 32 characters, each a letter, a digit, _ or -"
+    );
+  }
+  return token;
+}
+
 export async function serveCommand(args: string[]): Promise<void> {
   // A gateway for Claude Desktop answers requests nobody at a terminal made:
   // it never opens a credential dialog (`auth/credentials/prompt-role.ts`).
   setCredentialPromptRole("never");
+  let envToken: string | undefined;
   let serveArgs: ServeArgs;
   try {
+    envToken = takeServeToken();
     serveArgs = parseServeArgs(args);
   } catch (e) {
     console.error(`[claudish serve] ${e instanceof Error ? e.message : String(e)}`);
@@ -235,6 +262,7 @@ export async function serveCommand(args: string[]): Promise<void> {
   const openrouterApiKey = process.env.OPENROUTER_API_KEY;
   const anthropicApiKey = realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY);
 
+  const callerToken = envToken ?? newCallerToken();
   const proxy = await createProxyServer(
     serveArgs.port,
     openrouterApiKey,
@@ -242,12 +270,17 @@ export async function serveCommand(args: string[]): Promise<void> {
     false, // monitorMode off
     anthropicApiKey,
     undefined, // no tier modelMap — slot collisions (two "opus" slots) are why we use the exact slotMap instead
-    serveProxyOptions(slotMap, slotIds, apiBillingOptIn)
+    { ...serveProxyOptions(slotMap, slotIds, apiBillingOptIn), callerToken }
   );
 
-  console.log(`[claudish serve] listening on ${proxy.url}`);
+  // The origin only: `proxy.url` carries the token.
+  const origin = `http://127.0.0.1:${proxy.port}`;
+  console.log(`[claudish serve] listening on ${origin}`);
+  if (envToken === undefined) {
+    console.log(`[claudish serve] API key for the client: ${callerToken}`);
+  }
   console.log(`[claudish serve] serving ${slotIds.length} slot(s): ${slotIds.join(", ")}`);
-  console.log(`[claudish serve] GET ${proxy.url}/v1/models  ·  POST ${proxy.url}/v1/messages`);
+  console.log(`[claudish serve] GET ${origin}/v1/models  ·  POST ${origin}/v1/messages`);
 
   // Park the process. We deliberately do NOT register SIGINT/SIGTERM handlers
   // here: stats-buffer.ts already installs process-level handlers for both

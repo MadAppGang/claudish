@@ -25,8 +25,8 @@ const TEST_PORT = 18900 + Math.floor(Math.random() * 100);
 
 let proxyServer: ProxyServer | null = null;
 
-async function ensureProxy(): Promise<number> {
-  if (proxyServer) return TEST_PORT;
+async function ensureProxy(): Promise<string> {
+  if (proxyServer) return proxyServer.url;
 
   proxyServer = await createProxyServer(
     TEST_PORT,
@@ -37,7 +37,7 @@ async function ensureProxy(): Promise<number> {
     undefined,
     { quiet: true }
   );
-  return TEST_PORT;
+  return proxyServer.url;
 }
 
 afterAll(async () => {
@@ -52,11 +52,11 @@ afterAll(async () => {
  * Returns { ok, status, body } where body is parsed from JSON or SSE.
  */
 async function sendMessage(
-  port: number,
+  proxyUrl: string,
   model: string,
   prompt = "Say hello in 5 words"
 ): Promise<{ ok: boolean; status: number; body: any }> {
-  const res = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+  const res = await fetch(`${proxyUrl}/v1/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -186,9 +186,9 @@ describe("Group 2: Real API — fallback response structure", () => {
   test.skipIf(!hasAnyCredentials())(
     "minimax-m2.5 without prefix returns success or structured fallback error",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "minimax-m2.5");
+      const { ok, body } = await sendMessage(proxyUrl, "minimax-m2.5");
 
       if (ok) {
         // Some provider in the chain succeeded
@@ -215,9 +215,9 @@ describe("Group 2: Real API — fallback response structure", () => {
   test.skipIf(!hasAnyCredentials())(
     "glm-5-turbo without prefix returns success or structured fallback error",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "glm-5-turbo");
+      const { ok, body } = await sendMessage(proxyUrl, "glm-5-turbo");
 
       if (ok) {
         expect(body.content).toBeDefined();
@@ -233,9 +233,9 @@ describe("Group 2: Real API — fallback response structure", () => {
   test.skipIf(!hasAnyCredentials())(
     "kimi-k2.5 without prefix returns success or structured fallback error",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "kimi-k2.5");
+      const { ok, body } = await sendMessage(proxyUrl, "kimi-k2.5");
 
       if (ok) {
         expect(body.content).toBeDefined();
@@ -257,9 +257,9 @@ describe("Group 3: Real API — multi-provider fallback in action", () => {
   test.skipIf(!hasAnyCredentials())(
     "bare model tries multiple providers and either succeeds or returns an error",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "minimax-m2.5");
+      const { ok, body } = await sendMessage(proxyUrl, "minimax-m2.5");
 
       if (ok) {
         // Fallback chain found a working provider
@@ -293,9 +293,9 @@ describe("Group 3: Real API — multi-provider fallback in action", () => {
   test.skipIf(!hasAnyCredentials())(
     "completely unknown model fails with a structured error",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "nonexistent-model-xyz-999");
+      const { ok, body } = await sendMessage(proxyUrl, "nonexistent-model-xyz-999");
 
       // Unknown model should NOT succeed
       expect(ok).toBe(false);
@@ -316,9 +316,9 @@ describe("Group 4: Real API — explicit provider skips fallback", () => {
   test.skipIf(!process.env.MINIMAX_API_KEY)(
     "mm@minimax-m2.5 (explicit) does NOT use fallback chain",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const result = await sendMessage(port, "mm@minimax-m2.5");
+      const result = await sendMessage(proxyUrl, "mm@minimax-m2.5");
 
       // Explicit provider must NOT trigger fallback chain
       if (!result.ok && result.body.error?.type === "all_providers_failed") {
@@ -334,9 +334,9 @@ describe("Group 4: Real API — explicit provider skips fallback", () => {
   test.skipIf(!process.env.OPENROUTER_API_KEY)(
     "or@minimax/minimax-m2.5 (explicit OpenRouter) goes direct",
     async () => {
-      const port = await ensureProxy();
+      const proxyUrl = await ensureProxy();
 
-      const { ok, body } = await sendMessage(port, "or@minimax/minimax-m2.5");
+      const { ok, body } = await sendMessage(proxyUrl, "or@minimax/minimax-m2.5");
 
       if (ok) {
         expect(body.content).toBeDefined();

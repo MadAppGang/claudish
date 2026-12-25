@@ -74,6 +74,9 @@ export const ENV = {
   // Opt IN to using a real ANTHROPIC_API_KEY for native Claude models (metered
   // API billing) instead of the claude.ai subscription. Off by default.
   CLAUDISH_ANTHROPIC_API_BILLING: "CLAUDISH_ANTHROPIC_API_BILLING",
+  // The API key clients of `claudish serve` must send. Read once at startup, then
+  // removed from the environment.
+  CLAUDISH_SERVE_TOKEN: "CLAUDISH_SERVE_TOKEN",
   // TEST HOOKS. Both are honoured by production code on purpose — a mock-upstream
   // e2e drives the real binary, where there is no module registry to patch, and a
   // flag the production code reads is the only stub that cannot leak into a

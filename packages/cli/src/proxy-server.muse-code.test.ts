@@ -381,7 +381,8 @@ for (const transportAvailable of [true, false]) {
         proxy = await createProxyServer(0, "", "muse@muse-spark-1.3", false, undefined, undefined, {
           quiet: true,
         });
-        const origin = new URL(proxy.url).origin;
+        const proxyUrl = proxy.url;
+        const origin = new URL(proxyUrl).origin;
         globalThis.fetch = Object.assign(
           (input: string | URL | Request, init?: RequestInit) => {
             const url = input instanceof Request ? input.url : String(input);
@@ -399,11 +400,11 @@ for (const transportAvailable of [true, false]) {
           },
           { preconnect: () => {} }
         ) as typeof fetch;
-        const result = await discoverProbeModelFromEndpoint(proxy.url, "meta-muse-code");
+        const result = await discoverProbeModelFromEndpoint(proxyUrl, "meta-muse-code");
         expect(result.model).toBe("muse-spark-1.3");
         if (transportAvailable) {
           const request = () =>
-            fetch(`${origin}/v1/messages`, {
+            fetch(`${proxyUrl}/v1/messages`, {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({

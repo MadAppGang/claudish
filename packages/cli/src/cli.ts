@@ -2044,6 +2044,7 @@ async function probeModelRouting(
       try {
         const { findAvailablePort } = await import("./port-manager.js");
         const { createProxyServer } = await import("./proxy-server.js");
+        const { LOGIN_ONLY_SIGNING } = await import("./handlers/shared/anthropic-forward.js");
         const probePort = await findAvailablePort(47600);
         console.error(
           `${DIM}Probing providers via live requests (may incur small cost, use --no-probe to skip)...${RESET}`
@@ -2053,11 +2054,11 @@ async function probeModelRouting(
           process.env.OPENROUTER_API_KEY,
           undefined,
           false,
-          realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY),
+          undefined, // no Anthropic key: a native link is never probed
           undefined,
           // Hooks never see --probe traffic. A probe proxy builds a hop marked
           // as routed the way real traffic builds a routing chain's hop.
-          { quiet: true, hooks: false, probeProxy: true }
+          { quiet: true, hooks: false, probeProxy: true, nativeSigning: LOGIN_ONLY_SIGNING }
         );
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -2165,17 +2166,18 @@ async function probeModelRouting(
       try {
         const { findAvailablePort } = await import("./port-manager.js");
         const { createProxyServer } = await import("./proxy-server.js");
+        const { LOGIN_ONLY_SIGNING } = await import("./handlers/shared/anthropic-forward.js");
         const probePort = await findAvailablePort(47600);
         liveProxy = await createProxyServer(
           probePort,
           process.env.OPENROUTER_API_KEY,
           undefined,
           false,
-          realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY),
+          undefined, // no Anthropic key: a native link is never probed
           undefined,
           // Hooks never see --probe traffic. A probe proxy builds a hop marked
           // as routed the way real traffic builds a routing chain's hop.
-          { quiet: true, hooks: false, probeProxy: true }
+          { quiet: true, hooks: false, probeProxy: true, nativeSigning: LOGIN_ONLY_SIGNING }
         );
         updateStep("Starting probe proxy", "done");
       } catch {
@@ -2698,6 +2700,7 @@ ${h("ENVIRONMENT VARIABLES")}
   ${blue("CLAUDISH_DEBUG")}                  Always enable debug logging: 1 / true ${dim("(same as -d)")}
   ${blue("CLAUDISH_ANTHROPIC_API_BILLING")}  Bill native Claude to your API key ${dim("(see --anthropic-api-billing)")}
   ${blue("CLAUDISH_MCP_TOOLS")}              MCP tool gating: all / low-level / agentic / session / debug
+  ${blue("CLAUDISH_SERVE_TOKEN")}            API key a claudish serve client must send ${dim("(32+ letters, digits, _ or -; unset: one is printed)")}
   ${blue("CLAUDISH_MODEL_OPUS")}             Override model for Opus role
   ${blue("CLAUDISH_MODEL_SONNET")}           Override model for Sonnet role
   ${blue("CLAUDISH_MODEL_HAIKU")}            Override model for Haiku role

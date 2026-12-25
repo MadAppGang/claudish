@@ -107,7 +107,7 @@ try {
     hooks: false,
     ...(scenario === "normal-routed" ? {} : { probeProxy: true }),
   });
-  const response = await realFetch(new URL("/v1/messages", server.url), {
+  const response = await realFetch(`${server.url}/v1/messages`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

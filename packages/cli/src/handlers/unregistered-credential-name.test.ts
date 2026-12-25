@@ -92,7 +92,7 @@ describe("unregistered credential name — warn + graceful 400, never 500", () =
       { quiet: true }
     );
 
-    const res = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+    const res = await fetch(`${activeProxy.url}/v1/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

@@ -41,6 +41,8 @@ import {
   type HarnessGatewaySetting,
   applyHarnessGateway,
   harnessGatewayNotice,
+  harnessGatewaySettingsConflict,
+  managedBaseUrlFindings,
   resolveHarnessGateway,
   scrubInheritedHarnessGatewayTarget,
 } from "./harness-gateway.js";
@@ -2905,6 +2907,20 @@ export async function runClaudeWithProxy(
         : "[claude-runner] harnessGateway ignored: a monitor session keeps the proxy URL"
     );
   }
+  // Read here because mergeUserSettingsIfPresent splices --settings out of claudeArgs.
+  // A host-managed child is not asked: settings cannot replace its base URL.
+  let gatewayConflict: string | null = null;
+  if (harnessGateway.kind === "on" && shouldPreserveNativeAuth(config)) {
+    // Imported here: the module imports this one, and reading the policy can run plutil.
+    const { readManagedPolicy, realManagedPaths } = await import(
+      "./mcp-session/inherited-settings.js"
+    );
+    const policy = readManagedPolicy(realManagedPaths(), process.env, process.cwd());
+    gatewayConflict = harnessGatewaySettingsConflict([
+      ...settingsCredentialFindings(config),
+      ...managedBaseUrlFindings(policy),
+    ]);
+  }
 
   // Chain, don't clobber: find the status line the user would otherwise have
   // seen so claudish's segment can be appended to it. Must run BEFORE
@@ -3050,7 +3066,10 @@ export async function runClaudeWithProxy(
   // Printed with the launch banners below, so an interactive session shows it and
   // --quiet hides it; logStderr would send it to the diag file in an interactive one.
   let gatewayNotice: string | undefined;
-  if (harnessGateway.kind === "on") {
+  if (gatewayConflict) {
+    gatewayNotice = gatewayConflict;
+    debugLog(`[claude-runner] ${gatewayNotice}`);
+  } else if (harnessGateway.kind === "on") {
     applyHarnessGateway(env, harnessGateway.url, proxyUrl);
     gatewayNotice = harnessGatewayNotice(harnessGateway.url, shouldPreserveNativeAuth(config));
     debugLog(`[claude-runner] ${gatewayNotice}`);

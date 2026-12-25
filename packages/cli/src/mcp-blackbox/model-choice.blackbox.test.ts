@@ -82,7 +82,7 @@ async function start(extra: Record<string, string | undefined> = {}): Promise<Mc
       if (url.protocol === "data:") return originalFetch(input, init);
       appendFileSync(${JSON.stringify(fetches)}, JSON.stringify(url.href) + "\\n");
       if (url.protocol === "http:" && url.hostname === "127.0.0.1" &&
-          url.pathname === "/v1/messages" && init?.method === "POST") {
+          /^\\/clsh_[A-Za-z0-9_-]{43}\\/v1\\/messages$/.test(url.pathname) && init?.method === "POST") {
         return new Response(readFileSync(${JSON.stringify(responsePath)}, "utf8"),
           { headers: { "Content-Type": "text/event-stream" } });
       }

@@ -73,6 +73,38 @@ claudish serve --port 8787 --models ~/.../models.json
   `process.exit(0)` handlers on import, so termination is already clean; `serve`
   adds none of its own.)
 
+#### The gateway's token
+
+Every request must carry the gateway's token. Without it the answer is HTTP 403
+`permission_error`. The client sends it as its API key, in either header:
+
+```
+Authorization: Bearer <token>
+x-api-key: <token>
+```
+
+- **`CLAUDISH_SERVE_TOKEN` set:** its value is the token. It must be at least 32
+  characters, each a letter, a digit, `_` or `-`; any other value stops `serve` with
+  exit 1. `serve` never prints it and removes it from its own environment.
+- **Unset or empty:** `serve` makes a token and prints it once on stdout:
+  `[claudish serve] API key for the client: clsh_...`. A restart makes a new one.
+
+An app that starts `serve` makes a random token, sets `CLAUDISH_SERVE_TOKEN` for that
+process only, and writes the same value to Claude Desktop's gateway API key
+(`inferenceGatewayApiKey`). A Claude Profiles app that sends a fixed key instead gets
+403 for every request and needs an update.
+
+```bash
+export CLAUDISH_SERVE_TOKEN="$(openssl rand -hex 32)"
+claudish serve --port 8787 --models ~/models.json &
+curl -H "x-api-key: $CLAUDISH_SERVE_TOKEN" http://127.0.0.1:8787/v1/models
+```
+
+`GET /health` needs no token. The gateway also refuses, even with the right token, a
+`Host` that is not loopback, any request with an `Origin` header, and a
+`Sec-Fetch-Site` other than `none`: those come from a web page. It sends no CORS
+headers. The token is never sent upstream.
+
 ### 2.2 `claudish providers --json`
 
 ```json

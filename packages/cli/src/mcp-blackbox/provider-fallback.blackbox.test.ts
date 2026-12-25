@@ -156,7 +156,7 @@ async function start(testTimeoutMs: number): Promise<StrictMcp> {
       const url = new URL(typeof input === "string" ? input : input.url ?? input.href);
       if (url.protocol === "data:") return originalFetch(input, init);
       if (url.protocol === "http:" && url.hostname === "127.0.0.1" &&
-          url.pathname === "/v1/messages" && init?.method === "POST") {
+          /^\\/clsh_[A-Za-z0-9_-]{43}\\/v1\\/messages$/.test(url.pathname) && init?.method === "POST") {
         appendFileSync(${JSON.stringify(requests)}, init.body + "\\n");
         return new Response(readFileSync(${JSON.stringify(responsePath)}, "utf8"),
           { headers: { "Content-Type": "text/event-stream" } });

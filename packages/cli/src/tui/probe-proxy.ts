@@ -19,8 +19,6 @@
  * `shutdownProbeProxy()` directly.
  */
 
-import { realValueFor } from "../env-placeholder.js";
-
 interface LiveProxy {
   url: string;
   shutdown: () => Promise<void>;
@@ -44,17 +42,18 @@ export async function ensureProbeProxy(): Promise<string> {
   probeProxyStarting = (async () => {
     const { findAvailablePort } = await import("../port-manager.js");
     const { createProxyServer } = await import("../proxy-server.js");
+    const { LOGIN_ONLY_SIGNING } = await import("../handlers/shared/anthropic-forward.js");
     const port = await findAvailablePort(47600);
     const proxy = await createProxyServer(
       port,
       process.env.OPENROUTER_API_KEY,
       undefined,
       false,
-      realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY),
+      undefined, // no Anthropic key: a native link is never probed
       undefined,
       // Hooks never see --probe traffic. A probe proxy builds a hop marked as
       // routed the way real traffic builds a routing chain's hop.
-      { quiet: true, hooks: false, probeProxy: true }
+      { quiet: true, hooks: false, probeProxy: true, nativeSigning: LOGIN_ONLY_SIGNING }
     );
     probeProxy = proxy;
     return proxy.url;
