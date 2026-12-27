@@ -8,7 +8,8 @@ import type { AllowanceConfig, AllowanceEvent, WindowReading } from "./types.js"
 /**
  * A Claude account's weekly size (1/β on its 7d window) from the readings and
  * the served tokens claudish saw. Every account here is covered by its login
- * item's observations for the whole test, so coverage never decides a span.
+ * item's observations, and that item's transcripts are read, for the whole
+ * test, so coverage never decides a span.
  */
 
 const T = Date.parse("2026-12-02T00:00:00Z");
@@ -75,7 +76,11 @@ function sorted(events: AllowanceEvent[]): AllowanceEvent[] {
 }
 
 function cal(events: AllowanceEvent[], account: string, cfg: AllowanceConfig = CLAUDE) {
-  return calibration(observeAll(initialState(), sorted(events), cfg), account, cfg);
+  const state = observeAll(initialState(), sorted(events), cfg);
+  state.readIntervals = Object.fromEntries(
+    [A, B, C].map((id) => [id.slice(0, 8), { from: T - 24 * H, to: RESET }])
+  );
+  return calibration(state, account, cfg);
 }
 
 /** A climb through closed spans: each entry is (Δu, served tokens, hours). */

@@ -942,6 +942,13 @@ function rateBin(n: number): string {
   return Number.isFinite(n) && n > 0 ? String(Math.round(8 * Math.log2(n))) : "0";
 }
 
+/** Every window's size on the grid of {@link rateBin}: a re-measured size moves the key, a jitter does not. */
+function sizesDigest(views: readonly AccountView[]): string {
+  return views
+    .map((v) => v.windows.map((w) => rateBin(1 / (v.beta[w.key]?.value ?? 0))).join(","))
+    .join(";");
+}
+
 /**
  * The Monte Carlo quantiles and the remedy scans of one evaluation, reused
  * while `key` holds: the gap evaluation's `inputsKey`, the seed and the raised
@@ -1032,6 +1039,8 @@ export function* alertsSliced(
   const inputsKey = fnvHex(
     [
       viewsDigest(ctx.views),
+      // The Claude pool's sizes move without a reading when more transcript time is read.
+      ...(cfg.provider === "anthropic" ? [sizesDigest(ctx.views)] : []),
       // The demand, not the rate: the rate drifts as time passes on an unchanged ledger.
       rateBin(digest.long),
       rateBin(digest.short),

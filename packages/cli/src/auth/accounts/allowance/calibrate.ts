@@ -120,19 +120,25 @@ const ALWAYS: Covers = () => true;
 /**
  * Where all of an account's use was seen. Codex: everywhere (every request is
  * claudish's). Claude: only inside an observation run of the account
- * (`itemRuns`): elsewhere Claude Code may have spent the account on its own
- * login with no transcript row attributed, and a span there reads that use as
- * a tiny W.
+ * (`itemRuns`), cut to the time its login item's transcripts were read
+ * (`readIntervals`; none for the item: nowhere). Elsewhere Claude Code may have
+ * spent the account on its own login with no transcript row attributed, and a
+ * span there reads that use as a tiny W.
  */
 function coverageOf(state: AllowanceState, account: AccountId, cfg: AllowanceConfig): Covers {
   if (!coverageGated(cfg)) return ALWAYS;
-  const runs = Object.values(state.itemRuns ?? {})
-    .flat()
-    .filter((r) => r.account === account && r.to > r.from);
+  const runs = Object.entries(state.itemRuns ?? {}).flatMap(([item, itemRuns]) => {
+    const read = state.readIntervals?.[item];
+    if (!read) return [];
+    return itemRuns
+      .filter((r) => r.account === account)
+      .map((r) => ({ from: Math.max(r.from, read.from), to: Math.min(r.to, read.to) }))
+      .filter((r) => r.to > r.from);
+  });
   return (t0, t1) => runs.some((r) => r.from <= t0 && t1 <= r.to);
 }
 
-/** Do calibration spans count only inside the account's observation runs (the Claude pool)? */
+/** Do calibration spans count only inside the account's read observation runs (the Claude pool)? */
 function coverageGated(cfg: Pick<AllowanceConfig, "provider">): boolean {
   return cfg.provider === "anthropic";
 }

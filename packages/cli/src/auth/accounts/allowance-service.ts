@@ -48,7 +48,7 @@
  *   token trackers attached for the provider (§3.3).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ENV } from "../../config.js";
@@ -127,7 +127,8 @@ import { claudeTokenWeights } from "./claude-token-weights.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
-import { type FeedResult, feedHarnessUsage } from "./harness-usage/feeder.js";
+import type { ReadInterval } from "./harness-usage/cursor.js";
+import { type FeedResult, feedHarnessUsage, readIntervals } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
@@ -143,7 +144,13 @@ import {
 } from "./ledger/ledger-row.js";
 import { appendUsageRow, ledgerEnabled, setLedgerIdleProbe } from "./ledger/ledger-writer.js";
 import { pickHolds } from "./manual-pick.js";
-import { accountsDir, allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths.js";
+import {
+  accountsDir,
+  allowanceAlertsLockPath,
+  allowanceAlertsPath,
+  harnessCursorPath,
+  statePath,
+} from "./paths.js";
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
 import {
   measuredOrder,
@@ -457,6 +464,9 @@ export class AllowanceService {
     figures: ApiPriceFigures | null;
     byAccount: Map<string, ApiPriceSpan> | null;
   } | null = null;
+  /** The transcript feeder's read intervals as last parsed, and the file they were parsed from. */
+  private readIntervalsRead: { file: string; intervals: Record<string, ReadInterval> } | null =
+    null;
   /** The transcript feeder runs for this process: a report's own run, or the background ones after it. */
   private harnessFeeding = false;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
@@ -1103,6 +1113,28 @@ export class AllowanceService {
   }
 
   /**
+   * The time each login item's transcripts were read (`readIntervals`), for the
+   * Claude pool; null for Codex. Parsed again only when the cursor file changed,
+   * so an unchanged file answers the same object. Never throws.
+   */
+  private readIntervalsNow(provider: AccountProvider): Record<string, ReadInterval> | null {
+    if (provider !== "native-anthropic") return null;
+    // A test with no pinned accounts directory would read the user's real cursor.
+    if (this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR) return null;
+    let file = "absent";
+    try {
+      const st = statSync(harnessCursorPath(this.env));
+      file = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      /* absent: nothing is known to be read */
+    }
+    if (this.readIntervalsRead?.file !== file) {
+      this.readIntervalsRead = { file, intervals: readIntervals(this.env) };
+    }
+    return this.readIntervalsRead.intervals;
+  }
+
+  /**
    * The pool's active account as `state.json` says it NOW: the model's
    * `poolActive` is refreshed at most every REFRESH_MIN_MS, and the report's
    * `accounts[].active` must match `usage`. Read from `statePath(this.env)`,
@@ -1367,6 +1399,8 @@ export class AllowanceService {
         env: this.env,
       });
       await tail.tail();
+      // Before the ledger: the feeder writes its rows first, so every row of the time read is there.
+      const intervals = this.readIntervalsNow(provider);
       const [older, recent] = await Promise.all([
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
@@ -1375,6 +1409,7 @@ export class AllowanceService {
       events.push(this.accountsEvent(provider, now, [...older.rows, ...recent.rows]));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
+      if (intervals) m.state.readIntervals = intervals;
       dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
       m.lastTailAt = now;
@@ -1496,23 +1531,39 @@ export class AllowanceService {
     }
   }
 
-  /** Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS. */
+  /**
+   * Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS, or
+   * at once when more transcript time was read. The state takes the new read
+   * intervals only together with the rows of that time: a stretch trusted before
+   * its rows are folded reads its use as a tiny size.
+   */
   private async refresh(provider: AccountProvider, m: ProviderModel): Promise<void> {
     if (!m.state) return;
     const now = this.clock();
     const events = m.pending.splice(0);
-    if (m.tail && now - m.lastTailAt >= REFRESH_MIN_MS && this.idle()) {
+    // Before the tail: the feeder writes its rows first, so the tail holds every row of that time.
+    let intervals = this.readIntervalsNow(provider);
+    const readOn = intervals !== null && intervals !== m.state.readIntervals;
+    if (m.tail && (readOn || now - m.lastTailAt >= REFRESH_MIN_MS) && this.idle()) {
       m.lastTailAt = now;
-      const read = await m.tail.tail();
-      events.push(...this.eventsOf(provider, read.rows));
+      const rows: LedgerRow[] = [];
+      // One call reads a bounded piece of each segment.
+      for (let more = true; more; ) {
+        const read = await m.tail.tail();
+        rows.push(...read.rows);
+        more = readOn && read.rows.length + read.skipped > 0;
+      }
+      events.push(...this.eventsOf(provider, rows));
       try {
-        events.push(this.accountsEvent(provider, now, read.rows));
+        events.push(this.accountsEvent(provider, now, rows));
       } catch {
         /* an unreadable account list keeps the last one */
       }
       const cfg = this.configFor(provider);
       if (cfg.strategy !== m.cfg.strategy) m.plans.clear();
       m.cfg = cfg;
+    } else {
+      intervals = null;
     }
     if (now - m.calBuiltAt >= DAY_MS) {
       m.cal = localCalendar(now);
@@ -1522,6 +1573,7 @@ export class AllowanceService {
       events.sort((a, b) => eventTime(a) - eventTime(b));
       m.state = observeAllInPlace(m.state, events, m.cfg);
     }
+    if (intervals) m.state.readIntervals = intervals;
     dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
   }
 
