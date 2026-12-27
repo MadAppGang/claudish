@@ -9,15 +9,18 @@
  *
  * What this file pins, one test per AC:
  *  - C1 (AC a) a concurrent burst is HELD to the configured rate: the stub's
- *    own hit timestamps are spaced by the interval, every request served;
+ *    own hit timestamps are spaced by the interval (each arrival no earlier than
+ *    its slot counted from the burst's start, #2026), every request served;
  *  - C2 (AC b) a request whose slot lies beyond the bound is answered at once
  *    with the labelled 529 — asserted with the REAL `isQuotaExhaustion` on the
  *    body (a 529 must never arm a wall), no upstream call, `x-claudish-last-cap`
  *    set;
  *  - C3 (AC c-d) the DIFFERENTIAL: with `CLAUDISH_FAILOVER_LAST_CAP` unset the
  *    same burst is byte-identical (same status, same served-model header, same
- *    body) and NOT spaced, and no cap marker is printed; armed, the same burst
- *    runs at the rate. The instrument's own positivity is inside the same test;
+ *    body) and touches the gate nowhere (no header, no reservation, no log
+ *    line); armed, the same burst runs at the rate (each arrival no earlier
+ *    than its slot counted from the armed half's start, #2026). The
+ *    instrument's own positivity is inside the same test;
  *  - C4 load-time refusal: a cap naming a NON-last step is refused with a
  *    stderr warning (console.log — `log(w, true)`), the proxy still serves, and
  *    no reservation was ever made for that step;
@@ -392,6 +395,13 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
   test("C1 (AC a): a concurrent burst is held to the configured rate on the last step", async () => {
     // 300 rpm = one slot every 200 ms; four concurrent arrivals take slots 0..3.
     await start(capEnv("sonnet:s1-ep@fake-s1:300:5000"));
+    // Measured per arrival FROM THE BURST'S OWN START, never arrival-to-arrival
+    // (#2026): a CI runner that stalls between two recorded hits only lengthens
+    // the later arrival's offset, whereas under the old pairwise gap one late
+    // arrival squeezed the NEXT gap below the floor and failed the test although
+    // the cap had held (CI saw a 1 ms gap). `burstStart` is taken before any
+    // client is sent, so slot k (= first acquire + k·200) cannot precede it.
+    const burstStart = performance.now();
     const responses = await withTimeout(
       Promise.all([post(), post(), post(), post()]),
       10_000,
@@ -401,12 +411,15 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     expect(calls.s1).toBe(4); // every request was SERVED — the cap never skips
     expect(calls.nm).toBe(0); // the armed role bypasses the nominal
 
-    const gaps = gapsOf(hits.s1);
-    expect(gaps.length).toBe(3);
-    // The reservation imposes the interval; 150 ms leaves scheduler slack under
-    // a loaded runner while staying far from a 0-wait burst (which is what the
-    // mutant produces: all three gaps ≈ 0).
-    for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(150);
+    // The reservation imposes the interval on the k-th arrival: arrival k ≥
+    // burstStart + k·200, less the SAME 150 ms slack as before (far from the
+    // 0-wait burst the mutant makes: every arrival at ~burstStart, red already at
+    // k=1, which needs ≥ 50 ms).
+    const arrivals = [...hits.s1].sort((a, b) => a - b);
+    expect(arrivals.length).toBe(4);
+    for (let k = 0; k < arrivals.length; k++) {
+      expect(arrivals[k] - burstStart).toBeGreaterThanOrEqual(k * 200 - 150);
+    }
     // C3's negative control lives in the same file; this is the positivity: the
     // waits are announced, one countable line per held request.
     const waited = printed.filter((l) => l.includes("[Failover] LAST-CAP") && l.includes("waited"));
@@ -453,7 +466,6 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     //
     // (1) UNSET: three sequential requests, no knob anywhere.
     await start(capEnv(undefined));
-    const unsetStarted = performance.now();
     const texts: string[] = [];
     const headers: Record<string, string | null> = {};
     for (let i = 0; i < 3; i++) {
@@ -463,13 +475,13 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
       headers[`cap${i}`] = r.headers.get("x-claudish-last-cap");
       texts.push(messageText(await r.json()));
     }
-    const unsetElapsed = performance.now() - unsetStarted;
     expect(calls.s1).toBe(3);
-    // Nothing paced: three hits inside the same few milliseconds.
-    for (const gap of gapsOf(hits.s1)) expect(gap).toBeLessThan(150);
-    expect(unsetElapsed).toBeLessThan(1500);
-    // Nothing about the cap reached the wire or the log, and no reservation
-    // exists for the step — the gate took no branch at all.
+    // "Unset is inert" is pinned by what the gate DID, never by a clock (#2026):
+    // the old wall-clock bounds (gaps < 150 ms, elapsed < 1500 ms) went red on a
+    // CI runner that stalled between two arrivals (265 ms measured), while
+    // staying green tells nothing a stall cannot fake. Nothing about the cap
+    // reached the wire or the log, and no reservation exists for the step — the
+    // gate took no branch at all. The armed half below is the positive control.
     expect([headers.cap0, headers.cap1, headers.cap2]).toEqual([null, null, null]);
     expect(lastCapStateForTests("sonnet", "s1-ep@fake-s1")).toBeUndefined();
     expect(printed.filter((l) => l.includes("LAST-CAP"))).toEqual([]);
@@ -480,6 +492,9 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     // (2) ARMED with the same cascade: the same burst now runs at 150 rpm.
     resetFailoverForTests(capEnv("sonnet:s1-ep@fake-s1:150:5000"));
     hits.s1 = [];
+    // Per arrival from the armed half's own start (#2026), same reasoning as C1:
+    // 150 rpm = 400 ms per slot, so arrival k ≥ armedStart + k·400 − 150.
+    const armedStart = performance.now();
     const armedTexts: string[] = [];
     const armedHeaders: Record<string, string | null> = {};
     for (let i = 0; i < 3; i++) {
@@ -492,8 +507,13 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     expect(armedHeaders.served0).toBe(headers.served0);
     expect([armedHeaders.cap0, armedHeaders.cap1, armedHeaders.cap2]).toEqual([null, null, null]);
     // The positive half of the instrument: same burst, now spaced. Without this
-    // the zero in (1) would be blind.
-    for (const gap of gapsOf(hits.s1)) expect(gap).toBeGreaterThanOrEqual(300);
+    // the zero in (1) would be blind. A stall between two arrivals only pushes
+    // that arrival's own offset later — it can never drop below its slot.
+    expect(hits.s1.length).toBe(3);
+    const armedArrivals = [...hits.s1].sort((a, b) => a - b);
+    for (let k = 0; k < armedArrivals.length; k++) {
+      expect(armedArrivals[k] - armedStart).toBeGreaterThanOrEqual(k * 400 - 150);
+    }
     expect(
       printed.filter((l) => l.includes("[Failover] LAST-CAP") && l.includes("waited")).length
     ).toBe(2);

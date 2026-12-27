@@ -93,12 +93,18 @@ describe("appendUpstreamError", () => {
  * on the request side by 180f1cb; this file kept writeFileSync until 2026-08-24).
  */
 describe("createResponseCapture", () => {
-  const dir = join(tmpdir(), `claudish-resp-test-${process.pid}`);
+  // One directory per TEST, never one shared across the describe (#2026): the
+  // capture write is fire-and-forget, so a write still in flight when a test
+  // ends lands in whatever directory the next test is reading — CI saw "the
+  // payload does land" count the marker test's late 900 KB file (2 instead of 1).
+  let dir = "";
+  let dirSeq = 0;
 
   const respFiles = () =>
     existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith("resp-")) : [];
 
   beforeEach(() => {
+    dir = join(tmpdir(), `claudish-resp-test-${process.pid}-${++dirSeq}`);
     delete process.env.CLAUDISH_CAPTURE_DIR;
     rmSync(dir, { recursive: true, force: true });
     __resetCaptureDirMemo();
@@ -146,7 +152,7 @@ describe("createResponseCapture", () => {
    * a [Request] line with no matching [resp] means the parser never reached
    * close — so it must never wait on disk I/O.
    */
-  test("emits the stdout marker synchronously, before dispatching the write", () => {
+  test("emits the stdout marker synchronously, before dispatching the write", async () => {
     process.env.CLAUDISH_CAPTURE_DIR = dir;
     const written: string[] = [];
     const realWrite = process.stdout.write.bind(process.stdout);
@@ -167,6 +173,24 @@ describe("createResponseCapture", () => {
     // Emitted within done(), i.e. without awaiting the write.
     expect(marker).toContain("bytes=900008");
     expect(marker).toContain("stop=end_turn");
+    // The write itself was dispatched fire-and-forget; let it LAND before the
+    // test returns so no in-flight write outlives this test (#2026). Complete =
+    // the payload's own trailing "\n\n" is on disk at full size (900008 bytes
+    // of SSE after the header; no shorter prefix can end that way).
+    const deadline = Date.now() + 2000;
+    let landed = false;
+    while (Date.now() < deadline) {
+      const files = respFiles();
+      if (files.length === 1) {
+        const body = readFileSync(join(dir, files[0]), "utf8");
+        if (body.length >= 900_008 && body.endsWith("\n\n")) {
+          landed = true;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(landed).toBe(true);
   });
 
   test("the payload does land, with header and SSE intact", async () => {
