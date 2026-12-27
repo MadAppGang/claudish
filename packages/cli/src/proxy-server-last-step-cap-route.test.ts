@@ -26,9 +26,14 @@
  *    no reservation was ever made for that step;
  *  - C5 (never-hang) a `stream:false` client that leaves during the wait gets no
  *    upstream call, and its reservation is RELEASED (the next arrival does not
- *    inherit the dead slot). **Departure detection needs bun ≥ 1.4** (#1535): on
- *    a seat still running 1.3.x this test reads red at its "client left" wait,
- *    which is a runtime gap, not a regression of the cap;
+ *    inherit the dead slot). **Departure detection needs bun ≥ 1.4** (#1535):
+ *    the test is GATED on the process's own measurement of that capability
+ *    (`probeClientGoneDetection`, the #1635 gate's probe — see "capability"
+ *    below), so a seat whose runtime does not surface the departure before the
+ *    first write (measured: bun 1.3.14 on `@hono/node-server`) reads ONE named
+ *    skip with its `[ENV-GATE]` manifest instead of a red at the "client left"
+ *    wait — a runtime gap, not a regression of the cap, and no longer a 5 s
+ *    wait plus a hook timeout on every such seat;
  *  - C6 (AC f) the kill switch is read PER REQUEST: flip `…LAST_CAP=0` on a live
  *    process and the next burst is served at once, with no reservation at all;
  *  - C7 (#1239) a liveness probe (`x-claudish-probe: 1`) is served UNCAPPED —
@@ -47,7 +52,7 @@
  * `await waitForSlot(requiredWaitMs, signal)` inside `acquireLastStepCapSlot`
  * (return `{outcome:"admitted", waitedMs:0}` instead) ⇒ C1, C3(armed), C5,
  * C7's control and C8 go red at their spacing/no-call assertions while C2, C4
- * and C6 stay green. Disable the
+ * and C6 stay green (C5 counted where its class is active). Disable the
  * non-last placement check in `parseLastStepCaps` ⇒ C4 goes red at its warning
  * assertion.
  *
@@ -55,7 +60,8 @@
  * → `proxy.port`, so no port has to be claimed), `installStubFetch` for every
  * upstream (never `Bun.serve` — #593), a raw `net.Socket` where a client must
  * actually hang up (#1209's measured technique), and the sandboxed
- * `~/.claudish/config.json` the sibling route suites use.
+ * `~/.claudish/config.json` the sibling route suites use. C5's gate reads a
+ * capability MEASURED at load (see "capability" below).
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -63,6 +69,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import net from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gateActive, probeClientGoneDetection } from "./fork/client-gone-detect.js";
 import { isQuotaExhaustion, resetFailoverForTests } from "./fork/failover.js";
 import {
   type CapLookup,
@@ -73,6 +80,7 @@ import {
   resetLastStepRateCapForTests,
 } from "./handlers/shared/last-step-rate-cap.js";
 import { createProxyServer } from "./proxy-server.js";
+import { envDescribe } from "./test-support/env-gate.js";
 import { sandboxedHomePath } from "./test-support/sandboxed-home-path.js";
 import { installStubFetch } from "./test-support/stub-fetch.js";
 import type { ProxyServer } from "./types.js";
@@ -389,6 +397,33 @@ afterEach(async () => {
   }
 });
 
+// ---- capability -------------------------------------------------------------
+
+/**
+ * C5 hangs up a real client and expects the cap's wait to OBSERVE the
+ * departure. Whether a runtime surfaces a `stream:false` client's departure
+ * before the first write is a property of runtime × ADAPTER, never of the cap
+ * (#1209 2/2): measured 2026-12-27 on win32/x64, bun 1.3.14 answers
+ * "undetected" through `@hono/node-server` (the request signal never aborts)
+ * and "detected" through `Bun.serve`; bun 1.4.0 answers "detected" on both.
+ * This proxy listens through `@hono/node-server`, so the file measures THAT
+ * adapter with the repo's own probe — a version test would be wrong on one of
+ * the two lines. Declared after the harness constants (they are captured
+ * before the probe's listener exists, as in every other run) and before any
+ * `describe`: a top-level await must not lose a registration (#1676), which
+ * the pin below reads back off the registry. An instrument error (`error:*`)
+ * is NOT a licence to skip — the class stays active and C5 runs, red if it
+ * must be.
+ */
+const CLIENT_GONE_CAPABILITY = await probeClientGoneDetection();
+const CLIENT_GONE_RUNTIME = `bun ${process.versions.bun ?? "n/a"} ${process.platform}/${process.arch}`;
+
+/** The one gated test of this file: C5's title is unchanged, so a by-name diff
+ * against the v15 port still lines up. */
+const C5_TITLE =
+  "C5 (never-hang): a client that leaves during the wait pays nothing and its slot is released";
+const C5_GATE_ID = "client-gone-pre-write-last-step-cap";
+
 // ---- the cap, through the loop ----------------------------------------------
 
 describe("#1505 — LAST-step throughput cap, through the real cascade loop", () => {
@@ -553,40 +588,60 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     expect(health.status).toBe(200);
   }, 20_000);
 
-  test("C5 (never-hang): a client that leaves during the wait pays nothing and its slot is released", async () => {
-    // 150 rpm = one slot every 400 ms; the bound is generous so the second
-    // arrival necessarily WAITS instead of being refused.
-    await start(capEnv("sonnet:s1-ep@fake-s1:150:5000"));
-    // First arrival takes slot 0 and is served at once.
-    const first = await post();
-    expect(first.status).toBe(200);
-    expect(calls.s1).toBe(1);
-    const afterFirst = lastCapStateForTests("sonnet", "s1-ep@fake-s1");
-    expect(afterFirst).toBeDefined();
+  // GATED, never deleted: on a runtime that does not surface the departure the
+  // wait cannot observe it, so the test could only time out — one NAMED skip
+  // with its [ENV-GATE] manifest (reason + activation), not a red.
+  envDescribe(
+    {
+      id: C5_GATE_ID,
+      // gateActive: only a MEASURED absence ("undetected") skips the class; an
+      // instrument error ("error:*") runs it, so a broken probe can never hide a red.
+      active: gateActive(CLIENT_GONE_CAPABILITY),
+      reason: `this runtime does not surface a stream:false client's departure before the first write — the probe answers "${CLIENT_GONE_CAPABILITY}" on ${CLIENT_GONE_RUNTIME} (@hono/node-server, the proxy's adapter): the request signal never aborts, so the cap's wait never learns that the client left`,
+      activation:
+        "a runtime whose departure IS visible before the first write on this adapter (measured: bun >= 1.4 — 1.4.0 win32; CI pins 1.4.0) — or an adapter fix that surfaces the departure without that signal",
+    },
+    `C5 — a client that leaves during the cap's wait [${CLIENT_GONE_RUNTIME}: the pre-write departure is ${CLIENT_GONE_CAPABILITY}]`
+  )((gated) => {
+    gated(
+      C5_TITLE,
+      async () => {
+        // 150 rpm = one slot every 400 ms; the bound is generous so the second
+        // arrival necessarily WAITS instead of being refused.
+        await start(capEnv("sonnet:s1-ep@fake-s1:150:5000"));
+        // First arrival takes slot 0 and is served at once.
+        const first = await post();
+        expect(first.status).toBe(200);
+        expect(calls.s1).toBe(1);
+        const afterFirst = lastCapStateForTests("sonnet", "s1-ep@fake-s1");
+        expect(afterFirst).toBeDefined();
 
-    // Second arrival over a real socket: it is inside the wait, no upstream
-    // call yet. Then the client hangs up (the measured #1209 technique).
-    const sock = await openPost(proxy!.port);
-    await sleep(120);
-    expect(calls.s1).toBe(1); // still waiting — nothing was paid to the step
-    sock.destroy();
+        // Second arrival over a real socket: it is inside the wait, no upstream
+        // call yet. Then the client hangs up (the measured #1209 technique).
+        const sock = await openPost(proxy!.port);
+        await sleep(120);
+        expect(calls.s1).toBe(1); // still waiting — nothing was paid to the step
+        sock.destroy();
 
-    // The departure ends the wait and RELEASES the reservation: the step's next
-    // free slot falls back to the slot this request had taken (not to its end).
-    await waitFor(
-      () => printed.some((l) => l.includes("client left") && l.includes("#1505")),
-      5000,
-      "the wait never observed the departure"
+        // The departure ends the wait and RELEASES the reservation: the step's next
+        // free slot falls back to the slot this request had taken (not to its end).
+        await waitFor(
+          () => printed.some((l) => l.includes("client left") && l.includes("#1505")),
+          5000,
+          "the wait never observed the departure"
+        );
+        const afterAbort = lastCapStateForTests("sonnet", "s1-ep@fake-s1")!;
+        expect(afterAbort.nextFreeAt).toBeLessThanOrEqual(afterFirst!.nextFreeAt + 50);
+        expect(calls.s1).toBe(1); // the departed client issued NO upstream call
+
+        // A later arrival is served normally: the released slot is not a hole.
+        const next = await post();
+        expect(next.status).toBe(200);
+        expect(calls.s1).toBe(2);
+      },
+      20_000
     );
-    const afterAbort = lastCapStateForTests("sonnet", "s1-ep@fake-s1")!;
-    expect(afterAbort.nextFreeAt).toBeLessThanOrEqual(afterFirst!.nextFreeAt + 50);
-    expect(calls.s1).toBe(1); // the departed client issued NO upstream call
-
-    // A later arrival is served normally: the released slot is not a hole.
-    const next = await post();
-    expect(next.status).toBe(200);
-    expect(calls.s1).toBe(2);
-  }, 20_000);
+  });
 
   test("C6 (AC f): the kill switch is read per request — flip it live, the next burst pays no wait", async () => {
     await start(capEnv("sonnet:s1-ep@fake-s1:150:5000"));
@@ -708,6 +763,31 @@ describe("#1505 — LAST-step throughput cap, through the real cascade loop", ()
     expect(next.status).toBe(200);
     expect(calls.s1).toBe(2);
   }, 20_000);
+});
+
+// The gate is LOUD by construction: a skipped C5 is named, with its reason and
+// its activation condition, in the file's [ENV-GATE] manifest. What a manifest
+// cannot vouch for is pinned here, on every runtime: the gated class IS
+// registered under its one title (a top-level await must not lose it — #1676),
+// and its `active` is the measured probe, never a constant.
+test("the gated C5 class registers its one test on the measurement — a top-level await must not lose it (#1676)", () => {
+  const registry = (
+    globalThis as typeof globalThis & {
+      __claudishEnvGate?: Array<{ cls: { id: string; active: boolean }; testNames: string[] }>;
+    }
+  ).__claudishEnvGate;
+  const entry = registry?.find((e) => e.cls.id === C5_GATE_ID);
+  expect(entry?.testNames).toEqual([C5_TITLE]);
+  expect(entry?.cls.active).toBe(gateActive(CLIENT_GONE_CAPABILITY));
+});
+
+// The rule itself, pinned on its three cases: only a MEASURED absence skips a
+// gated class. A probe error is not a licence to skip — the class must run, so
+// a broken instrument can never turn a red into a silent skip (review 27/12).
+test("gateActive: only a measured 'undetected' skips a gated class — an error runs it", () => {
+  expect(gateActive("detected")).toBe(true);
+  expect(gateActive("undetected")).toBe(false);
+  expect(gateActive("error:x")).toBe(true);
 });
 
 // ---- the module: shape, placement, per-request read --------------------------

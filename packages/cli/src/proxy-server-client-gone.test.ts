@@ -55,6 +55,7 @@ import { join } from "node:path";
 import { type Context, Hono } from "hono";
 import { resetCapabilityVocabForTests } from "./fork/capability-vocabulary.js";
 import {
+  gateActive,
   getClientGoneDetection,
   probeClientGoneDetection,
   setClientGoneDetectionForTests,
@@ -1351,10 +1352,9 @@ function registerClientGoneTwinTests(test: ScopedTest) {
 envDescribe(
   {
     id: "client-gone-pre-write",
-    // "detected" = the capability is there, the class runs. An instrument error
-    // ("error:*") is NOT a licence to skip: it runs the class, so a broken
-    // probe can never hide a red.
-    active: CLIENT_GONE_CAPABILITY === "detected",
+    // gateActive: only a MEASURED absence ("undetected") skips the class; an
+    // instrument error ("error:*") runs it, so a broken probe can never hide a red.
+    active: gateActive(CLIENT_GONE_CAPABILITY),
     reason: `this runtime does not surface a client's departure before the first write — the probe answers "${CLIENT_GONE_CAPABILITY}" on ${CLIENT_GONE_RUNTIME} (@hono/node-server, the proxy's adapter): the request signal never aborts, so a waiter whose client left is never spliced out of the queue (#1676)`,
     activation:
       "a runtime whose departure IS visible before the first write (measured: bun >= 1.4 — 1.4.5 alpine, 1.4.3 win32) — or a product fix that splices a departed waiter without that signal",

@@ -77,6 +77,19 @@ export function verdictOf(
 }
 
 /**
+ * Pure: may a test class that DEPENDS on the pre-write departure RUN on this
+ * runtime? Only a MEASURED absence — the probe's "undetected" — skips it:
+ * "pending", "disabled" and every `error:*` run the class, so a broken probe
+ * can never hide a red (review 27/12). One rule, one place: the two gated
+ * classes (`proxy-server-client-gone.test.ts`,
+ * `proxy-server-last-step-cap-route.test.ts`) read their `active` here, and
+ * `gateActive` is pinned on its three cases.
+ */
+export function gateActive(capability: ClientGoneDetection): boolean {
+  return capability !== "undetected";
+}
+
+/**
  * One loopback round trip: a private `serve()` on port 0 (same adapter + runtime
  * as the proxy), a complete `stream:false`-shaped POST, then the client destroys
  * its socket before any answer. "detected" ⇔ the handler's own
