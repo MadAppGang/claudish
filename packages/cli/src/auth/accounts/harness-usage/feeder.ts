@@ -17,10 +17,18 @@
  *
  * ## The cursor
  *
- * One entry per transcript, `{dev, ino, size, offset}`. A new inode, or a size
- * below the offset, restarts the file at 0; the row-id dedup absorbs the
- * replay. A file first seen with a modification time older than
- * {@link HARNESS_BACKFILL_MS} starts at its end. Files go newest first.
+ * One entry per transcript (`cursor.ts`). A new inode, or a size below the
+ * offset, restarts the file at 0; the row-id dedup absorbs the replay. A
+ * changed device number restarts nothing: it is not the file's identity. A
+ * file that would start at 0 and was last modified more than
+ * {@link HARNESS_BACKFILL_MS} ago starts at its end. Files go newest first.
+ *
+ * ## The read interval
+ *
+ * A run that read everything there was sets, per login item, the time in which
+ * every record was read (`nextInterval`). Calibration trusts no time outside it,
+ * and a day is compacted only once it is inside it. A run a budget, the lock or
+ * an error ended changes no interval.
  *
  * ## Limits per run
  *
@@ -45,15 +53,23 @@ import { fnvHex } from "../allowance/prng.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, type LockHandle, acquireFileLock } from "../file-lock.js";
 import { readLedger } from "../ledger/ledger-reader.js";
-import { buildHarnessUsageRow, utcDay } from "../ledger/ledger-row.js";
+import { buildHarnessUsageRow, dayStart, utcDay } from "../ledger/ledger-row.js";
 import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, harnessFeedLockPath, usageHourlyPath } from "../paths.js";
 import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
 import { ATTRIBUTION_MAX_GAP_MS, type ItemObservation, attributeAt } from "./attribution.js";
+import {
+  type CursorEntry,
+  type CursorFile,
+  type ReadInterval,
+  cursorText,
+  parseCursor,
+} from "./cursor.js";
 import { HARNESS_LINE_MAX, type TranscriptUsage, transcriptUsageOf } from "./transcript-record.js";
 
 export { HARNESS_LINE_MAX } from "./transcript-record.js";
 export { ATTRIBUTION_MAX_GAP_MS } from "./attribution.js";
+export { readIntervals } from "./cursor.js";
 
 export const HARNESS_BUDGET_BYTES = 268_435_456;
 export const HARNESS_BUDGET_MS = 2_000;
@@ -86,18 +102,8 @@ export interface FeedResult {
   unattributed: number;
   /** False when a budget stopped the run, or another process held the lock. */
   done: boolean;
-}
-
-interface CursorEntry {
-  dev: number;
-  ino: number;
-  size: number;
-  offset: number;
-}
-
-interface CursorFile {
-  version: 1;
-  files: Record<string, CursorEntry>;
+  /** Set when a budget stopped the run: another run at once reads on. */
+  budget?: true;
 }
 
 interface Transcript {
@@ -113,17 +119,6 @@ interface Pending {
   item: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isEntry(value: unknown): value is CursorEntry {
-  if (!isRecord(value)) return false;
-  return ["dev", "ino", "size", "offset"].every(
-    (k) => typeof value[k] === "number" && Number.isFinite(value[k] as number)
-  );
-}
-
 /** The cursor key of a path: two FNV hashes, so the file holds no path text. */
 function cursorKey(path: string): string {
   return `${fnvHex(path)}${fnvHex(`\u0000${path}`)}`;
@@ -131,28 +126,34 @@ function cursorKey(path: string): string {
 
 async function readCursor(path: string): Promise<CursorFile> {
   try {
-    const raw: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (isRecord(raw) && raw.version === 1 && isRecord(raw.files)) {
-      const files: Record<string, CursorEntry> = {};
-      for (const [key, entry] of Object.entries(raw.files)) {
-        if (/^[0-9a-f]{16}$/.test(key) && isEntry(entry)) files[key] = entry;
-      }
-      return { version: 1, files };
-    }
+    return parseCursor(await readFile(path, "utf8"));
   } catch {
     // Absent or unreadable: every file is new, and the backfill window bounds the reread.
+    return parseCursor("");
   }
-  return { version: 1, files: {} };
 }
 
-/** Every transcript under `root`, `tool-results/` and symlinks left out. */
-function transcriptsOf(root: HarnessRoot): { path: string; item: string }[] {
+/** Is `err` a file or directory that is not there? It holds no record to read. */
+function isGone(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/**
+ * Every transcript under `root`, `tool-results/` and symlinks left out.
+ * `unreadable` is called for a directory that is there and cannot be listed.
+ */
+function transcriptsOf(
+  root: HarnessRoot,
+  unreadable: () => void
+): { path: string; item: string }[] {
   const out: { path: string; item: string }[] = [];
   const walk = (dir: string, depth: number): void => {
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (!isGone(err)) unreadable();
       return;
     }
     for (const entry of entries) {
@@ -166,6 +167,31 @@ function transcriptsOf(root: HarnessRoot): { path: string; item: string }[] {
   };
   walk(root.dir, 0);
   return out;
+}
+
+/**
+ * One item's read interval after a finished run at `now`. `to` is the run itself,
+ * or just before the oldest record left `waiting`; it never moves back, and does not
+ * move at all when a transcript of the item could not be read (its records' times are
+ * unknown). `from` stays while the last interval ended within the backfill window, so
+ * no record between the two was left unread; else it is the window's start. It is never
+ * before `skippedTo`, the end of the newest compacted day whose records were skipped.
+ * Null: nothing is known to be read.
+ */
+function nextInterval(o: {
+  prior: ReadInterval | undefined;
+  now: number;
+  waiting: number | undefined;
+  unreadable: boolean;
+  skippedTo: number | undefined;
+}): ReadInterval | null {
+  const { prior, now } = o;
+  if (!prior && o.unreadable) return null;
+  const read = o.unreadable ? Number.NEGATIVE_INFINITY : Math.min(now, (o.waiting ?? now + 1) - 1);
+  const to = Math.max(prior?.to ?? Number.NEGATIVE_INFINITY, read);
+  const windowStart = now - HARNESS_BACKFILL_MS;
+  const from = prior && prior.to >= windowStart ? prior.from : windowStart;
+  return { from: Math.max(from, o.skippedTo ?? from), to };
 }
 
 const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -288,33 +314,51 @@ async function runFeed(
     r.sessionId !== null &&
     (proxiedSessions.get(r.sessionId) ?? []).some((at) => Math.abs(at - r.at) <= DAY_MS);
 
+  /** The items with a transcript or a directory this run could not read. */
+  const unreadable = new Set<string>();
   const files: Transcript[] = [];
   for (const root of o.roots) {
-    for (const t of transcriptsOf(root)) {
+    for (const t of transcriptsOf(root, () => unreadable.add(root.item))) {
       try {
         const stat = await lstat(t.path);
         if (stat.isFile()) files.push({ ...t, key: cursorKey(t.path), stat });
-      } catch {
-        // Gone between the listing and the stat.
+      } catch (err) {
+        // Gone between the listing and the stat, or not readable.
+        if (!isGone(err)) unreadable.add(t.item);
       }
     }
   }
   files.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
 
   const pending = new Map<string, Pending>();
+  const roots = new Set(o.roots.map((root) => root.item));
+  // The entries of other roots stay. One of this run's own roots stays only when its transcript
+  // is listed below, or when a part of the root could not be listed.
   const nextFiles: Record<string, CursorEntry> = {};
+  for (const [key, entry] of Object.entries(cursor.files)) {
+    if (entry.item === undefined || !roots.has(entry.item) || unreadable.has(entry.item)) {
+      nextFiles[key] = entry;
+    }
+  }
+  /** Per item, the time of the oldest record left for a later run. */
+  const waiting = new Map<string, number>();
   let sinceYield = 0;
   let stopped = false;
   for (const file of files) {
     const { stat } = file;
     const prior = cursor.files[file.key];
-    let offset: number;
-    if (!prior) offset = now - stat.mtimeMs <= HARNESS_BACKFILL_MS ? 0 : stat.size;
-    else if (prior.ino !== stat.ino || prior.dev !== stat.dev || stat.size < prior.offset)
-      offset = 0;
-    else offset = prior.offset;
+    const same = prior !== undefined && prior.ino === stat.ino && stat.size >= prior.offset;
+    let offset = same ? prior.offset : 0;
+    if (offset === 0 && now - stat.mtimeMs > HARNESS_BACKFILL_MS) offset = stat.size;
+    const entryAt = (at: number): CursorEntry => ({
+      dev: stat.dev,
+      ino: stat.ino,
+      size: stat.size,
+      offset: at,
+      item: file.item,
+    });
     if (stopped || offset >= stat.size) {
-      nextFiles[file.key] = { dev: stat.dev, ino: stat.ino, size: stat.size, offset };
+      nextFiles[file.key] = entryAt(offset);
       continue;
     }
     const end = await readLines(file.path, offset, stat.size, {
@@ -333,7 +377,10 @@ async function runFeed(
         if (record === null) return "next";
         if (written.has(`h:${record.requestId}`) || proxied(record)) return "next";
         const attributed = attributeAt(observations, file.item, record.at, now);
-        if (attributed === "wait") return "stop";
+        if (attributed === "wait") {
+          waiting.set(file.item, Math.min(record.at, waiting.get(file.item) ?? record.at));
+          return "stop";
+        }
         if (attributed === "drop") {
           result.unattributed++;
           return "next";
@@ -349,15 +396,19 @@ async function runFeed(
       },
       overBudget,
     });
-    nextFiles[file.key] = { dev: stat.dev, ino: stat.ino, size: stat.size, offset: end.offset };
+    nextFiles[file.key] = entryAt(end.offset);
+    if (end.failed) unreadable.add(file.item);
     if (end.budget) stopped = true;
   }
 
+  const skipped = { ...cursor.skipped };
   let enqueued = 0;
   for (const { record, account, item } of pending.values()) {
-    if (existsSync(usageHourlyPath(utcDay(record.at), env))) {
+    const day = utcDay(record.at);
+    if (existsSync(usageHourlyPath(day, env))) {
       // A compacted day's raw segment is no longer read by the model.
       result.skipped++;
+      skipped[item] = Math.max(skipped[item] ?? 0, dayStart(day) + DAY_MS);
       continue;
     }
     const row = buildHarnessUsageRow({
@@ -375,9 +426,26 @@ async function runFeed(
     if (++enqueued % FLUSH_EVERY_ROWS === 0) await flushUsageLedger();
   }
   await flushUsageLedger();
+  const read = { ...cursor.read };
+  if (!stopped) {
+    for (const item of roots) {
+      const next = nextInterval({
+        prior: read[item],
+        now,
+        waiting: waiting.get(item),
+        unreadable: unreadable.has(item),
+        skippedTo: skipped[item],
+      });
+      if (next === null) continue;
+      read[item] = next;
+      delete skipped[item];
+    }
+  }
+  if (unreadable.size > 0) log("[harness-usage] a transcript or its folder could not be read");
   // Rows first, then the cursor: a crash between the two rereads, and the id dedup absorbs it.
-  atomicWriteFileSync(cursorPath, JSON.stringify({ version: 1, files: nextFiles }));
+  atomicWriteFileSync(cursorPath, cursorText({ version: 1, files: nextFiles, read, skipped }));
   result.done = !stopped;
+  if (stopped) result.budget = true;
 }
 
 /**
@@ -387,7 +455,8 @@ async function runFeed(
  * newline. A last line with no newline yet is left for the next run. No read
  * asks for more than the budget left; a line the budget cuts is left whole for
  * the next run, which starts at that line. Returns
- * where the next run starts, and whether a budget stopped the read.
+ * where the next run starts, and whether a budget stopped the read or the file
+ * could not be read.
  */
 async function readLines(
   path: string,
@@ -401,7 +470,7 @@ async function readLines(
     overLong: () => void;
     overBudget: () => boolean;
   }
-): Promise<{ offset: number; budget: boolean }> {
+): Promise<{ offset: number; budget: boolean; failed: boolean }> {
   let fd: Awaited<ReturnType<typeof open>> | undefined;
   let offset = start;
   let skipping = false;
@@ -409,14 +478,14 @@ async function readLines(
     fd = await open(path, "r");
     while (offset < size) {
       const left = h.budgetLeft();
-      if (left <= 0 || h.overBudget()) return { offset, budget: true };
+      if (left <= 0 || h.overBudget()) return { offset, budget: true, failed: false };
       const unbounded = Math.min(CHUNK_BYTES, size - offset);
       const want = Math.min(unbounded, left);
       /** The budget, not the chunk size or the file's end, cut this read short. */
       const cut = want < unbounded;
       const buf = Buffer.alloc(want);
       const { bytesRead } = await fd.read(buf, 0, want, offset);
-      if (bytesRead <= 0) break;
+      if (bytesRead <= 0) return { offset, budget: false, failed: true };
       await h.onBytes(bytesRead);
       const chunk = buf.subarray(0, bytesRead);
       let pos = 0;
@@ -424,7 +493,7 @@ async function readLines(
         if (skipping) skipping = false;
         else if (nl - pos > HARNESS_LINE_MAX) h.overLong();
         else if (h.onLine(chunk.toString("utf8", pos, nl)) === "stop") {
-          return { offset: offset + pos, budget: false };
+          return { offset: offset + pos, budget: false, failed: false };
         }
         pos = nl + 1;
       }
@@ -435,7 +504,7 @@ async function readLines(
       }
       if (cut && !skipping && rest <= HARNESS_LINE_MAX) {
         // A line the budget cut: the next run reads it whole from its start.
-        return { offset: offset + pos, budget: true };
+        return { offset: offset + pos, budget: true, failed: false };
       }
       if (skipping || rest > HARNESS_LINE_MAX) {
         // An over-long line: its bytes so far are dropped, the rest up to its newline next.
@@ -450,8 +519,9 @@ async function readLines(
     }
   } catch {
     // Unreadable or vanished: keep what was consumed.
+    return { offset, budget: false, failed: true };
   } finally {
     await fd?.close().catch(() => {});
   }
-  return { offset, budget: false };
+  return { offset, budget: false, failed: false };
 }

@@ -127,7 +127,7 @@ import { claudeTokenWeights } from "./claude-token-weights.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
-import { feedHarnessUsage } from "./harness-usage/feeder.js";
+import { type FeedResult, feedHarnessUsage } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
@@ -181,6 +181,9 @@ const LOAD_RAW_MS = 48 * HOUR_MS;
 const LOAD_DEFER_MS = 1_000;
 /** The ledger tail refreshes the state at most this often (§2.4). */
 const REFRESH_MIN_MS = 60_000;
+
+/** The pause before each background run of the transcript feeder: a process with no other work exits. */
+const HARNESS_RUN_PAUSE_MS = 50;
 
 /** The Claude API price figures are read again at most this often. */
 const API_PRICE_TTL_MS = 10 * 60_000;
@@ -454,6 +457,8 @@ export class AllowanceService {
     figures: ApiPriceFigures | null;
     byAccount: Map<string, ApiPriceSpan> | null;
   } | null = null;
+  /** The transcript feeder runs for this process: a report's own run, or the background ones after it. */
+  private harnessFeeding = false;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
   private readonly parentSession: string | null;
 
@@ -1028,11 +1033,14 @@ export class AllowanceService {
    * pane child, never with the ledger off (a test without a pinned accounts
    * directory), never on a request path: only a report calls it. When it wrote
    * rows, the loaded model tails the ledger at once, so this report sees them.
-   * Never throws.
+   * When its budget ended the run, further runs follow in the background
+   * ({@link feedOn}); a report made meanwhile starts none of its own. Never throws.
    */
   private async feedHarness(provider: AccountProvider): Promise<void> {
+    if (isPaneChild(this.env) || !ledgerEnabled(this.env) || this.harnessFeeding) return;
+    this.harnessFeeding = true;
+    let more = false;
     try {
-      if (isPaneChild(this.env) || !ledgerEnabled(this.env)) return;
       const bindings = new Map<string, ItemBinding>();
       const own = claudeCodeItemBinding(this.env);
       if (own) bindings.set(itemKeyOf(own), own);
@@ -1047,20 +1055,50 @@ export class AllowanceService {
         dir: join(b.configDir, "projects"),
         item,
       }));
-      const fed = await feedHarnessUsage({
-        roots,
-        now: this.clock(),
-        env: {
-          home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
-          ...(this.env.CLAUDISH_ACCOUNTS_DIR
-            ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
-            : {}),
-        },
-      });
-      const m = this.models.get(provider);
-      if (fed.rows > 0 && m) m.lastTailAt = 0;
+      const run = async (): Promise<FeedResult> => {
+        const fed = await feedHarnessUsage({
+          roots,
+          now: this.clock(),
+          env: {
+            home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
+            ...(this.env.CLAUDISH_ACCOUNTS_DIR
+              ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
+              : {}),
+          },
+        });
+        const m = this.models.get(provider);
+        if (fed.rows > 0 && m) m.lastTailAt = 0;
+        return fed;
+      };
+      more = (await run()).budget === true;
+      if (more) void this.feedOn(run);
     } catch {
       this.warnOnce("Claude Code's transcripts could not be read");
+    } finally {
+      if (!more) this.harnessFeeding = false;
+    }
+  }
+
+  /**
+   * The rest of the transcripts, one feeder run (and one hold of its lock) after
+   * another, until a run ends for another reason than its budget or reads nothing.
+   * The pause before each run is an unref'd timer, so the process may exit between
+   * two runs; the next report reads on from the cursors. Never throws.
+   */
+  private async feedOn(run: () => Promise<FeedResult>): Promise<void> {
+    try {
+      for (let more = true; more; ) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HARNESS_RUN_PAUSE_MS);
+          timer.unref?.();
+        });
+        const fed = await run();
+        more = fed.budget === true && fed.bytesRead > 0;
+      }
+    } catch {
+      this.warnOnce("Claude Code's transcripts could not be read");
+    } finally {
+      this.harnessFeeding = false;
     }
   }
 

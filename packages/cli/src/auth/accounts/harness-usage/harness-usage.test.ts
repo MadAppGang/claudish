@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +13,7 @@ import { join } from "node:path";
 import { readLedger } from "../ledger/ledger-reader.js";
 import { buildItemLoginRow } from "../ledger/ledger-row.js";
 import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
-import { harnessCursorPath } from "../paths.js";
+import { harnessCursorPath, usageHourlyDir, usageHourlyPath } from "../paths.js";
 import { ATTRIBUTION_MAX_GAP_MS, type ItemObservation, attributeAt } from "./attribution.js";
 import {
   HARNESS_BACKFILL_MS,
@@ -20,6 +21,7 @@ import {
   HARNESS_BUDGET_MS,
   HARNESS_LINE_MAX,
   feedHarnessUsage,
+  readIntervals,
 } from "./feeder.js";
 import { transcriptUsageOf } from "./transcript-record.js";
 
@@ -271,6 +273,67 @@ describe("feedHarnessUsage", () => {
       budgetBytes: Buffer.byteLength(first),
     });
     expect(limited).toMatchObject({ rows: 1, done: false, bytesRead: Buffer.byteLength(first) });
+  });
+
+  test("a finished run records what it read; a record left waiting bounds it", async () => {
+    await observe(NOW - 30 * 60_000, A);
+    writeFileSync(file, `${record({ at: NOW - 20 * 60_000 })}\n`);
+    await feed();
+    expect(readIntervals(env())).toEqual({
+      [ITEM]: { from: NOW - HARNESS_BACKFILL_MS, to: NOW - 20 * 60_000 - 1 },
+    });
+    await observe(NOW - 5 * 60_000, A);
+    await feed(NOW + 1_000);
+    expect(readIntervals(env())[ITEM]).toEqual({
+      from: NOW - HARNESS_BACKFILL_MS,
+      to: NOW + 1_000,
+    });
+  });
+
+  test("an unfinished run that skips a compacted day moves the interval at the next finished one", async () => {
+    const day = NOW - 30 * H;
+    await observe(day - 60_000, A);
+    await observe(day + 60_000, A);
+    mkdirSync(usageHourlyDir(env()), { recursive: true });
+    writeFileSync(usageHourlyPath("2026-12-01", env()), "");
+    const first = `${record({ at: day, requestId: "req_skip1" })}\n`;
+    writeFileSync(file, first + "x".repeat(200));
+    const limited = await feedHarnessUsage({
+      roots: [{ dir: projects, item: ITEM }],
+      now: NOW,
+      env: { home: scratch, accountsDir },
+      budgetBytes: Buffer.byteLength(first),
+    });
+    expect(limited).toMatchObject({ rows: 0, skipped: 1, done: false, budget: true });
+    expect(readIntervals(env())).toEqual({});
+    expect((await feed()).done).toBe(true);
+    expect(readIntervals(env())[ITEM]).toEqual({
+      from: Date.parse("2026-12-02T00:00:00Z"),
+      to: NOW,
+    });
+  });
+
+  test("a transcript that cannot be read holds its item's interval, not another item's", async () => {
+    await feed();
+    writeFileSync(file, `${record({ at: NOW })}\n`);
+    chmodSync(file, 0o000);
+    const other = join(scratch, "other", "projects");
+    mkdirSync(other, { recursive: true });
+    const run = (now: number) =>
+      feedHarnessUsage({
+        roots: [
+          { dir: projects, item: ITEM },
+          { dir: other, item: "ffffffff" },
+        ],
+        now,
+        env: { home: scratch, accountsDir },
+      });
+    expect((await run(NOW + H)).done).toBe(true);
+    expect(readIntervals(env())[ITEM]?.to).toBe(NOW);
+    expect(readIntervals(env()).ffffffff?.to).toBe(NOW + H);
+    chmodSync(file, 0o600);
+    await run(NOW + 2 * H);
+    expect(readIntervals(env())[ITEM]?.to).toBe(NOW + 2 * H);
   });
 
   test("a file first seen older than the backfill window starts at its end", async () => {
