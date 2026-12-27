@@ -2104,7 +2104,10 @@ export async function createProxyServer(
    * gate off, an unlisted target, an ordinary request, or a request that
    * already carries the client's own `## Compact Instructions` section. Never
    * throws. Request side only: the routes' `logRequest` (the capture) has
-   * already run when the cascade loop calls this. */
+   * already run when the cascade loop calls this. The `[CompactionNote]` line
+   * (and the one-per-process announcement) follows the append: nothing is
+   * logged, and the concrete stays announceable, when there was nowhere to
+   * put the note. */
   const applyCompactionNote = (
     body: { messages?: unknown },
     concrete: string | undefined
@@ -2114,15 +2117,14 @@ export async function createProxyServer(
       // An ordinary message is never touched, and the user's own text wins.
       if (!isCondensationRequest(body) || hasClientCompactInstructions(body)) return null;
       const messagesBefore = body.messages; // read BEFORE the append
+      if (!appendCompactionNoteOnce(body, COMPACTION_NOTE_TEXT)) return null;
       if (concrete && announceCompactionNote(concrete)) {
         log(
           `[CompactionNote] ${concrete} — the compaction note rides the condensation request (#2030)`,
           true // forceConsole — once per served concrete per process, countable
         );
       }
-      return appendCompactionNoteOnce(body, COMPACTION_NOTE_TEXT)
-        ? { restoreTo: messagesBefore }
-        : null;
+      return { restoreTo: messagesBefore };
     } catch {
       // The note is advisory — never let it fail the request.
       return null;

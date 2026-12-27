@@ -82,10 +82,14 @@ patterns in the grammar of `CLAUDISH_PERSISTENCE_NOTE_MODELS` (#1751), **unset =
 on the concrete that serves, after the cascade. It goes **only to a condensation request**, recognised
 exactly as the census recognises one (both markers in the last user message's text), and at the end
 of that message's last text block; an ordinary message is never touched, and a request that already
-carries a `## Compact Instructions` section of the user's gets nothing — the client's built-in prompt
-shows that form only as an `<example>`, which is not counted. It is request side only: never in the
-client's answer, and never in the capture, which is written before it is appended — so the census
-keeps reading the client's body. Activating it on the hub is a drained recreate (#310). Module:
+carries a `## Compact Instructions` section of the user's gets nothing — the section is looked for in
+`system`, in the condensation message and in the **first user message** (where Claude Code sends a
+project's `CLAUDE.md`, inside a `<system-reminder>`); the client's built-in prompt shows that form
+only as an `<example>`, which is not counted. The operator's `[CompactionNote]` line is written once
+per served concrete per process, and only after the note was actually appended. It is request side
+only: never in the client's answer, and never in the capture, which is written before it is
+appended — so the census keeps reading the client's body. Activating it on the hub is a drained
+recreate (#310). Module:
 `packages/cli/src/handlers/shared/compaction-note.ts`; pins: `compaction-note.test.ts` and
 `proxy-server-compaction-note-route.test.ts`.
 

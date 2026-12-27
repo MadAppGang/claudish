@@ -326,11 +326,16 @@ describe("#2030 — the client's own `## Compact Instructions` section wins", ()
     ).toBe(true);
   });
 
-  test("K8e: what is not a section of this request's: an earlier message's heading, a mention", () => {
-    // A heading in an earlier message: quoted history, not this request's instruction.
+  test("K8e: what is not a section of this request's: a message between the two, a mention", () => {
+    // A heading in a message between the first and the condensation: quoted history.
     expect(
       hasClientCompactInstructions(
-        body(user("## Compact Instructions\nFocus on tests."), assistant("ok"), user(PROMPT))
+        body(
+          user("Fix the failing test."),
+          user("## Compact Instructions\nFocus on tests."),
+          assistant("ok"),
+          user(PROMPT)
+        )
       )
     ).toBe(false);
     // The form named inline is not a heading line.
@@ -342,6 +347,28 @@ describe("#2030 — the client's own `## Compact Instructions` section wins", ()
     expect(
       hasClientCompactInstructions(body(user(`${PROMPT}\nCompact Instructions: tests.`)))
     ).toBe(false);
+  });
+
+  test("K8g: a section in the FIRST user message — where Claude Code sends a project's CLAUDE.md", () => {
+    expect(
+      hasClientCompactInstructions(
+        body(
+          user(
+            "<system-reminder>Contents of D:/repo/CLAUDE.md:\n\n## Compact Instructions\nFocus on tests.\n</system-reminder>\n\nFix the failing test."
+          ),
+          assistant("Reading the file first."),
+          user(PROMPT)
+        )
+      )
+    ).toBe(true);
+    // In that same first message, the client's EXAMPLES only show the form.
+    expect(
+      hasClientCompactInstructions(
+        body(user(`A project's notes:\n${CLIENT_CLASSIC}`), assistant("ok"), user(PROMPT))
+      )
+    ).toBe(false);
+    // A single user message is the last and the first: read once, not counted twice.
+    expect(hasClientCompactInstructions(body(user(PROMPT)))).toBe(false);
   });
 
   test("K8f: nothing to read reads as no — never throws", () => {

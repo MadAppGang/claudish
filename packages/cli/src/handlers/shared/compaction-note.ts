@@ -21,7 +21,9 @@
  *  - appended at the end of the LAST text block of that message, on a copy —
  *    the caller's restore is a reference swap — and never twice;
  *  - the client's own `## Compact Instructions` section wins: nothing is added.
- *    The client's built-in prompt shows the form as an EXAMPLE
+ *    Looked for in `system`, in the condensation message and in the FIRST user
+ *    message (where Claude Code sends a project's CLAUDE.md). The client's
+ *    built-in prompt shows the form as an EXAMPLE
  *    (`<example>## Compact Instructions …</example>`, Claude Code 2.1.353) —
  *    an example is not a section of the user's, and is not counted;
  *  - request side only. The paragraph goes to the summariser and the client
@@ -111,6 +113,16 @@ export function lastUserMessageIndex(messages: unknown): number {
   return -1;
 }
 
+/** Index of the FIRST message with the `user` role, or -1 when there is none. */
+export function firstUserMessageIndex(messages: unknown): number {
+  if (!Array.isArray(messages)) return -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m && typeof m === "object" && (m as { role?: unknown }).role === "user") return i;
+  }
+  return -1;
+}
+
 /**
  * `is_compaction` (scripts/compaction-census.py:50-62): true when the text
  * blocks of the LAST user message carry BOTH markers. A conversation that
@@ -153,9 +165,10 @@ function hasHeadingLine(blocks: string[]): boolean {
  * True when the request already carries a `## Compact Instructions` SECTION of
  * the user's — outside the `<example>` blocks of the client's built-in prompt,
  * which only show the form. Looked for where instructions can sit: the
- * request's `system` (a CLAUDE.md section) and the condensation message
- * itself. A heading quoted in an earlier message is not a section of this
- * request's. Never throws.
+ * request's `system` (a CLAUDE.md section), the condensation message itself,
+ * and the FIRST user message — Claude Code sends a project's CLAUDE.md there,
+ * inside a `<system-reminder>`. A heading quoted in a message between the two
+ * is not a section of this request's. Never throws.
  */
 export function hasClientCompactInstructions(
   body: { system?: unknown; messages?: unknown } | null | undefined
@@ -163,10 +176,15 @@ export function hasClientCompactInstructions(
   try {
     if (!body) return false;
     if (hasHeadingLine(compactionTextBlocksOf(body.system))) return true;
-    const i = lastUserMessageIndex(body.messages);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const i = lastUserMessageIndex(messages);
     if (i < 0) return false;
-    const last = (body.messages as { content?: unknown }[])[i];
-    return hasHeadingLine(compactionTextBlocksOf(last?.content));
+    const blocksAt = (index: number) =>
+      compactionTextBlocksOf((messages[index] as { content?: unknown } | undefined)?.content);
+    if (hasHeadingLine(blocksAt(i))) return true;
+    const f = firstUserMessageIndex(messages);
+    if (f < 0 || f === i) return false;
+    return hasHeadingLine(blocksAt(f));
   } catch {
     return false;
   }

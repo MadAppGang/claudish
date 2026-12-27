@@ -10,9 +10,11 @@
  *  - R2  an ordinary request: unchanged, byte for byte;
  *  - R3  another model: unchanged — after a cascade too;
  *  - R4  a listed condensation: the note once, at the end, and NOTHING else
- *        differs from the gate-off body of the same request;
+ *        differs from the gate-off body of the same request; the `[CompactionNote]`
+ *        line follows the append (R4e);
  *  - R5  added once when the request is retried, skips or walks the cascade;
- *  - R6  the client's own section is respected; the client's built-in EXAMPLE
+ *  - R6  the client's own section is respected — `system`, the condensation
+ *        message or the FIRST user message (R6c); the client's built-in EXAMPLE
  *        is not a section (R4d);
  *  - R7  the capture keeps the client's original body.
  *
@@ -663,6 +665,31 @@ describe("#2030 — a listed condensation: the note once, at the end, and nothin
     expect(wireLastUserTexts(r.wire).at(-1)).toBe(`${CLIENT_CLASSIC}\n\n${NOTE}`);
     expect(noteLog).toHaveLength(1);
   }, 30_000);
+
+  test("R4e: nothing was appended → no marker, and the concrete stays announceable", async () => {
+    await spin({ sonnet: OPEN_A });
+    // The recogniser sees both marks, the user's section is absent — but the LAST
+    // text block of the condensation message carries no string text, so the note
+    // has nowhere to go. The `[CompactionNote]` line reports an append, not an attempt.
+    const base = history(PROMPT);
+    const last = base[base.length - 1] as { role: string; content: unknown[] };
+    const messages: Message[] = [
+      ...base.slice(0, -1),
+      { role: "user", content: [...last.content, { type: "text" }] },
+    ];
+    const before = await gateOff("claude-sonnet-5", messages);
+    gateOn();
+    const r = await send("claude-sonnet-5", messages);
+    expect(r.status).toBe(200);
+    expect(r.wire).toBe(before);
+    expect(noteLog).toEqual([]);
+    // The concrete was never marked announced: a real condensation after it logs once.
+    const ok = await send("claude-sonnet-5", condensation());
+    expect(ok.status).toBe(200);
+    expect(occurrences(ok.wire, NOTE_BODY)).toBe(1);
+    expect(noteLog).toHaveLength(1);
+    expect(noteLog[0]).toContain(`[CompactionNote] ${OPEN_A}`);
+  }, 30_000);
 });
 
 describe("#2030 — added once when the request is retried, skips or walks the cascade", () => {
@@ -792,6 +819,22 @@ describe("#2030 — the client's own `## Compact Instructions` section wins", ()
       expect(r.status).toBe(200);
       expect(r.wire).toBe(base);
     }
+    expect(noteLog).toEqual([]);
+  }, 30_000);
+
+  test("R6c: a section in the FIRST user message — where Claude Code sends a project's CLAUDE.md: nothing added", async () => {
+    await spin({ sonnet: OPEN_A });
+    const first: Message = {
+      role: "user",
+      content:
+        "<system-reminder>Contents of D:/repo/CLAUDE.md:\n\n## Compact Instructions\nFocus on tests.\n</system-reminder>\n\nFix the failing test.",
+    };
+    const messages: Message[] = [first, ...history(PROMPT).slice(1)];
+    const base = await gateOff("claude-sonnet-5", messages);
+    gateOn();
+    const r = await send("claude-sonnet-5", messages);
+    expect(r.status).toBe(200);
+    expect(r.wire).toBe(base);
     expect(noteLog).toEqual([]);
   }, 30_000);
 });
