@@ -1,0 +1,10 @@
+{
+  "name": "strands-ts-proof",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
+    "@strands-agents/sdk": "1.29.0",
+    "zod": "4.6.7"
+  }
+}

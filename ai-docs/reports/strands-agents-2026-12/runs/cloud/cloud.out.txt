@@ -1,0 +1,28 @@
+no-token control: 403
+{"model": "ollama@lfm3:1.7b", "case": "weather-1", "pass": true, "note": "end_turn: The temperature in Sydney is **69.8\u00b0F**.", "tools": ["get_weather", "calculator"], "in": 696, "out": 438, "seconds": 5.6}
+{"model": "ollama@lfm3:1.7b", "case": "weather-2", "pass": true, "note": "end_turn: The temperature in Sydney is 69.8 degrees Fahrenheit.", "tools": ["get_weather", "calculator"], "in": 54, "out": 438, "seconds": 3.9}
+{"model": "ollama@lfm3:1.7b", "case": "structured", "pass": true, "note": "city='Paris' country='France'", "tools": [], "in": 161, "out": 112, "seconds": 1.1}
+{"model": "ollama@lfm3:1.7b", "case": "two-turns", "pass": true, "note": "end_turn: 7431", "tools": [], "in": 26, "out": 223, "seconds": 2.7}
+{"model": "ollama@lfm3:1.7b", "case": "limit-64", "pass": false, "note": "stop end_turn", "tools": [], "in": 22, "out": 2342, "seconds": 20.0}
+{"model": "anthropic@claude-haiku-5-5", "case": "weather-1", "pass": true, "note": "end_turn: The temperature in Sydney is currently 21\u00b0C, which is about 69.8\u00b0F.", "tools": ["get_weather", "calculator"], "in": 1914, "out": 200, "seconds": 2.7}
+{"model": "anthropic@claude-haiku-5-5", "case": "weather-2", "pass": true, "note": "end_turn: The temperature in Sydney is currently 21\u00b0C, which is 69.8\u00b0F.", "tools": ["get_weather", "calculator"], "in": 1891, "out": 176, "seconds": 2.6}
+{"model": "anthropic@claude-haiku-5-5", "case": "structured", "pass": true, "note": "city='Paris' country='France'", "tools": [], "in": 487, "out": 68, "seconds": 1.3}
+{"model": "anthropic@claude-haiku-5-5", "case": "two-turns", "pass": true, "note": "end_turn: 7431", "tools": [], "in": 63, "out": 34, "seconds": 1.7}
+{"model": "anthropic@claude-haiku-5-5", "case": "limit-64", "pass": true, "note": "MaxTokensReachedException: Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You", "tools": [], "in": 28, "out": 64, "seconds": 0.9}
+{"model": "openai@gpt-6-luna", "case": "weather-1", "pass": true, "note": "end_turn: The temperature in Sydney is 69.8\u00b0F.", "tools": ["get_weather", "calculator"], "in": 493, "out": 60, "seconds": 4.9}
+{"model": "openai@gpt-6-luna", "case": "weather-2", "pass": true, "note": "end_turn: It\u2019s 69.8\u00b0F in Sydney.", "tools": ["get_weather", "calculator"], "in": 493, "out": 59, "seconds": 3.2}
+{"model": "openai@gpt-6-luna", "case": "structured", "pass": true, "note": "city='Paris' country='France'", "tools": [], "in": 111, "out": 21, "seconds": 2.2}
+{"model": "openai@gpt-6-luna", "case": "two-turns", "pass": true, "note": "end_turn: 7431", "tools": [], "in": 56, "out": 59, "seconds": 2.6}
+{"model": "openai@gpt-6-luna", "case": "limit-64", "pass": true, "note": "MaxTokensReachedException: Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You", "tools": [], "in": 0, "out": 0, "seconds": 1.3}
+{"model": "google@gemini-4-hydrogen", "case": "weather-1", "pass": true, "note": "end_turn: The current temperature in Sydney is 69.8 degrees Fahrenheit.", "tools": ["get_weather", "calculator"], "in": 1034, "out": 113, "seconds": 6.7}
+{"model": "google@gemini-4-hydrogen", "case": "weather-2", "pass": true, "note": "end_turn: The current temperature in Sydney is 69.8 degrees Fahrenheit.", "tools": ["get_weather", "calculator"], "in": 1038, "out": 116, "seconds": 9.1}
+{"model": "google@gemini-4-hydrogen", "case": "structured", "pass": true, "note": "city='Paris' country='France'", "tools": [], "in": 165, "out": 93, "seconds": 2.9}
+{"model": "google@gemini-4-hydrogen", "case": "two-turns", "pass": true, "note": "end_turn: 7431", "tools": [], "in": 116, "out": 104, "seconds": 8.1}
+{"model": "google@gemini-4-hydrogen", "case": "limit-64", "pass": true, "note": "MaxTokensReachedException: Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You", "tools": [], "in": 50, "out": 64, "seconds": 3.2}
+{"model": "deepseek@deepseek-v4.1-flash", "case": "weather-1", "pass": true, "note": "end_turn: The temperature in Sydney is 69.8 degrees Fahrenheit.", "tools": ["get_weather", "calculator"], "in": 1434, "out": 134, "seconds": 3.0}
+exception=<BadRequestError> | event loop cycle failed
+{"model": "deepseek@deepseek-v4.1-flash", "case": "weather-2", "pass": false, "note": "EventLoopException: 400 The `reasoning_text` in the thinking mode must be passed back to the API. (path: /v1/messages, type: invalid_request_error)", "tools": ["get_weather"], "in": null, "out": null, "seconds": 0.7}
+{"model": "deepseek@deepseek-v4.1-flash", "case": "structured", "pass": true, "note": "city='Paris' country='France'", "tools": [], "in": 386, "out": 72, "seconds": 0.5}
+{"model": "deepseek@deepseek-v4.1-flash", "case": "two-turns", "pass": true, "note": "end_turn: 7431", "tools": [], "in": 98, "out": 51, "seconds": 1.5}
+{"model": "deepseek@deepseek-v4.1-flash", "case": "limit-64", "pass": true, "note": "MaxTokensReachedException: Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You", "tools": [], "in": 44, "out": 64, "seconds": 1.0}
+port 4791: free

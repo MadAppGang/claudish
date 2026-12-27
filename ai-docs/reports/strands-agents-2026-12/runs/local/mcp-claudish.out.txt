@@ -1,0 +1,11 @@
+[claudish] MCP server started (tools: low-level, 3 tools)
+{"case": "list", "ok": true, "count": 3, "names": ["run_prompt", "list_models", "search_models"], "seconds": 0.4}
+Warning: Failed to load local config: Error: EPERM: operation not permitted, open '<claudish>/.claudish.json'
+Warning: Failed to load local config: Error: EPERM: operation not permitted, open '<claudish>/.claudish.json'
+{"case": "direct-call", "status": "success", "text": "[{\"text\": \"pong\\n\\n---\\nTokens: 100 input, 49 output\"}]", "seconds": 0.3, "ok": true}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 1, "calls": ["run_prompt{\"model\": \"ollama@lfm3:1.7b\", \"prompt\": \"Reply with the single word: pong\", \"user_required_provider\": true}"], "statuses": ["success"], "answer": "The exact reply from the model is:\n\n**pong**", "ok": true, "seconds": 7.1}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 2, "calls": ["run_prompt{\"model\": \"ollama@lfm3:1.7b\", \"user_required_provider\": true, \"prompt\": \"Reply with the single word: pong\"}"], "statuses": ["success"], "answer": "The exact reply from the model is:\n\n**pong**", "ok": true, "seconds": 6.5}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 3, "calls": ["run_prompt{\"model\": \"ollama@lfm3:1.7b\", \"prompt\": \"Reply with the single word: pong\", \"user_required_provider\": true}"], "statuses": ["success"], "answer": "The exact reply from the model is:\n\n**pong**", "ok": true, "seconds": 10.4}

@@ -1,0 +1,14 @@
+{"case": "list", "ok": true, "count": 33, "names": ["search", "symbol", "callers", "callees", "context", "map", "dead_code", "test_gaps", "impact", "index_status", "reindex", "index_codebase", "search_code", "clear_index", "get_status", "list_embedding_models", "report_search_feedback", "get_learning_stats", "edit_symbol", "edit_lines", "restore_edit", "define", "references", "hover", "rename_symbol", "memory_write", "memory_read", "memory_list", "memory_delete", "observe", "think", "read_file", "search_pattern"], "seconds": 0.4}
+{"case": "direct-call", "status": "success", "text": "[{\"text\": \"{\\\"definition\\\":{\\\"file\\\":\\\"src/serve-command.ts\\\",\\\"line\\\":167,\\\"endLine\\\":179,\\\"kind\\\":\\\"function\\\",\\\"name\\\":\\\"serveProxyOptions\\\",\\\"signature\\\":\\\"export function serveProxyOptions( slotMap: Map<string, SlotRoute>, slotIds: string[], apiBillingOptIn: boolean ): ProxyServerOptions\\\",\\\"isExported\\\":true,\\\"pageRank\\\":0.014977327085773439,\\\"body\\\":\\\"export function serveProxyOptions(\\\\n  slotMap: Map<string, SlotRoute>,\\\\n  slotIds: string[],\\\\n  apiBillingOptIn: boolean\\\\n): ProxyServe", "seconds": 0.0, "ok": true}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 1, "calls": ["symbol{\"symbol\": \"serveProxyOptions\"}"], "statuses": ["success"], "answer": "The symbol `serveProxyOptions` is defined in the file **`src/serve-command.ts`**.", "ok": true, "seconds": 4.5}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 2, "calls": ["symbol{\"symbol\": \"serveProxyOptions\"}"], "statuses": ["success"], "answer": "The symbol `serveProxyOptions` is defined in the file **`src/serve-command.ts`**.", "ok": true, "seconds": 4.2}
+count=<1> | reasoningContent is not supported by Ollama | skipping content block
+{"case": "agent", "run": 3, "calls": ["symbol{\"symbol\": \"serveProxyOptions\"}"], "statuses": ["success"], "answer": "The symbol `serveProxyOptions` is defined in the file **`src/serve-command.ts`**.", "ok": true, "seconds": 4.4}
+No permission to signal some of process group N; waiting for it to exit anyway
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/mcp/os/posix/utilities.py", line 32, in terminate_posix_process_tree
+    os.killpg(pgid, signal.SIGTERM)
+PermissionError: [Errno 1] Operation not permitted
+MCP server process N is still alive after the kill escalation; abandoning it

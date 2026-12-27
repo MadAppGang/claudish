@@ -1,0 +1,9 @@
+no-token control: 403
+deepseek@deepseek-v4.1-flash
+{"trial":1,"name":"text before the call","turn1":200,"note":"no tool call"}
+{"trial":1,"name":"no text before the call","blocks":["thinking","tool_use"],"asClaudishSends":200,"reasoningFirst":200}
+{"trial":2,"name":"text before the call","blocks":["thinking","text","tool_use"],"asClaudishSends":400,"reasoningFirst":200}
+{"trial":2,"name":"no text before the call","blocks":["thinking","tool_use"],"asClaudishSends":200,"reasoningFirst":200}
+{"trial":3,"name":"text before the call","blocks":["thinking","text","tool_use"],"asClaudishSends":400,"reasoningFirst":200}
+{"trial":3,"name":"no text before the call","blocks":["thinking","tool_use"],"asClaudishSends":200,"reasoningFirst":200}
+port 4791: free

@@ -1,0 +1,366 @@
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "multi-turn", "run": 1, "seconds": 1.0, "ok": false, "error": "APIConnectionError", "text": "Connection error."}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "multi-turn", "run": 2, "seconds": 3.3, "ok": false, "error": "APIConnectionError", "text": "Connection error."}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "multi-turn", "run": 3, "seconds": 1.6, "ok": false, "error": "APIConnectionError", "text": "Connection error."}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "structured-output", "run": 1, "seconds": 13.7, "ok": true, "value": {"city": "Sydney", "celsius": 21.0}, "pass": true, "calls": ["get_weather{\"city\": \"Sydney\"}", "Weather{\"city\": \"Sydney\", \"celsius\": 21}"]}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "structured-output", "run": 2, "seconds": 12.3, "ok": false, "error": "StructuredOutputException", "text": "The model did not produce structured output: it neither called the structured output tool nor returned a JSON object."}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "structured-output", "run": 3, "seconds": 13.1, "ok": true, "value": {"city": "Sydney", "celsius": 21.0}, "pass": true, "calls": ["get_weather{\"city\": \"Sydney\"}", "Weather{\"city\": \"Sydney\", \"celsius\": 21}"]}
+{"case": "effort-low", "run": 1, "seconds": 4.8, "ok": true, "answer": "No, 391 is **not** a prime number.  \nIts prime factors are \\(17\\) and \\(23\\):  \n\\[\n391 = 17 \\times 23.\n\\]\n", "out_tokens": 517, "pass": true}
+{"case": "effort-low", "run": 2, "seconds": 4.0, "ok": true, "answer": "No, 391 is **not** a prime number.  \nIts factors are \\(17\\) and \\(23\\):  \n\n\\[\n391 = 17 \\times 23.\n\\]\n", "out_tokens": 415, "pass": true}
+{"case": "effort-high", "run": 1, "seconds": 5.0, "ok": true, "answer": "No, 391 is **not** a prime number.  \nIt can be factored as  \n\n\\[\n391 = 17 \\times 23\n\\]\n\nSo its (positive) factors are \\(1,\\;17,\\;23,\\;391\\).\n", "out_tokens": 513, "pass": true}
+Task exception was never retrieved
+future: <Task finished name='Task-93' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-94' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-95' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-96' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-97' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-98' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+{"case": "effort-high", "run": 2, "seconds": 5.3, "ok": true, "answer": "No, 391 is **not** a prime number.  \nIts prime factorization is \\(391 = 17 \\times 23\\). So the factors are **17** and **23**.\n", "out_tokens": 559, "pass": true}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "two-tool-calls", "run": 1, "seconds": 1.6, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}", "get_weather{\"city\": \"Paris\"}"], "most_in_one_message": 2, "answer": "In Sydney, the temperature is **21\u00b0C**. In Paris, the temperature is **8\u00b0C**.\n", "pass": true}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "two-tool-calls", "run": 2, "seconds": 4.7, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}", "get_weather{\"city\": \"Paris\"}"], "most_in_one_message": 2, "answer": "In Sydney, the temperature is **21\u00b0C**. In Paris, the temperature is **8\u00b0C**.\n", "pass": true}
+Unsigned reasoning content is not supported by Anthropic | skipped content blocks
+{"case": "two-tool-calls", "run": 3, "seconds": 1.9, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}", "get_weather{\"city\": \"Paris\"}"], "most_in_one_message": 2, "answer": "In Sydney, the temperature is **21\u00b0C**. In Paris, the temperature is **8\u00b0C**.\n", "pass": true}
+{"case": "token-limit-20", "run": 1, "seconds": 13.5, "ok": true, "stop": "end_turn", "answer": "**How Rain Forms \u2013 A Detailed Explanation**\n\nRain is a visible manifestation of the atmospheric water cycle. It results "}
+{"case": "unknown-model", "run": 1, "seconds": 0.1, "ok": false, "error": "NotFoundError", "text": "404 model 'no-such-model:1b' not found (path: /v1/messages, type: not_found_error)"}
+{"case": "second-model-qwen2.5-0.5b", "run": 1, "seconds": 2.4, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}"], "answer": "The current temperature in Sydney is 21 degrees Celsius.\n", "pass": true}
+Task exception was never retrieved
+future: <Task finished name='Task-144' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-145' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-146' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-147' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-148' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Task exception was never retrieved
+future: <Task finished name='Task-149' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+{"case": "second-model-qwen2.5-0.5b", "run": 2, "seconds": 0.1, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}"], "answer": "The current temperature in Sydney is 21 degrees Celsius.\n", "pass": true}
+{"case": "second-model-qwen2.5-0.5b", "run": 3, "seconds": 0.1, "ok": true, "calls": ["get_weather{\"city\": \"Sydney\"}"], "answer": "The current temperature in Sydney is 21 degrees Celsius.\n", "pass": true}

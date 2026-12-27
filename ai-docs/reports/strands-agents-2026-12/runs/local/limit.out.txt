@@ -1,0 +1,64 @@
+{"where": "claudish", "model": "ollama@lfm3:1.7b", "max_tokens": 20, "stop": "end_turn", "out_tokens": 1432}
+{"where": "claudish", "model": "ollama@lfm3:1.7b", "max_tokens": 200, "stop": "end_turn", "out_tokens": 2232}
+Task exception was never retrieved
+future: <Task finished name='Task-8' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+{"where": "ollama-direct", "model": "lfm3:1.7b", "max_tokens": 20, "error": "MaxTokensReachedException", "text": "Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You can continue by calling the agent again", "out_tokens": 20}
+{"where": "ollama-direct", "model": "lfm3:1.7b", "max_tokens": 200, "error": "MaxTokensReachedException", "text": "Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You can continue by calling the agent again", "out_tokens": 200}
+{"where": "claudish", "model": "ollama@qwen2.5:0.5b", "max_tokens": 20, "stop": "end_turn", "out_tokens": 305}
+{"where": "claudish", "model": "ollama@qwen2.5:0.5b", "max_tokens": 200, "stop": "end_turn", "out_tokens": 367}
+Task exception was never retrieved
+future: <Task finished name='Task-33' coro=<AsyncClient.aclose() done, defined at <venv>/lib/python3.12/site-packages/httpx2/_client.py:2201> exception=RuntimeError('Event loop is closed')>
+Traceback (most recent call last):
+  File "<venv>/lib/python3.12/site-packages/httpx2/_client.py", line 2208, in aclose
+    await self._transport.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpx2/_transports/default.py", line 405, in aclose
+    await self._pool.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 392, in aclose
+    await self._close_connections(closing_connections)
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection_pool.py", line 384, in _close_connections
+    await connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/connection.py", line 159, in aclose
+    await self._connection.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_async/http11.py", line 242, in aclose
+    await self._network_stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/httpcore2/_backends/anyio.py", line 61, in aclose
+    await self._stream.aclose()
+  File "<venv>/lib/python3.12/site-packages/anyio/_backends/_asyncio.py", line 1499, in aclose
+    self._transport.abort()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 836, in abort
+    self._force_close(None)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py", line 906, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "~/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+{"where": "ollama-direct", "model": "qwen2.5:0.5b", "max_tokens": 20, "error": "MaxTokensReachedException", "text": "Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You can continue by calling the agent again", "out_tokens": 20}
+{"where": "ollama-direct", "model": "qwen2.5:0.5b", "max_tokens": 200, "error": "MaxTokensReachedException", "text": "Model stopped generating due to maximum token limit. The partial message has been added to the conversation history. You can continue by calling the agent again", "out_tokens": 200}
