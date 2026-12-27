@@ -64,6 +64,16 @@ minutes). The small W made the safe pace 32k cu/h against a real 2-hour speed of
 Claude rows carry no plan class to pool one from, so the forecast then assumes equal capacity in
 account fractions.
 
+**Only read time is covered.** The observations say which account was in use, not that its
+transcripts were read. A run of the account is therefore cut to its login item's read interval
+(`AllowanceState.readIntervals`, below) before a span is tested against it (`coverageOf`,
+`calibrate.ts`, the one place coverage is computed); an item with no interval covers nothing. Without
+the cut, a span over use still to be read has the window's full rise and part of its tokens, and
+sizes the account too small, with no error anywhere. The service reads the intervals BEFORE the
+ledger at a load, and at a refresh sets new ones only together with the rows they speak for: the
+other order trusts time whose rows are not folded yet. The Claude evaluation's `inputsKey` carries the
+sizes, since an interval that grows can change them with no new row. Codex has no gate.
+
 **Accounts are sized by plan, from measurement only.** A Claude account carries a plan group:
 its stored `rateLimitTier` (e.g. `default_claude_max_20x`), else its `planName`, lower-cased and
 kept only when it matches `PLAN_GROUP_PATTERN` (`claude-plan-group.ts`). An account with no
@@ -199,16 +209,42 @@ compacted after the load) are compaction-timing cases, MTL-325.
 - `harness-usage`: Claude Code's own responses, read from its transcripts by the feeder
   (`auth/accounts/harness-usage/`): numbers only (request id, time, session, model, four token
   counts), one row per request id (`h:<requestId>`), attributed to an account only when two
-  `item-login` observations of its login item bracket it, at most 2 h apart. The feeder runs only
-  inside a Claude report, never in a pane child, at most 256 MB or 2 s a run, lines over 64 KB
-  skipped, files first seen older than 48 h started at their end. A session a native `response` row
+  `item-login` observations of its login item bracket it, at most 2 h apart (else "Rows without an
+  account", below). The feeder is started only by a Claude report, never in a pane child, at most
+  256 MB or 2 s a run, lines over 64 KB skipped. When a run ends on that budget, the service starts
+  the next one in the background until everything is read, one loop at a time, one lock hold per
+  run; the report does not wait for them. A transcript restarts at byte 0 only when its inode changed
+  or it is shorter than its offset, never for a changed device number (a restart of the Mac changes it
+  for every file), and one that would start at 0 but was last modified over 48 h ago starts at its
+  end. A session a native `response` row
   names within a day is skipped: claudish proxied it and recorded it itself.
 - `item-login`: which account Claude Code's login item held, and when: `read` (the switch screen
   and the account selector, each read of the item), `switch` (a completed switch, its exact
   moment) and `inbound` (a native request whose bearer the pool attributed, at most once a minute
-  per item and account). The item is named by `fnvHex` of its binding key, never a path. These rows
-  feed no model; the attribution and `readSwitchFacts` (`switch-rule.ts`, the MCP render's held
-  account) read them.
+  per item and account). The item is named by `fnvHex` of its binding key, never a path. They are
+  no spend: the model folds them only into coverage runs (`modelEventOf`), and the attribution and
+  `readSwitchFacts` (`switch-rule.ts`, the MCP render's held account) read them.
+
+**The read interval.** `usage/harness-cursor.json` keeps, beside each transcript's offset, one
+`read: {from, to}` per login item (`harness-usage/cursor.ts`, `readIntervals`): the time in which
+every record of the item's transcripts was read. Only a run that read everything there was moves it.
+`to` becomes the run's time, held just before the oldest record that still waits for its next
+observation, and held where it was while a transcript or its folder cannot be read; it never moves
+back. `from` stays while the old `to` is at most 48 h back, else it is the run's time less 48 h (what
+the backfill reads). A run a budget, the lock or an error ended changes no interval, and a run over
+some items keeps the other items' intervals and offsets. A record of a day already compacted is
+skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the
+cursor's `skipped`, for the next finished one.
+
+**Rows without an account.** When the last observation before a record names a pool account but the
+record is not bracketed (the ends disagree, are over 2 h apart, or nothing followed), some account of
+the pool spent it and which one is not known. It is written with `accountId: null`
+(`dropIsPoolUse`, `attribution.ts`). Dropping it made the pool's rate and forecast too low. It adds
+to the pool's demand (`rateSpans`, the forecast, the hourly chart) and the pool's API price, and to no
+account's served tokens, size, week total or price. Compaction keeps it as a `harness-rollup` with a
+null account. The usage store holds it under the empty account id (`UNKNOWN_ACCOUNT`; its key column
+is NOT NULL, so no migration) and answers null; readers must never print that as an account. A record
+whose end names a login claudish does not know, or with no observation before it, is still dropped.
 
 An account claudish does not hold (Claude Code holds it, or ownership is unknown) is no target of
 the forecast's selection (`AccountView.eligible === false`); the account Claude Code holds in this
@@ -216,8 +252,18 @@ process's item stays the active one, so the forecast does not leave it at once.
 
 Compaction keeps `snapshot` rows as the last one per hour, provider and account, and rolls
 `harness-usage` rows into `harness-rollup` rows per hour, account, session and model. `item-login`
-rows are not kept in the hourly file: they stay in the raw segment for its 30 days, and the
-attribution reads only the last 48 h + 2 h.
+rows are not kept in the hourly file: they stay in the raw segment for its 30 days and in the usage
+store for 43. The attribution reads only the last 48 h + 2 h; the model's load reads them back for the
+days it takes from hourly files (`missingItemLogins`), since without them no span of a compacted day
+is covered and every restart would lose the sizes measured there.
+
+**A day is compacted only once it is read** (`compactionPlan`, `readPast` in `ledger-writer.ts`). A
+record of a compacted day can never be written, so with a feeder cursor present a closed day waits
+until every known login item's `read.to` is at or past the day's end. Known items are those the cursor
+names (`read`, or a transcript's entry) and those the day's own `item-login` rows name; the rows are
+parsed only for a day that passes the cursor's check. No interval counts as not read. After
+`READ_WAIT_DAYS` (7) the day is compacted anyway, so an item no longer used holds each day back by at
+most that. Without a cursor file nothing is waited for.
 
 ## The forecast history and its outcomes
 
@@ -294,7 +340,7 @@ edited once shipped):
 | `usage_hourly` | per (file day, origin, provider, account, hour, source `proxy`/`harness`): requests and the five token counts (input, cacheRead, cacheWrite, cacheWrite1h, output) | 180 days |
 | `forecasts`, `outcomes`, `switch_refusals` | the validated row as JSON, MIRRORED (still written to the ledger); validated again on read, so a rewritten file passes nothing on | 180 days |
 | `written_ids`, `proxied_sessions` | the transcript feeder's dedup facts | 8 days |
-| `item_logins` | item-login rows (the feeder's attribution, the switch history's moves) | 15 days |
+| `item_logins` | item-login rows (the feeder's attribution, the switch history's moves, the model's load) | 43 days |
 | `ledger_files` | per raw day the byte offset consumed; per hourly-only day its size | |
 
 Numbers, closed sets and pattern-checked ids only: every value comes from a ledger row that passed
@@ -330,7 +376,10 @@ the ledger when `usageStore` answers null.
 **Not a reader: the model's load.** `load()` still folds 42 days of hourly files plus 48 h of raw
 rows. The model folds sessions, models, exact response times and snapshot readings; the per-account
 hourly aggregates hold none of those, and feeding them would change calibration and contributions.
-After the load the model tails the ledger, so a refresh never parses it again.
+After the load the model tails the ledger, so a refresh never parses it again. The one thing the load
+takes from the store is `item_logins`, for the Claude pool and the days it reads from hourly files,
+which hold none; the raw segments still on disk stand in when the store cannot be read. An
+observation in both sources is folded once. The 43 days are the 42 the load reads and a day.
 
 **Measured** on a copy of the author's ledger (44 MB raw over 30 days, 8 accounts, 2026-12-06):
 first build 357 ms, a sync with nothing new 1.5 ms, the feeder's facts 14 ms against 101 ms for
@@ -793,6 +842,32 @@ percentile (49.1G), and every account emptied within days.
 row that no longer exists; it doubled the trajectory's cost and nothing read it. Current reports
 do not carry it; the schema keeps it optional for older ones.
 
+### No forecast while the usage is unread or the sizes are not measured
+
+A pace or a switch time computed from use still to be read, or with no account size, is wrong and
+looks right. Two fields of the Claude report say so, and `allowance-panel/usage-read.ts`
+(`forecastHeld`, `drawnView`) is the one place the panel and the row decide what is still drawn:
+
+- `burn.readTo`: the earliest `to` of the login items the pool uses, null when one has none. The usage
+  is unread when it is null or over `USAGE_READ_FRESH_MS` (10 min) old. Nothing predicted is drawn then,
+  and no rate: no outage, card, `next`, SPEED, safe pace, accounts tag or switch time. The notice names
+  the time it is read up to.
+- `burn.sized`: the trajectory ran in tokens. While it is false the measured rates are drawn and
+  nothing predicted. The switching rule's next account keeps its mark, without a time.
+
+One notice shows at a time, the unread one first. The account table, its percentages and refill times,
+`blockedNow` and the refused-switch banner always stay: they are readings, not a forecast. An absent
+field (Codex, an older claudish) holds nothing back.
+
+**The safe pace exists in tokens only.** `burn.sustainable` is the trajectory's `safeRate`, or null.
+In account fractions the demand comes from the windows' use since their refill, so a multiple of it is
+no multiple of the ledger's tokens. Multiplying it by the week's rate gave, for one and the same week
+of 10M tok/h, a safe pace of 639M tok/h with the windows at 0 % used, 5.5M at 1 % and 0 at 30 %.
+
+**One outage sentence.** `gapLines` states the soonest gap with its remedy and counts the others in one
+line. The accounts tag stands on the week row only, while that row is `a bit fast` or `too fast`: beside
+a `slow` rate it asked for accounts the pace did not need.
+
 ### The rates: one computation (`rateSpans`)
 
 `burn.short`, `burn.long` and `burn.week` are plain tokens per hour over the last 2 hours, the last
@@ -835,7 +910,10 @@ on every report: `buildReport` builds `usage` unconditionally and MCP projects t
   day was compacted. Forecast demand (`ledgerDays`) still reads `demand`.
 - **Order.** `accounts[]` first, in order, all zeros when unused; then any disabled or removed
   account that served in the span. `unit` is always `tok`, even in `account-fraction`.
-- **Reader.** The NEXT SWITCH card's chart draws it, all accounts summed, as the past beside
+- **No account.** Use no account is known to have served (rows with a null account) is in no
+  account's cells: it goes out as sparse `[cell, tokens]` pairs in `noAccount`, only when there is any
+  (`HourBucket.noAccountCu`). All cells of an hour then add up to the demand the rates are measured on.
+- **Reader.** The NEXT SWITCH card's chart draws it, all accounts and `noAccount` summed, as the past beside
   `trajectory.hourly` when `evidence` is `partial` or `full`: both are then this machine's tokens per
   hour. The drops in `trajectory.historyByAccount` are not: on a measured pool they put 621.5M
   tokens in one hour where the ledger's busiest hour had 53.4M, beside a predicted peak of 39.4M
@@ -864,7 +942,9 @@ burn.long` holds exactly, and both are published contracts (the user, 2026-10-29
 | `auth/accounts/allowance/` | the pure model; `index.ts` lists its public API; `constants.ts` every default with its reason |
 | `auth/accounts/allowance/strategies/` | `sticky`, `ebr`, `lookahead` (`search.ts`), the registry |
 | `auth/accounts/allowance/sim/` | vendor emulator, `adversarial.ts`, `oracle.ts`, `tournament.ts`, `cli.ts` |
-| `auth/accounts/ledger/` | row guards, writer, reader |
+| `auth/accounts/ledger/` | row guards, writer, compaction, reader |
+| `auth/accounts/harness-usage/` | the transcript feeder: attribution, cursor and read intervals |
+| `allowance-panel/usage-read.ts` | when the panel holds the forecast back, and what it still draws |
 | `auth/accounts/forecast-history.ts` | the forecast history: material-change thresholds, outcome rows, the stats events (positions, never ids) |
 | `auth/accounts/usage-store/` | the SQLite store derived from the ledger: migrations, incremental sync, rebuild, recovery |
 | `auth/accounts/background-forecast.ts` | the latest forecast file and the lease holder's 5-minute run |
