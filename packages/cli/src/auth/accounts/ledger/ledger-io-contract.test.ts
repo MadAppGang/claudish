@@ -348,6 +348,36 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
     });
   });
 
+  test("a closed day waits until its transcripts are read, at most seven days after its end", async () => {
+    await isolated(async (dir, env) => {
+      const day = Date.UTC(2026, 9, 20);
+      mkdirSync(join(dir, "usage", "raw"), { recursive: true });
+      writeFileSync(rawPath(dir, day), `${JSON.stringify(row(day + 1))}\n`);
+      const cursor = (read: Record<string, { from: number; to: number }>) =>
+        writeFileSync(
+          join(dir, "usage", "harness-cursor.json"),
+          JSON.stringify({ version: 1, files: {}, read })
+        );
+      const compacted = (at: number) => {
+        api.compactUsageLedger({ now: at, env });
+        return existsSync(join(dir, "usage", "hourly", "2026-10-20.jsonl"));
+      };
+      const end = day + DAY;
+      const at = end + 2 * DAY;
+      cursor({});
+      expect(compacted(at)).toBe(false);
+      cursor({ "0a1b2c3d": { from: 0, to: at }, ffffffff: { from: 0, to: end - 1 } });
+      expect(compacted(at)).toBe(false);
+      expect(compacted(end + 7 * DAY - 1)).toBe(false);
+      cursor({ "0a1b2c3d": { from: 0, to: at }, ffffffff: { from: 0, to: end } });
+      expect(compacted(at)).toBe(true);
+
+      rmSync(join(dir, "usage", "hourly"), { recursive: true });
+      cursor({});
+      expect(compacted(end + 7 * DAY)).toBe(true);
+    });
+  });
+
   test("published hourly data takes precedence across a rename-before-unlink crash", async () => {
     await isolated(async (dir, env) => {
       const old = now - 31 * DAY;

@@ -27,6 +27,10 @@
  * point: killed after the rename and before the unlink, the hourly file wins
  * (no double count); killed before the rename, raw is still read.
  *
+ * A compacted day takes no more transcript rows, so where the transcript feeder
+ * has a cursor a day waits until every login item is read past its end, at most
+ * {@link READ_WAIT_DAYS} days ({@link readPast}).
+ *
  * ## The hourly file
  *
  * One `rollup` row per (hour, provider, account, session, model) with summed
@@ -45,7 +49,9 @@ import { mkdir, open, readFile } from "node:fs/promises";
 import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
+import { parseCursor } from "../harness-usage/cursor.js";
 import {
+  harnessCursorPath,
   usageCompactLockPath,
   usageHourlyDir,
   usageHourlyPath,
@@ -76,6 +82,8 @@ export const RAW_DAY_MAX_BYTES = 64 * 1024 * 1024;
 /** Owner decision: 30 days of raw rows. */
 export const RAW_RETENTION_DAYS = 30;
 export const ROLLUP_RETENTION_DAYS = 180;
+/** A closed day whose transcripts are not read is compacted this many days after its end all the same. */
+export const READ_WAIT_DAYS = 7;
 /** A compaction lock older than this belongs to a dead holder. */
 const COMPACT_LOCK_STALE_MS = 10 * 60_000;
 /** The drain only ARMS compaction; it runs this long after, on an unref'd timer. */
@@ -429,7 +437,7 @@ function tryCompactLock(env: NodeJS.ProcessEnv): ReturnType<typeof acquireFileLo
   }
 }
 
-/** Closed (older than yesterday) raw days without an hourly file, ascending. */
+/** Closed (older than yesterday) raw days without an hourly file whose transcripts are read, ascending. */
 function compactionPlan(
   env: NodeJS.ProcessEnv,
   now: number
@@ -437,10 +445,33 @@ function compactionPlan(
   const todayStart = dayStart(utcDay(now));
   const closedBefore = todayStart - DAY_MS;
   const rawDays = listDays(usageRawDir(env));
+  const read = readPast(env, now);
   const closed = rawDays.filter(
-    (day) => dayStart(day) < closedBefore && !exists(usageHourlyPath(day, env))
+    (day) =>
+      dayStart(day) < closedBefore &&
+      !exists(usageHourlyPath(day, env)) &&
+      read(dayStart(day) + DAY_MS)
   );
   return { closed, rawDays, todayStart };
+}
+
+/**
+ * Whether the transcripts are read up to a day's end, or no longer waited for.
+ * With no feeder cursor there is nothing to wait for. With one, every login item
+ * it names must be read to that time; an item, or a cursor, with no read
+ * interval is not read. {@link READ_WAIT_DAYS} after the end it is always true.
+ */
+function readPast(env: NodeJS.ProcessEnv, now: number): (dayEnd: number) => boolean {
+  const path = harnessCursorPath(env);
+  if (!exists(path)) return () => true;
+  const { files, read } = parseCursor(readTextSync(path) ?? "");
+  const items = new Set(Object.keys(read));
+  for (const { item } of Object.values(files)) if (item !== undefined) items.add(item);
+  const readTo =
+    items.size === 0
+      ? Number.NEGATIVE_INFINITY
+      : Math.min(...[...items].map((item) => read[item]?.to ?? Number.NEGATIVE_INFINITY));
+  return (dayEnd) => readTo >= dayEnd || now >= dayEnd + READ_WAIT_DAYS * DAY_MS;
 }
 
 /**
