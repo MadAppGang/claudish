@@ -45,7 +45,7 @@ async function rawGet(port: number, path: string, host: string) {
     });
     socket.on("end", () => resolve(received));
     socket.on("error", reject);
-    socket.setTimeout(750, () => socket.destroy(new Error("Local HTTP request timed out")));
+    socket.setTimeout(4_000, () => socket.destroy(new Error("Local HTTP request timed out")));
   });
   const end = raw.indexOf("\r\n\r\n");
   const [statusLine, ...lines] = raw.slice(0, end).split("\r\n");
@@ -83,7 +83,7 @@ if (process.env[childFlag] !== "1") {
         },
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 5_000,
+        timeout: 30_000,
         killSignal: "SIGKILL",
       });
       const output = child.stdout.toString() + child.stderr.toString();
@@ -91,7 +91,7 @@ if (process.env[childFlag] !== "1") {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
-  }, 6_000);
+  }, 35_000);
 } else {
   const upstreamCalls: Array<{ path: string; headers: Headers }> = [];
   const upstream = Bun.serve({

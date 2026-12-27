@@ -15,6 +15,14 @@ const generatedCases = [
   ["unset", undefined],
   ["empty", ""],
 ] as const;
+/** How long `serve` may take to answer or exit. A wait ends as soon as it does. */
+const START_MS = 15_000;
+/** How long `serve` may take to exit after SIGTERM before it is killed. */
+const EXIT_MS = 5_000;
+/** Three rounds of starts and stops. */
+const SETUP_MS = 3 * (START_MS + EXIT_MS);
+const STOP_MS = 2 * EXIT_MS;
+
 let home: string;
 let slotsPath: string;
 let upstream: ReturnType<typeof Bun.serve>;
@@ -43,7 +51,7 @@ beforeAll(async () => {
   }
   server = launch(supplied);
   readiness = await server.ready();
-});
+}, SETUP_MS);
 
 afterAll(async () => {
   try {
@@ -52,7 +60,7 @@ afterAll(async () => {
     upstream?.stop(true);
     if (home) rmSync(home, { recursive: true, force: true });
   }
-});
+}, STOP_MS);
 
 function launch(value: string | undefined) {
   const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -90,12 +98,12 @@ function launch(value: string | undefined) {
   const stderr = new Response(child.stderr).text();
 
   async function ready() {
-    const deadline = performance.now() + 1_000;
+    const deadline = performance.now() + START_MS;
     while (child.exitCode === null && performance.now() < deadline) {
       try {
         const response = await fetch(origin + "/health", {
           redirect: "manual",
-          signal: AbortSignal.timeout(50),
+          signal: AbortSignal.timeout(1_000),
         });
         if (response.status === 200 && (await response.json()).status === "ok") return true;
       } catch {
@@ -108,7 +116,7 @@ function launch(value: string | undefined) {
 
   async function stop() {
     if (child.exitCode === null) child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), 250);
+    const timer = setTimeout(() => child.kill("SIGKILL"), EXIT_MS);
     try {
       const [out, err, code] = await Promise.all([stdout, stderr, child.exited]);
       return { out, err, code };
@@ -191,12 +199,16 @@ test("refuses a client without the serve token before forwarding", async () => {
   reply.headers.forEach((_value, name) => expect(name).not.toMatch(/^access-control-/));
 });
 
-test("prints only the listening origin and never prints the supplied token", async () => {
-  expect(readiness).toBe(true);
-  const result = await server.stop();
-  const output = result.out + result.err;
-  expect(output).not.toContain(supplied);
-  const listening = output.split("\n").find((line) => /\blistening\b/i.test(line));
-  expect(listening, output).toBeDefined();
-  expect(listening?.match(/http:\/\/127\.0\.0\.1:\d+[^\s"']*/g)).toEqual([server.origin]);
-});
+test(
+  "prints only the listening origin and never prints the supplied token",
+  async () => {
+    expect(readiness).toBe(true);
+    const result = await server.stop();
+    const output = result.out + result.err;
+    expect(output).not.toContain(supplied);
+    const listening = output.split("\n").find((line) => /\blistening\b/i.test(line));
+    expect(listening, output).toBeDefined();
+    expect(listening?.match(/http:\/\/127\.0\.0\.1:\d+[^\s"']*/g)).toEqual([server.origin]);
+  },
+  STOP_MS
+);

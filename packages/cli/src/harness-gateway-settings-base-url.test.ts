@@ -52,6 +52,10 @@ describe.skipIf(process.platform === "win32")("harnessGateway beside a settings 
 
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
+  /**
+   * Every launch has the same fake Claude login, so what makes a child keep it is the
+   * model, and no launch depends on a login this machine happens to hold.
+   */
   async function launch(
     args: string[],
     opts: { gateway: boolean; env?: Record<string, string> }
@@ -74,7 +78,14 @@ describe.skipIf(process.platform === "win32")("harnessGateway beside a settings 
       ],
       {
         cwd: join(home, "work"),
-        env: { ...cleanEnv(home), ...child, CLAUDISH_CONFIG: config, ZDOTDIR: home, ...opts.env },
+        env: {
+          ...cleanEnv(home),
+          ...child,
+          CLAUDISH_CONFIG: config,
+          ZDOTDIR: home,
+          CLAUDE_CODE_OAUTH_TOKEN: LOGIN,
+          ...opts.env,
+        },
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -99,7 +110,15 @@ describe.skipIf(process.platform === "win32")("harnessGateway beside a settings 
   const holdsToken = (env: Record<string, string>): string[] =>
     Object.keys(env).filter((name) => TOKEN.test(env[name]));
 
-  function expectNoGateway({ env }: Launch): void {
+  /** The child signs with the user's login, not with claudish's placeholder. */
+  function expectKeepsLogin({ env }: Launch): void {
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(LOGIN);
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+  }
+
+  function expectNoGateway(launched: Launch): void {
+    const { env } = launched;
+    expectKeepsLogin(launched);
     expect(env.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
     expect(env[TARGET_RECORD]).toBeUndefined();
     expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/clsh_/);
@@ -142,7 +161,7 @@ describe.skipIf(process.platform === "win32")("harnessGateway beside a settings 
     const missing = join(home, "missing-settings.json");
     const result = await launch([...PROXY_AUTH, "--settings", missing], {
       gateway: true,
-      env: { CLAUDISH_CLASSIFIER_PROVIDER: "anthropic", CLAUDE_CODE_OAUTH_TOKEN: LOGIN },
+      env: { CLAUDISH_CLASSIFIER_PROVIDER: "anthropic" },
     });
     expectNoGateway(result);
     expect(result.output).toContain(
@@ -162,17 +181,23 @@ describe.skipIf(process.platform === "win32")("harnessGateway beside a settings 
 
   test("control: server-managed settings with no base URL keep the gateway", async () => {
     put(join(home, ".claude", "remote-settings.json"), { env: { SOMETHING_ELSE: "1" } });
-    expectGateway(await launch(KEEPS_LOGIN, { gateway: true }));
+    const result = await launch(KEEPS_LOGIN, { gateway: true });
+    expectKeepsLogin(result);
+    expectGateway(result);
   }, 30_000);
 
   test("control: with no settings base URL the same launch goes through the gateway", async () => {
     put(userSettings, { env: { SOMETHING_ELSE: "1" } });
-    expectGateway(await launch(KEEPS_LOGIN, { gateway: true }));
+    const result = await launch(KEEPS_LOGIN, { gateway: true });
+    expectKeepsLogin(result);
+    expectGateway(result);
   }, 30_000);
 
   test("a proxy-auth launch keeps the gateway: settings cannot replace its base URL", async () => {
     put(userSettings, setsBaseUrl);
-    expectGateway(await launch(PROXY_AUTH, { gateway: true }));
+    const result = await launch(PROXY_AUTH, { gateway: true });
+    expect(result.env.ANTHROPIC_AUTH_TOKEN).toBeDefined();
+    expectGateway(result);
   }, 30_000);
 
   test("with no gateway only ANTHROPIC_BASE_URL holds the token", async () => {
