@@ -24,8 +24,8 @@
  *    only. A BARE target (no provider of its own — the routing chain picks
  *    one) answers model-only patterns: its provider is never compared.
  *  - The text is a constant: byte-stable, no timestamp, counter or session id
- *    — appended LAST in `system`. On Responses, the adapter lifts it into
- *    a developer item after each user turn opening, preserving the prefix.
+ *    — appended LAST in `system`. On Responses, the adapter moves it to one
+ *    developer item, last in `input`: never in the history, one per request.
  *  - Never appended twice to `system`, never in a client-facing content
  *    block, banner or stream. Never throws: the note is advisory.
  *

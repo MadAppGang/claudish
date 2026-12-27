@@ -55,11 +55,11 @@ Full contract, launch commands, diagnostics: `docs/reference/channel-mode.md`. T
 
 ## Persistence Note (#1751)
 
-Gate `CLAUDISH_PERSISTENCE_NOTE_MODELS` (env only, **off** by default, read per request): when the CONCRETE that serves an attempt matches a listed pattern, a constant operator note is appended LAST to `system` (Responses wire: a `developer` item after each real user message, #2027) — an INSTRUCTION, the one exception to "notices state facts, never instructions". Own module `handlers/shared/persistence-note.ts` — never `buildServingNoteForRequest`.
+Gate `CLAUDISH_PERSISTENCE_NOTE_MODELS` (env only, **off** by default, read per request): when the CONCRETE that serves an attempt matches a listed pattern, a constant operator note is appended LAST to `system` (Responses wire: ONE `developer` item, last in `input`, #2027) — an INSTRUCTION, the one exception to "notices state facts, never instructions". Own module `handlers/shared/persistence-note.ts` — never `buildServingNoteForRequest`.
 
 - **Matched on the served concrete — never a role, never the requested id**: a cascade step, a walk target, a #681 jump nominal and a #1490 machine nominal are compared like a nominal.
 - **Lifetime = the #747 pattern** (mutate-before / restore-on-failure), plus the #431 skip: a skip answers 200, so the note is taken back before the next attempt reads the body — ONE restore for both notes (#1773): the skipped step's serving note goes with it.
-- **Never in the client's answer** — not a content block, a banner, a stream or a notice header. On the Codex wire it ends `instructions`.
+- **Never in the client's answer** — not a content block, a banner, a stream or a notice header.
 - **Activating it on the hub is a drained recreate**, announced on `global` first.
 
 Pattern forms, bounds, known limits: `docs/reference/budget-failover.md` § Persistence note (#1751).

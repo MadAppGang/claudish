@@ -614,12 +614,11 @@ instruction; a `:N` concurrency suffix is not part of the model half.
 **Sites** (`handleWithCascade`, `proxy-server.ts`): the loop's own attempt — nominal (including a
 #681 role jump and a #1490 machine nominal), cascade step, delegated concrete — and `attemptWalkStep`
 (the #299-B walk and its #598 advance). Both ingresses (`/v1/messages`, `/v1/chat/completions`) reach
-them, including sub-agent requests. On the Responses wire, the Codex adapter removes the exact
-persistence note from `instructions` and puts a `developer` item after every real user message.
-That includes image-only messages, but excludes tool outputs and text consisting only of blank
-space and `<system-reminder>` segments. With no real user message, it stays in `instructions`.
-The copy at each opening keeps earlier turns in the same position as the conversation grows.
-The opt-in serving note stays in `instructions`.
+them, including sub-agent requests. On the Responses wire, the Codex adapter takes the exact
+persistence note out of `instructions` and makes it the LAST item of `input`, as one `developer`
+message. There is one copy per request, whatever ends the conversation. It is never written into the
+history, so copies do not pile up, and the cached prefix runs up to it. The opt-in serving note stays
+in `instructions`.
 
 **Responses switches** (read per request; unset or empty keeps the fix enabled):
 
@@ -637,22 +636,36 @@ baseline and 12/54 with `strict: false` and a history free of the filled-in opti
 history already full of them, `strict: false` alone changes nothing (11/16 before, 12/16 after): a
 running session heals at its next condensation.
 
-| Note variant on replayed Terra turns with work left | Continued with a tool call |
-| --- | ---: |
-| Baseline | 7/15 |
-| Firmer text in `system` | 8/15 |
-| High reasoning effort | 7/15 |
-| Firmer text at the end of `input` | 14/15 |
-| Softer text at the end of `input` | 24/30 |
-| Softer text at the current turn opening only | 23/30 |
-| Softer text after every real user message (coordinator replay) | 21/30 |
+**Where the note sits decides whether it works.** Real Terra turns were replayed against the backend
+on 27/12, same text, only the placement changing. « Continued » means the answer holds a tool call.
+The note text and `strict: false` were in every arm:
 
-The firmer end-of-input variant also continued in 5/6 blocked or finished cases. With the softer
-end-of-input variant, 4/9 sub-agents did not hand in their reports. With one copy at the current turn
-opening, 8/9 handed in their reports (baseline: 9/9); four condensations, plain questions and disk-gated
-stops were unchanged. With a copy after each real user message, the coordinator reported 10/12
-blocked seats stopping and 7/9 sub-agents handing in their reports; four condensations and three
-plain questions were unchanged. These are replay measurements, not rollout results.
+| Placement | Turns that ended with work left (15) | Seats taken for blocked or finished (6) | Sub-agents that had just reported (9) | Condensations (4) |
+| --- | ---: | ---: | ---: | ---: |
+| End of `instructions` | 38/75 | 0/12 | 1/9 | 0/4 |
+| One copy at each turn opening | 45/75 | 0/12 | 1/9 | 0/2 (2 timeouts) |
+| A copy after every user item (#2028, in service on 27/12 from 08:22Z) | 18/30 | not run | not run | not run |
+| **One copy, last item** | **36/45** | 8/12 | 5/27 | 0/4 |
+
+- The nine turns that did not continue with the last placement are three cases, three times each, and
+  those three stop under every placement.
+- The 8/12 are not seats pushed against a wall. Each call starts by reading what the seat's own report
+  listed as undone (an issue to read, verdicts to replay). The seat held only by the disk gate and the one
+  whose selection was finished stopped every time.
+- Three of the five sub-agent calls come from one report that itself said its source had not been read in
+  full; the agent went back to read it.
+- Four plain questions stayed answers (0/12); three answers to the user in the middle of a task were
+  followed by a call in 2/9.
+- These are single answers to replayed requests, not whole sessions, and repeats of one case are not
+  independent. The effect in service is read on turn length and on the share of
+  turns that end with work left (#2027).
+
+**The defect this replaced.** #2028 put a copy after every real user item. Claude Code sends an inline
+`role: "system"` reminder after each tool result when an output style is active, and that reminder
+becomes a user item on this wire: one 143-message conversation carried 48 copies. The figures published
+with #2028 for « after every real user message » (21/30) and « at the current turn opening only »
+(23/30) were taken on such conversations, where a copy also ended the request. They do not measure what
+their labels say.
 
 **Lifetime — the #747 pattern, mutate-before / restore-on-failure.** Restored when the attempt fails;
 *taken back* when an attempt ends on a #431 context-skip, which answers HTTP 200 and so never meets

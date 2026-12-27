@@ -18,7 +18,7 @@
  *    R15a–R15e — the successor, or the nominal a #681 jump lands on, carries
  *    only what it earns);
  *  - never in the client's answer — JSON body, SSE stream or notice header (R2, R4, R11);
- *  - on Responses the note follows the user item as a developer message on
+ *  - on Responses the note is the last input item, a developer message, on
  *    both ingresses (R9, R10); the serving note stays in instructions (R9b).
  *
  * Mutation proof — run, not asserted (22 mutants on the two production files,
@@ -1118,7 +1118,7 @@ describe("#2027 — the persistence note on the Codex Responses wire", () => {
     content: [{ type: "input_text", text: PERSISTENCE_NOTE_TEXT }],
   };
 
-  test("R9: explicit `cx@` on /v1/messages — the note follows the user item", async () => {
+  test("R9: explicit `cx@` on /v1/messages — the note is the last input item", async () => {
     process.env.OPENAI_CODEX_API_KEY = "test-key"; // the API-key wire: api.openai.com, stubbed
     await spin({ sonnet: NOMINAL });
 

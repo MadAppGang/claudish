@@ -34,7 +34,7 @@ Measured on 2026-12-26 (#2010) by replaying six recorded client requests on seve
 | `thinking` and `output_config.effort` are replaced by the operator's setting | per lane | operator lever (#1302, `CLAUDISH_QWEN_THINKING`, `CLAUDISH_GLM_THINKING`) |
 | Past `thinking` blocks are not replayed | MiniMax, Kimi, default settings | documented chain (#295, #324) |
 | `context_management` and `cache_control` are not forwarded | all non-native | Anthropic-only fields |
-| A constant persistence note ends `system`, or follows each real user message as a `developer` item on Responses | models listed in `CLAUDISH_PERSISTENCE_NOTE_MODELS` | #1751 / #2027 — turn guidance; on Responses `CLAUDISH_CODEX_TURN_NOTE=0` keeps it in `instructions` |
+| A constant persistence note ends `system`, or is the one `developer` item that ends `input` on Responses | models listed in `CLAUDISH_PERSISTENCE_NOTE_MODELS` | #1751 / #2027 — turn guidance; on Responses `CLAUDISH_CODEX_TURN_NOTE=0` keeps it in `instructions` |
 | Function tools without their own `strict` get `strict: false`; an explicit value is kept, wrapped or flat | Responses | #2027 — prevents optional fields becoming required; `CLAUDISH_CODEX_TOOL_STRICT_FALSE=0` restores the previous wire |
 
 Tool names and descriptions are unchanged everywhere. **The proxy adds nothing at the top of the system prompt**: a middleware that empties a block must not leave a trace of it, and no line about the model's identity is added. `proxy-server-system-prompt-route.test.ts` compares the whole system text on the OpenAI-shaped, Anthropic-shaped, Codex and native wires, so any text added at the top turns it red.

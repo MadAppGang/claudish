@@ -88,40 +88,50 @@ describe("#2027 Responses function tools", () => {
   });
 });
 
-describe("#2027 Responses turn-opening persistence note", () => {
-  test("after every real user message: skips reminder-only and blank, keeps mixed text and image-only", () => {
-    const reminder =
-      "<system-reminder>first\nline</system-reminder> <system-reminder>second</system-reminder>";
-    const messages = [
-      user("Start"),
-      user(reminder),
-      user("  "),
-      user(`${reminder} continue`),
-      { role: "user", content: [{ type: "image_url", image_url: "data:image/png;base64,AA==" }] },
-      { role: "assistant", content: "Done" },
-    ];
-    const control = build(messages, "Client instructions.");
-    const [start, reminders, blank, mixed, image, assistant] = control.input;
-    const actual = build(messages);
-    expect(actual.instructions).toBe(control.instructions);
-    expect(actual.input).toEqual([
-      start,
-      developer,
-      reminders,
-      blank,
-      mixed,
-      developer,
-      image,
-      developer,
-      assistant,
-    ]);
+describe("#2027 Responses persistence note, one copy placed last", () => {
+  const isNote = (item: unknown) => JSON.stringify(item) === JSON.stringify(developer);
+
+  test("whatever ends the request, the note is its last item and its only copy", () => {
+    const reminder = user("<system-reminder>a task ended</system-reminder>");
+    const done = { role: "assistant", content: "Done" };
+    for (const messages of [
+      [user("Start")],
+      [user("Start"), done, user("Again"), done, reminder],
+      [user("Start"), done],
+      [reminder],
+    ]) {
+      const control = build(messages, "Client instructions.");
+      const actual = build(messages);
+      expect(actual).toEqual({ ...control, input: [...control.input, developer] });
+    }
   });
 
-  test("tool_result plus text: developer only follows the user message after all tool outputs", () => {
+  test("Claude Code's reminder after every tool call never multiplies it (48 copies on 27/12)", () => {
+    const style = {
+      role: "system",
+      content: "Proactive output style is active. Execute autonomously and minimize interruptions.",
+    };
+    const step = (id: string) => [
+      { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { id } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+      style,
+    ];
+    const messages = [{ role: "user", content: "Start" }, style, ...step("one"), ...step("two")];
+    const req = { system, messages };
+    const converted = convertMessagesToOpenAI(req, model, undefined, false, true);
+    const { input } = adapter.buildPayload(req, converted, []);
+    // The positive control: the reminder does reach this wire, once per call.
+    expect(JSON.stringify(input).split("Proactive output style").length - 1).toBe(3);
+    expect(input.filter(isNote)).toHaveLength(1);
+    expect(isNote(input.at(-1))).toBe(true);
+  });
+
+  test("tool outputs stay glued to their calls and to the carried reasoning", () => {
     const blob = "gAAAAABofQc9c3VwZXJTeYNyZXQtYmxvYg";
     const req = {
       system,
       messages: [
+        { role: "user", content: "Start" },
         {
           role: "assistant",
           content: [
@@ -135,7 +145,6 @@ describe("#2027 Responses turn-opening persistence note", () => {
           content: [
             { type: "tool_result", tool_use_id: "first", content: "one" },
             { type: "tool_result", tool_use_id: "second", content: "two" },
-            { type: "text", text: "Continue with both results" },
           ],
         },
       ],
@@ -143,31 +152,18 @@ describe("#2027 Responses turn-opening persistence note", () => {
     const messages = convertMessagesToOpenAI(req, model, undefined, false, true);
     const { input } = adapter.buildPayload(req, messages, []);
     expect(input.map((item: { type: string }) => item.type)).toEqual([
+      "message",
       "reasoning",
       "function_call",
       "function_call",
       "function_call_output",
       "function_call_output",
       "message",
-      "message",
     ]);
-    expect(input[0].encrypted_content).toBe(blob);
-    expect(input[3].call_id).toBe(input[1].call_id);
+    expect(input[1].encrypted_content).toBe(blob);
     expect(input[4].call_id).toBe(input[2].call_id);
-    expect(input[5]).toMatchObject({ role: "user" });
-    expect(input[6]).toEqual(developer);
-  });
-
-  test("no real user: keep the note in instructions with no synthetic item", () => {
-    const messages = [
-      { role: "assistant", content: "Hello" },
-      { role: "tool", tool_call_id: "one", content: "result" },
-      user("<system-reminder>only a reminder</system-reminder>"),
-    ];
-    expect(build(messages)).toEqual({
-      ...build(messages, "Client instructions."),
-      instructions: system,
-    });
+    expect(input[5].call_id).toBe(input[3].call_id);
+    expect(input.at(-1)).toEqual(developer);
   });
 
   test("no exact note at the tail: payload identical with the switch on or off", () => {
@@ -212,13 +208,13 @@ describe("#2027 Responses turn-opening persistence note", () => {
     expect(JSON.stringify(build(messages))).toBe(enabled);
   });
 
-  test("N and N+1 turns share the whole earlier input as an exact prefix", () => {
+  test("the conversation up to the note is an exact prefix of the next request", () => {
     const earlier = [user("First"), { role: "assistant", content: "Answer" }, user("Second")];
     const next = [...earlier, { role: "assistant", content: "Another answer" }, user("Third")];
     const a = build(earlier);
     const b = build(next);
     expect(a.instructions).toBe(b.instructions);
-    expect(JSON.stringify(b.input.slice(0, a.input.length))).toBe(JSON.stringify(a.input));
-    expect(b.input.at(-1)).toEqual(developer);
+    expect(b.input.slice(0, earlier.length)).toEqual(a.input.slice(0, -1));
+    expect(b.input.filter(isNote)).toHaveLength(1);
   });
 });

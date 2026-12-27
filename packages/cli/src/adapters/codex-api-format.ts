@@ -19,23 +19,14 @@ import { codexReasoningReplayEnabled } from "../handlers/shared/thinking-signatu
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
 
-type ResponsesInputItem = { type?: string; role?: string; content?: unknown };
-
-function opensUserTurn(item: ResponsesInputItem): boolean {
-  return (
-    item.type === "message" &&
-    item.role === "user" &&
-    Array.isArray(item.content) &&
-    item.content.some(
-      (part: { type: string; text?: string }) =>
-        part.type !== "input_text" ||
-        (typeof part.text === "string" &&
-          part.text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim() !== "")
-    )
-  );
-}
-
-function liftPersistenceNote(instructions: unknown, items: ResponsesInputItem[]) {
+/**
+ * The persistence note leaves the end of `instructions` for the LAST item of
+ * `input`: one `developer` copy per request, right where the model decides to
+ * act or to end its turn. It is never written into the conversation, so the
+ * next request carries one copy too, and the cached prefix still runs up to it.
+ */
+function movePersistenceNoteLast(payload: { instructions?: unknown; input: unknown[] }) {
+  const { instructions, input } = payload;
   if (process.env.CLAUDISH_CODEX_TURN_NOTE === "0" || typeof instructions !== "string") return;
   const segments = instructions.split("\n\n");
   const last = segments.length - 1;
@@ -44,20 +35,16 @@ function liftPersistenceNote(instructions: unknown, items: ResponsesInputItem[])
     ? last - 1
     : last;
   if (segments[index] !== PERSISTENCE_NOTE_TEXT) return;
-
-  const note = {
-    type: "message",
-    role: "developer",
-    content: [{ type: "input_text", text: PERSISTENCE_NOTE_TEXT }],
-  };
-  // Insert after every opening (after any tool outputs, not between call and
-  // output). One moving copy would invalidate the previous turn's cached
-  // prefix every time the conversation gains a new turn.
-  const input = items.flatMap((item) => (opensUserTurn(item) ? [item, note] : [item]));
-  if (input.length === items.length) return;
-
   segments.splice(index, 1);
-  return { instructions: segments.join("\n\n"), input };
+  payload.instructions = segments.join("\n\n");
+  payload.input = [
+    ...input,
+    {
+      type: "message",
+      role: "developer",
+      content: [{ type: "input_text", text: PERSISTENCE_NOTE_TEXT }],
+    },
+  ];
 }
 
 /**
@@ -270,11 +257,7 @@ export class CodexAPIFormat extends BaseAPIFormat {
       payload.instructions = Array.isArray(claudeRequest.system)
         ? claudeRequest.system.map((i: any) => i.text || i).join("\n\n")
         : claudeRequest.system;
-      const turnNote = liftPersistenceNote(payload.instructions, strippedMessages);
-      if (turnNote) {
-        payload.instructions = turnNote.instructions;
-        payload.input = turnNote.input;
-      }
+      movePersistenceNoteLast(payload);
     }
 
     if (claudeRequest.max_tokens) {
