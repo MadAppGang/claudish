@@ -439,6 +439,9 @@ services:
       # appended or announced. Read per request; a value enters a container
       # only at its drained recreate (#310).
       - CLAUDISH_PERSISTENCE_NOTE_MODELS=${CLAUDISH_PERSISTENCE_NOTE_MODELS:-}
+      # #2027 — Responses wire defaults. Only an explicit 0 disables each fix.
+      - CLAUDISH_CODEX_TOOL_STRICT_FALSE=${CLAUDISH_CODEX_TOOL_STRICT_FALSE:-}
+      - CLAUDISH_CODEX_TURN_NOTE=${CLAUDISH_CODEX_TURN_NOTE:-}
       # #431 — how long a CASCADE STEP attempt waits for an endpoint
       # concurrency slot before skipping forward (ms). Default 2000; 0 = off
       # (unbounded FIFO). The nominal path never reads it. Read-per-request.

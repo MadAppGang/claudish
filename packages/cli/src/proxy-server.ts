@@ -2064,8 +2064,10 @@ export async function createProxyServer(
    * separate mechanism from the serving note above (it is an instruction, the
    * serving note states facts; see docs/reference/budget-failover.md). Returns
    * true when the body was changed, so the caller's restore is the same
-   * reference swap. Null when the gate is off (`CLAUDISH_PERSISTENCE_NOTE_MODELS`
-   * unset or empty): then nothing is read, appended or announced. Never throws. */
+   * reference swap. Codex lifts the note from `system` when building its wire
+   * payload; the attempt body still retains it until the restore. Returns false
+   * when the gate is off (`CLAUDISH_PERSISTENCE_NOTE_MODELS` unset or empty).
+   * Never throws. */
   const applyPersistenceNote = (body: { system?: unknown }, concrete: string | undefined): boolean => {
     try {
       if (!persistenceNoteAppliesTo(concrete)) return false;

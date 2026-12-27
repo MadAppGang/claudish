@@ -24,9 +24,10 @@
  *    only. A BARE target (no provider of its own — the routing chain picks
  *    one) answers model-only patterns: its provider is never compared.
  *  - The text is a constant: byte-stable, no timestamp, counter or session id
- *    — appended LAST in `system`, it keeps the cached prefix intact (#886).
- *  - Never twice in one request body, never in a content block, a banner or
- *    the client's stream. Never throws: the note is advisory.
+ *    — appended LAST in `system`. On Responses, the adapter lifts it into
+ *    a developer item after each user turn opening, preserving the prefix.
+ *  - Never appended twice to `system`, never in a client-facing content
+ *    block, banner or stream. Never throws: the note is advisory.
  *
  * Doctrine: this is the ONE request-side note that is an INSTRUCTION. It is a
  * mechanism of its own — it shares nothing with the failover serving notes
@@ -45,9 +46,7 @@ export const PERSISTENCE_NOTE_ENV = "CLAUDISH_PERSISTENCE_NOTE_MODELS";
  * every request, so a prompt cache sees the same prefix.
  */
 export const PERSISTENCE_NOTE_TEXT =
-  "Operator note (claudish): continue working until the task in hand is complete. " +
-  "End your turn only when the deliverable exists or a precise blocker is reached; " +
-  "announcing a next step is not a reason to stop.";
+  "Operator note (claudish): a final message ends your turn at once. Before sending one, check what it would list as remaining. A partial status, a pending result or an announced next step is not completion: if a remaining item belongs to the task in hand and can be done now, do it with a tool call instead. End your turn when the task is complete, when the answer or the report you were asked for is ready, or when everything left depends on something you cannot do yourself. Run short commands in the foreground.";
 
 /** `*` is the only wildcard; everything else in a pattern is literal. */
 const globToRegExp = (glob: string): RegExp => {

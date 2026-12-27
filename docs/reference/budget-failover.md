@@ -587,9 +587,10 @@ persistence note is a mechanism of its own with its own bounds — it is not bui
 
 **Why.** Idea validated by the user on 15/12 (recorded by po-2025 in issue #1751): some models end a
 turn on an ANNOUNCEMENT ("next I will …") instead of the deliverable. The note states the operator's
-expectation where only the listed model reads it. `PERSISTENCE_NOTE_TEXT`
-(`handlers/shared/persistence-note.ts`) is a constant, appended **last** in the top-level `system` of
-the forwarded request — byte-stable, so the cached prefix stays intact (#886).
+expectation where only the listed model reads it. The constant `PERSISTENCE_NOTE_TEXT`
+(`handlers/shared/persistence-note.ts`) tells the model when a final message is appropriate and asks
+it to run short commands in the foreground. The proxy appends it last to `system` for each matching
+attempt. Non-Responses wires keep it there.
 
 **Gate — `CLAUDISH_PERSISTENCE_NOTE_MODELS`, env only, OFF by default, read per request.** A list of
 served-model patterns (comma, semicolon or whitespace separated). Unset, empty, blank or separators
@@ -613,8 +614,45 @@ instruction; a `:N` concurrency suffix is not part of the model half.
 **Sites** (`handleWithCascade`, `proxy-server.ts`): the loop's own attempt — nominal (including a
 #681 role jump and a #1490 machine nominal), cascade step, delegated concrete — and `attemptWalkStep`
 (the #299-B walk and its #598 advance). Both ingresses (`/v1/messages`, `/v1/chat/completions`) reach
-them, sub-agent requests included: a request is a request. On the Codex (Responses) wire `system`
-becomes `instructions` — the note ends `instructions`.
+them, including sub-agent requests. On the Responses wire, the Codex adapter removes the exact
+persistence note from `instructions` and puts a `developer` item after every real user message.
+That includes image-only messages, but excludes tool outputs and text consisting only of blank
+space and `<system-reminder>` segments. With no real user message, it stays in `instructions`.
+The copy at each opening keeps earlier turns in the same position as the conversation grows.
+The opt-in serving note stays in `instructions`.
+
+**Responses switches** (read per request; unset or empty keeps the fix enabled):
+
+- `CLAUDISH_CODEX_TURN_NOTE=0`: keep the persistence note in `instructions`.
+- `CLAUDISH_CODEX_TOOL_STRICT_FALSE=0`: restore the previous tool wire. By default, a
+  function tool without its own `strict` is sent with `strict: false`; one that carries it
+  (inside `function` first, else at the top level) keeps its value.
+  The Responses backend otherwise normalized Bash's five fields to required, including
+  `run_in_background`.
+
+**Measurements (#2027):** in paired `response.created` captures, omitting `strict` yielded 19/23
+strict tools and five required Bash fields; `strict: false` yielded 0/23 and only `command`.
+In replayed Terra turns taken where the habit starts, background shell launches were 33/64 in the
+baseline and 12/54 with `strict: false` and a history free of the filled-in optional fields. On a
+history already full of them, `strict: false` alone changes nothing (11/16 before, 12/16 after): a
+running session heals at its next condensation.
+
+| Note variant on replayed Terra turns with work left | Continued with a tool call |
+| --- | ---: |
+| Baseline | 7/15 |
+| Firmer text in `system` | 8/15 |
+| High reasoning effort | 7/15 |
+| Firmer text at the end of `input` | 14/15 |
+| Softer text at the end of `input` | 24/30 |
+| Softer text at the current turn opening only | 23/30 |
+| Softer text after every real user message (coordinator replay) | 21/30 |
+
+The firmer end-of-input variant also continued in 5/6 blocked or finished cases. With the softer
+end-of-input variant, 4/9 sub-agents did not hand in their reports. With one copy at the current turn
+opening, 8/9 handed in their reports (baseline: 9/9); four condensations, plain questions and disk-gated
+stops were unchanged. With a copy after each real user message, the coordinator reported 10/12
+blocked seats stopping and 7/9 sub-agents handing in their reports; four condensations and three
+plain questions were unchanged. These are replay measurements, not rollout results.
 
 **Lifetime — the #747 pattern, mutate-before / restore-on-failure.** Restored when the attempt fails;
 *taken back* when an attempt ends on a #431 context-skip, which answers HTTP 200 and so never meets

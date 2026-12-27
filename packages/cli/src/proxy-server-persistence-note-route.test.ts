@@ -10,7 +10,7 @@
  *    asked for (R3); a nominal (R2), a cascade step (R4/R5), a #299-B walk
  *    target (R7), a machine nominal (R8), a #681 jump's target-role nominal (R13)
  *    and an explicit `cx@` (R9) are all compared the same way;
- *  - LAST in `system`, exactly once per upstream request, composed with the
+ *  - LAST in the attempt's `system`, appended once, composed with the
  *    #747 serving note when both apply (R4), restored when the attempt fails
  *    (R5, R6, R7c — the next attempt never carries a note it did not earn) and
  *    taken back on a #431 context-skip, which answers 200 (R14a, R14b); on that
@@ -18,8 +18,8 @@
  *    R15a–R15e — the successor, or the nominal a #681 jump lands on, carries
  *    only what it earns);
  *  - never in the client's answer — JSON body, SSE stream or notice header (R2, R4, R11);
- *  - on the Codex (Responses) wire `system` becomes `instructions`: the note
- *    ends `instructions`, and no `system` key appears (R9, R10 — both ingresses).
+ *  - on Responses the note follows the user item as a developer message on
+ *    both ingresses (R9, R10); the serving note stays in instructions (R9b).
  *
  * Mutation proof — run, not asserted (22 mutants on the two production files,
  * 21 killed, exact single-occurrence byte replacements, files restored and
@@ -83,6 +83,7 @@ import {
 } from "./handlers/shared/persistence-note.js";
 import { createProxyServer } from "./proxy-server.js";
 import { sandboxedHomePath } from "./test-support/sandboxed-home-path.js";
+import { installStubFetch } from "./test-support/stub-fetch.js";
 import type { ProxyServer } from "./types.js";
 
 // #1702 — NO fixed port is claimed here (same contract as
@@ -132,6 +133,8 @@ const SANDBOX_ENV_KEYS = [
   "CLAUDISH_MACHINE_NOMINAL",
   // The gate under test — a seat's value must never switch the note on here.
   "CLAUDISH_PERSISTENCE_NOTE_MODELS",
+  "CLAUDISH_CODEX_TOOL_STRICT_FALSE",
+  "CLAUDISH_CODEX_TURN_NOTE",
   "CLAUDISH_PROXY_KEY",
   "CLAUDISH_PROXY_KEY_PREVIOUS",
   "CLAUDISH_CAPTURE_DIR",
@@ -298,6 +301,7 @@ function writeTestConfig(): void {
 
 type MessageOpts = {
   system?: unknown;
+  tools?: unknown[];
   stream?: boolean;
   session?: string;
   headers?: Record<string, string>;
@@ -318,6 +322,7 @@ async function postMessage(model: string, opts: MessageOpts = {}): Promise<Respo
       stream: opts.stream ?? false,
       messages: [{ role: "user", content: "say hi" }],
       ...(opts.system !== undefined ? { system: opts.system } : {}),
+      ...(opts.tools ? { tools: opts.tools } : {}),
       ...(opts.session ? { metadata: { user_id: opts.session } } : {}),
     }),
   });
@@ -354,11 +359,12 @@ function bodyOf(init?: RequestInit): string {
 
 /** The Codex (Responses) wire: the real `openai-codex` transport computes
  *  `https://api.openai.com/v1/responses`; it is answered here. */
-function codexStub(url: string, init?: RequestInit): Response {
+async function codexStub(req: Request): Promise<Response> {
+  const url = req.url;
   if (!url.endsWith("/responses")) throw new Error(`hermetic stub: unexpected call ${url}`);
   calls.codex = (calls.codex ?? 0) + 1;
   upstreamBody.codex ??= [];
-  upstreamBody.codex.push(bodyOf(init));
+  upstreamBody.codex.push(await req.text());
   return responsesSSE();
 }
 
@@ -410,24 +416,18 @@ beforeEach(() => {
   // pinned in proxy-server-serving-note-route.test.ts; the tests that set it
   // back to "0" below keep their own spelling.
   process.env.CLAUDISH_FAILOVER_REQUEST_NOTE = "1";
-  globalThis.fetch = (async (
-    input: Parameters<typeof fetch>[0],
-    init?: Parameters<typeof fetch>[1]
-  ) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    // The Codex wire: intercepted — the test NEVER touches api.openai.com,
-    // credential or not.
-    if (url.startsWith("https://api.openai.com/")) return codexStub(url, init);
-    // The proxy's OWN loopback door is the client's way in: pass it, and only it.
-    if (url.startsWith(`http://127.0.0.1:${PROXY_PORT}/`)) return realFetch(input, init);
-    // Anything else non-upstream is a hermeticity failure, never a real call:
-    // an OAuth credential file in the sandbox home would send the Codex
-    // transport to chatgpt.com — it must show up HERE, not on the network.
+  installStubFetch(async (req) => {
+    const url = req.url;
+    if (url.startsWith("https://api.openai.com/")) return codexStub(req);
+    // The client uses realFetch for the loopback proxy. No stubbed call can
+    // reach the network, even if a transport picks an unexpected upstream.
     if (!url.startsWith(`${UPSTREAM_BASE}/`)) {
       throw new Error(`hermetic stub: unexpected upstream ${url.split("/")[2]}`);
     }
-    return upstreamStub(url.slice(UPSTREAM_BASE.length + 1, UPSTREAM_BASE.length + 3), init);
-  }) as typeof fetch;
+    return upstreamStub(url.slice(UPSTREAM_BASE.length + 1, UPSTREAM_BASE.length + 3), {
+      body: await req.text(),
+    });
+  });
   console.log = ((...args: unknown[]) => {
     for (const a of args) {
       const text = typeof a === "string" ? a : String(a);
@@ -1111,8 +1111,14 @@ describe("#1773 — review probes (7790987706): no note at all, and a block-arra
   }, 30_000);
 });
 
-describe("#1751 — the Codex (Responses) wire: the note ends `instructions`", () => {
-  test("R9: explicit `cx@` on /v1/messages — `instructions` carries the note, no `system` key on the wire", async () => {
+describe("#2027 — the persistence note on the Codex Responses wire", () => {
+  const developerNote = {
+    type: "message",
+    role: "developer",
+    content: [{ type: "input_text", text: PERSISTENCE_NOTE_TEXT }],
+  };
+
+  test("R9: explicit `cx@` on /v1/messages — the note follows the user item", async () => {
     process.env.OPENAI_CODEX_API_KEY = "test-key"; // the API-key wire: api.openai.com, stubbed
     await spin({ sonnet: NOMINAL });
 
@@ -1131,7 +1137,9 @@ describe("#1751 — the Codex (Responses) wire: the note ends `instructions`", (
     expect(r.status).toBe(200);
     expect(calls.codex).toBe(2);
     const payload = JSON.parse(lastOf("codex") ?? "{}");
-    expect(payload.instructions).toBe(`You are terse.\n\n${PERSISTENCE_NOTE_TEXT}`);
+    expect(payload.instructions).toBe("You are terse.");
+    expect(payload.input.at(-2)).toMatchObject({ type: "message", role: "user" });
+    expect(payload.input.at(-1)).toEqual(developerNote);
     expect("system" in payload).toBe(false); // on this wire `system` IS `instructions`
     expect(occurrences(lastOf("codex") ?? "", PERSISTENCE_NOTE_TEXT)).toBe(1);
     expect(r.headers.get("x-claudish-served-model")).toContain("gpt-6.1-terra");
@@ -1139,7 +1147,52 @@ describe("#1751 — the Codex (Responses) wire: the note ends `instructions`", (
     expect(noteLog.some((l) => l.includes("[PersistenceNote] cx@gpt-6.1-terra"))).toBe(true);
   }, 30_000);
 
-  test("R10: the OpenAI-compatible ingress reaches the same site — a `system` message becomes `instructions` ending with the note", async () => {
+  test("R9b: on a cx@ cascade step, the serving note stays in instructions and Bash keeps only command required", async () => {
+    process.env.OPENAI_CODEX_API_KEY = "test-key";
+    process.env.CLAUDISH_PERSISTENCE_NOTE_MODELS = "cx@gpt-6*";
+    await spin(
+      { sonnet: NOMINAL },
+      {
+        CLAUDISH_FAILOVER_SONNET: "cx@gpt-6.1-terra",
+        CLAUDISH_FAILOVER_ACTIVE: "sonnet",
+      }
+    );
+    const r = await postMessage("claude-sonnet-5", {
+      system: [{ type: "text", text: "You are terse." }],
+      tools: [
+        {
+          name: "Bash",
+          description: "Run a command",
+          input_schema: {
+            type: "object",
+            properties: {
+              command: { type: "string" },
+              timeout: { type: "number" },
+              description: { type: "string" },
+              run_in_background: { type: "boolean" },
+              dangerouslyDisableSandbox: { type: "boolean" },
+            },
+            required: ["command"],
+          },
+        },
+      ],
+    });
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain("Hello from codex.");
+    expect(calls.codex).toBe(1);
+    const payload = JSON.parse(lastOf("codex") ?? "{}");
+    expect(payload.instructions).toStartWith(`You are terse.\n\n${SERVING_NOTE_PREFIX}`);
+    expect(payload.instructions).not.toContain(PERSISTENCE_NOTE_TEXT);
+    expect(payload.input.at(-1)).toEqual(developerNote);
+    expect(payload.tools[0]).toMatchObject({
+      type: "function",
+      name: "Bash",
+      strict: false,
+      parameters: { required: ["command"] },
+    });
+  }, 30_000);
+
+  test("R10: the OpenAI-compatible ingress reaches the same Responses placement", async () => {
     process.env.OPENAI_CODEX_API_KEY = "test-key";
     process.env.CLAUDISH_PERSISTENCE_NOTE_MODELS = "openai-codex@gpt-6*"; // the canonical spelling
     await spin({ sonnet: NOMINAL });
@@ -1147,7 +1200,9 @@ describe("#1751 — the Codex (Responses) wire: the note ends `instructions`", (
     expect(r.status).toBe(200);
     expect(calls.codex).toBe(1);
     const payload = JSON.parse(lastOf("codex") ?? "{}");
-    expect(payload.instructions).toBe(`You are terse.\n\n${PERSISTENCE_NOTE_TEXT}`);
+    expect(payload.instructions).toBe("You are terse.");
+    expect(payload.input.at(-2)).toMatchObject({ type: "message", role: "user" });
+    expect(payload.input.at(-1)).toEqual(developerNote);
     expect("system" in payload).toBe(false);
     // The client's JSON answer and the notice header carry none of it (#229).
     const body = await r.json();

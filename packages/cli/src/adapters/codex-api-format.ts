@@ -14,9 +14,51 @@
 import { BaseAPIFormat, type AdapterResult, matchesModelFamily } from "./base-api-format.js";
 import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-tools.js";
 import { carriedSignaturesOf } from "../handlers/shared/format/openai-messages.js";
+import { PERSISTENCE_NOTE_TEXT } from "../handlers/shared/persistence-note.js";
 import { codexReasoningReplayEnabled } from "../handlers/shared/thinking-signature.js";
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
+
+type ResponsesInputItem = { type?: string; role?: string; content?: unknown };
+
+function opensUserTurn(item: ResponsesInputItem): boolean {
+  return (
+    item.type === "message" &&
+    item.role === "user" &&
+    Array.isArray(item.content) &&
+    item.content.some(
+      (part: { type: string; text?: string }) =>
+        part.type !== "input_text" ||
+        (typeof part.text === "string" &&
+          part.text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim() !== "")
+    )
+  );
+}
+
+function liftPersistenceNote(instructions: unknown, items: ResponsesInputItem[]) {
+  if (process.env.CLAUDISH_CODEX_TURN_NOTE === "0" || typeof instructions !== "string") return;
+  const segments = instructions.split("\n\n");
+  const last = segments.length - 1;
+  // The proxy appends persistence after serving; also accept the reverse order.
+  const index = segments[last].startsWith("[claudish] You are serving this session as ")
+    ? last - 1
+    : last;
+  if (segments[index] !== PERSISTENCE_NOTE_TEXT) return;
+
+  const note = {
+    type: "message",
+    role: "developer",
+    content: [{ type: "input_text", text: PERSISTENCE_NOTE_TEXT }],
+  };
+  // Insert after every opening (after any tool outputs, not between call and
+  // output). One moving copy would invalidate the previous turn's cached
+  // prefix every time the conversation gains a new turn.
+  const input = items.flatMap((item) => (opensUserTurn(item) ? [item, note] : [item]));
+  if (input.length === items.length) return;
+
+  segments.splice(index, 1);
+  return { instructions: segments.join("\n\n"), input };
+}
 
 /**
  * The `reasoning.effort` every Codex payload carried before #1302, and still
@@ -228,6 +270,11 @@ export class CodexAPIFormat extends BaseAPIFormat {
       payload.instructions = Array.isArray(claudeRequest.system)
         ? claudeRequest.system.map((i: any) => i.text || i).join("\n\n")
         : claudeRequest.system;
+      const turnNote = liftPersistenceNote(payload.instructions, strippedMessages);
+      if (turnNote) {
+        payload.instructions = turnNote.instructions;
+        payload.input = turnNote.input;
+      }
     }
 
     if (claudeRequest.max_tokens) {
@@ -236,16 +283,25 @@ export class CodexAPIFormat extends BaseAPIFormat {
     }
 
     if (tools.length > 0) {
+      // Responses normalizes absent strict to strict mode. Bash then echoes all
+      // five fields as required, so the model fills in run_in_background.
+      const defaultNonStrict = process.env.CLAUDISH_CODEX_TOOL_STRICT_FALSE !== "0";
       payload.tools = tools.map((tool: any) => {
-        if (tool.type === "function" && tool.function) {
+        if (tool.type !== "function") return tool;
+        if (tool.function) {
+          // A client may set strict inside `function` (Chat Completions) or on the envelope.
+          const own = [tool.function, tool].find((level) => Object.hasOwn(level, "strict"));
           return {
             type: "function",
             name: tool.function.name,
             description: tool.function.description,
             parameters: tool.function.parameters,
+            ...(defaultNonStrict ? { strict: own ? own.strict : false } : {}),
           };
         }
-        return tool;
+        return defaultNonStrict && !Object.hasOwn(tool, "strict")
+          ? { ...tool, strict: false }
+          : tool;
       });
 
       // The Responses API spells tool_choice as Chat Completions does, except

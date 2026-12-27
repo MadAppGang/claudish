@@ -31,9 +31,7 @@ afterEach(() => {
 describe("#1751 — the note text is the issue's, verbatim, and carries no varying byte", () => {
   test("U1: exact text; no digit, no placeholder", () => {
     expect(PERSISTENCE_NOTE_TEXT).toBe(
-      "Operator note (claudish): continue working until the task in hand is complete. " +
-        "End your turn only when the deliverable exists or a precise blocker is reached; " +
-        "announcing a next step is not a reason to stop."
+      "Operator note (claudish): a final message ends your turn at once. Before sending one, check what it would list as remaining. A partial status, a pending result or an announced next step is not completion: if a remaining item belongs to the task in hand and can be done now, do it with a tool call instead. End your turn when the task is complete, when the answer or the report you were asked for is ready, or when everything left depends on something you cannot do yourself. Run short commands in the foreground."
     );
     expect(PERSISTENCE_NOTE_TEXT).not.toMatch(/\d/);
   });
