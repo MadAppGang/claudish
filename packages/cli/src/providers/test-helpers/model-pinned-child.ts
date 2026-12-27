@@ -100,7 +100,7 @@ try {
     modelChainPinned: honoured,
     ...(scenario === "typed-chain" ? { modelChain: [spec, "opencode-zen-go@glm-5.3"] } : {}),
   });
-  const response = await realFetch(new URL("/v1/messages", server.url), {
+  const response = await realFetch(`${server.url}/v1/messages`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

@@ -1537,9 +1537,14 @@ of the caches Claude Code's `/login` clears, and leaves `primaryApiKey` alone.
 - **A writer killed mid-write.** Another program killing `security` as its line is submitted can
   leave the item in a state recovery reads as `other-item-state`; adoption then takes
   whatever the item holds.
-- **A local process spending the pool.** The proxy listener checks no caller
-  (`proxy-server.ts`, the route setup), and `app.use("*", cors())` answers any origin, so any local
-  process that reaches the port is signed with a pooled account.
+- **A process of the same macOS user spending the pool.** The proxy answers only a request that
+  carries its caller token (`proxy-caller-guard.ts`), and never one a browser sent. A process of the
+  same macOS user can read the token from Claude Code's environment (`ANTHROPIC_BASE_URL`), and its
+  requests are then signed with a pooled account. Two more places can hold the token while the
+  session runs: Claude Code's own `--debug-file` log, which prints each request's path, and the raw
+  screen `capture_session` returns, when the session shows its base URL. In redacted screen text a
+  token wrapped across two lines can pass the shape rule of `redactSecrets`. A web page, another
+  user's process, and a process that only finds the port are refused.
 - **A token split across SSE events.** Redaction works per event; a credential an upstream split
   over two events would not match.
 - **H's saved login after `other-item-state`.** Step 8 saved H's live login to H's store before
@@ -2992,8 +2997,9 @@ ledger counts request attempts, and a reading is not one.
   destination write (fallback branch only; MTL-263 replaces it with switch-rule cases); **T-C7**, a one-account in-stream quota must still write
   `exhaustedUntil` (2a marks it on scripted frames; closing T-C7 needs D8).
 - **The four Claude gaps** in *Switching Claude Code's login, as built*, *Known gaps*: a late
-  Keychain write (from 15 s), a writer killed mid-write, a local process spending the pool, a token
-  split across SSE events.
+  Keychain write (from 15 s), a writer killed mid-write, a process of the same macOS user reading the
+  proxy's caller token from Claude Code's environment and spending the pool, a token split across
+  SSE events.
 - **M3**: extended mode has no absolute ceiling and no latency test for a healthy pooled stream; a
   logged 60 s ceiling is the fallback if real streams show long runs without a delta (T-M3, 2b).
 - **L1**: the provisional regex sentence, until D8.

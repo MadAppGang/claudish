@@ -245,7 +245,9 @@ What changes in the child environment (`applyHarnessGateway`, `harness-gateway.t
 
 - `ANTHROPIC_BASE_URL` is the gateway URL, not the proxy URL.
 - `ANTHROPIC_CUSTOM_HEADERS` gets one more line, `X-Target-URL: <proxy URL>`. The gateway
-  sends each request on to that URL. Other header lines stay as they were. An existing
+  sends each request on to that URL. The URL's path is the proxy's caller token
+  (`proxy-caller-guard.ts`), so the value is a secret, and a gateway that drops the path gets 403
+  for every request. Other header lines stay as they were. An existing
   `X-Target-URL` line, such as one a parent claudish session left in the environment, is
   replaced, so the gateway sees one target. Each session sends its own proxy URL, so one
   gateway serves every session and the proxy needs no fixed port.
@@ -311,6 +313,23 @@ Pane children (`create_session`, `team`) are claudish processes that read the sa
 (the parent's `--config` travels as `CLAUDISH_CONFIG`), so each one points its own Claude Code
 at the gateway with its own proxy URL.
 
-Limit: on a session that is not host-managed (a native route), a settings `env` block that sets
-`ANTHROPIC_BASE_URL` or `ANTHROPIC_CUSTOM_HEADERS` replaces these values, as described at the top
-of this file.
+On a session that keeps the user's login, which is not host-managed, a settings `env` block that
+sets `ANTHROPIC_BASE_URL` replaces the gateway URL and leaves `ANTHROPIC_CUSTOM_HEADERS` alone.
+Claude Code would then send the `X-Target-URL` line, and the caller token in it, to the address the
+settings name. So such a launch does not use the gateway: `runClaudeWithProxy` asks
+`settingsCredentialFindings` (`base-url`, and `unreadable` for a `--settings` value it cannot read).
+That reader knows only the base `managed-settings.json` of the managed tier, so the launch also reads
+the other managed sources with `readManagedPolicy` (`mcp-session/inherited-settings.ts`): the
+`managed-settings.d` drop-ins, the managed preference plists and `remote-settings.json`. There an
+empty base URL and a file too large to read count too (`managedBaseUrlFindings`). Only a launch with
+the gateway on that keeps the login reads them. On a finding the launch sets no `X-Target-URL` and
+no record. The startup line is then
+`harnessGateway is not used because <file> sets ANTHROPIC_BASE_URL`
+(`harnessGatewaySettingsConflict`). `ANTHROPIC_BASE_URL` stays the proxy URL, the one variable that
+holds the token, and the settings value replaces it whole. A host-managed session keeps the gateway:
+settings cannot replace its base URL.
+
+Limits on a session that keeps the login: a settings `env` block that sets
+`ANTHROPIC_CUSTOM_HEADERS` replaces the `X-Target-URL` line, as described at the top of this file.
+The settings are read once, at launch. A `claude` started by hand from inside a gateway session
+inherits the `X-Target-URL` line, and settings that apply only in its own directory are not checked.

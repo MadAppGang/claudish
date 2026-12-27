@@ -48,6 +48,7 @@ const { FollowTrigger, itemBindingKey } = await import("../auth/accounts/claude-
 const { claudeAccountNode } = await import("../auth/accounts/state-store.js");
 const { setClaudePriority } = await import("../auth/accounts/priority.js");
 const { fingerprintOf } = await import("../auth/accounts/token-store.js");
+const { flushUsageLedger } = await import("../auth/accounts/ledger/ledger-writer.js");
 const { H, INBOUND_BEARER, T, T_ACCESS, nativePoolSetup } = await import(
   "./shared/native-account-swap.test-helper.js"
 );
@@ -61,7 +62,10 @@ afterEach(() => {
   }) as unknown as typeof fetch;
   for (const setup of setups.splice(0)) setup.cleanup();
 });
-afterAll(() => {
+afterAll(async () => {
+  // A queued ledger row picks its directory when it is drained, so the rows still
+  // queued are written to the scratch directory before the environment is restored.
+  await flushUsageLedger();
   globalThis.fetch = originalFetch;
   setKeychainTestDeps(null);
   for (const [key, value] of savedEnv) {

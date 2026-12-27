@@ -1,7 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, Hono } from "hono";
-import { cors } from "hono/cors";
 import { isEffortLevel } from "./adapters/base-api-format.js";
 import { credentials } from "./auth/credentials/authority.js";
 import {
@@ -103,8 +102,9 @@ import {
   type WireMarkers,
   splitWireMarkers,
 } from "./providers/wire-markers.js";
+import { createProxyCallerGuard } from "./proxy-caller-guard.js";
 import { closeAllEpisodes } from "./recovery/coordinator.js";
-import { redactExactValues, redactForClient } from "./redact.js";
+import { acquireSigningLease, redactExactValues, redactForClient } from "./redact.js";
 import { warmPricingCache } from "./services/pricing-cache.js";
 import { resolveTokenFilePath } from "./session/token-file.js";
 import { resolveUpstreamUrl } from "./test-upstream.js";
@@ -285,6 +285,13 @@ export interface ProxyServerOptions {
    * Default `"other"`. The first proxy of a process decides it.
    */
   hostMode?: HostMode;
+  /**
+   * The token a caller must present (`proxy-caller-guard.ts`). Only `serve` sets
+   * it: its client is given the token separately and never sees `url`, so setting
+   * it also accepts the token as `Authorization: Bearer` or `x-api-key`. Absent ⇒
+   * a random token per proxy, accepted only in the path, as `url` carries it.
+   */
+  callerToken?: string;
 }
 
 /**
@@ -1103,8 +1110,11 @@ export async function createProxyServer(
     return getOpenRouterHandler(target, invocationMode, named);
   };
 
-  const app = new Hono();
-  app.use("*", cors());
+  // First, before the signing lease and the request count below: a refused request
+  // must hold no credential and must not count as model traffic.
+  const callerGuard = createProxyCallerGuard(options.callerToken);
+  const app = new Hono({ getPath: callerGuard.getPath });
+  app.use("*", callerGuard.middleware);
 
   // Signing-credential redaction (`redact.ts`): every request gets a lease, and
   // every credential value a handler signs with for it is registered there
@@ -1563,6 +1573,11 @@ export async function createProxyServer(
   // listen it is always set. `port` 0 means "pick a free one", so read it back.
   const resolvedPort = server.port ?? port;
 
+  // The caller token opens every credential this proxy signs with, so it is
+  // redacted by value for as long as the proxy accepts it.
+  const callerTokenLease = acquireSigningLease();
+  callerTokenLease.add([callerGuard.token]);
+
   log(`[Proxy] Server started on port ${resolvedPort}`);
 
   // Warm pricing cache in background (non-blocking)
@@ -1581,7 +1596,8 @@ export async function createProxyServer(
 
   return {
     port: resolvedPort,
-    url: `http://127.0.0.1:${resolvedPort}`,
+    // Holds the caller token: a secret, never logged or printed.
+    url: `http://127.0.0.1:${resolvedPort}/${callerGuard.token}`,
     modelRequestCount: () => modelRequestCount,
     ...(advisorPanel ? { advisorPanel } : {}),
     shutdown: async () => {
@@ -1601,6 +1617,7 @@ export async function createProxyServer(
       // This proxy's session totals end with it: its handlers' trackers wrote
       // the file keyed by `port`, and a later proxy on that port starts at zero.
       clearTokenFileTotals(resolveTokenFilePath(port));
+      callerTokenLease.release();
     },
     invalidateHandlerCache: (providerSlug?: string) => {
       if (!providerSlug) {

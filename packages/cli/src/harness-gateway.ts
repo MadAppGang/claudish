@@ -22,6 +22,7 @@
  */
 
 import { HarnessGatewayConfigSchema } from "./config-schema.js";
+import type { ManagedPolicy } from "./mcp-session/inherited-settings.js";
 import type { ClaudishProfileConfig } from "./profile-config.js";
 import { isLoopbackTarget } from "./test-upstream.js";
 
@@ -169,6 +170,42 @@ function displayUrl(url: string): string {
   } catch {
     return "the configured harnessGateway.url";
   }
+}
+
+/**
+ * Why a launch that keeps the user's login cannot use the gateway, as its startup
+ * line, or null when it can. A settings `env` block replaces that child's
+ * `ANTHROPIC_BASE_URL` and leaves its `ANTHROPIC_CUSTOM_HEADERS`, so an
+ * `X-Target-URL` line would send the proxy URL, which holds the caller token, to
+ * the address the settings name. Settings that cannot be read may do the same.
+ */
+export function harnessGatewaySettingsConflict(
+  findings: readonly { where: string; kind: string }[]
+): string | null {
+  const reasons = findings.flatMap(({ where, kind }) => {
+    if (kind === "base-url") return [`${where} sets ANTHROPIC_BASE_URL`];
+    if (kind === "unreadable") return [`${where} cannot be read and may set ANTHROPIC_BASE_URL`];
+    return [];
+  });
+  if (reasons.length === 0) return null;
+  return `harnessGateway is not used because ${[...new Set(reasons)].join("; ")}`;
+}
+
+/**
+ * What the managed policy sources do to the child's base URL, as findings for
+ * {@link harnessGatewaySettingsConflict}. Every source counts, since which of them
+ * Claude Code applies depends on the policy itself. So does an empty value, which
+ * may still replace the gateway URL, and a source too large to read.
+ */
+export function managedBaseUrlFindings(policy: ManagedPolicy): { where: string; kind: string }[] {
+  const setsBaseUrl = policy.objects.filter(({ value }) => {
+    const env = value.env as Record<string, unknown> | null | undefined;
+    return env?.ANTHROPIC_BASE_URL !== undefined;
+  });
+  return [
+    ...setsBaseUrl.map(({ path }) => ({ where: path, kind: "base-url" })),
+    ...policy.oversize.map((path) => ({ where: path, kind: "unreadable" })),
+  ];
 }
 
 /** The one startup line for a session that goes through the gateway. */

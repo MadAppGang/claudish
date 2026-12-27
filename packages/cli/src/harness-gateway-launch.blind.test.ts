@@ -205,7 +205,7 @@ describe.skipIf(process.platform === "win32")("REQ-5: harness gateway CLI launch
     expect(env.ANTHROPIC_BASE_URL).toBe(gatewayUrl);
     const targets = targetHeaderLines(env);
     expect(targets).toHaveLength(1);
-    expect(targets[0]).toMatch(/^X-Target-URL: http:\/\/127\.0\.0\.1:\d+$/);
+    expect(targets[0]).toMatch(/^X-Target-URL: http:\/\/127\.0\.0\.1:\d+\/clsh_[A-Za-z0-9_-]{43}$/);
     const proxyUrl = new URL(targets[0].slice("X-Target-URL: ".length));
     expect(Number(proxyUrl.port)).toBeGreaterThan(0);
     expect(Number(proxyUrl.port)).toBeLessThanOrEqual(65_535);

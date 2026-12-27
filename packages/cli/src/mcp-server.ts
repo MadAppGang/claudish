@@ -26,8 +26,8 @@ import {
 } from "./auth/accounts/allowance-report-schema.js";
 import { prehydrateCredentialsForSpawn } from "./auth/credentials/prehydrate.js";
 import { setCredentialPromptRole } from "./auth/credentials/prompt-role.js";
-import { realValueFor } from "./env-placeholder.js";
 import { writeFileAtomic } from "./fs-atomic.js";
+import { LOGIN_ONLY_SIGNING } from "./handlers/shared/anthropic-forward.js";
 import { detectFrontEnd } from "./herdr/front-end.js";
 import { loadHooksOnce } from "./hooks/index.js";
 import { type ProtocolStdout, isolateProtocolStdout } from "./hooks/output-capture.js";
@@ -354,9 +354,9 @@ async function getProxy(): Promise<ProxyServer> {
       process.env.OPENROUTER_API_KEY,
       undefined, // no default model — each call specifies its own
       false, // not monitor mode
-      realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY),
+      undefined, // no Anthropic key: a bare Claude name never reaches this proxy
       undefined, // no model map
-      { quiet: true, hostMode: "mcp" }
+      { quiet: true, hostMode: "mcp", nativeSigning: LOGIN_ONLY_SIGNING }
     );
     proxyInstance = proxy;
     return proxy;
@@ -379,9 +379,15 @@ function getProbeProxy(): Promise<ProxyServer> {
       process.env.OPENROUTER_API_KEY,
       undefined,
       false,
-      realValueFor("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY),
+      undefined, // no Anthropic key: a native link is never probed
       undefined,
-      { quiet: true, hooks: false, hostMode: "mcp", probeProxy: true }
+      {
+        quiet: true,
+        hooks: false,
+        hostMode: "mcp",
+        probeProxy: true,
+        nativeSigning: LOGIN_ONLY_SIGNING,
+      }
     );
   })().catch((err) => {
     // A later preflight may retry the start.

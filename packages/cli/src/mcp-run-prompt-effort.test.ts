@@ -57,7 +57,7 @@ beforeAll(async () => {
       // Tokenizer WebAssembly is loaded from an in-memory data URI, not the network.
       if (url.protocol === "data:") return originalFetch(input, init);
       if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" ||
-          url.pathname !== "/v1/messages" || init?.method !== "POST") {
+          !/^\\/clsh_[A-Za-z0-9_-]{43}\\/v1\\/messages$/.test(url.pathname) || init?.method !== "POST") {
         unexpectedFetches.push(url.href);
         throw new Error("Unexpected fetch: " + url.href);
       }
@@ -149,7 +149,8 @@ describe("runPromptViaProxy request effort at the proxy fetch boundary", () => {
 
   test.each([...LEVELS])("sends output_config.effort exactly as %s", (level) => {
     const request = captured.requests[LEVELS.indexOf(level) + 1];
-    expect(new URL(request.url).pathname).toBe("/v1/messages");
+    // The first segment is the proxy's caller token.
+    expect(new URL(request.url).pathname).toMatch(/^\/clsh_[A-Za-z0-9_-]{43}\/v1\/messages$/);
     expect(request.method).toBe("POST");
     expect(request.body).toEqual({
       model,

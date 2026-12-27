@@ -80,6 +80,10 @@ const TOKEN_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
   // Zhipu / GLM: <32 hex>.<16 alnum>
   { name: "zhipu", re: /\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b/g },
+  // claudish's own proxy caller token. No leading \b: a URL-encoded path puts a
+  // letter right before it (`%2Fclsh_`). Shorter than a whole token still matches,
+  // because a terminal screen can cut one at its edge.
+  { name: "claudish-caller", re: /clsh_[A-Za-z0-9_-]{16,}/g },
   // Authorization headers of any scheme
   { name: "bearer", re: /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9_.\-+/=]{12,}/g },
 ];
