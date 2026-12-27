@@ -342,7 +342,7 @@ export function compactUsageLedger(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, readFor } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -354,7 +354,13 @@ export function compactUsageLedger(
         prev = day;
         continue;
       }
-      const rolled = runSteps(rollupDaySteps(day, parseText(text), openAtStart));
+      const rows = parseText(text);
+      if (!readFor(day, rows)) {
+        carry = null;
+        prev = day;
+        continue;
+      }
+      const rolled = runSteps(rollupDaySteps(day, rows, openAtStart));
       atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
       result.rolledUp.push(day);
       carry = rolled.openAtEnd;
@@ -384,7 +390,7 @@ export async function compactUsageLedgerAsync(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, readFor } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -406,6 +412,11 @@ export async function compactUsageLedgerAsync(
         continue;
       }
       const rows = await runStepsAsync(parseTextSteps(text));
+      if (!readFor(day, rows)) {
+        carry = null;
+        prev = day;
+        continue;
+      }
       const rolled = await runStepsAsync(rollupDaySteps(day, rows, openAtStart));
       atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
       result.rolledUp.push(day);
@@ -437,11 +448,20 @@ function tryCompactLock(env: NodeJS.ProcessEnv): ReturnType<typeof acquireFileLo
   }
 }
 
-/** Closed (older than yesterday) raw days without an hourly file whose transcripts are read, ascending. */
+/**
+ * Closed (older than yesterday) raw days without an hourly file whose transcripts are read for every
+ * login item the feeder's cursor names, ascending. `readFor`, asked with such a day's rows, says
+ * whether they are read for every item the day itself names too.
+ */
 function compactionPlan(
   env: NodeJS.ProcessEnv,
   now: number
-): { closed: string[]; rawDays: string[]; todayStart: number } {
+): {
+  closed: string[];
+  rawDays: string[];
+  todayStart: number;
+  readFor: (day: string, rows: readonly LedgerRow[]) => boolean;
+} {
   const todayStart = dayStart(utcDay(now));
   const closedBefore = todayStart - DAY_MS;
   const rawDays = listDays(usageRawDir(env));
@@ -452,26 +472,37 @@ function compactionPlan(
       !exists(usageHourlyPath(day, env)) &&
       read(dayStart(day) + DAY_MS)
   );
-  return { closed, rawDays, todayStart };
+  const readFor = (day: string, rows: readonly LedgerRow[]) =>
+    read(
+      dayStart(day) + DAY_MS,
+      rows.flatMap((r) => (r.kind === "item-login" ? [r.item] : []))
+    );
+  return { closed, rawDays, todayStart, readFor };
 }
 
 /**
  * Whether the transcripts are read up to a day's end, or no longer waited for.
  * With no feeder cursor there is nothing to wait for. With one, every login item
- * it names must be read to that time; an item, or a cursor, with no read
- * interval is not read. {@link READ_WAIT_DAYS} after the end it is always true.
+ * it names must be read to that time, and every one in `dayItems`: a day's rows
+ * can name an item whose transcripts were never visited. An item, or a cursor,
+ * with no read interval is not read. {@link READ_WAIT_DAYS} after the end it is
+ * always true.
  */
-function readPast(env: NodeJS.ProcessEnv, now: number): (dayEnd: number) => boolean {
+function readPast(
+  env: NodeJS.ProcessEnv,
+  now: number
+): (dayEnd: number, dayItems?: readonly string[]) => boolean {
   const path = harnessCursorPath(env);
   if (!exists(path)) return () => true;
   const { files, read } = parseCursor(readTextSync(path) ?? "");
   const items = new Set(Object.keys(read));
   for (const { item } of Object.values(files)) if (item !== undefined) items.add(item);
-  const readTo =
-    items.size === 0
-      ? Number.NEGATIVE_INFINITY
-      : Math.min(...[...items].map((item) => read[item]?.to ?? Number.NEGATIVE_INFINITY));
-  return (dayEnd) => readTo >= dayEnd || now >= dayEnd + READ_WAIT_DAYS * DAY_MS;
+  const readTo = (item: string) => read[item]?.to ?? Number.NEGATIVE_INFINITY;
+  const cursorTo =
+    items.size === 0 ? Number.NEGATIVE_INFINITY : Math.min(...[...items].map(readTo));
+  return (dayEnd, dayItems = []) =>
+    now >= dayEnd + READ_WAIT_DAYS * DAY_MS ||
+    (cursorTo >= dayEnd && dayItems.every((item) => readTo(item) >= dayEnd));
 }
 
 /**

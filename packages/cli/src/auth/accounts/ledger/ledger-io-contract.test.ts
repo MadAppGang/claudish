@@ -378,6 +378,42 @@ describe("allowance ledger I/O contract (§2.1; L9–L14)", () => {
     });
   });
 
+  test("a closed day waits for a login item only its own rows name", async () => {
+    await isolated(async (dir, env) => {
+      const day = Date.UTC(2026, 9, 20);
+      const end = day + DAY;
+      const at = end + 2 * DAY;
+      const login = (item: string) =>
+        JSON.stringify({
+          v: 1,
+          kind: "item-login",
+          at: day + 1,
+          provider: "native-anthropic",
+          item,
+          accountId: "aaaaaaaaaaaa",
+          cause: "read",
+        });
+      mkdirSync(join(dir, "usage", "raw"), { recursive: true });
+      writeFileSync(rawPath(dir, day), `${login("0a1b2c3d")}\n${login("ffffffff")}\n`);
+      const cursor = (read: Record<string, { from: number; to: number }>) =>
+        writeFileSync(
+          join(dir, "usage", "harness-cursor.json"),
+          JSON.stringify({ version: 1, files: {}, read })
+        );
+      const first = { "0a1b2c3d": { from: 0, to: end } };
+      cursor(first);
+      expect(api.compactUsageLedger({ now: at, env }).rolledUp).toEqual([]);
+      expect((await compactUsageLedgerAsync({ now: at, env })).rolledUp).toEqual([]);
+      expect(existsSync(rawPath(dir, day))).toBe(true);
+      cursor({ ...first, ffffffff: { from: 0, to: end } });
+      expect((await compactUsageLedgerAsync({ now: at, env })).rolledUp).toEqual(["2026-10-20"]);
+
+      rmSync(join(dir, "usage", "hourly"), { recursive: true });
+      cursor(first);
+      expect(api.compactUsageLedger({ now: end + 7 * DAY, env }).rolledUp).toEqual(["2026-10-20"]);
+    });
+  });
+
   test("published hourly data takes precedence across a rename-before-unlink crash", async () => {
     await isolated(async (dir, env) => {
       const old = now - 31 * DAY;
