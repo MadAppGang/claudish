@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convertMessagesToOpenAI } from "../handlers/shared/format/openai-messages.js";
+import { CLIENT_OPENAI_TOOLS } from "../handlers/shared/format/openai-request-to-anthropic.js";
 import { PERSISTENCE_NOTE_TEXT as note } from "../handlers/shared/persistence-note.js";
 import { CARRIED_SIGNATURE_PREFIX } from "../handlers/shared/thinking-signature.js";
 import { CodexAPIFormat } from "./codex-api-format.js";
@@ -74,6 +75,58 @@ describe("#2027 Responses function tools", () => {
       { type: "function", strict: false, function: { ...wrapped.function, strict: true } },
     ]);
     expect(tools).toEqual([true, true, false, true].map((strict) => ({ ...flat, strict })));
+  });
+
+  test("strict switch: 0 keeps the legacy wire even when the client wrote a strict", () => {
+    process.env[strictEnv] = "0";
+    const clientTools = [{ type: "function", function: { ...wrapped.function, strict: true } }];
+    expect(
+      adapter.buildPayload({ [CLIENT_OPENAI_TOOLS]: clientTools }, [], [wrapped]).tools
+    ).toEqual([flat]);
+  });
+
+  test("strict default: a tool the OpenAI ingress rebuilt keeps the strict its client wrote", () => {
+    // The Anthropic shape has no `strict`, so the rebuilt tool carries none;
+    // the ingress converter keeps the client's definitions beside the body.
+    const tool = (name: string) => ({
+      type: "function",
+      function: { name, description: "d", parameters },
+    });
+    const rebuilt = (name: string, strict: unknown) => ({
+      type: "function",
+      name,
+      description: "d",
+      parameters,
+      strict,
+    });
+    const clientTools = [
+      tool("a"),
+      { ...tool("b"), function: { ...tool("b").function, strict: true } },
+      { ...tool("c"), strict: false },
+      // By presence, like a tool that carries it: the client's value passes untouched.
+      { ...tool("d"), function: { ...tool("d").function, strict: null } },
+      { type: "web_search", search_context_size: "low" },
+    ];
+    const { tools } = adapter.buildPayload(
+      { [CLIENT_OPENAI_TOOLS]: clientTools },
+      [],
+      [tool("a"), tool("b"), tool("c"), tool("d")]
+    );
+    expect(tools).toEqual([
+      rebuilt("a", false),
+      rebuilt("b", true),
+      rebuilt("c", false),
+      rebuilt("d", null),
+    ]);
+  });
+
+  test("strict default: the rebuilt tool's own strict wins; a lost key is the earlier reading", () => {
+    const clientTools = [{ type: "function", function: { ...wrapped.function, strict: true } }];
+    const ownFalse = { ...wrapped, function: { ...wrapped.function, strict: false } };
+    expect(
+      adapter.buildPayload({ [CLIENT_OPENAI_TOOLS]: clientTools }, [], [ownFalse]).tools
+    ).toEqual([{ ...flat, strict: false }]);
+    expect(adapter.buildPayload({}, [], [wrapped]).tools).toEqual([{ ...flat, strict: false }]);
   });
 
   test("strict switch: 0 is byte-identical to legacy, empty is on", () => {

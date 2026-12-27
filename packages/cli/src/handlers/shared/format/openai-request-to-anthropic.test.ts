@@ -1,5 +1,10 @@
 import { describe, test, expect } from "bun:test";
-import { convertOpenAIRequestToAnthropic } from "./openai-request-to-anthropic.js";
+import {
+  CLIENT_OPENAI_TOOLS,
+  clientToolStrict,
+  convertOpenAIRequestToAnthropic,
+  readClientTools,
+} from "./openai-request-to-anthropic.js";
 
 describe("convertOpenAIRequestToAnthropic", () => {
   test("passes model + stream through and defaults max_tokens", () => {
@@ -347,5 +352,68 @@ describe("#435 — request-side thinking controls reach the Anthropic `thinking`
   test("no thinking controls → no thinking field (pre-#435 behavior unchanged)", () => {
     const out = convertOpenAIRequestToAnthropic({ ...base });
     expect(out.thinking).toBeUndefined();
+  });
+});
+
+describe("#2027 — the strict a client wrote on its tools, carried for the Responses wire", () => {
+  const parameters = { type: "object", properties: { command: { type: "string" } }, required: ["command"] };
+  const tool = (name: string) => ({ type: "function", function: { name, description: "d", parameters } });
+  const clientTools = [
+    tool("a"),
+    { type: "function", function: { name: "b", description: "d", parameters, strict: true } },
+    { ...tool("c"), strict: false },
+    { type: "function", strict: true, function: { name: "d", description: "d", parameters, strict: false } },
+    { type: "function", function: { name: "e", description: "d", parameters, strict: null } },
+    { name: "legacy", parameters, strict: true },
+  ];
+
+  test("the Anthropic shape has no room for it: the converted body carries no strict", () => {
+    const out = convertOpenAIRequestToAnthropic({ model: "m", messages: [], tools: clientTools });
+    expect(out.tools.map((t: any) => Object.keys(t).sort())).toEqual(
+      clientTools.map(() => ["description", "input_schema", "name"])
+    );
+    // A strict tool leaves one trace, and it is not one a reader can tell from
+    // a schema the client closed itself.
+    expect(out.tools.map((t: any) => t.input_schema.additionalProperties)).toEqual([
+      undefined,
+      false,
+      undefined,
+      false,
+      undefined,
+      false,
+    ]);
+    expect(Object.getOwnPropertySymbols(out)).toEqual([]);
+    expect(JSON.stringify(out)).not.toContain("strict");
+  });
+
+  test("the hand-off key is not a string: whatever serializes a body cannot write it", () => {
+    expect(typeof CLIENT_OPENAI_TOOLS).toBe("symbol");
+    const body: Record<PropertyKey, unknown> = { model: "m" };
+    body[CLIENT_OPENAI_TOOLS] = clientTools;
+    expect(JSON.stringify(body)).toBe('{"model":"m"}');
+    expect(Object.keys(body)).toEqual(["model"]);
+  });
+
+  test("readClientTools carries the client's tools verbatim, and nothing when it declares none", () => {
+    expect(readClientTools({ tools: clientTools })).toBe(clientTools);
+    expect(readClientTools({ tools: [] })).toBeUndefined();
+    expect(readClientTools({})).toBeUndefined();
+    expect(readClientTools({ tools: "Bash" })).toBeUndefined();
+  });
+
+  test("clientToolStrict reads the client's explicit value by name, inside function first, by presence", () => {
+    expect(clientToolStrict(clientTools, "a")).toEqual({ has: false });
+    expect(clientToolStrict(clientTools, "b")).toEqual({ has: true, value: true });
+    expect(clientToolStrict(clientTools, "c")).toEqual({ has: true, value: false });
+    expect(clientToolStrict(clientTools, "d")).toEqual({ has: true, value: false });
+    expect(clientToolStrict(clientTools, "e")).toEqual({ has: true, value: null });
+    expect(clientToolStrict(clientTools, "legacy")).toEqual({ has: true, value: true });
+    expect(clientToolStrict(clientTools, "never_declared")).toEqual({ has: false });
+  });
+
+  test("nothing carried reads as no explicit value: a lost key, a non-array, a nameless tool", () => {
+    expect(clientToolStrict(undefined, "a")).toEqual({ has: false });
+    expect(clientToolStrict("Bash", "a")).toEqual({ has: false });
+    expect(clientToolStrict([{ type: "function", function: { parameters } }], "a")).toEqual({ has: false });
   });
 });

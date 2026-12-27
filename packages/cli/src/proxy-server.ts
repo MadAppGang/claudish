@@ -209,9 +209,11 @@ import { messageStartUsage } from "./handlers/shared/stream-parsers/message-star
 import {
   CLIENT_CHAT_TEMPLATE_REASONING_EFFORT_CONTEXT_KEY,
   CLIENT_RESPONSE_FORMAT_CONTEXT_KEY,
+  CLIENT_TOOLS_CONTEXT_KEY,
   convertOpenAIRequestToAnthropic,
   readClientChatTemplateReasoningEffort,
   readClientResponseFormat,
+  readClientTools,
 } from "./handlers/shared/format/openai-request-to-anthropic.js";
 import { anthropicMessageToChatCompletion, createOpenAIChatStreamFromAnthropic } from "./handlers/shared/anthropic-to-openai.js";
 import {
@@ -5243,6 +5245,13 @@ export async function createProxyServer(
       }
 
       const anthropicBody = convertOpenAIRequestToAnthropic(openaiBody);
+      // #2027 — same carriage for the `strict` a client wrote on its tools: the
+      // Anthropic tool shape has no room for it. ComposedHandler hands the
+      // client's `tools` to the adapter beside the body.
+      const clientTools = readClientTools(openaiBody);
+      if (clientTools !== undefined) {
+        (c as { set: (key: string, value: unknown) => void }).set(CLIENT_TOOLS_CONTEXT_KEY, clientTools);
+      }
       // #1872 — the client's depth knob is NOT folded into the converted body
       // (its keys and bytes stay today's). It rides the Hono Context and is
       // written back by ComposedHandler's 5a-ter on the OpenAI wire of a custom

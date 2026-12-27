@@ -236,6 +236,18 @@ skip a step that cannot honour thinking-off by itself (#431's step-skip covers `
 is the answer — the question is reopened if a second client shows the signature, or if this one
 cannot send a header.
 
+## A tool's `strict` (#2027)
+
+The Anthropic tool shape has no `strict`, so the converter drops it. #2028 sends `strict: false`
+on every Responses function tool that carries none, so a tool a client had marked strict left lax
+(measured 27/12 on `60f04e2a7`). Same carriage as the two fields below: the route puts the
+client's `tools` in the Hono Context (`CLIENT_TOOLS_CONTEXT_KEY`), `ComposedHandler` hands them to
+the adapter beside the body under a Symbol key (`CLIENT_OPENAI_TOOLS` — never serialized), and the
+Responses adapter uses the value the client wrote for a rebuilt tool that carries none of its own:
+inside `function` first, else on the envelope, by presence. No other wire changes, and
+`CLAUDISH_CODEX_TOOL_STRICT_FALSE=0` still writes the legacy wire. Pins:
+`proxy-server-codex-tool-strict-route.test.ts` (both ingresses; the native lane carries no trace).
+
 ## Structured outputs: `response_format` (#1993)
 
 Until #1993 the converter never read `response_format`: a `json_schema` ask was answered in free

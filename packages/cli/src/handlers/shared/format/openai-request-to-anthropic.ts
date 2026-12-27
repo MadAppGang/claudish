@@ -129,6 +129,62 @@ function mapTools(tools: any[] | undefined): any[] | undefined {
 }
 
 /**
+ * #2027 — the client's own tool definitions of an OpenAI-ingress request,
+ * handed to an adapter BESIDE its transform copy of the body. The Anthropic
+ * tool shape has no room for a function tool's `strict`, so `mapTools` drops
+ * it; the Responses wire needs it back (#2028 sends an absent `strict` as
+ * `false`, which turned an explicitly strict tool into a lax one on that
+ * ingress — measured 27/12 on main).
+ *
+ * A Symbol key, on purpose: never enumerated, never written by
+ * `JSON.stringify` — it cannot reach an upstream wire, and an adapter that
+ * does not read it (every lane but Responses) never sees it. Its absence means
+ * "nothing carried" and is the earlier reading.
+ */
+export const CLIENT_OPENAI_TOOLS = Symbol("claudish.clientOpenAITools");
+
+/**
+ * #2027 — the `strict` a client wrote on its tools (`/v1/chat/completions`).
+ * Same carriage as #1872 and #1993, for the same reason: the converted
+ * (Anthropic) body has no room for it. The route puts the client's `tools` in
+ * the Hono Context under this key; ComposedHandler hands them to the adapter
+ * beside the body ({@link CLIENT_OPENAI_TOOLS}).
+ */
+export const CLIENT_TOOLS_CONTEXT_KEY = "claudishClientTools";
+
+/**
+ * #2027 — the client's `tools` to carry, read off the ORIGINAL OpenAI body;
+ * `undefined` when it declares none (the route then sets no Context key).
+ */
+export function readClientTools(openai: { tools?: unknown }): unknown[] | undefined {
+  return Array.isArray(openai?.tools) && openai.tools.length > 0 ? openai.tools : undefined;
+}
+
+/**
+ * The explicit `strict` the client wrote for the tool named `name`, read from
+ * {@link CLIENT_OPENAI_TOOLS}: inside `function` first, else on the envelope,
+ * BY PRESENCE — the order and the rule the Responses adapter applies to a tool
+ * that carries it. `has` is false when the client wrote none, when no tool of
+ * that name is found, or when nothing was carried.
+ */
+export function clientToolStrict(
+  clientTools: unknown,
+  name: string
+): { has: boolean; value?: unknown } {
+  if (!Array.isArray(clientTools)) return { has: false };
+  for (const t of clientTools) {
+    // Same tolerance as `mapTools`: a wrapped tool, a flat function tool, or a
+    // legacy `functions[]` entry.
+    const fn = t?.function ?? (t?.type === "function" ? t : null);
+    const def = fn ?? t;
+    if (def?.name !== name) continue;
+    const own = [fn, t].find((level) => level && Object.hasOwn(level, "strict"));
+    return own ? { has: true, value: own.strict } : { has: false };
+  }
+  return { has: false };
+}
+
+/**
  * #1872 — the value a client wrote under `chat_template_kwargs.reasoning_effort`
  * is the endpoint's OWN depth knob, not OpenAI's budget knob. The converter
  * below must not fold it into the #435 `thinking` budget ladder (it would size

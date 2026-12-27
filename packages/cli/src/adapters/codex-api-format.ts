@@ -12,8 +12,12 @@
  */
 
 import { BaseAPIFormat, type AdapterResult, matchesModelFamily } from "./base-api-format.js";
-import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-tools.js";
+import {
+  CLIENT_OPENAI_TOOLS,
+  clientToolStrict,
+} from "../handlers/shared/format/openai-request-to-anthropic.js";
 import { carriedSignaturesOf } from "../handlers/shared/format/openai-messages.js";
+import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-tools.js";
 import { PERSISTENCE_NOTE_TEXT } from "../handlers/shared/persistence-note.js";
 import { codexReasoningReplayEnabled } from "../handlers/shared/thinking-signature.js";
 import { log } from "../logger.js";
@@ -269,11 +273,18 @@ export class CodexAPIFormat extends BaseAPIFormat {
       // Responses normalizes absent strict to strict mode. Bash then echoes all
       // five fields as required, so the model fills in run_in_background.
       const defaultNonStrict = process.env.CLAUDISH_CODEX_TOOL_STRICT_FALSE !== "0";
+      // The OpenAI ingress rebuilds its tools on the Anthropic shape, which has
+      // no `strict`: what the client wrote sits beside the body (#2027).
+      const clientTools = claudeRequest?.[CLIENT_OPENAI_TOOLS];
       payload.tools = tools.map((tool: any) => {
         if (tool.type !== "function") return tool;
         if (tool.function) {
           // A client may set strict inside `function` (Chat Completions) or on the envelope.
-          const own = [tool.function, tool].find((level) => Object.hasOwn(level, "strict"));
+          let own = [tool.function, tool].find((level) => Object.hasOwn(level, "strict"));
+          if (!own && clientTools) {
+            const carried = clientToolStrict(clientTools, tool.function.name);
+            if (carried.has) own = { strict: carried.value };
+          }
           return {
             type: "function",
             name: tool.function.name,

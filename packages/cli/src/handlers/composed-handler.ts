@@ -40,7 +40,9 @@ import { countReplayedReasoningItems } from "../adapters/codex-api-format.js";
 import { resolveInlineSystemMessages } from "./shared/format/inline-system.js";
 import {
   CLIENT_CHAT_TEMPLATE_REASONING_EFFORT_CONTEXT_KEY,
+  CLIENT_OPENAI_TOOLS,
   CLIENT_RESPONSE_FORMAT_CONTEXT_KEY,
+  CLIENT_TOOLS_CONTEXT_KEY,
   responseFormatNotSentLine,
 } from "./shared/format/openai-request-to-anthropic.js";
 import { createStreamingResponseHandler } from "./shared/stream-parsers/openai-sse.js";
@@ -812,6 +814,16 @@ export class ComposedHandler implements ModelHandler {
     this.pendingFallbackMeta = undefined;
     // 1. Transform incoming Claude-format request
     const { claudeRequest, droppedParams } = transformOpenAIToClaude(payload);
+
+    // #2027 — the `strict` a client wrote on its tools at the OpenAI ingress.
+    // The route carries the client's `tools` in the Context: the Anthropic tool
+    // shape has no room for the field, so neither the converted body nor this
+    // transform copy holds it. They are handed to the adapter beside the body,
+    // and only the Responses adapter reads them — an absent `strict` leaves
+    // `false` there (#2028), so an explicit one must arrive. Inert on
+    // `/v1/messages`: that route sets no key.
+    const clientTools = (c as { get?: (key: string) => unknown })?.get?.(CLIENT_TOOLS_CONTEXT_KEY);
+    if (clientTools !== undefined) claudeRequest[CLIENT_OPENAI_TOOLS] = clientTools;
 
     // 2. Get adapter and reset state
     const adapter = this.getAdapter();
