@@ -235,8 +235,8 @@ export type AllowanceView = {
   /** what the drawn path serves per hour for the coming week, from the one simulation run */
   hourly?: AllowanceHourly;
   /**
-   * this machine's own tokens per past hour, from its ledger, every account summed (the report's
-   * `usage`): the past beside a forecast in tokens whose level came from that ledger. `used[i]`
+   * this machine's own tokens per past hour, from its ledger, every account and the use of no known
+   * account summed (the report's `usage`): the past beside a forecast in tokens whose level came from that ledger. `used[i]`
    * covers the hour from `start` + i hours (ms). null: such a forecast without the ledger's hours,
    * so no past is drawn; absent: the forecast's level came from the windows, and the past is the
    * drop in `history`

@@ -2094,7 +2094,8 @@ function reportUnit(unit: "cu" | "account-fraction"): "tok" | "account-fraction"
  * positive cell at least 1 so a served hour never reads as idle. Every
  * `accounts[]` entry first, in its order (all zeros when unused), then any
  * other account that served in the span, by `order` then id. Censored minutes
- * are sparse `[cell, minutes]` pairs, minutes that round to 0 omitted.
+ * are sparse `[cell, minutes]` pairs, minutes that round to 0 omitted; the use
+ * no account is known to have served, sparse `[cell, cu]` pairs where there is any.
  */
 function usageView(
   s: AllowanceState,
@@ -2113,6 +2114,9 @@ function usageView(
     const m = Math.min(60, Math.round(minutes));
     if (m > 0) censored.push([i, m]);
   });
+  const noAccount = grid.noAccountCu.flatMap((cu, i): [number, number][] =>
+    cu > 0 ? [[i, cell(cu)]] : []
+  );
   return {
     start: iso(grid.start),
     stepHours: 1,
@@ -2126,6 +2130,7 @@ function usageView(
       })),
       ...others.map((a) => ({ accountId: a.account, cu: a.cu.map(cell) })),
     ],
+    ...(noAccount.length > 0 ? { noAccount } : {}),
     censored,
   };
 }

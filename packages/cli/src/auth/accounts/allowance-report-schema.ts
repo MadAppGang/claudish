@@ -378,6 +378,10 @@ const trajectorySchema = z.object({
  * hour the ledger has a row for, clamped to `start`; an earlier zero means
  * claudish was not recording yet. Added within v1; absent from a report of an
  * older claudish.
+ *
+ * `noAccount` lists `[cell, cu]` (ascending) of what the pool used and no
+ * account is known to have served: in no `accounts[]` cell, and part of the
+ * hour's total. Absent when there is none, and from an older claudish.
  */
 const usageSchema = z.object({
   start: iso,
@@ -391,6 +395,9 @@ const usageSchema = z.object({
       cu: z.array(z.number().int().min(0)).length(336),
     })
   ),
+  noAccount: z
+    .array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1)]))
+    .optional(),
   censored: z.array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1).max(60)])),
 });
 

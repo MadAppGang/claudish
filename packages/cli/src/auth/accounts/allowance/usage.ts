@@ -7,6 +7,9 @@
  *   at its hour's middle, so `hourOf` puts it in the right cell. Sessions are
  *   not the source: they are dropped after SESSION_TTL_D idle days and at
  *   SESSIONS_MAX, so they do not cover 14 days.
+ * - **No account.** Use the pool had and no account is known to have served
+ *   (`HourBucket.noAccountCu`) has its own cells, so all the cells of an hour
+ *   add up to the demand the rates are measured on.
  * - **Censoring is pool-wide** (`state.ts`): a censored cell's cu is what was
  *   SERVED, so a zero there means blocked, not idle. An interval still open
  *   (`censorOpenAt`) is projected up to `now` here, never written to the
@@ -41,9 +44,12 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
     return { account: a.id, order: a.order, enabled: a.enabled, cu };
   });
   const censoredMinutes = new Array<number>(cells).fill(0);
+  const noAccountCu = new Array<number>(cells).fill(0);
   for (const bucket of s.demand) {
-    if (bucket.hour < start || bucket.hour >= end || bucket.censoredMinutes <= 0) continue;
+    if (bucket.hour < start || bucket.hour >= end) continue;
     const i = cellOf(bucket.hour);
+    noAccountCu[i] = (noAccountCu[i] ?? 0) + (bucket.noAccountCu ?? 0);
+    if (bucket.censoredMinutes <= 0) continue;
     censoredMinutes[i] = Math.min(60, (censoredMinutes[i] ?? 0) + bucket.censoredMinutes);
   }
   const open = s.censorOpenAt;
@@ -61,6 +67,7 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
     start,
     hours: cells,
     accounts,
+    noAccountCu,
     censoredMinutes,
     coveredFrom: recorded === null ? null : Math.max(recorded, start),
   };

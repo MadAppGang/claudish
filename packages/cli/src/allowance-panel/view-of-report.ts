@@ -389,21 +389,31 @@ function hourlyOf(raw: unknown, byId: Numbering): AllowanceHourly | null {
 
 /**
  * The report's `usage` → the view's `pastUse`: the ledger's tokens per hour, summed over every
- * account it lists. An account the view does not list counts too: its use is in the forecast's
- * level. A cell that is no positive number adds nothing; null when absent or its start does not decode.
+ * account it lists and the use of no known account. An account the view does not list counts too:
+ * all of it is in the rates and the forecast's level. A cell that is no positive number adds nothing; null when absent or its start does not decode.
  */
 function pastUseOf(raw: unknown): AllowanceView["pastUse"] {
   if (raw === null || typeof raw !== "object") return null;
-  const r = raw as { start?: unknown; stepHours?: unknown; accounts?: unknown };
+  const r = raw as {
+    start?: unknown;
+    stepHours?: unknown;
+    accounts?: unknown;
+    noAccount?: unknown;
+  };
   const start = typeof r.start === "string" ? time(r.start) : null;
   if (start === null || r.stepHours !== 1 || !Array.isArray(r.accounts)) return null;
   const used: number[] = [];
+  const add = (i: number, v: unknown) => {
+    const tokens = typeof v === "number" ? num(v) : null;
+    used[i] = (used[i] ?? 0) + Math.max(0, tokens ?? 0);
+  };
   for (const a of r.accounts as ({ cu?: unknown } | null)[]) {
-    if (!Array.isArray(a?.cu)) continue;
-    a.cu.forEach((v: unknown, i) => {
-      const tokens = typeof v === "number" ? num(v) : null;
-      used[i] = (used[i] ?? 0) + Math.max(0, tokens ?? 0);
-    });
+    if (Array.isArray(a?.cu)) a.cu.forEach((v: unknown, i) => add(i, v));
+  }
+  if (Array.isArray(r.noAccount)) {
+    for (const pair of r.noAccount as unknown[]) {
+      if (Array.isArray(pair) && pair[0] in used) add(pair[0], pair[1]);
+    }
   }
   return { start, used };
 }

@@ -304,6 +304,8 @@ export interface HourBucket {
   /** The hour's start. */
   hour: Ms;
   cu: number;
+  /** The part of `cu` an account of the pool served and which one is not known; absent = none. */
+  noAccountCu?: number;
   n: number;
   /** Minutes of the hour the POOL was unavailable (§1.4), at most 60. */
   censoredMinutes: number;
@@ -379,6 +381,8 @@ export interface UsageGrid {
   hours: number;
   /** Every account in the state, each with `hours` cells; ordering is the shell's. */
   accounts: { account: AccountId; order: number; enabled: boolean; cu: number[] }[];
+  /** The pool's use no account is known to have served, `hours` cells: in no account's cells. */
+  noAccountCu: number[];
   /**
    * Minutes of each cell the POOL had no eligible account, `hours` cells, at
    * most 60: the sealed minutes plus an interval still open, up to `now`.
