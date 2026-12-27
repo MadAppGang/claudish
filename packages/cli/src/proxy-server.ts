@@ -256,6 +256,15 @@ import {
   persistenceNoteArmed,
 } from "./handlers/shared/persistence-note.js";
 import {
+  COMPACTION_NOTE_TEXT,
+  announceCompactionNote,
+  appendCompactionNoteOnce,
+  compactionNoteAppliesTo,
+  compactionNoteArmed,
+  hasClientCompactInstructions,
+  isCondensationRequest,
+} from "./handlers/shared/compaction-note.js";
+import {
   acquireLastStepCapSlot,
   readLastStepCap,
 } from "./handlers/shared/last-step-rate-cap.js";
@@ -2084,6 +2093,40 @@ export async function createProxyServer(
     }
   };
 
+  /** #2030: the compaction note for the CONCRETE this attempt serves when the
+   * request is a condensation. #1751's gate grammar and key (the served
+   * concrete, never the id the client asked for), its own trigger: the last
+   * user message carries both markers of `is_compaction`. The paragraph goes
+   * at the end of that message's last text block, on a copy. Returns what the
+   * caller restores `body.messages` to, or null when nothing was appended —
+   * gate off, an unlisted target, an ordinary request, or a request that
+   * already carries the client's own `## Compact Instructions` section. Never
+   * throws. Request side only: the routes' `logRequest` (the capture) has
+   * already run when the cascade loop calls this. */
+  const applyCompactionNote = (
+    body: { messages?: unknown },
+    concrete: string | undefined
+  ): { restoreTo: unknown } | null => {
+    try {
+      if (!compactionNoteAppliesTo(concrete)) return null;
+      // An ordinary message is never touched, and the user's own text wins.
+      if (!isCondensationRequest(body) || hasClientCompactInstructions(body)) return null;
+      const messagesBefore = body.messages; // read BEFORE the append
+      if (concrete && announceCompactionNote(concrete)) {
+        log(
+          `[CompactionNote] ${concrete} — the compaction note rides the condensation request (#2030)`,
+          true // forceConsole — once per served concrete per process, countable
+        );
+      }
+      return appendCompactionNoteOnce(body, COMPACTION_NOTE_TEXT)
+        ? { restoreTo: messagesBefore }
+        : null;
+    } catch {
+      // The note is advisory — never let it fail the request.
+      return null;
+    }
+  };
+
   const handleWithCascade = async (
     c: Context,
     body: any,
@@ -2900,6 +2943,12 @@ export async function createProxyServer(
       // bare value: `undefined` is a legitimate "before" (a request with no
       // `system`), and must not read as "nothing to restore".
       let systemBeforeNotes: { restoreTo: unknown } | null = null;
+      // #2030: what `messages` was before THIS attempt's compaction note, or
+      // null when it appended none. Iteration-level for the same two reasons:
+      // the attempt's own failure restore and the #431 skip block below (a
+      // skip answers 200) both hand the client's messages back to the next
+      // attempt. An object for the same cause as `systemBeforeNotes`.
+      let compactionNoteRestore: { restoreTo: unknown } | null = null;
       if (budgetSynthResponse) {
         response = budgetSynthResponse;
       } else {
@@ -3048,6 +3097,22 @@ export async function createProxyServer(
         }
         // Both notes are applied: from here the skip path below can restore.
         if (servingNote || persistenceApplied) systemBeforeNotes = { restoreTo: systemBeforeNote };
+        // #2030: the compaction note — a condensation request only, on a listed
+        // served concrete. Same key as the persistence note (the concrete this
+        // attempt serves), same lifetime: restored below when the attempt
+        // fails or skips, so the next attempt never inherits it. It edits the
+        // last user message, not `system`, hence its own restore holder.
+        if (compactionNoteArmed()) {
+          compactionNoteRestore = applyCompactionNote(
+            body,
+            attemptConcreteNow ??
+              resolveNominalTarget(
+                cascadeRoleJumped && role ? role : requestedModel,
+                scopedPin,
+                nominalMachine
+              ).target
+          );
+        }
         // #1259 C — read the tag BEFORE the attempt, write the Context AFTER it:
         // the entry then describes the attempt whose response goes back. A
         // reroute that failed is cleared here, so a later cascade step that
@@ -3140,6 +3205,8 @@ export async function createProxyServer(
         }
         setNativeSubstitutionForNotices(c, nativeSubstitution && response.ok ? nativeSubstitution : undefined);
         if ((servingNote || persistenceApplied) && !response.ok) body.system = systemBeforeNote;
+        // #2030: the compaction note has the same failure restore.
+        if (compactionNoteRestore && !response.ok) body.messages = compactionNoteRestore.restoreTo;
         if (pinnedModel && !response.ok) body.model = modelBeforePin;
       }
       if (releaseBudget && response) {
@@ -3202,6 +3269,8 @@ export async function createProxyServer(
           // step (#1773). A note never outlives the attempt that earned it.
           // Idempotent on a `busy` 529: the failure restore above already ran.
           if (systemBeforeNotes) body.system = systemBeforeNotes.restoreTo;
+          // #2030: the same take-back for the compaction note.
+          if (compactionNoteRestore) body.messages = compactionNoteRestore.restoreTo;
           // ── #681 — context-skip → enter the SONNET cascade ────────────────
           // A context overflow on a NON-sonnet walk means this request's size
           // class outruns the remaining rungs of its own role (they trend
@@ -3688,6 +3757,11 @@ export async function createProxyServer(
               // below unless this step served. Gate off or an unlisted target
               // ⇒ nothing is appended (`applyPersistenceNote` reads the gate).
               const walkPersistenceApplied = applyPersistenceNote(body, target.concrete);
+              // #2030: the compaction note on the walk's target too — same key
+              // (the walk's concrete), same trigger (a condensation request),
+              // same lifetime: restored below unless this step served.
+              const messagesBeforeNote = body.messages;
+              const walkCompactionNote = applyCompactionNote(body, target.concrete);
               let walkNoteServed = false;
               try {
                 const targetHandler = await getHandlerForRequest(
@@ -3809,6 +3883,8 @@ export async function createProxyServer(
                 if ((walkServingNote || walkPersistenceApplied) && !walkNoteServed) {
                   body.system = systemBeforeNote;
                 }
+                // #2030: the compaction note shares that lifetime.
+                if (walkCompactionNote && !walkNoteServed) body.messages = messagesBeforeNote;
               }
             };
             const firstAttempt = await attemptWalkStep(walk);

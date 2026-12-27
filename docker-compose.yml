@@ -455,6 +455,13 @@ services:
       # request; a NEW value enters a container only at its next recreate.
       - CLAUDISH_ENDPOINT_TOKEN_BUDGET_VLLM_MYIA=${CLAUDISH_ENDPOINT_TOKEN_BUDGET_VLLM_MYIA:-}
       - CLAUDISH_ENDPOINT_BIG_LIMIT_VLLM_MYIA=${CLAUDISH_ENDPOINT_BIG_LIMIT_VLLM_MYIA:-}
+      # #2030 — compaction-note gate: the list of SERVED-model patterns (same
+      # grammar as CLAUDISH_PERSISTENCE_NOTE_MODELS above, e.g.
+      # `vllm-myia@swift-1.5*`) that get the `## Compact Instructions` paragraph
+      # appended to a CONDENSATION request's last user message — that request
+      # only, request side only. Unset or empty = OFF (default). Read per
+      # request; a value enters a container only at its drained recreate (#310).
+      - CLAUDISH_COMPACTION_NOTE_MODELS=${CLAUDISH_COMPACTION_NOTE_MODELS:-}
       # #553 defect 2 — kill switch for the `!own` step class: "0" reverts every
       # own-capacity step to the default (quota-sized) backoff ladder while the
       # suffix stays parseable. Empty = own ladders ON. Read at config load.

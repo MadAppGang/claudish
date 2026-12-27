@@ -69,6 +69,26 @@ So the lever is the **number** of compactions, not where they run:
   mid-flight to the silence between cron cycles — a user decision, not applied by this document;
 - the **effort** the compaction inherits from the session (same effort as the working turn).
 
+## The compaction note (#2030)
+
+A lane served by a local model writes a longer summary at each condensation (6k → 51k tokens over a
+session) and never drops finished work; the summary is re-read on every later request, so its length
+is paid each time. Replayed on four real condensations (26–27/12), one `## Compact Instructions`
+paragraph appended to the condensation request gave summaries **3.7 to 6.6 times shorter** and
+**2.7 to 6.6 times faster**, with 36 of the 41 identifiers the lanes went on to use still there (at
+least one of the 5 is lost without the paragraph too; claudish#2030). The proxy adds it behind
+`CLAUDISH_COMPACTION_NOTE_MODELS` — a list of served-model
+patterns in the grammar of `CLAUDISH_PERSISTENCE_NOTE_MODELS` (#1751), **unset = inert** — matched
+on the concrete that serves, after the cascade. It goes **only to a condensation request**, recognised
+exactly as the census recognises one (both markers in the last user message's text), and at the end
+of that message's last text block; an ordinary message is never touched, and a request that already
+carries a `## Compact Instructions` section of the user's gets nothing — the client's built-in prompt
+shows that form only as an `<example>`, which is not counted. It is request side only: never in the
+client's answer, and never in the capture, which is written before it is appended — so the census
+keeps reading the client's body. Activating it on the hub is a drained recreate (#310). Module:
+`packages/cli/src/handlers/shared/compaction-note.ts`; pins: `compaction-note.test.ts` and
+`proxy-server-compaction-note-route.test.ts`.
+
 ## Running the census
 
 ```text
