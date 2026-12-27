@@ -474,11 +474,16 @@ export const allowanceReportSchema = z.object({
      * (resolution about 6 %; a lower bound when capped at 64 × the refill
      * throughput). Reported whenever `status` is `ok`, also while `long` is null
      * (the ledger is shorter than its half-life); null under
-     * `insufficient-evidence`, or in `account-fraction` without a ledger rate.
-     * Before this widening it was set only under an active alert, and in
-     * `account-fraction` it was in window fractions per hour.
+     * `insufficient-evidence`, or while the forecast runs in account fractions
+     * (no measured account size): its demand is then no rate in tokens.
      */
     sustainable: nonNegative.nullable(),
+    /**
+     * Claude only: the accounts' sizes are measured, so the forecast ran in tokens. False: it ran in
+     * account fractions, whose rates, gaps and switch times do not follow the ledger's tokens.
+     * Absent for Codex and from an older claudish.
+     */
+    sized: z.boolean().optional(),
     /**
      * Claude only: the time up to which Claude Code's own usage is read from its transcripts, the
      * earliest of the login items the pool uses. Null while one of them is not read yet. The rates

@@ -1,7 +1,8 @@
 /**
- * Whether Claude Code's usage is read far enough for a forecast (the report's `burn.readTo`), and
- * the view without its forecast while it is not: a rate, a pace or a switch time computed from use
- * that is still to be read is wrong, so none is drawn. **Pure**: no I/O, no clock.
+ * Whether the panel has what a forecast needs: Claude Code's usage read far enough (the report's
+ * `burn.readTo`) and the accounts' sizes measured (`burn.sized`). While either is missing, the view
+ * without its forecast: a pace or a switch time computed from use still to be read, or from no size,
+ * is wrong, so none is drawn. **Pure**: no I/O, no clock.
  */
 
 import type { AllowanceView } from "./view.js";
@@ -16,17 +17,25 @@ export function usageUnread(view: AllowanceView, now: number): boolean {
   return to === null || now - to > USAGE_READ_FRESH_MS;
 }
 
+/** Is there no forecast to draw at `now`: the usage unread, or the accounts' sizes not measured? */
+export function forecastHeld(view: AllowanceView, now: number): boolean {
+  return usageUnread(view, now) || view.usageSized === false;
+}
+
 /**
- * The view as it is drawn at `now`: itself, or while the usage is unread, itself with no gap, rate,
- * safe pace, accounts to add, takeover or other forecast. What was read of the accounts stays: their
- * windows, refills and history, `blockedNow` and `switchBlocked`.
+ * The view as it is drawn at `now`: itself, or while its forecast is held (forecastHeld), itself
+ * with no gap, safe pace, accounts to add, takeover or other forecast, and while the usage is unread
+ * no rate either. What was read of the accounts stays: their windows, refills and history,
+ * `blockedNow`, `switchBlocked` and the switching rule's next account.
  */
 export function drawnView(view: AllowanceView, now: number): AllowanceView {
-  if (!usageUnread(view, now)) return view;
+  if (!forecastHeld(view, now)) return view;
   return {
     ...view,
     gaps: [],
-    rate: { short: null, long: null, week: null, weekHours: null, safe: null },
+    rate: usageUnread(view, now)
+      ? { short: null, long: null, week: null, weekHours: null, safe: null }
+      : { ...view.rate, safe: null },
     accountsNeeded: null,
     switches: null,
     forecast: [],

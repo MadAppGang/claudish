@@ -426,7 +426,8 @@ function liveMiniCells(window: AllowanceWindow, c: AllowanceColors): PaneSegment
  * `columns − SHOW_CELLS − 1`. Short of room, the ruler narrows to 12 cells of line, then goes;
  * then the minis, the chip, the gauge, and last the rate's `/h`; without a ruler `cells` is less.
  * Null while the report is not `ok`, below 20 columns, or when nothing is left to draw. While the
- * usage is unread (`drawnView`) there is no gauge or rate, and no takeover or gap on the ruler.
+ * forecast is held (`drawnView`) there is no gauge, takeover or gap, and no rate while the usage is
+ * unread.
  */
 export function allowanceRow(
   given: AllowanceView,

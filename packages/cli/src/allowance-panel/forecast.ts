@@ -43,7 +43,7 @@ import {
   verdictColor,
 } from "./row.js";
 import { EXHAUSTED_TINTS, exhaustedTintOf } from "./switch-at-scale.js";
-import { drawnView, usageUnread } from "./usage-read.js";
+import { drawnView, forecastHeld, usageUnread } from "./usage-read.js";
 import type {
   AllowanceHistory,
   AllowanceSpan,
@@ -523,8 +523,8 @@ function quietBlock(said: string | null, speedo: PaneLine, c: AllowanceColors): 
  * colour (red when critical, amber when warn), `likely` and LIKELY_DOTS dots (pGap in tenths, lit
  * in that colour), then claudish's remedy, bold, on its own indented line. With more alerts, one
  * line counts them: `and <n> more this week, the longest <duration>`, dim, or red when any of them
- * is critical. Each wrapped at a word to `columns`. [] with neither, and no alert while the usage
- * is unread.
+ * is critical. Each wrapped at a word to `columns`. [] with neither, and no alert while the
+ * forecast is held (forecastHeld).
  */
 export function gapLines(
   view: AllowanceView,
@@ -602,17 +602,21 @@ function localTime(at: number): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-/** Why the panel has no forecast while the usage is unread, in amber, wrapped to `columns`; [] else. */
-export function unreadUsageLines(
+/**
+ * Why the panel has no forecast, in amber, wrapped to `columns`: the usage is unread, else the
+ * accounts' sizes are not measured. [] with a forecast.
+ */
+export function heldForecastLines(
   view: AllowanceView,
   now: number,
   c: AllowanceColors,
   columns: number = Number.POSITIVE_INFINITY
 ): PaneLine[] {
-  if (!usageUnread(view, now)) return [];
+  if (!forecastHeld(view, now)) return [];
   const to = view.usageReadTo ?? null;
-  const said =
-    to === null
+  const said = !usageUnread(view, now)
+    ? "The accounts' sizes are not measured yet; the forecast returns when they are."
+    : to === null
       ? "Claude Code's usage is not read yet; the forecast returns when it is."
       : `Claude Code's usage is read up to ${localTime(to)}; the forecast returns when the rest is read.`;
   return flow(
@@ -899,7 +903,7 @@ function nameChip(view: AllowanceView, n: number, c: AllowanceColors): PaneLine 
 /**
  * The card's speedometer, as the band draws its pace: the G4 gauge (gaugeCells), a space, the
  * short rate (rateCells, in the colour of the gauge's lit tip), then `safe <rate>` dim. [] while
- * the rate or the safe pace is missing, as the band then draws no gauge, or the usage is unread.
+ * the rate or the safe pace is missing, as the band then draws no gauge, or the forecast is held.
  */
 export function speedometer(
   view: AllowanceView,
@@ -935,7 +939,7 @@ export function speedometer(
  * with no arrow, noSwitchText (where it says anything) in place of the digits and the side column,
  * the speedometer (the big one where it fits, else the small one below), and the same chart.
  *
- * [] while the usage is unread: unreadUsageLines says why.
+ * [] while the forecast is held: heldForecastLines says why.
  */
 export function switchCardLines(
   view: AllowanceView,
@@ -944,7 +948,7 @@ export function switchCardLines(
   c: AllowanceColors,
   opts: CardOptions = {}
 ): PaneLine[] {
-  if (usageUnread(view, now)) return [];
+  if (forecastHeld(view, now)) return [];
   const s = nextSwitch(view, now);
   const width = Math.min(CARD_MAX, columns - INDENT.length);
   if (width < CARD_MIN) return switchLine(view, s, now, columns, c, opts);
@@ -1357,7 +1361,7 @@ export function relayLines(
   c: AllowanceColors,
   spend?: { frame: number }
 ): PaneLine[] {
-  // While the usage is unread: the refills, the history and the readings, with nothing predicted.
+  // While the forecast is held: the refills, the history and the readings, with nothing predicted.
   const view = drawnView(given, now);
   if (view.accounts.length === 0) return [];
   const span = RELAY_DAYS * 24;
@@ -1706,7 +1710,7 @@ function tokensShort(v: number): string {
  * account's name (accountName) with its own leg's time (the first from now, each later one from the
  * takeover before it: how long the account before it serves), and the first gap ahead as a red `nothing`, in time
  * order, wrapped at an arrow to `columns` (a wrapped line starts with its arrow). [] with neither,
- * or while the usage is unread.
+ * or while the forecast is held.
  */
 export function nextLines(
   view: AllowanceView,
@@ -1714,7 +1718,7 @@ export function nextLines(
   c: AllowanceColors,
   columns: number = Number.POSITIVE_INFINITY
 ): PaneLine[] {
-  if (usageUnread(view, now)) return [];
+  if (forecastHeld(view, now)) return [];
   const steps: { at: number; to: PaneLine }[] = sequenceAhead(view, now).map((s) => ({
     at: s.at,
     to: [profileChip(s.account, c)],
@@ -1802,17 +1806,17 @@ const SPEED_TAILS: readonly { unit: boolean; safe: boolean; verdict: boolean }[]
  * to add to keep the pace (weekPaceTag), when any. No sentence follows. The bar is the graphic: it is SPEED_CELLS wide at most and keeps at
  * least SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then
  * the unit (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe
- * pace, the values alone, under `SPEED  per hour`. Values carry ` tok/h`: claudish's rates are in
+ * pace (none is drawn while the accounts' sizes are not measured), the values alone, under `SPEED  per hour`. Values carry ` tok/h`: claudish's rates are in
  * tokens whatever the view's `unit` (the pool's). [] with neither rate, or while the usage is unread.
  */
 export function speedLines(
-  view: AllowanceView,
+  given: AllowanceView,
   now: number,
   columns: number,
   c: AllowanceColors,
   opts: { week?: boolean } = {}
 ): PaneLine[] {
-  if (usageUnread(view, now)) return [];
+  const view = drawnView(given, now);
   const rows: (readonly [label: string, rate: number, week: boolean])[] = [];
   for (const [label, rate, week] of [
     [SPEED_LABELS.short, view.rate.short, false],
@@ -1890,11 +1894,10 @@ export function speedLines(
 /**
  * accountsNeededTag where it is drawn (the week row and the overview): only while the week's rate is
  * `a bit fast` or `too fast` against the safe pace (paceVerdict); [] without either rate, or while
- * the usage is unread.
+ * the forecast is held.
  */
 function weekPaceTag(view: AllowanceView, now: number, c: AllowanceColors): PaneSegment[] {
-  if (usageUnread(view, now)) return [];
-  const { week, safe } = view.rate;
+  const { week, safe } = drawnView(view, now).rate;
   if (week === null || week === undefined || safe === null) return [];
   if (!Number.isFinite(week) || !Number.isFinite(safe) || safe <= 0) return [];
   const v = paceVerdict(week, safe);
@@ -2587,8 +2590,9 @@ export function switcherLines(
  * `next`, SPEED, the pool's SWITCH AT line, LEFT NOW, a blank line between sections, then the legend: the profile key and the
  * marks drawn. Narrower than COMPACT_COLUMNS: the headline, NEXT SWITCH in one line, `next` and
  * LEFT NOW's meters only. A report that is not `ok` says only that not enough usage is recorded yet.
- * While the usage is unread, unreadUsageLines says so in the headline and nothing predicted is
- * drawn: no card, `next` or SPEED, and the relay strip without a takeover.
+ * While the forecast is held, heldForecastLines says why in the headline and nothing predicted is
+ * drawn: no card or `next`, the relay strip without a takeover, and SPEED without a safe pace, or no
+ * SPEED while the usage is unread.
  */
 export function forecastLines(input: ForecastInput): PaneLine[] {
   if (input.view.status !== "ok") return [[dim(FORECAST_TEXT.insufficient, input.c)]];
@@ -2637,12 +2641,12 @@ export function forecastPages(input: ForecastInput): {
     blocks
       .filter((b) => names.includes(b.name))
       .flatMap((b, i) => (i === 0 ? b.lines : [[], ...b.lines]));
-  const unread = usageUnread(input.view, input.now);
+  const held = forecastHeld(input.view, input.now);
   const s = nextSwitch(input.view, input.now);
   const oneLine = switchLine(input.view, s, input.now, input.columns, input.c, {
     autoSwitchOff: input.autoSwitchOff,
   });
-  const shortOverview = unread
+  const shortOverview = held
     ? of(["header"])
     : [
         ...of(["header"]),
@@ -2824,7 +2828,7 @@ function panelBlocks(input: ForecastInput): {
   const header: PaneLine[] = [
     ...switchBlockedLines(view, c, columns),
     ...gapLines(view, now, c, columns),
-    ...unreadUsageLines(view, now, c, columns),
+    ...heldForecastLines(view, now, c, columns),
     ...(input.pending === true ? [[INDENT, dim(FORECAST_TEXT.pending, c)]] : []),
     ...(input.switcherLine === false ? [] : switcherLines(view, c, columns)),
   ];

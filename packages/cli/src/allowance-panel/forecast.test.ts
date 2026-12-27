@@ -354,7 +354,7 @@ describe("several gaps ahead", () => {
   });
 });
 
-describe("while Claude Code's usage is unread", () => {
+describe("while the forecast is held (usage unread, or sizes not measured)", () => {
   const readTo = new Date(2026, 11, 26, 6, 54).getTime();
   const now = readTo + USAGE_READ_FRESH_MS + 1;
   const view = (usageReadTo?: number | null): AllowanceView => {
@@ -412,6 +412,44 @@ describe("while Claude Code's usage is unread", () => {
     expect(text).toContain("now");
     expect(text).not.toMatch(/\/h|╳|┈/u);
     expect(textOf(allowanceRow(view(), now, 100, c)!.segments)).toContain("/h");
+  });
+
+  test("sizes not measured: the rates alone, one notice, and the next account without a time", () => {
+    const said = "The accounts' sizes are not measured yet; the forecast returns when they are.";
+    const unsized = { ...view(now), usageSized: false, blockedNow: true };
+    for (const text of all(unsized)) {
+      expect(text.split(said)).toHaveLength(2);
+      expect(text).toContain(blockedNowText("Claude"));
+      expect(text).toContain("SPEED");
+      expect(text).toContain("tok/h");
+      expect(text).toMatch(/2 +home +next/u);
+      expect(text).not.toMatch(
+        /runs out|safe |slow|fine|fast|switch in|likely|pace needs|━━▶|█|░{2}/u
+      );
+    }
+    expect(textOfAll(speedometer(unsized, c, now).map((s) => [s]))).toBe("");
+    expect(bigSpeedometer(unsized, c, now)).toEqual([]);
+    expect(textOfAll(gapLines({ ...unsized, blockedNow: false }, now, c))).toBe("");
+  });
+
+  test("sizes not measured while the usage is unread: the unread notice alone", () => {
+    for (const text of all({ ...view(null), usageSized: false })) {
+      expect(text).toContain("Claude Code's usage is not read yet");
+      expect(text).not.toContain("not measured");
+      expect(text).not.toMatch(PREDICTED);
+    }
+  });
+
+  test("view-of-report carries burn.sized, or nothing", () => {
+    const report = warnReport();
+    const sized = (value?: boolean) =>
+      viewOfReport(
+        { ...report, burn: { ...report.burn, ...(value === undefined ? {} : { sized: value }) } },
+        { vendor: "Claude" }
+      );
+    expect(sized(false).usageSized).toBe(false);
+    expect(sized(true).usageSized).toBe(true);
+    expect("usageSized" in sized()).toBe(false);
   });
 
   test("view-of-report carries burn.readTo: its time, null, or nothing", () => {

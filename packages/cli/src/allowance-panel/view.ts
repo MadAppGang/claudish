@@ -180,6 +180,11 @@ export type AllowanceView = {
    * read yet; absent where the report does not say (Codex, an older claudish)
    */
   usageReadTo?: number | null;
+  /**
+   * whether the accounts' sizes are measured, so the forecast ran in tokens (the report's
+   * `burn.sized`); absent where the report does not say (Codex, an older claudish)
+   */
+  usageSized?: boolean;
   accounts: AllowanceViewAccount[];
   pool: { remaining: number | null; capacity: number | null };
   gaps: AllowanceGap[];

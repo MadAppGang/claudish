@@ -2318,12 +2318,10 @@ export function buildReport(input: ReportInput): AllowanceReport {
       // label says "since Dec 2" or "last 3.4 days", never "last 7 days".
       ...(none ? {} : { weekHours: rateSpans(s, now).weekHours }),
       // One prediction: the drawn path's highest clean multiple of its own demand, as a rate
-      // (`safeRate`, in tokens); in account fractions that multiple × the week rate.
-      sustainable: (() => {
-        if (traj.safeRate !== undefined) return traj.safeRate;
-        const week = none ? null : weekRate(s, now);
-        return traj.safeK !== undefined && week !== null ? traj.safeK * week : null;
-      })(),
+      // (`safeRate`), in tokens only. In account fractions the demand comes from the windows' use
+      // since their refill, so a multiple of it is no multiple of the ledger's tokens: no safe pace.
+      sustainable: traj.safeRate ?? null,
+      ...(input.provider === "native-anthropic" ? { sized: traj.unit === "cu" } : {}),
       ...(input.usageReadTo !== undefined
         ? { readTo: input.usageReadTo === null ? null : iso(input.usageReadTo) }
         : {}),

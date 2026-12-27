@@ -438,6 +438,7 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
       safe: num(burn?.sustainable),
     },
     ...(report.burn.readTo !== undefined ? { usageReadTo: time(report.burn.readTo) } : {}),
+    ...(report.burn.sized !== undefined ? { usageSized: report.burn.sized } : {}),
     accounts: inPriorityOrder(accountsOf(report.accounts)),
     pool: {
       remaining: num(report.combined.remainingNow),
