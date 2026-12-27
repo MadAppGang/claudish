@@ -48,6 +48,7 @@ import {
   classifyNominalBucket,
   nativeBucketFor,
   resolveConcreteTarget,
+  resolveDelegationExcluding,
   resolveDelegationOwner,
   setRoleNominalResolver,
   setRoleNominalBucketResolver,
@@ -4272,12 +4273,22 @@ describe("#274 — role-step resolution", () => {
     });
 
     it("serves the nominal while the resolver-named bucket is healthy", () => {
-      initFailover(env274({ CLAUDISH_FAILOVER_ACTIVE: "opus" }));
+      // CLAUDISH_FAILOVER_AUTO is what lets `armFailover` wall (a no-op without
+      // it). Until the review of #2033 this fixture armed the sibling wall
+      // WITHOUT it: nothing was walled, and the test passed on an unarmed module
+      // — a delegation diverted by ANY wall (the pre-#275 contagion) survived it.
+      initFailover(env274({ CLAUDISH_FAILOVER_ACTIVE: "opus", CLAUDISH_FAILOVER_AUTO: "1" }));
       setRoleNominalResolver((r) => (r === "sonnet" ? "glm-5.3" : undefined));
       setRoleNominalBucketResolver((m) => (m === "glm-5.3" ? "glm-coding" : undefined));
-      armFailover("sonnet", "a sibling bucket's wall", "minimax-coding");
+      expect(armFailover("sonnet", "a sibling bucket's wall", "minimax-coding")).toBe(true);
+      // Control: the sibling wall is live, the nominal's own bucket is not.
+      expect(isBucketWalled("minimax-coding")).toBe(true);
+      expect(isBucketWalled("glm-coding")).toBe(false);
       const { step } = resolveFailoverTarget("opus");
       expect(step!.target).toBe("glm-5.3");
+      // Mutation (failover.ts resolveRoleStep — `walledNow` prefixed with
+      // `isFailoverActive(targetRole)`, any wall diverts): this assert goes red,
+      // target "mistral@glm-5.3". Unarmed, the same mutation left the test green.
     });
 
     it("without a bucket resolver the bare nominal is served (no bucket to test)", () => {
@@ -4492,7 +4503,7 @@ describe("#274 — resolveDelegationOwner (ownership from resolution)", () => {
     expect(d!.owner).toEqual({ role: "sonnet", nominal: false, stepIndex: 0 });
   });
 
-  it("S3: nested delegation resolves to the TERMINAL owner (sonnet step 0), not haiku's or opus's delegation step", () => {
+  it("S3: a LAST-step delegation's owner is the TARGET's cascade step (sonnet step 0), never the delegating step — one hop, haiku → role:sonnet", () => {
     initFailover({ ...envReview(), CLAUDISH_FAILOVER_ACTIVE: "haiku" } as NodeJS.ProcessEnv);
     setRoleNominalResolver((r) => (modelMap as Record<string, string>)[r]);
     armFailover("haiku", "probe: minimax wall", "minimax-coding");
@@ -4500,10 +4511,19 @@ describe("#274 — resolveDelegationOwner (ownership from resolution)", () => {
     markStepFailed("haiku", 1, "probe");
     armFailover("sonnet", "probe: glm wall", "glm-coding");
     const rule = getFailoverRule("haiku")!;
+    // Shape control (#2033): this fixture is ONE hop. Until that review the
+    // title called it "nested" and named opus's delegation step, which nothing
+    // here exercises — sonnet's cascade holds no role-step and opus is neither
+    // armed nor walled. Pinned so the title and the fixture cannot drift apart
+    // again; the two-hop pin is `(iii)` below.
+    expect(rule.steps[2].roleRef).toBe("sonnet");
+    expect(getFailoverRule("sonnet")!.steps.some((s) => s.roleRef !== undefined)).toBe(false);
     const d = resolveDelegationOwner("haiku", rule.steps[2]);
     expect(d).not.toBeNull();
     expect(d!.concrete).toBe("mistral@glm-5.3");
     expect(d!.owner).toEqual({ role: "sonnet", nominal: false, stepIndex: 0 });
+    // With resolveRoleStep's nested-recursion branch disabled this test stays
+    // GREEN — it never nests; only `(iii)` goes red.
   });
 
   it("a model step has no delegation to own (null)", () => {
@@ -5427,5 +5447,75 @@ describe("#1825 × #1826 — the cooldown covers a recovery yield after a gap re
     const back = resolveFailoverTargetForSession("sonnet", session, BUCKET);
     expect(back.stepIndex).toBe(1);
     expect(getSessionDwellPinForTests("sonnet", session)?.stepIndex).toBe(1);
+  });
+});
+
+// ── #609 — the in-request walk recurses into a nested delegation ──────────────
+// `resolveDelegationExcluding` walks the target's path inside the request once
+// the concrete a delegation resolved to has failed. Its role-step branch recurses
+// (`walkDelegationPath` → `walkDelegationPath`), and until the review of #2033
+// nothing pinned that recursion: deleted, 319/319 passed here and 10/10 in
+// `proxy-server-delegation-walk-route.test.ts`, whose incident chain is ONE hop
+// (`haiku → role:sonnet`). The famine #609 closed then returns one nesting
+// deeper: the request has paid opus's own step, opus sits on its delegation, and
+// the walk — skipping opus's only live step as "a role-step" — offers nothing
+// while sonnet's terminator is alive.
+describe("#609 — the in-request walk recurses into a nested delegation", () => {
+  const env609 = (): NodeJS.ProcessEnv =>
+    ({
+      // haiku's LAST step delegates to opus, opus's LAST step to sonnet; sonnet
+      // ends on its PAYG terminator. Acyclic by the load-time proof.
+      CLAUDISH_FAILOVER_HAIKU: "mm@minimax-m3>role:opus",
+      CLAUDISH_FAILOVER_OPUS: "cx@gpt-6-sol>role:sonnet",
+      CLAUDISH_FAILOVER_SONNET: "kimi@kimi-k3>ds@deepseek-flash",
+    }) as NodeJS.ProcessEnv;
+
+  it("W1: a concrete paid through both delegations advances to the terminal role's next step — opus's role-step is walked, never skipped", () => {
+    initFailover(env609());
+    const haikuStep = getFailoverRule("haiku")!.steps[1];
+    expect(haikuStep.roleRef).toBe("opus");
+
+    // The path keeps the target's own order: opus's model step serves first.
+    expect(resolveDelegationExcluding(haikuStep, new Set())).toEqual({
+      concrete: "cx@gpt-6-sol",
+      owner: { role: "opus", nominal: false, stepIndex: 0 },
+    });
+
+    // Sol failed inside the request. The next unpaid concrete sits past opus's
+    // delegation — sonnet's step 0, reached haiku → opus → sonnet.
+    expect(resolveDelegationExcluding(haikuStep, new Set(["cx@gpt-6-sol"]))).toEqual({
+      concrete: "kimi@kimi-k3",
+      owner: { role: "sonnet", nominal: false, stepIndex: 0 },
+    });
+
+    // Kimi failed too: sonnet's step 1 — and the delegating step's target is
+    // refreshed to name it (the served-step notice names the model that served).
+    expect(
+      resolveDelegationExcluding(haikuStep, new Set(["cx@gpt-6-sol", "kimi@kimi-k3"]))
+    ).toEqual({
+      concrete: "ds@deepseek-flash",
+      owner: { role: "sonnet", nominal: false, stepIndex: 1 },
+    });
+    expect(haikuStep.target).toBe("ds@deepseek-flash");
+    // Mutation (walkDelegationPath's role-step branch reduced to `continue`):
+    // the second call answers `null` — opus's step 0 is paid, its LAST step is
+    // the role-step, so the "PAYG always serves" offer has no model step to
+    // name — and the test goes red right there.
+  });
+
+  it('W2: the nested walk keeps the terminal role\'s "PAYG always serves" bet — every sonnet step benched, none paid', () => {
+    initFailover(env609());
+    markStepFailed("opus", 0, "sol walled");
+    markStepFailed("sonnet", 0, "kimi walled");
+    markStepFailed("sonnet", 1, "deepseek walled");
+    const haikuStep = getFailoverRule("haiku")!.steps[1];
+    // Nothing was paid in this request: the walk offers sonnet's LAST model step
+    // through both delegations — resolveSkippingFailed's liveness bet, held
+    // inside the request too.
+    expect(resolveDelegationExcluding(haikuStep, new Set())).toEqual({
+      concrete: "ds@deepseek-flash",
+      owner: { role: "sonnet", nominal: false, stepIndex: 1 },
+    });
+    // Same mutation: `null` — the test goes red at this assert.
   });
 });
