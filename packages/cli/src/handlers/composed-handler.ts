@@ -36,6 +36,7 @@ import { compressUpstreamRequestBody } from "./shared/upstream-compression.js";
 import { transformOpenAIToClaude } from "../transform.js";
 import { filterIdentity } from "./shared/openai-compat.js";
 import { stripReasoningContent } from "./shared/format/openai-messages.js";
+import { toolReferencesAsText } from "./shared/format/tool-reference-text.js";
 import { countReplayedReasoningItems } from "../adapters/codex-api-format.js";
 import { resolveInlineSystemMessages } from "./shared/format/inline-system.js";
 import {
@@ -835,7 +836,34 @@ export class ComposedHandler implements ModelHandler {
     // assistant message — see openai-messages.ts. This mirrors the thinking-strip
     // gate just above: same capability, opposite direction.
     const reasoningRoundtrip = !!this.modelAdapter?.preserveThinkingInHistory?.();
-    const messages = adapter.convertMessages(claudeRequest, filterIdentity, reasoningRoundtrip);
+    let tools = adapter.convertTools(claudeRequest, this.options.summarizeTools);
+    // OpenAI Chat Completions rejects the whole request with HTTP 400 above 128 tools. Preserve the head:
+    // Claude Code puts its built-ins before the tail-most MCP tools. OpenAI-shaped
+    // converters preserve order, so the same slice identifies original names.
+    const maxToolCount = adapter.getMaxToolCount(this.resolveStreamFormat());
+    const capped = !!maxToolCount && tools.length > maxToolCount;
+    if (capped && maxToolCount) {
+      log(
+        `[ComposedHandler] Capping tools from ${tools.length} to ${maxToolCount} for ${this.targetModel} (API limit)`
+      );
+      tools = tools.slice(0, maxToolCount);
+    }
+    const sentOriginalTools =
+      tools.length === 0
+        ? []
+        : capped
+          ? claudeRequest.tools.slice(0, maxToolCount)
+          : claudeRequest.tools;
+    const declaredTools = new Set<string>(sentOriginalTools.map((tool: any) => tool?.name));
+    const requestForConversion = {
+      ...claudeRequest,
+      messages: toolReferencesAsText(claudeRequest.messages, declaredTools),
+    };
+    const messages = adapter.convertMessages(
+      requestForConversion,
+      filterIdentity,
+      reasoningRoundtrip
+    );
     // #1877 — old-reasoning trim: on the OpenAI wire a listed model gets the
     // reasoning of every earlier turn back on every request. Past a share of
     // the window it is left out, in steps, never inside the current tool
@@ -865,22 +893,6 @@ export class ComposedHandler implements ModelHandler {
         );
       }
     }
-    let tools = adapter.convertTools(claudeRequest, this.options.summarizeTools);
-
-    // Per-API tool-count cap (e.g. OpenAI Chat Completions hard-caps `tools` at
-    // 128 — exceeding it fails the WHOLE request with HTTP 400 "array too long").
-    // Head-slice to the limit: Claude Code emits its built-in agentic tools
-    // first and appends MCP-server tools after, so keeping the first N preserves
-    // the load-bearing built-ins and drops the tail-most MCP tools. Truncating
-    // is recoverable; failing the whole request is not.
-    const maxToolCount = adapter.getMaxToolCount(this.resolveStreamFormat());
-    if (maxToolCount && tools.length > maxToolCount) {
-      log(
-        `[ComposedHandler] Capping tools from ${tools.length} to ${maxToolCount} for ${this.targetModel} (API limit)`
-      );
-      tools = tools.slice(0, maxToolCount);
-    }
-
     // Handle image content for models that don't support vision
     if (!this.getModelSupportsVision()) {
       // Collect all image blocks from all messages with their positions.

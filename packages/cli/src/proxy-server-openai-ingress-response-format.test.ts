@@ -358,7 +358,10 @@ describe("#1993 — response_format reaches a custom endpoint on the OpenAI wire
         omitReasoningContent: true,
       },
     });
-    const { body } = await wireFor({ model: "rf-strict@some-model", response_format: SCHEMA_FORMAT });
+    const { body } = await wireFor({
+      model: "rf-strict@some-model",
+      response_format: SCHEMA_FORMAT,
+    });
     expect(body.response_format).toEqual(SCHEMA_FORMAT);
   }, 30_000);
 
@@ -474,10 +477,7 @@ describe("#1993 — every other serving lane: not sent, and said", () => {
         JSON.stringify({ type: "error", error: { type: "billing_error", message: "no credit" } }),
         { status: 402, headers: { "content-type": "application/json" } }
       );
-    await spin(
-      { "rf-step": simple("s0", "openai") },
-      { modelMap: { sonnet: "claude-sonnet-5" } }
-    );
+    await spin({ "rf-step": simple("s0", "openai") }, { modelMap: { sonnet: "claude-sonnet-5" } });
     resetFailoverForTests({
       CLAUDISH_FAILOVER_SONNET: "rf-step@fake-s0",
       CLAUDISH_FAILOVER_AUTO: "1",
@@ -563,5 +563,106 @@ describe("#1993 — the relay forwards the raw body: a sidecar needs nothing", (
     const hit = await wireFor({ response_format: SCHEMA_FORMAT });
     expect(hit.url).toBe(`${HUB_BASE}/v1/chat/completions`);
     expect(hit.body.response_format).toEqual(SCHEMA_FORMAT);
+  }, 30_000);
+});
+
+describe("#2011 — deferred references on the messages route", () => {
+  const reference = (tool_name: string) => ({ type: "tool_reference", tool_name });
+  const messages = [
+    { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "ToolSearch", input: {} }] },
+    {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "t1",
+          content: [{ type: "text", text: "found" }, reference("CronList"), reference("Missing")],
+        },
+      ],
+    },
+  ];
+  const tools = [
+    { name: "CronList", description: "list", input_schema: { type: "object", properties: {} } },
+  ];
+  async function sendMessages(
+    model: string,
+    headers: Record<string, string> = {},
+    inputMessages: unknown = messages,
+    inputTools: unknown = tools
+  ) {
+    hits = [];
+    const res = await realFetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", connection: "close", ...headers },
+      body: JSON.stringify({
+        model,
+        max_tokens: 64,
+        stream: true,
+        messages: inputMessages,
+        tools: inputTools,
+      }),
+    });
+    await res.text();
+    expect(res.status).toBe(200);
+    expect(hits.length).toBe(1);
+    return hits[0].body;
+  }
+  for (const format of ["anthropic", "openai"] as const) {
+    test(`${format} upstream gets declared and undeclared sentences alongside text`, async () => {
+      await spin({ "ref-ep": simple(format === "anthropic" ? "anthropic" : "oa", format) });
+      const wire = await sendMessages("ref-ep@fake-model");
+      const serialized = JSON.stringify(wire.messages);
+      expect(serialized).toContain("found");
+      expect(serialized).toContain("Loaded: CronList. It is in your tool list now.");
+      expect(serialized).toContain("Not loaded: Missing. It is not in your tool list.");
+      expect(serialized).not.toContain("tool_reference");
+      expect(serialized).not.toContain("unsupported tool references omitted");
+    }, 30_000);
+  }
+  test("OpenAI cap: references name only tools surviving the 128-tool slice", async () => {
+    await spin({ "ref-ep": simple("oa", "openai") });
+    const many = Array.from({ length: 129 }, (_, i) => ({
+      name: i === 128 ? "CronList" : `tool_${i}`,
+      description: "test",
+      input_schema: { type: "object", properties: {} },
+    }));
+    const history = [
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t1",
+            content: [reference("tool_127"), reference("CronList")],
+          },
+        ],
+      },
+    ];
+    const wire = await sendMessages("ref-ep@fake-model", {}, history, many);
+    expect(wire.tools).toHaveLength(128);
+    const serialized = JSON.stringify(wire.messages);
+    expect(serialized).toContain("Loaded: tool_127. It is in your tool list now.");
+    expect(serialized).toContain("Not loaded: CronList. It is not in your tool list.");
+    expect(JSON.stringify(wire.tools)).not.toContain("CronList");
+  }, 30_000);
+  test("an invalid nameless pointer still produces nonempty Anthropic result text", async () => {
+    await spin({ "ref-ep": simple("anthropic", "anthropic") });
+    const invalid = [
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: [{ type: "tool_reference" }] },
+        ],
+      },
+    ];
+    const wire = await sendMessages("ref-ep@fake-model", {}, invalid);
+    expect(wire.messages[0].content[0].content).toEqual([
+      { type: "text", text: "[unsupported tool references omitted]" },
+    ]);
+  }, 30_000);
+  test("native Anthropic receives the original references unchanged", async () => {
+    await spin({});
+    const wire = await sendMessages("claude-sonnet-5", NATIVE_AUTH);
+    expect(wire.messages).toEqual(messages);
   }, 30_000);
 });
