@@ -13,7 +13,11 @@ const NOW = Date.parse("2026-12-05T10:00:00Z");
 const utc = { offsets: [] };
 const cfg: AllowanceConfig = { ...DEFAULT_ALLOWANCE_CONFIG, provider: "anthropic" };
 
-function response(at: number, tokens: number, used?: number): AllowanceEvent {
+function response(
+  at: number,
+  tokens: number,
+  used?: number
+): Extract<AllowanceEvent, { kind: "response" }> {
   return {
     kind: "response",
     id: String(at),
