@@ -43,6 +43,7 @@ import {
   verdictColor,
 } from "./row.js";
 import { EXHAUSTED_TINTS, exhaustedTintOf } from "./switch-at-scale.js";
+import { drawnView, usageUnread } from "./usage-read.js";
 import type {
   AllowanceHistory,
   AllowanceSpan,
@@ -82,6 +83,7 @@ export const RELAY_DAYS = 8;
 /** The relay strip's past at most: the future is always the larger part (and the past at most a fifth). */
 export const RELAY_PAST_MAX_HOURS = 24;
 export { EXHAUSTED_TINTS };
+export { USAGE_READ_FRESH_MS } from "./usage-read.js";
 /**
  * The relay strip's cells per day at the least (12-hour cells). It takes as many as the width
  * allows, `(columns − label) / RELAY_DAYS` whole cells a day, so the strip ends at the right edge
@@ -516,11 +518,13 @@ function quietBlock(said: string | null, speedo: PaneLine, c: AllowanceColors): 
 // ── B1 the alert headline ─────────────────────────────────────────────────────
 
 /**
- * The headline: "<vendor> has nothing left now" while blockedNow, then each alert (the view's
- * gaps), soonest first: `!  <vendor> runs out in X, and stays out for Y.` in the alert's
+ * The headline: "<vendor> has nothing left now" while blockedNow, then the soonest alert (the
+ * view's gaps): `!  <vendor> runs out in X, and stays out for Y.` in the alert's
  * colour (red when critical, amber when warn), `likely` and LIKELY_DOTS dots (pGap in tenths, lit
- * in that colour), then claudish's remedy, bold, on its own indented line; each wrapped at a word
- * to `columns`. [] with neither.
+ * in that colour), then claudish's remedy, bold, on its own indented line. With more alerts, one
+ * line counts them: `and <n> more this week, the longest <duration>`, dim, or red when any of them
+ * is critical. Each wrapped at a word to `columns`. [] with neither, and no alert while the usage
+ * is unread.
  */
 export function gapLines(
   view: AllowanceView,
@@ -539,15 +543,12 @@ export function gapLines(
     );
     said.forEach((l, i) => out.push(i === 0 ? [strong("╳", c.bad), " ", ...l] : ["  ", ...l]));
   }
-  for (const g of [...view.gaps].sort((a, b) => a.startAt - b.startAt)) {
+  const [g, ...others] = [...drawnView(view, now).gaps].sort((a, b) => a.startAt - b.startAt);
+  if (g !== undefined) {
     const color = g.level === "critical" ? c.bad : c.warn;
     const toStart = g.startAt - now;
-    const span =
-      g.endAt !== null
-        ? untilText(g.endAt - Math.max(now, g.startAt))
-        : g.hours !== null && Number.isFinite(g.hours)
-          ? untilText(g.hours * HOUR_MS)
-          : null;
+    const lasts = gapMs(g, now);
+    const span = lasts === null ? null : untilText(lasts);
     const head =
       toStart > 0
         ? `${view.vendor} runs out in ${untilText(toStart)}`
@@ -570,7 +571,56 @@ export function gapLines(
         )
       );
   }
+  if (others.length > 0) {
+    const longest = Math.max(0, ...others.map((o) => gapMs(o, now) ?? 0));
+    const color = others.some((o) => o.level === "critical") ? c.bad : c.dim;
+    const said = `and ${others.length} more this week${longest > 0 ? `, the longest ${untilText(longest)}` : ""}`;
+    out.push(
+      ...flow(
+        [INDENT],
+        words(said, (t) => ({ text: t, color })),
+        columns,
+        INDENT
+      )
+    );
+  }
   return out;
+}
+
+/** How long a gap lasts from `now` on, in ms; null when the report gives neither its end nor its hours. */
+function gapMs(g: AllowanceView["gaps"][number], now: number): number | null {
+  if (g.endAt !== null) return g.endAt - Math.max(now, g.startAt);
+  return g.hours !== null && Number.isFinite(g.hours) ? g.hours * HOUR_MS : null;
+}
+
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+
+/** A local time as `26 Dec 06:54`. */
+function localTime(at: number): string {
+  const d = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** Why the panel has no forecast while the usage is unread, in amber, wrapped to `columns`; [] else. */
+export function unreadUsageLines(
+  view: AllowanceView,
+  now: number,
+  c: AllowanceColors,
+  columns: number = Number.POSITIVE_INFINITY
+): PaneLine[] {
+  if (!usageUnread(view, now)) return [];
+  const to = view.usageReadTo ?? null;
+  const said =
+    to === null
+      ? "Claude Code's usage is not read yet; the forecast returns when it is."
+      : `Claude Code's usage is read up to ${localTime(to)}; the forecast returns when the rest is read.`;
+  return flow(
+    [INDENT],
+    words(said, (t) => ({ text: t, color: c.warn })),
+    columns,
+    INDENT
+  );
 }
 
 // ── B3 the NEXT SWITCH card ───────────────────────────────────────────────────
@@ -849,10 +899,14 @@ function nameChip(view: AllowanceView, n: number, c: AllowanceColors): PaneLine 
 /**
  * The card's speedometer, as the band draws its pace: the G4 gauge (gaugeCells), a space, the
  * short rate (rateCells, in the colour of the gauge's lit tip), then `safe <rate>` dim. [] while
- * the rate or the safe pace is missing, as the band then draws no gauge.
+ * the rate or the safe pace is missing, as the band then draws no gauge, or the usage is unread.
  */
-export function speedometer(view: AllowanceView, c: AllowanceColors): PaneSegment[] {
-  const { short: rate, safe } = view.rate;
+export function speedometer(
+  view: AllowanceView,
+  c: AllowanceColors,
+  now: number = view.generatedAt
+): PaneSegment[] {
+  const { short: rate, safe } = drawnView(view, now).rate;
   const gauge = gaugeCells(rate, safe, c);
   if (gauge.length === 0 || rate === null || safe === null) return [];
   return [
@@ -880,6 +934,8 @@ export function speedometer(view: AllowanceView, c: AllowanceColors): PaneSegmen
  * Without a next switch: the frame in the colour of the account in use, its chips after the heading
  * with no arrow, noSwitchText (where it says anything) in place of the digits and the side column,
  * the speedometer (the big one where it fits, else the small one below), and the same chart.
+ *
+ * [] while the usage is unread: unreadUsageLines says why.
  */
 export function switchCardLines(
   view: AllowanceView,
@@ -888,6 +944,7 @@ export function switchCardLines(
   c: AllowanceColors,
   opts: CardOptions = {}
 ): PaneLine[] {
+  if (usageUnread(view, now)) return [];
   const s = nextSwitch(view, now);
   const width = Math.min(CARD_MAX, columns - INDENT.length);
   if (width < CARD_MIN) return switchLine(view, s, now, columns, c, opts);
@@ -939,7 +996,7 @@ export function switchCardLines(
   // The block of digits and side lines, with the small speedometer or without it (`small`). Without
   // a next switch there are neither (quietBlock).
   const blockOf = (small: boolean): PaneLine[] => {
-    const speedo = small ? speedometer(view, c) : [];
+    const speedo = small ? speedometer(view, c, now) : [];
     if (s === undefined) return quietBlock(noSwitchText(view, now), speedo, c);
     const lines: PaneLine[] = [];
     // The big digits are the time to the switch (`11h`, `2d4h`), small `switch in` beside them;
@@ -1010,7 +1067,7 @@ export function switchCardLines(
   };
   // On a wide card, the big speedometer at the top right, where the block leaves room without
   // squeezing it; then the small one gives way. Else the block with the small one.
-  const dial = bigSpeedometer(view, c);
+  const dial = bigSpeedometer(view, c, now);
   const blockAt = out.length;
   const bigCells = Math.max(0, ...dial.map(cells));
   const bare = blockOf(false);
@@ -1152,8 +1209,12 @@ function bigText(label: string): [string, string, string] {
  * per cell, the number beside it in big digits in the colour of the gauge's lit tip, and under them
  * `<rate> tok/h` in that colour, then `· safe <rate> · last 2 hours` dim. [] when the small one draws nothing.
  */
-export function bigSpeedometer(view: AllowanceView, c: AllowanceColors): PaneLine[] {
-  const { short: rate, safe } = view.rate;
+export function bigSpeedometer(
+  view: AllowanceView,
+  c: AllowanceColors,
+  now: number = view.generatedAt
+): PaneLine[] {
+  const { short: rate, safe } = drawnView(view, now).rate;
   const gauge = gaugeCells(rate, safe, c);
   if (gauge.length === 0 || rate === null || safe === null) return [];
   const tone = rateCells(rate, safe, c)[0]?.color ?? c.text;
@@ -1290,12 +1351,14 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
  * where even the coarsest cells do not fit.
  */
 export function relayLines(
-  view: AllowanceView,
+  given: AllowanceView,
   now: number,
   columns: number,
   c: AllowanceColors,
   spend?: { frame: number }
 ): PaneLine[] {
+  // While the usage is unread: the refills, the history and the readings, with nothing predicted.
+  const view = drawnView(given, now);
   if (view.accounts.length === 0) return [];
   const span = RELAY_DAYS * 24;
   const scale = [LABEL_CELLS, RELAY_LABEL_MIN]
@@ -1642,7 +1705,8 @@ function tokensShort(v: number): string {
  * `next  N in <dur> → M in <dur> → nothing in <dur>`: each takeover ahead (switchesAhead) by its
  * account's name (accountName) with its own leg's time (the first from now, each later one from the
  * takeover before it: how long the account before it serves), and the first gap ahead as a red `nothing`, in time
- * order, wrapped at an arrow to `columns` (a wrapped line starts with its arrow). [] with neither.
+ * order, wrapped at an arrow to `columns` (a wrapped line starts with its arrow). [] with neither,
+ * or while the usage is unread.
  */
 export function nextLines(
   view: AllowanceView,
@@ -1650,6 +1714,7 @@ export function nextLines(
   c: AllowanceColors,
   columns: number = Number.POSITIVE_INFINITY
 ): PaneLine[] {
+  if (usageUnread(view, now)) return [];
   const steps: { at: number; to: PaneLine }[] = sequenceAhead(view, now).map((s) => ({
     at: s.at,
     to: [profileChip(s.account, c)],
@@ -1733,37 +1798,38 @@ const SPEED_TAILS: readonly { unit: boolean; safe: boolean; verdict: boolean }[]
  * over the bar (safe at two thirds), per row a bar, the value, `safe …` and a verdict (paceVerdict:
  * `slow` under SPEED_SLOW_SHARE × safe, where the bar is blue, and in the warn colour since unused
  * allowance is lost; `fine` from there to safe; `a bit fast` over safe; `too fast` over
- * TOO_FAST_OVER × safe), the first row ending with how many accounts
- * to add to keep the pace (accountsNeededTag), when any. No sentence follows. The bar is the graphic: it is SPEED_CELLS wide at most and keeps at
+ * TOO_FAST_OVER × safe), the week row ending with how many accounts
+ * to add to keep the pace (weekPaceTag), when any. No sentence follows. The bar is the graphic: it is SPEED_CELLS wide at most and keeps at
  * least SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then
  * the unit (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe
  * pace, the values alone, under `SPEED  per hour`. Values carry ` tok/h`: claudish's rates are in
- * tokens whatever the view's `unit` (the pool's). [] with neither rate.
+ * tokens whatever the view's `unit` (the pool's). [] with neither rate, or while the usage is unread.
  */
 export function speedLines(
   view: AllowanceView,
-  _now: number,
+  now: number,
   columns: number,
   c: AllowanceColors,
   opts: { week?: boolean } = {}
 ): PaneLine[] {
-  const rows: (readonly [string, number])[] = [];
-  for (const [label, rate] of [
-    [SPEED_LABELS.short, view.rate.short],
-    [SPEED_LABELS.long, view.rate.long],
+  if (usageUnread(view, now)) return [];
+  const rows: (readonly [label: string, rate: number, week: boolean])[] = [];
+  for (const [label, rate, week] of [
+    [SPEED_LABELS.short, view.rate.short, false],
+    [SPEED_LABELS.long, view.rate.long, false],
     // The first row a short screen drops (`opts.week: false`).
-    [weekLabel(view.rate.weekHours), opts.week === false ? null : (view.rate.week ?? null)],
+    [weekLabel(view.rate.weekHours), opts.week === false ? null : (view.rate.week ?? null), true],
   ] as const) {
-    if (rate !== null && Number.isFinite(rate)) rows.push([label, rate]);
+    if (rate !== null && Number.isFinite(rate)) rows.push([label, rate, week]);
   }
   if (rows.length === 0) return [];
   const safe =
     view.rate.safe !== null && Number.isFinite(view.rate.safe) && view.rate.safe > 0
       ? view.rate.safe
       : null;
-  let need = accountsNeededTag(view, c);
-  const tagged = (line: PaneLine, first: boolean): PaneLine =>
-    first && need.length > 0 ? [...line, "  ", ...need] : line;
+  let need = weekPaceTag(view, now, c);
+  const tagged = (line: PaneLine, week: boolean): PaneLine =>
+    week && need.length > 0 ? [...line, "  ", ...need] : line;
   const value = (rate: number, withUnit: boolean): PaneLine => [
     heading(rateValue(rate), c),
     ...(withUnit ? [dim(" tok/h", c)] : []),
@@ -1772,9 +1838,7 @@ export function speedLines(
   if (safe === null) {
     return [
       [...padTo([heading("SPEED", c)], LABEL_CELLS), dim("per hour", c)],
-      ...rows.map(
-        ([label, rate], i): PaneLine => tagged([...rowLabel(label), ...value(rate, true)], i === 0)
-      ),
+      ...rows.map(([label, rate]): PaneLine => [...rowLabel(label), ...value(rate, true)]),
     ];
   }
 
@@ -1794,7 +1858,7 @@ export function speedLines(
   const room = (t: (typeof SPEED_TAILS)[number]) =>
     columns -
     LABEL_CELLS -
-    Math.max(...rows.map(([, rate], i) => cells(tagged(tailOf(rate, t), i === 0))));
+    Math.max(...rows.map(([, rate, week]) => cells(tagged(tailOf(rate, t), week))));
   // The tag goes where even the narrowest row with it would not fit; the overview still says it.
   const narrowest = SPEED_TAILS[SPEED_TAILS.length - 1]!;
   if (need.length > 0 && room(narrowest) < SPEED_MIN) need = [];
@@ -1815,12 +1879,26 @@ export function speedLines(
       ...(after >= 1 ? [" ".repeat(after), dim("fast", c)] : []),
     ],
   ];
-  rows.forEach(([label, rate], i) => {
+  for (const [label, rate, week] of rows) {
     out.push(
-      tagged([...rowLabel(label), ...speedBar(rate, safe, bar, c), ...tailOf(rate, tail)], i === 0)
+      tagged([...rowLabel(label), ...speedBar(rate, safe, bar, c), ...tailOf(rate, tail)], week)
     );
-  });
+  }
   return out;
+}
+
+/**
+ * accountsNeededTag where it is drawn (the week row and the overview): only while the week's rate is
+ * `a bit fast` or `too fast` against the safe pace (paceVerdict); [] without either rate, or while
+ * the usage is unread.
+ */
+function weekPaceTag(view: AllowanceView, now: number, c: AllowanceColors): PaneSegment[] {
+  if (usageUnread(view, now)) return [];
+  const { week, safe } = view.rate;
+  if (week === null || week === undefined || safe === null) return [];
+  if (!Number.isFinite(week) || !Number.isFinite(safe) || safe <= 0) return [];
+  const v = paceVerdict(week, safe);
+  return v === "a bit fast" || v === "too fast" ? accountsNeededTag(view, c) : [];
 }
 
 /** The most accounts the tag names: from this many on it reads `<n> or more`. */
@@ -1830,7 +1908,7 @@ export const ACCOUNTS_NEEDED_CAP = 20;
  * How many more accounts the pace needs (the view's `accountsNeeded`), as a tag naming its span:
  * `(this week's pace needs 2 more accounts)`, `(the 5-hour pace needs 1 more account)`, `(this
  * week's pace needs 20 or more accounts)` at the cap; in the warn colour, the number bold. Nothing
- * when none is needed or claudish does not say.
+ * when none is needed or claudish does not say. Drawn only through weekPaceTag.
  */
 export function accountsNeededTag(view: AllowanceView, c: AllowanceColors): PaneSegment[] {
   const need = view.accountsNeeded;
@@ -2213,7 +2291,7 @@ export function leftNowLines(
   columns: number = Number.POSITIVE_INFINITY,
   accountColumns: readonly AccountColumn[] = []
 ): PaneLine[] {
-  return leftNowLayout(view, now, c, columns, 0, accountColumns)?.lines ?? [];
+  return leftNowLayout(drawnView(view, now), now, c, columns, 0, accountColumns)?.lines ?? [];
 }
 
 // ── B8 the legend ─────────────────────────────────────────────────────────────
@@ -2509,6 +2587,8 @@ export function switcherLines(
  * `next`, SPEED, the pool's SWITCH AT line, LEFT NOW, a blank line between sections, then the legend: the profile key and the
  * marks drawn. Narrower than COMPACT_COLUMNS: the headline, NEXT SWITCH in one line, `next` and
  * LEFT NOW's meters only. A report that is not `ok` says only that not enough usage is recorded yet.
+ * While the usage is unread, unreadUsageLines says so in the headline and nothing predicted is
+ * drawn: no card, `next` or SPEED, and the relay strip without a takeover.
  */
 export function forecastLines(input: ForecastInput): PaneLine[] {
   if (input.view.status !== "ok") return [[dim(FORECAST_TEXT.insufficient, input.c)]];
@@ -2557,18 +2637,21 @@ export function forecastPages(input: ForecastInput): {
     blocks
       .filter((b) => names.includes(b.name))
       .flatMap((b, i) => (i === 0 ? b.lines : [[], ...b.lines]));
+  const unread = usageUnread(input.view, input.now);
   const s = nextSwitch(input.view, input.now);
   const oneLine = switchLine(input.view, s, input.now, input.columns, input.c, {
     autoSwitchOff: input.autoSwitchOff,
   });
-  const shortOverview = [
-    ...of(["header"]),
-    [],
-    ...oneLine,
-    ...(of(["next"]).length > 0 ? [[], ...of(["next"])] : []),
-  ];
-  // The overview also says how many accounts to add, which SPEED's first row says on a full panel.
-  const tag = accountsNeededTag(input.view, input.c);
+  const shortOverview = unread
+    ? of(["header"])
+    : [
+        ...of(["header"]),
+        [],
+        ...oneLine,
+        ...(of(["next"]).length > 0 ? [[], ...of(["next"])] : []),
+      ];
+  // The overview also says how many accounts to add, which SPEED's week row says on a full panel.
+  const tag = weekPaceTag(input.view, input.now, input.c);
   const needed: PaneLine[] =
     tag.length > 0 && cells([INDENT, ...tag]) <= input.columns ? [[INDENT, ...tag]] : [];
   const withNeeded = (lines: PaneLine[]) =>
@@ -2736,10 +2819,12 @@ function panelBlocks(input: ForecastInput): {
   blocks: { name: PanelSection; lines: PaneLine[] }[];
   accountKey: PaneLine[];
 } {
-  const { view, now, columns, c } = input;
+  const { now, columns, c } = input;
+  const view = drawnView(input.view, now);
   const header: PaneLine[] = [
     ...switchBlockedLines(view, c, columns),
     ...gapLines(view, now, c, columns),
+    ...unreadUsageLines(view, now, c, columns),
     ...(input.pending === true ? [[INDENT, dim(FORECAST_TEXT.pending, c)]] : []),
     ...(input.switcherLine === false ? [] : switcherLines(view, c, columns)),
   ];

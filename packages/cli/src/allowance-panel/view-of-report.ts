@@ -437,6 +437,7 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
       weekHours: num((burn as { weekHours?: number | null } | null)?.weekHours),
       safe: num(burn?.sustainable),
     },
+    ...(report.burn.readTo !== undefined ? { usageReadTo: time(report.burn.readTo) } : {}),
     accounts: inPriorityOrder(accountsOf(report.accounts)),
     pool: {
       remaining: num(report.combined.remainingNow),

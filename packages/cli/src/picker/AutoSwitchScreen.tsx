@@ -69,6 +69,7 @@ import {
 } from "../allowance-panel/forecast.js";
 import { type HistoryDays, type HistoryView, historyLines } from "../allowance-panel/history.js";
 import { type PaneLine, lineCells, linesText } from "../allowance-panel/lines.js";
+import { drawnView } from "../allowance-panel/usage-read.js";
 import type { AllowanceView } from "../allowance-panel/view.js";
 import { SWITCH_AT_REFUSAL } from "../auth/accounts/types.js";
 import { displayWidth, truncate } from "../tui/viz/text.js";
@@ -627,7 +628,10 @@ export function AutoSwitchScreen({
   // is above zero, so the light sweeps the account in use's block. Idle, the block stands still
   // and no timer runs.
   const loading = frame === null && failure === null;
-  const spending = !loading && historyDays === null && isSpending(frame?.view?.rate.short ?? null);
+  const spending =
+    !loading &&
+    historyDays === null &&
+    isSpending(frame?.view ? drawnView(frame.view, now()).rate.short : null);
   const animating = loading || spending;
   const animationMs = loading ? frameMs : spendFrameMs;
   useEffect(() => {

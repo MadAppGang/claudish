@@ -10,6 +10,7 @@
 
 import { type AllowanceColors, badgeInk, chipInkFor, readsOnPage, tint } from "./colors.js";
 import { type PaneSegment, SHOW_CELLS, lineCells } from "./lines.js";
+import { drawnView } from "./usage-read.js";
 import type { AllowanceView, AllowanceWindow } from "./view.js";
 
 /** The pace gauge: nine cells, safe pace in the middle, a step per quarter doubling either way. */
@@ -424,14 +425,16 @@ function liveMiniCells(window: AllowanceWindow, c: AllowanceColors): PaneSegment
  * ruler takes every column left (`now` + line + `6d`), so with a ruler `cells` is exactly
  * `columns − SHOW_CELLS − 1`. Short of room, the ruler narrows to 12 cells of line, then goes;
  * then the minis, the chip, the gauge, and last the rate's `/h`; without a ruler `cells` is less.
- * Null while the report is not `ok`, below 20 columns, or when nothing is left to draw.
+ * Null while the report is not `ok`, below 20 columns, or when nothing is left to draw. While the
+ * usage is unread (`drawnView`) there is no gauge or rate, and no takeover or gap on the ruler.
  */
 export function allowanceRow(
-  view: AllowanceView,
+  given: AllowanceView,
   now: number,
   columns: number,
   c: AllowanceColors
 ): { segments: PaneSegment[]; cells: number } | null {
+  const view = drawnView(given, now);
   if (view.status !== "ok" || !(columns >= ROW_MIN_COLUMNS)) return null;
   const room = columns - SHOW_CELLS - 1;
 

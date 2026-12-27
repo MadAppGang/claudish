@@ -479,6 +479,13 @@ export const allowanceReportSchema = z.object({
      * `account-fraction` it was in window fractions per hour.
      */
     sustainable: nonNegative.nullable(),
+    /**
+     * Claude only: the time up to which Claude Code's own usage is read from its transcripts, the
+     * earliest of the login items the pool uses. Null while one of them is not read yet. The rates
+     * and the forecast are too low by what was used after it. Absent for Codex and from an older
+     * claudish.
+     */
+    readTo: iso.nullable().optional(),
     unit: z.string(),
   }),
   alerts: z.array(alertSchema),

@@ -175,6 +175,11 @@ export type AllowanceView = {
     weekHours?: number | null;
     safe: number | null;
   };
+  /**
+   * the time up to which Claude Code's own usage is read (the report's `burn.readTo`); null: not
+   * read yet; absent where the report does not say (Codex, an older claudish)
+   */
+  usageReadTo?: number | null;
   accounts: AllowanceViewAccount[];
   pool: { remaining: number | null; capacity: number | null };
   gaps: AllowanceGap[];

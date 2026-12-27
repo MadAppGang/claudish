@@ -253,24 +253,29 @@ describe.each([120, 160])("eight email-labelled accounts at %i columns", (column
 });
 
 describe("how many accounts to add", () => {
-  const withNeeded = (accountsNeeded: AllowanceView["accountsNeeded"]) => ({
-    ...eightAccountView(),
-    accountsNeeded,
-  });
+  /** The week's rate over the safe pace of 246k: the tag is drawn. */
+  const withNeeded = (
+    accountsNeeded: AllowanceView["accountsNeeded"],
+    week: number | null = 300_000
+  ) => {
+    const view = eightAccountView();
+    return { ...view, accountsNeeded, rate: { ...view.rate, week } };
+  };
   const speedRows = (lines: PaneLine[]) =>
-    lines.filter((l) => /^last (2 hours|day)/u.test(textOf(l)));
+    lines.filter((l) => /^last (2 hours|day|7 days)/u.test(textOf(l)));
 
-  test("add >= 1: a tag at the end of the first speed row, warn, the number bold", () => {
+  test("add >= 1: a tag at the end of the week row, warn, the number bold", () => {
     const lines = forecastLines({
       view: withNeeded({ add: 2, at: "week", pace: "short" }),
       now: GOLDEN_NOW,
       columns: 160,
       c,
     });
-    const [first, second] = speedRows(lines);
-    expect(textOf(first!)).toMatch(/too fast {2}\(this week's pace needs 2 more accounts\)$/u);
+    const [first, second, week] = speedRows(lines);
+    expect(textOf(week!)).toMatch(/too fast {2}\(this week's pace needs 2 more accounts\)$/u);
+    expect(textOf(first!)).not.toContain("accounts");
     expect(textOf(second!)).not.toContain("accounts");
-    expect(first!.find((p) => typeof p !== "string" && p.text === "2")).toEqual({
+    expect(week!.find((p) => typeof p !== "string" && p.text === "2")).toEqual({
       text: "2",
       color: c.warn,
       bold: true,
@@ -300,6 +305,24 @@ describe("how many accounts to add", () => {
     expect(accountsNeededTag(withNeeded(null), c)).toEqual([]);
     const lines = forecastLines({ view: withNeeded(null), now: GOLDEN_NOW, columns: 160, c });
     expect(lines.map(textOf).join("\n")).not.toMatch(/pace needs/u);
+  });
+
+  test("no tag, on the speed rows or the overview, without a week's rate over the safe pace", () => {
+    const need = { add: 2, at: "week", pace: "short" } as const;
+    for (const week of [null, 100_000, 240_000]) {
+      const view = withNeeded(need, week);
+      const input = { view, now: GOLDEN_NOW, columns: 160, c };
+      expect(forecastLines(input).map(textOf).join("\n")).not.toContain("pace needs");
+      for (const page of forecastPages(input).pages)
+        expect([...page.lines, ...(page.short ?? [])].map(textOf).join("\n")).not.toContain(
+          "pace needs"
+        );
+    }
+    const unsafe = withNeeded(need);
+    unsafe.rate = { ...unsafe.rate, safe: null };
+    expect(
+      forecastLines({ view: unsafe, now: GOLDEN_NOW, columns: 160, c }).map(textOf).join("\n")
+    ).not.toContain("pace needs");
   });
 
   test("the overview page carries the same tag", () => {
@@ -348,11 +371,13 @@ test("accountKey: false leaves the account key out; the account list names every
 });
 
 test("too narrow for the tag beside the speed row: the row leaves it out, the overview keeps it", () => {
-  const lines = forecastLines({ view: eightAccountView(), now: GOLDEN_NOW, columns: 60, c });
-  const first = lines.find((l) => /^last 2 hours/u.test(textOf(l)))!;
-  expect(widthOf(first)).toBeLessThanOrEqual(60);
-  expect(textOf(first)).not.toContain("pace needs");
-  const { pages } = forecastPages({ view: eightAccountView(), now: GOLDEN_NOW, columns: 60, c });
+  const base = eightAccountView();
+  const view = { ...base, rate: { ...base.rate, week: 300_000 } };
+  const lines = forecastLines({ view, now: GOLDEN_NOW, columns: 60, c });
+  const week = lines.find((l) => /^last 7 days/u.test(textOf(l)))!;
+  expect(widthOf(week)).toBeLessThanOrEqual(60);
+  expect(textOf(week)).not.toContain("pace needs");
+  const { pages } = forecastPages({ view, now: GOLDEN_NOW, columns: 60, c });
   const overview = pages.find((p) => p.id === "overview")!;
   expect(overview.lines.map(textOf).join("\n")).toContain(
     "(this week's pace needs 2 more accounts)"

@@ -3,6 +3,7 @@ import { ALLOWANCE_DARK, ALLOWANCE_LIGHT } from "./colors.js";
 import {
   COMPACT_COLUMNS,
   FORECAST_TEXT,
+  USAGE_READ_FRESH_MS,
   bigSpeedometer,
   blockedNowText,
   forecastLines,
@@ -17,7 +18,7 @@ import {
   untilText,
 } from "./forecast.js";
 import type { PaneLine, PaneSegment } from "./lines.js";
-import { profileColor } from "./row.js";
+import { allowanceRow, profileColor } from "./row.js";
 import {
   GOLDEN_NOW,
   eightAccountView,
@@ -321,6 +322,108 @@ describe("the vendor's name", () => {
     const started = gapLines(view, view.gaps[0]!.startAt + H, c);
     expect(textOfAll(started)).toContain("Claude is out now");
     expect(textOfAll(started)).not.toContain("Codex");
+  });
+});
+
+describe("several gaps ahead", () => {
+  const gap = (inHours: number, hours: number, level: "warn" | "critical" = "warn") => ({
+    level,
+    startAt: GOLDEN_NOW + inHours * H,
+    endAt: GOLDEN_NOW + (inHours + hours) * H,
+    hours,
+    pGap: 0.5,
+    remedy: `remedy ${inHours}`,
+    accounts: [],
+  });
+
+  test("one outage sentence, the soonest gap's, then a dim count of the others", () => {
+    const view = { ...warnView(), gaps: [gap(50, 8), gap(5, 3), gap(20, 2, "warn")] };
+    const lines = gapLines(view, GOLDEN_NOW, c);
+    expect(lines.map(textOf)).toHaveLength(3);
+    expect(textOf(lines[0]!)).toContain("runs out in 5h 0m, and stays out for 3h 0m.");
+    expect(textOf(lines[1]!)).toContain("remedy 5");
+    expect(textOf(lines[2]!).trim()).toBe("and 2 more this week, the longest 8h 0m");
+    expect(segments([lines[2]!]).every((s) => s.color === c.dim)).toBe(true);
+  });
+
+  test("the count is red when one of the others is critical, not when only the first is", () => {
+    const color = (gaps: AllowanceView["gaps"]) =>
+      segments([gapLines({ ...warnView(), gaps }, GOLDEN_NOW, c).at(-1)!])[0]?.color;
+    expect(color([gap(5, 3), gap(20, 2, "critical")])).toBe(c.bad);
+    expect(color([gap(5, 3, "critical"), gap(20, 2)])).toBe(c.dim);
+  });
+});
+
+describe("while Claude Code's usage is unread", () => {
+  const readTo = new Date(2026, 11, 26, 6, 54).getTime();
+  const now = readTo + USAGE_READ_FRESH_MS + 1;
+  const view = (usageReadTo?: number | null): AllowanceView => {
+    const base = warnView({ vendor: "Claude" });
+    const v = { ...base, rate: { ...base.rate, week: 900_000 } };
+    v.generatedAt = now;
+    v.accountsNeeded = { add: 2, at: "week", pace: "short" };
+    // The switching rule's own pick, which is no forecast.
+    v.nextAccount = 2;
+    const by = now - GOLDEN_NOW;
+    v.gaps = v.gaps.map((g) => ({ ...g, startAt: g.startAt + by, endAt: (g.endAt ?? 0) + by }));
+    v.switches = [{ account: 2, at: now + H, soonest: now + H, latest: now + 2 * H }];
+    return usageReadTo === undefined ? v : { ...v, usageReadTo };
+  };
+  const all = (v: AllowanceView) => {
+    const input = { view: v, now, columns: 120, c };
+    const { pages, left } = forecastPages(input);
+    return [
+      textOfAll(forecastLines(input)),
+      textOfAll([...pages.flatMap((p) => p.lines), ...left]),
+      textOfAll([...pages.flatMap((p) => p.short ?? p.lines), ...left]),
+    ];
+  };
+  const PREDICTED = /runs out|tok\/h|safe |SPEED|switch in|likely|pace needs|━━▶|too fast/u;
+
+  test("one notice, no predicted figure, and the account table as it was", () => {
+    const table = textOfAll(leftNowLines(view(), now, c, 120));
+    for (const [to, said] of [
+      [
+        readTo,
+        "Claude Code's usage is read up to 26 Dec 06:54; the forecast returns when the rest is read.",
+      ],
+      [null, "Claude Code's usage is not read yet; the forecast returns when it is."],
+    ] as const) {
+      for (const text of all({ ...view(to), blockedNow: true })) {
+        expect(text.split(said)).toHaveLength(2);
+        expect(text).toContain(blockedNowText("Claude"));
+        expect(text).not.toMatch(PREDICTED);
+        expect(text).toContain("7D LEFT");
+      }
+      expect(textOfAll(leftNowLines(view(to), now, c, 120))).toBe(table);
+    }
+  });
+
+  test("read within USAGE_READ_FRESH_MS, or a report that does not say: the forecast is drawn", () => {
+    for (const v of [view(), view(readTo + 1)])
+      for (const text of all(v)) {
+        expect(text).toMatch(PREDICTED);
+        expect(text).not.toContain("Claude Code's usage is");
+      }
+  });
+
+  test("the row has no gauge, rate, takeover or gap", () => {
+    const text = textOf(allowanceRow(view(null), now, 100, c)!.segments);
+    expect(text).toContain("now");
+    expect(text).not.toMatch(/\/h|╳|┈/u);
+    expect(textOf(allowanceRow(view(), now, 100, c)!.segments)).toContain("/h");
+  });
+
+  test("view-of-report carries burn.readTo: its time, null, or nothing", () => {
+    const report = warnReport();
+    const read = (readTo?: string | null) =>
+      viewOfReport(
+        { ...report, burn: { ...report.burn, ...(readTo === undefined ? {} : { readTo }) } },
+        { vendor: "Claude" }
+      );
+    expect(read("2026-12-26T06:54:00.000Z").usageReadTo).toBe(Date.parse("2026-12-26T06:54:00Z"));
+    expect(read(null).usageReadTo).toBeNull();
+    expect("usageReadTo" in read()).toBe(false);
   });
 });
 

@@ -867,6 +867,7 @@ export class AllowanceService {
       pathStart,
       switcher: provider === "native-anthropic" ? this.switcherNow() : null,
       switchBlocked: provider === "native-anthropic" ? this.switchBlockedNow() : null,
+      usageReadTo: provider === "native-anthropic" ? this.usageReadTo(s) : undefined,
       priorityPinned: this.priorityPinned(provider),
       apiPrice: await this.apiPriceNow(provider),
       apiPriceByAccount: await this.apiPriceByAccountNow(provider),
@@ -1037,9 +1038,46 @@ export class AllowanceService {
   }
 
   /**
+   * The login items the Claude pool uses, by ledger key: this process's item, and
+   * each item a held account is bound to.
+   */
+  private harnessItems(): Map<string, ItemBinding> {
+    const bindings = new Map<string, ItemBinding>();
+    const own = claudeCodeItemBinding(this.env);
+    if (own) bindings.set(itemKeyOf(own), own);
+    const snapshot = getStateStore().ownershipSnapshot({ force: false });
+    for (const fields of Object.values(snapshot.accounts)) {
+      if (fields.owner === "claude-code" && fields.heldItem) {
+        bindings.set(itemKeyOf(fields.heldItem), fields.heldItem);
+      }
+    }
+    return bindings;
+  }
+
+  /**
+   * The time up to which the Claude pool's transcripts are read, as the model
+   * `s` has it: the earliest `to` of the items it uses; null when one has none.
+   * Undefined where there is nothing to say: Codex, no item, or a state no
+   * intervals were set on. Never throws.
+   */
+  private usageReadTo(s: AllowanceState): number | null | undefined {
+    if (s.readIntervals === undefined) return undefined;
+    try {
+      const items = [...this.harnessItems().keys()];
+      if (items.length === 0) return undefined;
+      const to = Math.min(
+        ...items.map((item) => s.readIntervals?.[item]?.to ?? Number.NEGATIVE_INFINITY)
+      );
+      return Number.isFinite(to) ? to : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * One run of the transcript feeder (`harness-usage/`) over the transcripts of
-   * every Claude Code config directory a Claude account's login item names:
-   * this process's item, and each item a held account is bound to. Never in a
+   * every Claude Code config directory a Claude account's login item names
+   * ({@link harnessItems}). Never in a
    * pane child, never with the ledger off (a test without a pinned accounts
    * directory), never on a request path: only a report calls it. When it wrote
    * rows, the loaded model tails the ledger at once, so this report sees them.
@@ -1051,15 +1089,7 @@ export class AllowanceService {
     this.harnessFeeding = true;
     let more = false;
     try {
-      const bindings = new Map<string, ItemBinding>();
-      const own = claudeCodeItemBinding(this.env);
-      if (own) bindings.set(itemKeyOf(own), own);
-      const snapshot = getStateStore().ownershipSnapshot({ force: false });
-      for (const fields of Object.values(snapshot.accounts)) {
-        if (fields.owner === "claude-code" && fields.heldItem) {
-          bindings.set(itemKeyOf(fields.heldItem), fields.heldItem);
-        }
-      }
+      const bindings = this.harnessItems();
       if (bindings.size === 0) return;
       const roots = [...bindings].map(([item, b]) => ({
         dir: join(b.configDir, "projects"),
@@ -2127,6 +2157,8 @@ export interface ReportInput {
   switcher?: SwitcherView | null;
   /** The Claude pool's last refused switch while none has gone through since; null: none. */
   switchBlocked?: FollowRefusal | null;
+  /** The Claude pool's transcripts are read up to here; null: not yet; absent: not said. */
+  usageReadTo?: number | null;
   /** `cfg.priority` is the user's pin (`subscriptionAccounts.<provider>.priority`). */
   priorityPinned?: boolean;
   /** The Claude API price of the last 7 and 30 days (`apiPriceOfRows`); null or absent: none. */
@@ -2292,6 +2324,9 @@ export function buildReport(input: ReportInput): AllowanceReport {
         const week = none ? null : weekRate(s, now);
         return traj.safeK !== undefined && week !== null ? traj.safeK * week : null;
       })(),
+      ...(input.usageReadTo !== undefined
+        ? { readTo: input.usageReadTo === null ? null : iso(input.usageReadTo) }
+        : {}),
       unit: "tok/h",
     },
     alerts: none
