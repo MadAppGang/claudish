@@ -343,14 +343,14 @@
           ]
         }
       },
-      "claude-sonnet-5-5": {
+      "claude-sonnet-5-6": {
         "code_review": {
           "basis": "owner_choice",
           "effort": "xhigh",
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -362,7 +362,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -370,11 +370,11 @@
         },
         "default": {
           "basis": "vendor_default",
-          "effort": "high",
+          "effort": "medium",
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -386,43 +386,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "implementation": {
-          "basis": "benchmark_knee",
-          "effort": "max",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "long_context": {
-          "basis": "benchmark_knee",
-          "effort": "xhigh",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
-              "routeId": "anthropic",
-              "routeProfileId": "claude-code-subscription"
-            }
-          ]
-        },
-        "planning": {
-          "basis": "benchmark_knee",
-          "effort": "max",
-          "sendableOn": [
-            {
-              "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -434,7 +398,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -446,7 +410,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -458,7 +422,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "claude-sonnet-5-5",
+              "externalModelId": "claude-sonnet-5-6",
               "routeId": "anthropic",
               "routeProfileId": "claude-code-subscription"
             }
@@ -1514,14 +1478,14 @@
           ]
         }
       },
-      "minimax-m3.1-flash": {
+      "minimax-m4": {
         "code_review": {
           "basis": "owner_choice",
           "effort": "max",
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1533,7 +1497,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1545,7 +1509,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1557,7 +1521,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1569,7 +1533,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1581,7 +1545,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1593,7 +1557,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1605,7 +1569,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1617,7 +1581,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1629,7 +1593,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -1641,7 +1605,7 @@
           "sendableOn": [
             {
               "encoding": "request_parameter",
-              "externalModelId": "MiniMax-M3.1-Flash",
+              "externalModelId": "MiniMax-M4",
               "routeId": "minimax",
               "routeProfileId": "coding-plan-subscription"
             }
@@ -2135,7 +2099,7 @@
         }
       }
     },
-    "fetchedAt": "2026-12-24T08:02:21.572Z",
+    "fetchedAt": "2026-12-27T05:02:53.741Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
@@ -2165,7 +2129,7 @@
           "tier": "flagship"
         },
         {
-          "modelId": "minimax-m3.1-flash",
+          "modelId": "minimax-m4",
           "tier": "flagship"
         },
         {
@@ -2221,7 +2185,7 @@
           "tier": "cost_efficient"
         },
         {
-          "modelId": "claude-sonnet-5-5",
+          "modelId": "claude-sonnet-5-6",
           "tier": "cost_efficient"
         },
         {
@@ -2241,11 +2205,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261224072715857-2484ef24"
+      "generationId": "g-20261227040215077-b444caa0"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261224072715857-2484ef24",
+  "catalogGenerationId": "g-20261227040215077-b444caa0",
   "entries": [
     {
       "aggregators": [
@@ -2316,6 +2280,8 @@
           "externalModelId": "claude-fable-5-2",
           "pricing": {
             "cachedRead": 0.2,
+            "cachedWrite": 10,
+            "cachedWrite1h": 16,
             "input": 8,
             "output": 40,
             "type": "flat"
@@ -2533,17 +2499,23 @@
           "externalModelId": "claude-haiku-5-5",
           "pricing": {
             "cachedRead": 0.01,
+            "cachedWrite": 0.125,
+            "cachedWrite1h": 0.2,
             "input": 0.1,
             "output": 0.5,
             "tiers": [
               {
                 "cachedRead": 0.01,
+                "cachedWrite": 0.125,
+                "cachedWrite1h": 0.2,
                 "input": 0.1,
                 "maxInputTokens": 100000,
                 "output": 0.5
               },
               {
                 "cachedRead": 0.05,
+                "cachedWrite": 0.625,
+                "cachedWrite1h": 1,
                 "input": 0.5,
                 "maxInputTokens": 1000000,
                 "output": 2.5
@@ -2758,6 +2730,8 @@
           "externalModelId": "claude-opus-5-6",
           "pricing": {
             "cachedRead": 0.2,
+            "cachedWrite": 5,
+            "cachedWrite1h": 8,
             "input": 4,
             "output": 20,
             "type": "flat"
@@ -2877,21 +2851,15 @@
     {
       "aggregators": [
         {
-          "externalModelId": "claude-sonnet-5-5",
+          "externalModelId": "claude-sonnet-5-6",
           "reasoning": {
             "mode": {
               "status": "rejected"
             },
             "request": {
               "api": "anthropic-messages",
-              "disable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "between_tools"
-                }
-              ],
               "effort": {
-                "default": "high",
+                "default": "medium",
                 "path": "/output_config/effort",
                 "values": {
                   "high": "high",
@@ -2901,12 +2869,6 @@
                   "xhigh": "xhigh"
                 }
               },
-              "enable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "adaptive"
-                }
-              ],
               "status": "supported"
             }
           },
@@ -2920,14 +2882,11 @@
             "api": "anthropic-messages",
             "evidence": [],
             "reasoning": {
-              "disable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "between_tools"
-                }
-              ],
+              "disable": {
+                "status": "not_applicable"
+              },
               "effort": {
-                "default": "high",
+                "default": "medium",
                 "path": "/output_config/effort",
                 "values": {
                   "high": "high",
@@ -2937,12 +2896,9 @@
                   "xhigh": "xhigh"
                 }
               },
-              "enable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "adaptive"
-                }
-              ],
+              "enable": {
+                "status": "not_applicable"
+              },
               "mode": {
                 "path": "/reasoning/mode",
                 "status": "rejected"
@@ -2950,7 +2906,7 @@
               "status": "supported"
             },
             "speed": {
-              "path": "/speed",
+              "path": "/service_tier",
               "status": "rejected"
             },
             "status": "known",
@@ -2959,9 +2915,11 @@
           }
         },
         {
-          "externalModelId": "claude-sonnet-5-5",
+          "externalModelId": "claude-sonnet-5-6",
           "pricing": {
             "cachedRead": 0.1,
+            "cachedWrite": 2.5,
+            "cachedWrite1h": 4,
             "input": 2,
             "output": 10,
             "type": "flat"
@@ -2972,14 +2930,8 @@
             },
             "request": {
               "api": "anthropic-messages",
-              "disable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "between_tools"
-                }
-              ],
               "effort": {
-                "default": "high",
+                "default": "medium",
                 "path": "/output_config/effort",
                 "values": {
                   "high": "high",
@@ -2989,12 +2941,6 @@
                   "xhigh": "xhigh"
                 }
               },
-              "enable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "adaptive"
-                }
-              ],
               "status": "supported"
             }
           },
@@ -3008,14 +2954,11 @@
             "api": "anthropic-messages",
             "evidence": [],
             "reasoning": {
-              "disable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "between_tools"
-                }
-              ],
+              "disable": {
+                "status": "not_applicable"
+              },
               "effort": {
-                "default": "high",
+                "default": "medium",
                 "path": "/output_config/effort",
                 "values": {
                   "high": "high",
@@ -3025,12 +2968,9 @@
                   "xhigh": "xhigh"
                 }
               },
-              "enable": [
-                {
-                  "path": "/thinking/type",
-                  "value": "adaptive"
-                }
-              ],
+              "enable": {
+                "status": "not_applicable"
+              },
               "mode": {
                 "path": "/reasoning/mode",
                 "status": "rejected"
@@ -3038,7 +2978,7 @@
               "status": "supported"
             },
             "speed": {
-              "path": "/speed",
+              "path": "/service_tier",
               "status": "rejected"
             },
             "status": "known",
@@ -3048,17 +2988,12 @@
         }
       ],
       "aliases": [
-        "anthropic/claude-sonnet-5.5",
-        "claude-sonnet-5.5",
-        "claude-sonnet-5-5-high",
-        "claude-sonnet-5-5-low",
-        "claude-sonnet-5-5-medium",
-        "claude-sonnet-5-5-max",
-        "claude-sonnet-5-5-xhigh"
+        "anthropic/claude-sonnet-5.6",
+        "claude-sonnet-5.6"
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "Claude Sonnet 5.5",
+      "displayName": "Claude Sonnet 5.6",
       "endpoints": {
         "anthropic": {
           "api": "anthropic-messages",
@@ -3070,14 +3005,14 @@
         "text"
       ],
       "maxOutputTokens": 128000,
-      "modelId": "claude-sonnet-5-5",
+      "modelId": "claude-sonnet-5-6",
       "outputModalities": [
         "text"
       ],
       "provider": "anthropic",
       "reasoning": {
         "control": "adaptive",
-        "defaultEffort": "high",
+        "defaultEffort": "medium",
         "efforts": [
           "max",
           "xhigh",
@@ -3085,16 +3020,14 @@
           "medium",
           "low"
         ],
-        "mandatory": false,
+        "mandatory": true,
         "supported": true,
         "supportsBudgetTokens": false
       },
-      "releaseDate": "2026-09-28",
+      "releaseDate": "2026-12-21",
       "status": "active",
       "subscriptionPlanIds": [
         "anthropic-claude-code",
-        "cognition-devin",
-        "google-antigravity",
         "llm-gateway-devpass"
       ],
       "supportsTools": true,
@@ -3317,9 +3250,9 @@
       ],
       "aliases": [
         "google/gemini-4-carbon",
-        "gemini-4-carbon-low",
+        "gemini-4-carbon-high",
         "gemini-4-carbon-medium",
-        "gemini-4-carbon-high"
+        "gemini-4-carbon-low"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3476,9 +3409,9 @@
       "aliases": [
         "google/gemini-4-hydrogen",
         "gemini-4-hydrogen-xhigh",
-        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-low",
         "gemini-4-hydrogen-medium",
-        "gemini-4-hydrogen-low"
+        "gemini-4-hydrogen-high"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3628,9 +3561,9 @@
       ],
       "aliases": [
         "google/gemini-4-neon",
+        "gemini-4-neon-high",
         "gemini-4-neon-medium",
         "gemini-4-neon-low",
-        "gemini-4-neon-high",
         "gemini-4-neon-xhigh"
       ],
       "contextWindow": 1048576,
@@ -3989,7 +3922,11 @@
       ],
       "aliases": [
         "z-ai/glm-5.4",
-        "GLM-5.4"
+        "accounts/fireworks/models/glm-5p4",
+        "GLM-5.4",
+        "glm-5-4-high",
+        "glm-5-4-low",
+        "glm-5-4-max"
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
@@ -4026,6 +3963,7 @@
       "subscriptionPlanIds": [
         "alibaba-token-plan-individual",
         "alibaba-token-plan-team-edition",
+        "cognition-devin",
         "llm-gateway-devpass",
         "ollama-cloud",
         "opencode-go",
@@ -4463,7 +4401,17 @@
               "status": "supported"
             },
             "speed": {
-              "status": "unknown"
+              "access": "open",
+              "default": "standard",
+              "echo": "/service_tier",
+              "headers": [],
+              "path": "/service_tier",
+              "status": "supported",
+              "values": {
+                "fast": "priority",
+                "flex": "flex",
+                "standard": "default"
+              }
             },
             "status": "known",
             "tokenParam": "max_output_tokens",
@@ -5378,11 +5326,8 @@
     {
       "aggregators": [
         {
-          "externalModelId": "MiniMax-M3.1-Flash",
+          "externalModelId": "MiniMax-M4",
           "reasoning": {
-            "mode": {
-              "status": "unknown"
-            },
             "request": {
               "api": "anthropic-messages",
               "effort": {
@@ -5436,7 +5381,7 @@
                 }
               ],
               "mode": {
-                "status": "unknown"
+                "status": "not_applicable"
               },
               "status": "supported"
             },
@@ -5449,11 +5394,11 @@
           }
         },
         {
-          "externalModelId": "MiniMax-M3.1-Flash",
+          "externalModelId": "MiniMax-M4",
           "pricing": {
-            "cachedRead": 0.015,
-            "input": 0.15,
-            "output": 0.6,
+            "cachedRead": 0.05,
+            "input": 0.8,
+            "output": 3.1,
             "type": "flat"
           },
           "reasoning": {
@@ -5519,25 +5464,22 @@
             },
             "status": "known",
             "tokenParam": "max_completion_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
       "aliases": [
-        "minimax/minimax-m3.1-flash",
-        "MiniMaxAI/MiniMax-M3.1-Flash",
-        "accounts/fireworks/models/minimax-m3p1-flash",
-        "MiniMax-M3.1-Flash",
-        "minimax-m3.1-flash-e"
+        "minimax/minimax-m4",
+        "accounts/fireworks/models/minimax-m4",
+        "MiniMax-M4"
       ],
       "contextWindow": 1000000,
       "contractVersion": 3,
-      "displayName": "MiniMax M3.1 Flash",
+      "displayName": "MiniMax M4",
       "endpoints": {
         "openai": {
-          "api": "chat-completions"
+          "api": "chat-completions",
+          "toolsWithReasoning": "ok"
         }
       },
       "inputModalities": [
@@ -5545,7 +5487,7 @@
         "text",
         "video"
       ],
-      "modelId": "minimax-m3.1-flash",
+      "modelId": "minimax-m4",
       "outputModalities": [
         "text"
       ],
@@ -5563,12 +5505,11 @@
         "mandatory": true,
         "supported": true
       },
-      "releaseDate": "2026-10-19",
+      "releaseDate": "2026-12-03",
       "status": "active",
       "subscriptionPlanIds": [
         "llm-gateway-devpass",
         "minimax-token-plan",
-        "ollama-cloud",
         "opencode-go"
       ],
       "supportsTools": true,
@@ -6055,9 +5996,7 @@
             },
             "status": "known",
             "tokenParam": "max_completion_tokens",
-            "toolsWithReasoning": {
-              "status": "unknown"
-            }
+            "toolsWithReasoning": "ok"
           }
         }
       ],
@@ -6272,7 +6211,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-24T07:27:15.857Z",
+  "lastUpdated": "2026-12-27T04:02:15.077Z",
   "models": [],
   "plans": [
     {
@@ -6418,6 +6357,16 @@
           "sourceText": "Opus 5.6"
         },
         {
+          "externalModelId": "claude-sonnet-5-6",
+          "kind": "provider_model",
+          "provider": "anthropic",
+          "resolution": {
+            "modelId": "claude-sonnet-5-6",
+            "status": "mapped"
+          },
+          "sourceText": "Sonnet 5.6"
+        },
+        {
           "externalModelId": "claude-haiku-5-5",
           "kind": "provider_model",
           "provider": "anthropic",
@@ -6436,16 +6385,6 @@
             "status": "mapped"
           },
           "sourceText": "claude-fable-5-2"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5",
-          "kind": "provider_model",
-          "provider": "anthropic",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5"
         }
       ],
       "modelDiscovery": "catalog",
@@ -6581,56 +6520,6 @@
           "sourceText": "Claude Haiku 5.5 XHigh"
         },
         {
-          "externalModelId": "claude-sonnet-5-5-high",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Sonnet 5.5 High"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-low",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Sonnet 5.5 Low"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-max",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Sonnet 5.5 Max"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-medium",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Sonnet 5.5 Medium"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-xhigh",
-          "kind": "provider_model",
-          "provider": "cognition",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "Claude Sonnet 5.5 XHigh"
-        },
-        {
           "externalModelId": "gemini-4-neon-high",
           "kind": "provider_model",
           "provider": "cognition",
@@ -6699,6 +6588,36 @@
             "status": "mapped"
           },
           "sourceText": "GLM-5.3 Flash Max"
+        },
+        {
+          "externalModelId": "glm-5-4-high",
+          "kind": "provider_model",
+          "provider": "cognition",
+          "resolution": {
+            "modelId": "glm-5.4",
+            "status": "mapped"
+          },
+          "sourceText": "GLM-5.4 High"
+        },
+        {
+          "externalModelId": "glm-5-4-low",
+          "kind": "provider_model",
+          "provider": "cognition",
+          "resolution": {
+            "modelId": "glm-5.4",
+            "status": "mapped"
+          },
+          "sourceText": "GLM-5.4 Low"
+        },
+        {
+          "externalModelId": "glm-5-4-max",
+          "kind": "provider_model",
+          "provider": "cognition",
+          "resolution": {
+            "modelId": "glm-5.4",
+            "status": "mapped"
+          },
+          "sourceText": "GLM-5.4 Max"
         },
         {
           "externalModelId": "gpt-6-1-terra-high",
@@ -6923,54 +6842,14 @@
       "id": "google-antigravity",
       "inclusions": [
         {
-          "externalModelId": "gemini-4-hydrogen-xhigh",
+          "externalModelId": "gemini-4-neon-high",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
-            "modelId": "gemini-4-hydrogen",
+            "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-hydrogen-xhigh"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-high"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-high"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-low"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-low"
+          "sourceText": "gemini-4-neon-high"
         },
         {
           "externalModelId": "gemini-4-neon-medium",
@@ -6983,26 +6862,6 @@
           "sourceText": "gemini-4-neon-medium"
         },
         {
-          "externalModelId": "gemini-4-carbon-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-medium"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-medium"
-        },
-        {
           "externalModelId": "gemini-4-neon-low",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -7013,34 +6872,24 @@
           "sourceText": "gemini-4-neon-low"
         },
         {
-          "externalModelId": "gemini-4-neon-high",
+          "externalModelId": "gemini-4-carbon-high",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
-            "modelId": "gemini-4-neon",
+            "modelId": "gemini-4-carbon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-neon-high"
+          "sourceText": "gemini-4-carbon-high"
         },
         {
-          "externalModelId": "gemini-4-hydrogen-low",
+          "externalModelId": "gemini-4-carbon-medium",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
-            "modelId": "gemini-4-hydrogen",
+            "modelId": "gemini-4-carbon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-hydrogen-low"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5-medium"
+          "sourceText": "gemini-4-carbon-medium"
         },
         {
           "externalModelId": "gemini-4-neon-xhigh",
@@ -7053,14 +6902,54 @@
           "sourceText": "gemini-4-neon-xhigh"
         },
         {
-          "externalModelId": "gemini-4-carbon-high",
+          "externalModelId": "gemini-4-hydrogen-xhigh",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-low"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-medium",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-medium"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-high"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-low",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
             "modelId": "gemini-4-carbon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-carbon-high"
+          "sourceText": "gemini-4-carbon-low"
         }
       ],
       "modelDiscovery": "client",
@@ -7109,6 +6998,16 @@
           "sourceText": "claude-opus-5-6"
         },
         {
+          "externalModelId": "claude-sonnet-5-6",
+          "kind": "provider_model",
+          "provider": "llmgateway",
+          "resolution": {
+            "modelId": "claude-sonnet-5-6",
+            "status": "mapped"
+          },
+          "sourceText": "claude-sonnet-5-6"
+        },
+        {
           "externalModelId": "gpt-6.3-astra",
           "kind": "provider_model",
           "provider": "llmgateway",
@@ -7127,6 +7026,16 @@
             "status": "mapped"
           },
           "sourceText": "qwen4-35b-a3b"
+        },
+        {
+          "externalModelId": "minimax-m4",
+          "kind": "provider_model",
+          "provider": "llmgateway",
+          "resolution": {
+            "modelId": "minimax-m4",
+            "status": "mapped"
+          },
+          "sourceText": "minimax-m4"
         },
         {
           "externalModelId": "glm-5.4",
@@ -7209,16 +7118,6 @@
           "sourceText": "kimi-k3.1-pro"
         },
         {
-          "externalModelId": "minimax-m3.1-flash",
-          "kind": "provider_model",
-          "provider": "llmgateway",
-          "resolution": {
-            "modelId": "minimax-m3.1-flash",
-            "status": "mapped"
-          },
-          "sourceText": "minimax-m3.1-flash"
-        },
-        {
           "externalModelId": "gpt-6.1-terra",
           "kind": "provider_model",
           "provider": "llmgateway",
@@ -7237,16 +7136,6 @@
             "status": "mapped"
           },
           "sourceText": "claude-haiku-5-5"
-        },
-        {
-          "externalModelId": "claude-sonnet-5-5",
-          "kind": "provider_model",
-          "provider": "llmgateway",
-          "resolution": {
-            "modelId": "claude-sonnet-5-5",
-            "status": "mapped"
-          },
-          "sourceText": "claude-sonnet-5-5"
         },
         {
           "externalModelId": "gpt-6-luna",
@@ -7372,14 +7261,14 @@
       "id": "minimax-token-plan",
       "inclusions": [
         {
-          "externalModelId": "MiniMax-M3.1-Flash",
+          "externalModelId": "MiniMax-M4",
           "kind": "provider_model",
           "provider": "minimax",
           "resolution": {
-            "modelId": "minimax-m3.1-flash",
+            "modelId": "minimax-m4",
             "status": "mapped"
           },
-          "sourceText": "MiniMax-M3.1-Flash"
+          "sourceText": "MiniMax-M4"
         }
       ],
       "modelDiscovery": "hybrid",
@@ -7404,36 +7293,6 @@
       "id": "ollama-cloud",
       "inclusions": [
         {
-          "externalModelId": "deepseek-v4.1-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "deepseek-v4.1-flash",
-            "status": "mapped"
-          },
-          "sourceText": "deepseek-v4.1-flash"
-        },
-        {
-          "externalModelId": "minimax-m3.1-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "minimax-m3.1-flash",
-            "status": "mapped"
-          },
-          "sourceText": "minimax-m3.1-flash"
-        },
-        {
-          "externalModelId": "kimi-k3.1-pro",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "kimi-k3.1-pro",
-            "status": "mapped"
-          },
-          "sourceText": "kimi-k3.1-pro"
-        },
-        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7454,6 +7313,16 @@
           "sourceText": "glm-5.3-flash"
         },
         {
+          "externalModelId": "kimi-k3.1-pro",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "kimi-k3.1-pro",
+            "status": "mapped"
+          },
+          "sourceText": "kimi-k3.1-pro"
+        },
+        {
           "externalModelId": "mimo-v2.6-flash",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7472,6 +7341,16 @@
             "status": "mapped"
           },
           "sourceText": "glm-5.4"
+        },
+        {
+          "externalModelId": "deepseek-v4.1-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "deepseek-v4.1-flash",
+            "status": "mapped"
+          },
+          "sourceText": "deepseek-v4.1-flash"
         }
       ],
       "modelDiscovery": "catalog",
@@ -7570,6 +7449,16 @@
           "sourceText": "kimi-k3.1-pro"
         },
         {
+          "externalModelId": "minimax-m4",
+          "kind": "provider_model",
+          "provider": "opencode",
+          "resolution": {
+            "modelId": "minimax-m4",
+            "status": "mapped"
+          },
+          "sourceText": "minimax-m4"
+        },
+        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "opencode",
@@ -7588,16 +7477,6 @@
             "status": "mapped"
           },
           "sourceText": "claude-haiku-5-5"
-        },
-        {
-          "externalModelId": "minimax-m3.1-flash",
-          "kind": "provider_model",
-          "provider": "opencode",
-          "resolution": {
-            "modelId": "minimax-m3.1-flash",
-            "status": "mapped"
-          },
-          "sourceText": "minimax-m3.1-flash"
         },
         {
           "externalModelId": "gpt-6-luna",
@@ -7716,7 +7595,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261224072715857-2484ef24",
+    "generationId": "g-20261227040215077-b444caa0",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",
