@@ -2554,15 +2554,21 @@ export const AUTO_MODE_SERVER_ENV_VAR = "CLAUDE_CODE_AUTO_MODE_SERVER";
  * never sees a classifier request, so it reports "classifier passthrough was
  * enabled but NO classifier request was seen this session".
  *
- * With the variable at `0`, Claude Code up to at least 2.1.322 sends its own
- * classifier request again, and `isAutoModeClassifierRequest` routes it to
- * native Anthropic. Claude Code 2.1.326 and later (seen through 2.1.330) have
- * no local classifier left: at `0`, auto mode reports "Claude Code no longer
- * has a check of its own to use instead" and asks for approval, or refuses
- * under `-p`. On those versions passthrough still fails. Setting the variable
- * does no harm there, since the server path fails the same way without it.
- * The real fix for them is to forward the `safeguards` review to Anthropic,
- * which this function does not do. 2.1.323 to 2.1.325 are untested.
+ * With the variable at `0`, Claude Code sends its own classifier request
+ * again, and `isAutoModeClassifierRequest` routes it to native Anthropic.
+ * Measured working up to 2.1.322 and on 2.1.354 (`-p` and interactive). On
+ * 2.1.326 through 2.1.332 it was seen not to work: those sessions had no
+ * local classifier, and at `0` auto mode reported "Claude Code no longer has
+ * a check of its own to use instead" and asked for approval, or refused under
+ * `-p`. Whether a session has a local classifier may depend on the account
+ * and not only on the version. Setting the variable does no harm where there
+ * is none, since the server path fails the same way without it.
+ *
+ * Forwarding the `safeguards` review to Anthropic is not an alternative: on
+ * 2.1.354 the API refuses a review request a proxy composes (400 "Unexpected
+ * value(s) `subagent-review-2026-11-17` for the `anthropic-beta` header";
+ * without that beta, 400 "`tool_use` ids were found without `tool_result`
+ * blocks immediately after").
  *
  * Monitor mode is excluded because everything there is already native, so the
  * server-side review works. A value the user exported is never clobbered;

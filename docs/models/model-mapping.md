@@ -171,12 +171,14 @@ Claude Code then sends its own classifier request again, and passthrough reroute
 you have already exported is left as it is. `--monitor` sessions are not changed, because
 their main loop already reaches Anthropic.
 
-> **Version limit:** this works on Claude Code 2.1.278 through at least 2.1.322. Claude Code
-> 2.1.326 and later (seen through 2.1.330) have no local classifier left, so
-> `CLAUDE_CODE_AUTO_MODE_SERVER=0` no longer brings the separate classifier request back.
-> Auto mode instead reports "Claude Code no longer has a check of its own to use instead"
-> and asks for approval, or refuses under `-p`. Classifier passthrough does not work on
-> those versions yet. Versions 2.1.323 to 2.1.325 are untested.
+> **Version limit:** this was measured working on Claude Code 2.1.278 through 2.1.322, and
+> on 2.1.354 (`-p` and interactive). On 2.1.326 through 2.1.332 it was seen not to work:
+> those sessions had no local classifier, so `CLAUDE_CODE_AUTO_MODE_SERVER=0` did not bring
+> the separate classifier request back. Auto mode instead reported "Claude Code no longer
+> has a check of its own to use instead" and asked for approval, or refused under `-p`.
+> Whether a session has a local classifier may depend on the account and not only on the
+> version, so classifier passthrough can still fail on a current Claude Code. Other
+> versions are untested.
 
 > **Consent model:** Claude Code's classifier treats a command you *explicitly name* in your
 > prompt (e.g. literally asking it to run `curl … | bash`) as informed consent and allows it.
