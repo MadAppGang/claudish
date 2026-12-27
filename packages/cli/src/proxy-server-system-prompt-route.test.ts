@@ -301,5 +301,11 @@ describe("#2010 — the system prompt an upstream receives is the client's, with
     expect(filterIdentity("You are powered by the model named Opus.")).toBe(
       "You are powered by an AI model."
     );
+    // #2012 review, note 1: the bound never crosses a line end. A name line
+    // with no full stop is left alone — not eaten up to the NEXT line's full
+    // stop (the mutant `[^\n]` → any character survived without this).
+    const noStop =
+      "You are powered by the model named Opus 5.5\nAssistant knowledge cutoff is June 2026.";
+    expect(filterIdentity(noStop)).toBe(noStop);
   }, 30_000);
 });
