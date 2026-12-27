@@ -804,8 +804,8 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
 /**
  * The day's `snapshot` rows, the last of each (hour, provider, account) kept
  * as it was: the readings' history at an hour's resolution. `item-login`
- * rows are not kept: the transcript feeder reads them from the raw segments,
- * which stay for {@link RAW_RETENTION_DAYS}, and only for the last two days.
+ * rows are not kept: their readers have them from the usage store, or from the
+ * raw segments, which stay for {@link RAW_RETENTION_DAYS}.
  */
 function* lastSnapshotLines(rows: LedgerRow[]): Generator<void, string[]> {
   const last = new Map<string, SnapshotRow>();

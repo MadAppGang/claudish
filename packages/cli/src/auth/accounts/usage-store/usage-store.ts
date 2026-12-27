@@ -58,8 +58,8 @@ const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 export const STORE_HISTORY_DAYS = 180;
 /** The transcript feeder's facts (ids, proxied sessions) are kept this long. */
 export const FEEDER_FACTS_DAYS = 8;
-/** Item logins are kept this long: the switch history's longest span and a day. */
-export const ITEM_LOGIN_DAYS = 15;
+/** Item logins are kept this long: the 42 days of history the allowance model loads, and a day. */
+export const ITEM_LOGIN_DAYS = 43;
 /** Bytes one sync consumes at most; a longer backlog is consumed over several syncs. */
 export const SYNC_MAX_BYTES = 32 * 1024 * 1024;
 /** How long a writer waits for another process's write transaction. */

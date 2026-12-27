@@ -132,9 +132,11 @@ import { type FeedResult, feedHarnessUsage, readIntervals } from "./harness-usag
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
+  type ItemLoginRow,
   type LedgerProvider,
   type LedgerRow,
   SESSION_PATTERN,
+  buildItemLoginRow,
   buildNoEligibleRow,
   buildResponseRow,
   buildSnapshotRow,
@@ -170,6 +172,7 @@ import {
   type UsageSnapshot,
   isAccountProvider,
 } from "./types.js";
+import { usageStore } from "./usage-store/usage-store.js";
 
 /** Thread map bounds (§2.2): LRU 512, entries idle for over 24 h dropped. */
 const THREAD_MAP_MAX = 512;
@@ -1435,8 +1438,14 @@ export class AllowanceService {
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
       ]);
-      const events = this.eventsOf(provider, [...older.rows, ...recent.rows]);
-      events.push(this.accountsEvent(provider, now, [...older.rows, ...recent.rows]));
+      const rows = [...older.rows, ...recent.rows];
+      if (provider === "native-anthropic") {
+        rows.push(
+          ...(await this.missingItemLogins(older.rows, now - LOAD_HISTORY_MS, handoff, now))
+        );
+      }
+      const events = this.eventsOf(provider, rows);
+      events.push(this.accountsEvent(provider, now, rows));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
       if (intervals) m.state.readIntervals = intervals;
@@ -1458,6 +1467,41 @@ export class AllowanceService {
     } finally {
       m.loading = false;
     }
+  }
+
+  /**
+   * The `item-login` rows of `[sinceMs, untilMs)` that `rows` lacks: an hourly file keeps none, and
+   * without them no span of its day is covered, so an account would lose its measured size at a
+   * restart. From the usage store, or from the raw segments still on disk when it cannot be read.
+   */
+  private async missingItemLogins(
+    rows: readonly LedgerRow[],
+    sinceMs: number,
+    untilMs: number,
+    now: number
+  ): Promise<ItemLoginRow[]> {
+    let logins: ItemLoginRow[] | null = null;
+    try {
+      const store = usageStore(this.env, { now });
+      logins =
+        store?.itemLogins(sinceMs).flatMap((o) => {
+          const row = o.at < untilMs ? buildItemLoginRow(o) : null;
+          return row ? [row] : [];
+        }) ?? null;
+    } catch {
+      /* read the raw segments */
+    }
+    logins ??= (await readLedger({ sinceMs, untilMs, source: "raw", env: this.env })).rows.filter(
+      (r): r is ItemLoginRow => r.kind === "item-login"
+    );
+    const keyOf = (r: ItemLoginRow) => `${r.at}:${r.item}:${r.accountId}:${r.cause}`;
+    const seen = new Set(rows.flatMap((r) => (r.kind === "item-login" ? [keyOf(r)] : [])));
+    return logins.filter((r) => {
+      const key = keyOf(r);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   /** This provider's rows as events, oldest first. */

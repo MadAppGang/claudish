@@ -34,7 +34,7 @@
  *   `harness-rollup`. Its `accountId` is null when the response spent an account
  *   of the pool and which one is not known: the pool's demand, no account's use.
  * - `item-login`: which account Claude Code's login item held at one moment.
- *   No model event: only the transcript feeder reads it, from the raw segments.
+ *   Not spend: `toEvent` gives none, `modelEventOf` its observation.
  *
  * These schemas are strict: a row with any other key is not a row. An older
  * reader skips each such line and counts it. `claudish stats` ignores them.
