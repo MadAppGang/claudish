@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.5.0] - 2026-12-27
+
+### ⚠ BREAKING CHANGES
+
+- a client of claudish serve must send a token as *(proxy)* ([`4bdcc00`](https://github.com/MadAppGang/claudish/commit/4bdcc004d3d81d397babd1315ff9715ac350e041))
+
+### Bug Fixes
+
+- refuse local requests that lack the proxy's caller token *(proxy)* ([`4bdcc00`](https://github.com/MadAppGang/claudish/commit/4bdcc004d3d81d397babd1315ff9715ac350e041))
+
+### Documentation
+
+- update CHANGELOG.md for v15.4.7([`76d12a4`](https://github.com/MadAppGang/claudish/commit/76d12a4096a9e6d12566181507d35628a2d4ece3))
+
 ## [15.4.7] - 2026-12-24
 
 ### Bug Fixes
