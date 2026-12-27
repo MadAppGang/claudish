@@ -31,7 +31,8 @@
  * - `harness-usage`: one API response Claude Code made on its own login, read
  *   from its transcript (`harness-usage/`), keyed `h:<request id>`; the model
  *   folds it as an `ok` response with no windows. Compaction keeps it as a
- *   `harness-rollup`.
+ *   `harness-rollup`. Its `accountId` is null when the response spent an account
+ *   of the pool and which one is not known: the pool's demand, no account's use.
  * - `item-login`: which account Claude Code's login item held at one moment.
  *   No model event: only the transcript feeder reads it, from the raw segments.
  *
@@ -294,7 +295,8 @@ export const harnessUsageRowSchema = z
     at: finiteNonNegative,
     provider: z.literal("native-anthropic"),
     id: z.string().regex(HARNESS_ROW_ID_PATTERN),
-    accountId: z.string().regex(ACCOUNT_ID_PATTERN),
+    /** null: an account of the pool, not known which. */
+    accountId: z.string().regex(ACCOUNT_ID_PATTERN).nullable(),
     item: z.string().regex(ITEM_KEY_PATTERN),
     session: z.string().regex(SESSION_PATTERN).nullable(),
     model: z.string().regex(MODEL_PATTERN),
@@ -310,7 +312,8 @@ export const harnessRollupRowSchema = z
     id: z.string().max(256),
     hour: finiteNonNegative,
     provider: z.literal("native-anthropic"),
-    accountId: z.string().regex(ACCOUNT_ID_PATTERN),
+    /** null: an account of the pool, not known which. */
+    accountId: z.string().regex(ACCOUNT_ID_PATTERN).nullable(),
     session: z.string().regex(SESSION_PATTERN).nullable(),
     model: z.string().regex(MODEL_PATTERN),
     n: z.number().int().nonnegative(),
@@ -481,11 +484,12 @@ export interface ResponseRowInput {
 /** A row whose account id is not one of its provider's (see {@link accountIdFits}). */
 function accountMismatch(row: LedgerRow): boolean {
   if (row.kind === "no-eligible") return false;
-  if (row.kind === "item-login" && row.accountId === null) return false;
   // Forecast and outcome rows name accounts only through their pattern-checked fields.
   if (row.kind === "forecast" || row.kind === "outcome" || row.kind === "switch-refused")
     return false;
-  return row.accountId === null || !accountIdFits(row.provider, row.accountId);
+  // The kinds whose schema allows it: a login claudish does not know, use of an unknown account.
+  if (row.accountId === null) return false;
+  return !accountIdFits(row.provider, row.accountId);
 }
 
 function count(value: number | null | undefined): number {
@@ -561,12 +565,13 @@ export function buildSnapshotRow(input: {
 /**
  * One Claude Code response read from its transcript as a `harness-usage` row,
  * or null when an identifier fails its pattern. A model outside the pattern is
- * written as `other`, a session outside it as null.
+ * written as `other`, a session outside it as null. `accountId` null: an account
+ * of the pool, not known which.
  */
 export function buildHarnessUsageRow(input: {
   at: number;
   requestId: string;
-  accountId: string;
+  accountId: string | null;
   item: string;
   session: string | null;
   model: string;

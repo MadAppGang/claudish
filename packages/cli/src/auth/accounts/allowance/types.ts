@@ -69,7 +69,8 @@ export type AllowanceEvent =
       /** `requestId:attempt:account`. */
       id: string;
       at: Ms;
-      account: AccountId;
+      /** null: an account of the pool, not known which. Only the pool's demand takes it. */
+      account: AccountId | null;
       session: SessionKey | null;
       model: string;
       tokens: TokenCounts;
@@ -132,7 +133,8 @@ export type AllowanceEvent =
       id: string;
       /** The hour's start. */
       hour: Ms;
-      account: AccountId;
+      /** null: as on a `response`. */
+      account: AccountId | null;
       session: SessionKey | null;
       model: string;
       n: number;

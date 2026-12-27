@@ -110,8 +110,10 @@ export function claudeApiPriceFor(
   return prices.get(model) ?? prices.get(model.replace(/-\d{8}$/u, "")) ?? null;
 }
 
-/** A Claude pool usage row's account, model and tokens; null for any other row. */
-function usageOf(row: LedgerRow): { accountId: string; model: string; tokens: TokenCounts } | null {
+/** A Claude pool usage row's account (null: not known which), model and tokens; null for any other row. */
+function usageOf(
+  row: LedgerRow
+): { accountId: string | null; model: string; tokens: TokenCounts } | null {
   if (row.provider !== "native-anthropic") return null;
   switch (row.kind) {
     case "response":
@@ -197,7 +199,7 @@ function* pricedRows(
   rows: readonly LedgerRow[],
   prices: ReadonlyMap<string, ClaudeApiPrice>,
   now: number
-): Generator<{ at: number; accountId: string; cost: ReturnType<typeof priceRow> }> {
+): Generator<{ at: number; accountId: string | null; cost: ReturnType<typeof priceRow> }> {
   for (const row of rows) {
     const use = usageOf(row);
     if (use === null) continue;
@@ -244,7 +246,7 @@ export function apiPriceByAccount(
   if (prices.size === 0) return null;
   const sums = new Map<string, SpanSum>();
   for (const { at, accountId, cost } of pricedRows(rows, prices, now)) {
-    if (at < now - API_PRICE_WEEK_MS) continue;
+    if (accountId === null || at < now - API_PRICE_WEEK_MS) continue;
     let s = sums.get(accountId);
     if (s === undefined) {
       s = emptySum();

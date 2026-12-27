@@ -118,10 +118,14 @@ const MIGRATIONS: readonly string[] = [
 /** The schema version this build writes. */
 export const USAGE_STORE_VERSION = MIGRATIONS.length;
 
+/** `usage_hourly.account` of use whose account is not known: the column takes no NULL. */
+const UNKNOWN_ACCOUNT = "";
+
 /** One account's usage in one hour from one source, summed. */
 export interface HourlyUsage {
   provider: string;
-  accountId: string;
+  /** null: use of an account of the pool, not known which. */
+  accountId: string | null;
   /** The hour's start, epoch ms. */
   hour: number;
   /** `proxy`: requests claudish served; `harness`: Claude Code's own, from its transcripts. */
@@ -241,7 +245,7 @@ function emptyBatch(): Batch {
 
 function addUsage(batch: Batch, u: Omit<HourlyUsage, "hour"> & { at: number }): void {
   const hour = Math.floor(u.at / HOUR_MS) * HOUR_MS;
-  const key = `${u.provider}\u0000${u.accountId}\u0000${hour}\u0000${u.source}`;
+  const key = `${u.provider}\u0000${u.accountId ?? UNKNOWN_ACCOUNT}\u0000${hour}\u0000${u.source}`;
   const b = batch.buckets.get(key);
   if (!b) {
     batch.buckets.set(key, {
@@ -546,7 +550,7 @@ export class UsageStore {
         day,
         origin,
         b.provider,
-        b.accountId,
+        b.accountId ?? UNKNOWN_ACCOUNT,
         b.hour,
         b.source,
         b.requests,
@@ -612,7 +616,7 @@ export class UsageStore {
       ) as Array<Record<string, number | string>>;
     return rows.map((r) => ({
       provider: String(r.provider),
-      accountId: String(r.account),
+      accountId: r.account === UNKNOWN_ACCOUNT ? null : String(r.account),
       hour: Number(r.hour),
       source: r.source === "harness" ? "harness" : "proxy",
       requests: Number(r.requests),

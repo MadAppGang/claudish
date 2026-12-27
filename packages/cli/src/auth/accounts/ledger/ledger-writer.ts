@@ -733,7 +733,7 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
     if (row.kind !== "harness-usage") continue;
     if (++n % COMPACT_SLICE_ROWS === 0) yield;
     const hour = Math.floor(row.at / HOUR_MS) * HOUR_MS;
-    const key = [hour, row.accountId, row.session ?? "-", row.model].join("\u0000");
+    const key = [hour, row.accountId ?? "-", row.session ?? "-", row.model].join("\u0000");
     const group = groups.get(key);
     if (group) group.rows.push(row);
     else groups.set(key, { head: row, hour, rows: [row] });
@@ -744,7 +744,7 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
     const rollup: HarnessRollupRow = {
       v: LEDGER_ROW_VERSION,
       kind: "harness-rollup",
-      id: `harness:${day}:${hh}:${head.accountId}:${head.session ?? "-"}:${head.model}`,
+      id: `harness:${day}:${hh}:${head.accountId ?? "-"}:${head.session ?? "-"}:${head.model}`,
       hour,
       provider: "native-anthropic",
       accountId: head.accountId,

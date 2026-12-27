@@ -129,16 +129,16 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
   switch (e.kind) {
     case "response": {
       record(s, hourOf(e.at));
-      const account = ensureAccount(s, e.account);
+      const account = e.account === null ? null : ensureAccount(s, e.account);
       const cu = cuOf(e.tokens, cfg);
       if (cu > 0) {
-        insertServed(account, e.at, cu);
+        if (account) insertServed(account, e.at, cu);
         addDemand(s, hourOf(e.at), cu, 1);
-        if (e.session !== null)
+        if (e.session !== null && e.account !== null)
           addSession(s, e.session, e.at, e.account, cu, e.tokens, e.model, 1, e.parent ?? null);
       }
       if (e.outcome === "ok") closeCensor(s, e.at);
-      if (e.windows !== null) applySnapshot(account, e.at, e.windows, cfg);
+      if (account && e.windows !== null) applySnapshot(account, e.at, e.windows, cfg);
       touch(s, e.at);
       return;
     }
@@ -188,12 +188,12 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
     }
     case "rollup": {
       record(s, e.hour);
-      const account = ensureAccount(s, e.account);
+      const account = e.account === null ? null : ensureAccount(s, e.account);
       const cu = cuOf(e.tokens, cfg);
       const mid = e.hour + HOUR_MS / 2;
       if (cu > 0) {
-        insertServed(account, mid, cu);
-        if (e.session !== null)
+        if (account) insertServed(account, mid, cu);
+        if (e.session !== null && e.account !== null)
           addSession(s, e.session, mid, e.account, cu, e.tokens, e.model, e.n, e.parent ?? null);
       }
       const bucket = addDemand(s, e.hour, cu, e.n);
@@ -204,8 +204,8 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
       // start. A one-row hour's only reading goes at the end: at the start it
       // preceded its own cu, which then fell to the next reading or, with none,
       // was never credited.
-      if (e.first !== null && e.n > 1) applySnapshot(account, e.hour, e.first, cfg);
-      if (e.last !== null) applySnapshot(account, e.hour + HOUR_MS - 1, e.last, cfg);
+      if (account && e.first !== null && e.n > 1) applySnapshot(account, e.hour, e.first, cfg);
+      if (account && e.last !== null) applySnapshot(account, e.hour + HOUR_MS - 1, e.last, cfg);
       touch(s, e.hour + HOUR_MS - 1);
       return;
     }

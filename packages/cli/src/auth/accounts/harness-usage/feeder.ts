@@ -1,7 +1,8 @@
 /**
  * The transcript feeder: Claude Code's own usage, read from its transcripts,
  * as `harness-usage` ledger rows attributed to the Claude account that held
- * Claude Code's login at that moment. It gives the allowance model demand for
+ * Claude Code's login at that moment, or to no account when it was one of the
+ * pool's and which one is not known. It gives the allowance model demand for
  * the Claude pool when Claude Code runs on its own login, which writes no
  * `response` row.
  *
@@ -57,7 +58,12 @@ import { buildHarnessUsageRow, dayStart, utcDay } from "../ledger/ledger-row.js"
 import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, harnessFeedLockPath, usageHourlyPath } from "../paths.js";
 import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
-import { ATTRIBUTION_MAX_GAP_MS, type ItemObservation, attributeAt } from "./attribution.js";
+import {
+  ATTRIBUTION_MAX_GAP_MS,
+  type ItemObservation,
+  attributeAt,
+  dropIsPoolUse,
+} from "./attribution.js";
 import {
   type CursorEntry,
   type CursorFile,
@@ -98,7 +104,7 @@ export interface FeedResult {
   bytesRead: number;
   /** Lines over the line limit, and records of a day the ledger already compacted. */
   skipped: number;
-  /** Records no two observations of their item bracket. */
+  /** Records no two observations of their item bracket, those written with no account included. */
   unattributed: number;
   /** False when a budget stopped the run, or another process held the lock. */
   done: boolean;
@@ -115,7 +121,8 @@ interface Transcript {
 
 interface Pending {
   record: TranscriptUsage;
-  account: string;
+  /** null: an account of the pool, not known which. */
+  account: string | null;
   item: string;
 }
 
@@ -381,13 +388,20 @@ async function runFeed(
           waiting.set(file.item, Math.min(record.at, waiting.get(file.item) ?? record.at));
           return "stop";
         }
+        let account: string | null = null;
         if (attributed === "drop") {
           result.unattributed++;
-          return "next";
+          if (!dropIsPoolUse(observations, file.item, record.at)) return "next";
+        } else {
+          account = attributed.account;
         }
         const kept = pending.get(record.requestId);
         if (!kept || record.tokens.output > kept.record.tokens.output) {
-          pending.set(record.requestId, { record, account: attributed.account, item: file.item });
+          pending.set(record.requestId, {
+            record,
+            account: account ?? kept?.account ?? null,
+            item: file.item,
+          });
         }
         return "next";
       },

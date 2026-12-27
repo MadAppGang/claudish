@@ -10,9 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_ALLOWANCE_CONFIG } from "../allowance/constants.js";
+import { observe as fold, initialState } from "../allowance/state.js";
 import { readLedger } from "../ledger/ledger-reader.js";
-import { buildItemLoginRow } from "../ledger/ledger-row.js";
-import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
+import { buildItemLoginRow, parseLedgerRow, toEvent } from "../ledger/ledger-row.js";
+import { appendUsageRow, flushUsageLedger, rollupDay } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, usageHourlyDir, usageHourlyPath } from "../paths.js";
 import { ATTRIBUTION_MAX_GAP_MS, type ItemObservation, attributeAt } from "./attribution.js";
 import {
@@ -214,9 +216,38 @@ describe("feedHarnessUsage", () => {
     expect((await feed()).rows).toBe(1);
   });
 
-  test("an unbracketed record is dropped and counted", async () => {
+  test("a record between two different accounts is the pool's use, of no account", async () => {
     await observe(NOW - H - 60_000, A);
     await observe(NOW - 60_000, B);
+    writeFileSync(file, `${record({ at: NOW - H })}\n`);
+    expect(await feed()).toMatchObject({ rows: 1, unattributed: 1 });
+    const { rows } = await readLedger({ sinceMs: 0, env: env() });
+    const row = rows.find((r) => r.kind === "harness-usage");
+    expect(row).toMatchObject({ id: "h:req_abc123", accountId: null });
+
+    // The model: the pool's demand, and no account.
+    const event = row && toEvent(row);
+    if (!event) throw new Error("no event");
+    const cfg = { ...DEFAULT_ALLOWANCE_CONFIG, provider: "anthropic" as const };
+    const state = fold(initialState(), event, cfg);
+    expect(state.demand.map((b) => b.cu > 0)).toEqual([true]);
+    expect(state.accounts).toEqual({});
+    expect(state.sessions).toEqual({});
+
+    // Compaction keeps it, and the rollup folds the same way.
+    const [line = ""] = rollupDay("2026-12-02", rows).trim().split("\n");
+    const rollup = parseLedgerRow(line);
+    expect(rollup).toMatchObject({ kind: "harness-rollup", accountId: null, n: 1 });
+    expect(line).not.toContain("null:");
+    const summed = rollup && toEvent(rollup);
+    if (!summed) throw new Error("no rollup event");
+    expect(fold(initialState(), summed, cfg).accounts).toEqual({});
+    expect(fold(initialState(), summed, cfg).demand).toEqual(state.demand);
+  });
+
+  test("a record next to a login claudish does not know writes no row", async () => {
+    await observe(NOW - H - 60_000, A);
+    await observe(NOW - 60_000, null);
     writeFileSync(file, `${record({ at: NOW - H })}\n`);
     expect(await feed()).toMatchObject({ rows: 0, unattributed: 1 });
   });

@@ -87,14 +87,14 @@ function response(o: {
   });
 }
 
-function harness(o: { at: number; account?: string; id: string }): string {
+function harness(o: { at: number; account?: string | null; id: string }): string {
   return JSON.stringify({
     v: 1,
     kind: "harness-usage",
     at: o.at,
     provider: "native-anthropic",
     id: o.id,
-    accountId: o.account ?? A,
+    accountId: o.account === undefined ? A : o.account,
     item: "0123abcd",
     session: "sess-h",
     model: "claude-opus-5",
@@ -157,6 +157,25 @@ describe("the usage store", () => {
       "wal"
     );
     db.close();
+  });
+
+  test("keeps use of an unknown account apart, its account null, its id written", () => {
+    appendRaw(
+      DAY1,
+      harness({ at: T1, id: "h:req_known1" }),
+      harness({ at: T1, id: "h:req_lost1", account: null }),
+      harness({ at: T1 + 60_000, id: "h:req_lost2", account: null })
+    );
+    const store = open();
+    expect(totals(store).map((r) => [r.accountId, r.requests])).toEqual([
+      [null, 2],
+      [A, 1],
+    ]);
+    expect([...store.feederFacts(0).written].sort()).toEqual([
+      "h:req_known1",
+      "h:req_lost1",
+      "h:req_lost2",
+    ]);
   });
 
   test("sums each account's hour per token type and source, requests counted", () => {

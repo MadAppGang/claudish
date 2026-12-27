@@ -7,7 +7,8 @@
  * it attributed (`inbound`). A record at time t is attributed only when it is
  * bracketed by two observations of its item that agree, at most
  * {@link ATTRIBUTION_MAX_GAP_MS} apart. It never guesses: every other case is
- * dropped and counted.
+ * dropped and counted. A dropped record can still be known to have spent some
+ * account of the pool ({@link dropIsPoolUse}).
  *
  * The one accepted error: a `/login` to another account and back between two
  * observations of the same account. It is bounded by the gap, and shrinks to
@@ -24,6 +25,25 @@ export type ItemObservation = {
   accountId: string | null;
   cause: "read" | "switch" | "inbound";
 };
+
+/** The item's last observation at or before `at`, and its first one after it. */
+function bracket(
+  obs: readonly ItemObservation[],
+  item: string,
+  at: number
+): { before: ItemObservation | undefined; after: ItemObservation | undefined } {
+  let before: ItemObservation | undefined;
+  let after: ItemObservation | undefined;
+  for (const o of obs) {
+    if (o.item !== item) continue;
+    if (o.at <= at) {
+      if (before === undefined || o.at >= before.at) before = o;
+    } else if (after === undefined || o.at < after.at) {
+      after = o;
+    }
+  }
+  return { before, after };
+}
 
 /**
  * The account behind a record of `item` at `at`, with the observations of
@@ -43,16 +63,7 @@ export function attributeAt(
   at: number,
   now: number
 ): { account: string } | "wait" | "drop" {
-  let before: ItemObservation | undefined;
-  let after: ItemObservation | undefined;
-  for (const o of obs) {
-    if (o.item !== item) continue;
-    if (o.at <= at) {
-      if (before === undefined || o.at >= before.at) before = o;
-    } else if (after === undefined || o.at < after.at) {
-      after = o;
-    }
-  }
+  const { before, after } = bracket(obs, item, at);
   if (before === undefined || before.accountId === null) return "drop";
   if (after === undefined) return now - before.at <= ATTRIBUTION_MAX_GAP_MS ? "wait" : "drop";
   if (after.at - before.at > ATTRIBUTION_MAX_GAP_MS) return "drop";
@@ -60,4 +71,15 @@ export function attributeAt(
     return { account: before.accountId };
   }
   return "drop";
+}
+
+/**
+ * Did a record {@link attributeAt} drops spend the pool all the same? Yes when
+ * the last observation at or before it names an account and the first one after
+ * it, if any, names an account too: only which account is unknown. A login
+ * claudish does not know at either end, or no observation before it: no.
+ */
+export function dropIsPoolUse(obs: readonly ItemObservation[], item: string, at: number): boolean {
+  const { before, after } = bracket(obs, item, at);
+  return before !== undefined && before.accountId !== null && after?.accountId !== null;
 }

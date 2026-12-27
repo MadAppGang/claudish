@@ -108,7 +108,8 @@ export function switchHistoryOf(i: {
   const inSpan = (t: number) => t >= start && t <= i.now;
   const byKey = new Map<string, { accountId: string; hour: number; tokens: number }>();
   for (const u of i.hourly) {
-    if (u.provider !== "native-anthropic" || u.hour + HOUR_MS <= start || u.hour > i.now) continue;
+    if (u.accountId === null || u.provider !== "native-anthropic") continue;
+    if (u.hour + HOUR_MS <= start || u.hour > i.now) continue;
     const tokens = weightedTokens(u, i.weights);
     if (!(tokens > 0)) continue;
     const key = `${u.accountId}\u0000${u.hour}`;
