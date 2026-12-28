@@ -187,6 +187,19 @@ describe("the service names the hours whose transcripts were not read", () => {
     expect(kept).toBe(true);
   });
 
+  test("so does one inside the read interval this process has", () => {
+    const { report, busy, later } = runService({
+      days: [day("2026-12-21", true), day("2026-12-22"), day("2026-12-23")],
+      readFrom: midnightOf("2026-12-21"),
+      rereadLater: "2026-12-22",
+    });
+    expect(report.usage!.unknown).toBeUndefined();
+    const start = Date.parse(report.usage!.start);
+    expect(busy!.usage!.unknown).toEqual([[(midnightOf("2026-12-22") - start) / H, 24]]);
+    expect(later!.usage!.unknown).toBeUndefined();
+    expect(later!.burn.week).toBeCloseTo((96 * 10e6) / ((NOW - midnightOf("2026-12-21")) / H), -2);
+  });
+
   test("a mark that appears while the service runs makes its day known", () => {
     const { report, later } = runService({
       days: [day("2026-12-22"), day("2026-12-23", true)],

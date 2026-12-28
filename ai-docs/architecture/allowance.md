@@ -360,7 +360,7 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
 figures. So the model's load takes the harness use of a day with `reread` from the hourly file, also
 inside the last 48 h it otherwise reads raw, and a model loaded before the day was read again, by
 any process, is loaded anew at its next refresh. Until that load is done the day stays unknown in that
-process, whatever the file's mark says (`markUnknown`): a request in flight puts the load off, and the
+process, whatever the file's mark or this process's read interval says (`markUnknown`): a request in flight puts the load off, and the
 old partial figures were once shown as complete meanwhile. The old model answers while the new one loads.
 
 **Unknown hours.** Every hour of a day that is not complete is unknown, and so are the hours of the

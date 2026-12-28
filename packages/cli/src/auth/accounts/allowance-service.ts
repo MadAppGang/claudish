@@ -1250,6 +1250,7 @@ export class AllowanceService {
     if (!s || provider !== "native-anthropic") return;
     const now = this.clock();
     const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+    const reread = this.rereadNow(provider);
     const spans = unknownSpans({
       now,
       firstAt: first === null ? null : Math.max(first, now - LOAD_HISTORY_MS),
@@ -1258,11 +1259,9 @@ export class AllowanceService {
         Object.entries(s.itemRuns ?? {}).flatMap(([item, runs]) =>
           runs.some((run) => run.to >= from && run.from < to) ? [item] : []
         ),
-      marked: (day) => {
-        const mark = hourlyMark(day, this.env);
-        // A day read again by any process has other figures than this model until it is loaded anew.
-        return mark?.complete === true && (!mark.reread || m.reread.has(day));
-      },
+      marked: (day) => hourlyMark(day, this.env)?.complete === true,
+      // A day read again by any process has other figures than this model until it is loaded anew.
+      outdated: (day) => reread.has(day) && !m.reread.has(day),
     });
     if (spans.length > 0) s.unknown = spans;
     else s.unknown = undefined;

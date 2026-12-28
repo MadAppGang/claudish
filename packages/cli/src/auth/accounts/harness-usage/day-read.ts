@@ -114,6 +114,8 @@ export function unknownSpans(o: {
   itemsOf: (from: number, to: number) => Iterable<string>;
   /** Was the closed day marked as read in full? */
   marked: (day: string) => boolean;
+  /** Has the closed day's hourly file other use than the rows the caller has? Then it is unknown. */
+  outdated?: (day: string) => boolean;
 }): ReadInterval[] {
   const { now, firstAt, cursor } = o;
   if (cursor === null || firstAt === null) return [];
@@ -135,6 +137,10 @@ export function unknownSpans(o: {
   const today = dayStart(utcDay(now));
   for (let start = dayStart(utcDay(firstAt)); start <= today; start += DAY_MS) {
     const end = start + DAY_MS;
+    if (start < today && o.outdated?.(utcDay(start))) {
+      add(start, end);
+      continue;
+    }
     const items = itemsOn(start);
     if (readThrough(read, items, start, Math.min(end, now))) continue;
     if (start < today) {
