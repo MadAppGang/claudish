@@ -227,6 +227,11 @@ class Reread {
     log("[harness-usage] a compacted day could not be read again in full; it stays as it is");
   }
 
+  /** Leave every day as it is, to be tried again after an hour. */
+  abandon(): void {
+    for (const day of [...this.days.values()]) this.fail(day);
+  }
+
   /** The days a file last written at `mtimeMs` may hold records of. */
   private failSince(mtimeMs: number): void {
     for (const day of [...this.days.values()]) if (mtimeMs >= day.start) this.fail(day);
@@ -514,6 +519,8 @@ export function harnessReread(o: RereadOptions): (now: number) => Promise<Reread
       }
     } catch {
       result.more = false;
+      // Else every report would list and read the transcripts up to the same error.
+      work?.abandon();
       log("[harness-usage] reading a compacted day again stopped on an error");
     }
     if (result.days.length > 0) {

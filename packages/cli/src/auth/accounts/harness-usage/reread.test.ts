@@ -374,6 +374,15 @@ describe("the day stays as it was", () => {
     await unchanged();
   });
 
+  test("when the new summary cannot be written", async () => {
+    partlyRead();
+    wholeDay();
+    chmodSync(usageHourlyDir(env), 0o500);
+    await unchanged();
+    chmodSync(usageHourlyDir(env), 0o700);
+    expect(await reread()(NOW)).toMatchObject({ days: [], bytesRead: 0 });
+  });
+
   test("a day that failed is tried again after an hour, not at every report", async () => {
     partlyRead();
     wholeDay();
