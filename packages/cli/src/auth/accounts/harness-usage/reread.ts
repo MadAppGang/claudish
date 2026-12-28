@@ -62,6 +62,7 @@ import {
 } from "./feed-lock.js";
 import {
   type HarnessRoot,
+  addGoneRoots,
   isGone,
   listTranscripts,
   mayHoldUsage,
@@ -344,7 +345,8 @@ class Reread {
         if (own && (!isGone(err) || own.unnamedProxied)) this.fail(own);
       }
     }
-    const { files, unreadable } = await listTranscripts(this.o.roots);
+    const { files, unreadable, gone } = await listTranscripts(this.o.roots);
+    addGoneRoots(unreadable, gone, readCursorFile(this.env));
     if (unreadable.size > 0) this.failSince(Number.POSITIVE_INFINITY);
     for (const { path, item, mtimeMs } of files) {
       this.sources.push({ path, offset: 0, item, mtimeMs });

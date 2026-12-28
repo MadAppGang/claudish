@@ -92,6 +92,7 @@ import {
   type FileFacts,
   type HarnessRoot,
   type Transcript,
+  addGoneRoots,
   factsOf,
   isGone,
   listTranscripts,
@@ -138,6 +139,8 @@ interface Listing {
   keys: Set<string>;
   /** The items with a transcript or a folder that could not be read. */
   unreadable: Set<string>;
+  /** The items whose root folder is not there. */
+  gone: Set<string>;
   /** Per item, the time of the oldest record left for a later feed. */
   waiting: Map<string, number>;
   /** A run has removed the cursor entries of the transcripts that are gone. */
@@ -162,9 +165,9 @@ async function readCursor(path: string): Promise<CursorFile> {
 
 /** What a feed starting at `at` has to read. */
 async function listingOf(roots: HarnessRoot[], at: number): Promise<Listing> {
-  const { files, unreadable } = await listTranscripts(roots);
+  const { files, unreadable, gone } = await listTranscripts(roots);
   const keys = new Set(files.map((file) => file.key));
-  return { at, files, keys, unreadable, waiting: new Map(), pruned: false };
+  return { at, files, keys, unreadable, gone, waiting: new Map(), pruned: false };
 }
 
 /**
@@ -324,6 +327,7 @@ async function runFeed(
     (proxiedSessions.get(r.sessionId) ?? []).some((at) => Math.abs(at - r.at) <= DAY_MS);
 
   const { unreadable, waiting } = listing;
+  addGoneRoots(unreadable, listing.gone, cursor);
   const pending = new Map<string, Pending>();
   const roots = new Set(o.roots.map((root) => root.item));
   const nextFiles: Record<string, CursorEntry> = { ...cursor.files };

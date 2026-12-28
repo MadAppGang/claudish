@@ -258,7 +258,9 @@ every record of the item's transcripts was read. Only a run that read everything
 `to` becomes the time the feed's listing began (a transcript that appeared or grew during the feed
 holds later records only, and the next feed reads them), held just before the oldest record that
 still waits for its next observation, and held where it was while a transcript or its folder cannot
-be read; it never moves back. `from` stays while the old `to` is at most 48 h back, else it is the
+be read; it never moves back. A config folder that is gone counts as one that cannot be read while the
+cursor names transcripts of it (a disk not mounted, a folder moved); one no transcript was ever seen
+in is an empty folder. Neither lets a day be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
 listing's time less 48 h (what the backfill reads). A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
 skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the

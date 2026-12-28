@@ -10,6 +10,7 @@ import type { Dirent } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fnvHex } from "../allowance/prng.js";
+import type { CursorFile } from "./cursor.js";
 import { HARNESS_LINE_MAX } from "./transcript-record.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -64,14 +65,16 @@ export function mayHoldUsage(line: string): boolean {
 export const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
- * Every transcript under `roots`, newest first, and the items with a folder or file that is there
- * and could not be read. Never throws.
+ * Every transcript under `roots`, newest first, the items with a folder or file that is there and
+ * could not be read, and those whose root is not there at all: an empty folder, unless transcripts
+ * of it are known ({@link addGoneRoots}). Never throws.
  */
 export async function listTranscripts(
   roots: HarnessRoot[]
-): Promise<{ files: Transcript[]; unreadable: Set<string> }> {
+): Promise<{ files: Transcript[]; unreadable: Set<string>; gone: Set<string> }> {
   const files: Transcript[] = [];
   const unreadable = new Set<string>();
+  const gone = new Set<string>();
   interface Entry {
     path: string;
     item: string;
@@ -99,6 +102,7 @@ export async function listTranscripts(
       }
     } catch (err) {
       if (!isGone(err)) unreadable.add(item);
+      else if (depth === 0) gone.add(item);
     }
   };
   await new Promise<void>((resolve) => {
@@ -118,7 +122,18 @@ export async function listTranscripts(
     next();
   });
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return { files, unreadable };
+  return { files, unreadable, gone };
+}
+
+/** Add to `unreadable` the items whose root is `gone` while `cursor` names a transcript of them. */
+export function addGoneRoots(
+  unreadable: Set<string>,
+  gone: ReadonlySet<string>,
+  cursor: Pick<CursorFile, "files"> | null
+): void {
+  for (const { item } of Object.values(cursor?.files ?? {})) {
+    if (item !== undefined && gone.has(item)) unreadable.add(item);
+  }
 }
 
 /**

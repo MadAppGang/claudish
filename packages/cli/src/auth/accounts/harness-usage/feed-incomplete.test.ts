@@ -1,0 +1,82 @@
+/**
+ * What a feed does with an item whose folder is gone, a day whose raw file is full, an interval
+ * that ended long ago, and a lock another process took over: it claims no time it did not read,
+ * and writes nothing once the lock is not its own.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { usageRawDir } from "../paths.js";
+import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
+import { feedHarnessUsage, readIntervals } from "./feeder.js";
+
+const ITEM = "0a1b2c3d";
+const H = 3_600_000;
+const DAY = 24 * H;
+const TODAY = Date.UTC(2026, 11, 26);
+const NOW = TODAY + 12 * H;
+
+let scratch: string;
+let projects: string;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(() => {
+  scratch = mkdtempSync(join(tmpdir(), "harness-incomplete-"));
+  projects = join(scratch, "claude", "projects");
+  env = { HOME: scratch, CLAUDISH_ACCOUNTS_DIR: join(scratch, "accounts") };
+  mkdirSync(projects, { recursive: true });
+  mkdirSync(usageRawDir(env), { recursive: true });
+});
+afterEach(() => {
+  _closeUsageStoresForTests();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const feed = (now = NOW) =>
+  feedHarnessUsage({
+    roots: [{ dir: projects, item: ITEM }],
+    env: { home: scratch, accountsDir: join(scratch, "accounts") },
+    now,
+  });
+const interval = () => readIntervals(env)[ITEM];
+
+function transcript(name: string, usedAt: number[], modified = NOW): string {
+  const path = join(projects, name);
+  const lines = usedAt.map((at, i) =>
+    JSON.stringify({
+      type: "assistant",
+      requestId: `req_${name.replace(/\W/g, "")}${i}`,
+      timestamp: new Date(at).toISOString(),
+      message: { model: "claude-opus-5", usage: { input_tokens: 1, output_tokens: 1 } },
+    })
+  );
+  writeFileSync(path, lines.map((line) => `${line}\n`).join(""));
+  utimesSync(path, modified / 1000, modified / 1000);
+  return path;
+}
+
+describe("a transcript folder that is gone", () => {
+  test("is not read while the cursor names its transcripts", async () => {
+    transcript("a.jsonl", [], NOW - H);
+    await feed();
+    const read = interval();
+    expect(read).toEqual({ from: NOW - 2 * DAY, to: NOW });
+    renameSync(projects, `${projects}-away`);
+    await feed(NOW + H);
+    expect(interval()).toEqual(read);
+    // The transcripts are still known: the folder is still not an empty one at the next feed.
+    await feed(NOW + 2 * H);
+    expect(interval()).toEqual(read);
+    renameSync(`${projects}-away`, projects);
+    await feed(NOW + 3 * H);
+    expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW + 3 * H });
+  });
+
+  test("is an empty folder when no transcript of it was ever seen", async () => {
+    rmSync(projects, { recursive: true });
+    await feed();
+    expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW });
+  });
+});

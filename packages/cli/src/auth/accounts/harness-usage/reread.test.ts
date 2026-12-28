@@ -414,6 +414,13 @@ describe("the day stays as it was", () => {
     chmodSync(folder, 0o700);
   });
 
+  test("when a folder whose transcripts the cursor names is gone", async () => {
+    partlyRead();
+    writeFileSync(usageRawPath(DAY, env), lines([login(START + 5 * H, A)]));
+    rmSync(projects, { recursive: true });
+    await unchanged();
+  });
+
   test("when it names a login item whose transcripts are not among these", async () => {
     partlyRead({ raw: [login(START + H, A, "read", OTHER)] });
     wholeDay();
