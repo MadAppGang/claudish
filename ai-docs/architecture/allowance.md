@@ -280,6 +280,8 @@ the repeated read all ask it). The same holds for a record the ledger had no roo
 its day's raw file being at `RAW_DAY_MAX_BYTES` (`rawDayFull`): the transcript's offset is past the record,
 so only a repeated read of the closed day brings it back. While that day still runs the interval
 stays where it was, and the skip stays in `skipped`.
+Known limit: any other failed write to the ledger (a full disk, a permission) loses its rows, and the interval moves on over them.
+Known limit: a request whose records two feeds read keeps the tokens of the first part (0 of 10,330 real requests).
 
 **Rows without an account.** When the last observation before a record names a pool account but the
 record is not bracketed (the ends disagree, are over 2 h apart, or nothing followed), some account of
@@ -365,6 +367,7 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   proxied that nothing left on disk names, so their transcripts would be counted a second time.
 - **Known limit.** A request that arrives late for a day already marked complete stays out of that day:
   the mark says the day was read, so it is neither unknown nor read again.
+- **Known limit.** Of two raw rows of one request with different tokens, a repeated read compares the last; the model counts the first.
 - **In slices.** Rows are parsed and serialized `COMPACT_SLICE_ROWS` at a time with a yield between
   them. On 13 real days (23.7 GB of transcripts) one unsliced day blocked the event loop for 434 ms;
   on a synthetic day the longest block went from 692 to 71 ms, with the same bytes written.
@@ -1037,6 +1040,7 @@ use on average.
   weekly reset falls between two readings, and on 7 days of real readings ends unseen for 0.00 to 3.44
   hours made up all of the 28.7 points the panel showed. A reading with no
   reset time belongs to the window open then.
+  Known limit: the forecast starts from an account's newest reading, so an old answer that arrives late shows less used until the next one (1 point at most, 3 times for over 10 minutes in 128,585 real readings).
 - **Not read lately.** An enabled account last read longer before the pool's last input than its shortest
   live window lasts (5 hours on a Claude plan; `freshFor`), and at least `USAGE_READ_FRESH_MS`, may
   have used, unseen, what was left at that reading and a whole allowance for each window that may have
@@ -1051,6 +1055,8 @@ use on average.
 - **Rates** (`reportedRates`). The last 168 and 24 hours over the hours covered since the first
   reading; null under 24 and 6 covered hours. Until then the pace is the open windows' own rate
   (`windowRates`), each account at its size, as in the pool's total. A disabled account's use counts, as it was used.
+  Known limit: on the first day of an installation the `last day` row is judged against the safe pace of the windows' rate, which has no row.
+  Known limit: at the first reading after a pause of hours the week is a little low until every account has been read.
 - **Sizes** (`relativeSizes`). A smaller plan's weekly allowance is a part of a larger one's: 0.58 was
   measured between two plans here, where their names suggest 0.25. The figure is measured on each
   install, the median of each plan's own sizes, and is 1 until two plans are measured. Neither
