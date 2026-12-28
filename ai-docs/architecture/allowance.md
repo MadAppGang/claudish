@@ -343,6 +343,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   Claude Code's own is left out by its request id only: its session may have gone through the proxy
   later that day, and by session a rewritten day once lost use it already counted. When the logins seen
   since no longer say whose such a request is, it keeps the account of its raw row, or none.
+  When the raw row holds more output tokens, or as many and more input, than a transcript cut short
+  since, its tokens stay: a repeated read never lowers what a request was counted at.
 - **Publishing.** Under `compact.lock`, the file's `harness-rollup` rows are replaced as a whole, every
   other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
   one atomic rename. The same transcripts give the same bytes.

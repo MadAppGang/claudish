@@ -272,6 +272,45 @@ describe("a compacted day that was not fully read is read again", () => {
     expect(figures()).toEqual([[6, A, 1, 20]]);
   });
 
+  describe("a request the ledger counted from a fuller record", () => {
+    const again = async (raw: object, output: number) => {
+      partlyRead();
+      const path = usageRawPath(DAY, env);
+      const rows = readFileSync(path, "utf8")
+        .split("\n")
+        .filter((l) => !l.includes('"h:req_one"'));
+      writeFileSync(
+        path,
+        rows.join("\n") + lines([{ ...filed("one", START + 5 * H), tokens: raw }])
+      );
+      transcript("a.jsonl", [
+        record("one", START + 5 * H, 10, "s", output),
+        record("two", START + 6 * H, 20),
+      ]);
+      expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
+      return summary()
+        .split("\n")
+        .filter((l) => l.includes('"harness-rollup"'))
+        .map((l) => JSON.parse(l).tokens);
+    };
+    const two = { input: 20, cacheRead: 0, cacheWrite: 0, output: 1 };
+
+    test("keeps its tokens when the transcripts have only a part of them", async () => {
+      const raw = { input: 40, cacheRead: 3, cacheWrite: 9, cacheWrite1h: 5, output: 1_000 };
+      expect(await again(raw, 1)).toEqual([raw, two]);
+    });
+
+    test("keeps its tokens when the transcripts have less input with the same output", async () => {
+      const raw = { input: 40, cacheRead: 0, cacheWrite: 0, output: 7 };
+      expect(await again(raw, 7)).toEqual([raw, two]);
+    });
+
+    test("takes the transcripts' tokens when they have more", async () => {
+      const raw = { input: 40, cacheRead: 0, cacheWrite: 0, output: 6 };
+      expect(await again(raw, 7)).toEqual([{ ...raw, input: 10, output: 7 }, two]);
+    });
+  });
+
   describe("a request the ledger counted, whose account no observation tells any more", () => {
     /** Read again with these logins alone, the ledger having `accountId` for the request. */
     const kept = async (accountId: string | null, logins: object[], now = NOW) => {

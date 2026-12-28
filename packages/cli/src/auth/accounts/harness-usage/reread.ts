@@ -24,7 +24,8 @@
  * the raw segments. A request claudish proxied is left out, by its request id or by its session,
  * as the feeder leaves it out; one the raw segments have as Claude Code's own, by its request id
  * only. A request the raw segments name stays on the day they have it, and on the account they give
- * it when the item logins do not say whose it is.
+ * it when the item logins do not say whose it is; its tokens are theirs when they hold more than the
+ * transcripts still say, so no use once counted is lost.
  *
  * ## Runs
  *
@@ -180,6 +181,14 @@ function outranks(a: Request, b: Request): boolean {
   return `${a.record.sessionId}:${a.item}` < `${b.record.sessionId}:${b.item}`;
 }
 
+type Tokens = HarnessUsageRow["tokens"];
+
+/** Did the raw row of a request hold more than its transcripts still say? */
+function holdsMore(raw: Tokens, said: Tokens): boolean {
+  const input = (t: Tokens) => t.input + t.cacheRead + t.cacheWrite;
+  return raw.output === said.output ? input(raw) > input(said) : raw.output > said.output;
+}
+
 /** The rows of a summary, unreadable lines left out; null when the file cannot be read. */
 async function summaryRows(day: string, env: NodeJS.ProcessEnv): Promise<LedgerRow[] | null> {
   let text: string;
@@ -202,10 +211,10 @@ class Reread {
   /** Ids of requests claudish proxied, and the times of its sessions. */
   private readonly proxiedIds = new Set<string>();
   private readonly proxiedSessions = new Map<string, number[]>();
-  /** The requests the raw segments name: when, on which account, and whether a transcript has them. */
+  /** The requests the raw segments name, their use as counted, and whether a transcript has them. */
   private readonly written = new Map<
     string,
-    { at: number; account: string | null; seen: boolean }
+    { at: number; account: string | null; tokens: Tokens; seen: boolean }
   >();
   private readonly observed: ItemObservation[] = [];
   /** Per login item with a transcript or folder out of reach, when the newest one was written. */
@@ -385,7 +394,8 @@ class Reread {
         cause: row.cause,
       });
     } else if (row?.kind === "harness-usage") {
-      this.written.set(row.id, { at: row.at, account: row.accountId, seen: false });
+      const { at, accountId: account, tokens } = row;
+      this.written.set(row.id, { at, account, tokens, seen: false });
     } else if (row?.kind === "response" && row.provider === "native-anthropic") {
       if (row.upstreamRequestId) this.proxiedIds.add(`h:${row.upstreamRequestId}`);
       if (row.session) this.addProxied(row.session, row.at);
@@ -555,7 +565,8 @@ class Reread {
     }
     for (const [id, { record, item, account }] of this.requests) {
       if (++n % COMPACT_SLICE_ROWS === 0) await yieldTick();
-      const at = this.written.get(id)?.at ?? record.at;
+      const written = this.written.get(id);
+      const at = written?.at ?? record.at;
       const rows = byDay.get(startOf(at));
       if (!rows) continue;
       const row = buildHarnessUsageRow({
@@ -565,7 +576,8 @@ class Reread {
         item,
         session: record.sessionId,
         model: record.model,
-        tokens: record.tokens,
+        tokens:
+          written && holdsMore(written.tokens, record.tokens) ? written.tokens : record.tokens,
       });
       if (row) rows.push(row);
     }
