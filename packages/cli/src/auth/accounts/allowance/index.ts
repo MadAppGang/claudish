@@ -95,6 +95,13 @@ export {
   type ThreadHint,
   viewsToCandidates,
 } from "./request.js";
+export {
+  type ReportedRates,
+  type ReportedUse,
+  relativeSizes,
+  reportedRates,
+  reportedUse,
+} from "./reported-use.js";
 export { classifySemantics, epochOf } from "./semantics.js";
 export {
   gridBuckets,
