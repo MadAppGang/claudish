@@ -226,6 +226,22 @@ describe("the forecast is held by the percentages alone", () => {
     }
   });
 
+  test("held by old percentages, no account's share lost at its refill is projected either", () => {
+    const lost = /\bLOST\b|−\d+%/u;
+    expect(drawn(view())).toMatch(lost);
+    const late = view({ percentReadAt: now - USAGE_READ_FRESH_MS - 1 });
+    expect(drawn(late)).not.toMatch(lost);
+    const badge = (v: AllowanceView) =>
+      textOf(allowanceRow(v, now, 200, c)?.segments.map((s) => s) ?? []);
+    expect(badge(view())).toMatch(/12%/u);
+    expect(badge(late)).not.toMatch(/12%/u);
+    // What was read of each account stays.
+    expect(drawn(late)).toMatch(/7D LEFT/u);
+    expect(drawnView(late, now).accounts.map((a) => a.windows)).toEqual(
+      late.accounts.map((a) => a.windows)
+    );
+  });
+
   test("the overview counts the accounts to add by the pool's week", () => {
     const v = view({
       accountsNeeded: { add: 2, at: "week", pace: "long" },

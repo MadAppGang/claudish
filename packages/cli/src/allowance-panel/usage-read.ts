@@ -37,7 +37,7 @@ export function forecastHeld(view: AllowanceView, now: number): boolean {
  * The view as it is drawn at `now`. While the usage is unread it has no rate in tokens, and beside a
  * forecast from percentages the hours since the last read are hours with no data. While its forecast
  * is held (forecastHeld) it has no gap, safe pace, pace in percent, accounts to add, takeover or
- * other forecast. What was read of the accounts stays: their windows, refills and history,
+ * other forecast; held by old percentages, no share an account loses at its refill either. What was read of the accounts stays: their windows, refills and history,
  * `blockedNow`, `switchBlocked` and the switching rule's next account.
  */
 export function drawnView(given: AllowanceView, now: number): AllowanceView {
@@ -50,6 +50,9 @@ export function drawnView(given: AllowanceView, now: number): AllowanceView {
     rate: { ...view.rate, safe: null },
     ...(view.paceShare !== undefined
       ? { paceShare: { week: null, day: null, safe: null, hiddenUpTo: null } }
+      : {}),
+    ...(percentagesUnread(given, now)
+      ? { accounts: view.accounts.map((a) => ({ ...a, lostShare: null, lostAt: null })) }
       : {}),
     accountsNeeded: null,
     switches: null,

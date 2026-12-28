@@ -1057,8 +1057,9 @@ looks right. `allowance-panel/usage-read.ts` (`forecastHeld`, `drawnView`) is th
 the row decide what is still drawn.
 
 With `burn.pool` the forecast comes from the percentages, so only they hold it back: `burn.reportedTo`
-null or over `USAGE_READ_FRESH_MS` (10 min) old. A pool being used is read every 1 to 5 minutes. This
-Mac's own rate stays, if it was read. Unread transcripts then hold nothing back: this Mac's rates
+null or over `USAGE_READ_FRESH_MS` (10 min) old. A pool being used is read every 1 to 5 minutes. Held
+so, the panel shows no share an account loses at its refill either (the LOST column, the week chart,
+the row's badge): that share is the same forecast's. This Mac's own rate stays, if it was read. Unread transcripts then hold nothing back: this Mac's rates
 are not drawn, and the hours since the read stopped are hours with no data in the chart.
 
 Without `burn.pool` (an older report) two other fields of the Claude report decide:
