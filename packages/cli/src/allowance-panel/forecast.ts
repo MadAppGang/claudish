@@ -55,6 +55,7 @@ import {
   profileNameColor,
   rateCells,
   rateValue,
+  safePaceOf,
   shareValue,
   usdText,
   verdictColor,
@@ -1843,7 +1844,9 @@ export function nextLines(
  * faintly, so the scale reads before the bar reaches it.
  */
 function speedBar(rate: number, safe: number, width: number, c: AllowanceColors): PaneSegment[] {
-  const filled = Math.round(clamp01(rate / (safe * 1.5)) * width);
+  // At a safe pace of 0 any use is past the scale.
+  const lit = safe > 0 ? clamp01(rate / (safe * 1.5)) : rate > 0 ? 1 : 0;
+  const filled = Math.round(lit * width);
   return Array.from({ length: width }, (_, i): PaneSegment => {
     const pace = ((i + 0.5) / width) * 1.5;
     const zone = pace < SPEED_SLOW_SHARE ? c.slow : pace < 1 ? c.ok : pace < 1.25 ? c.warn : c.bad;
@@ -1941,7 +1944,7 @@ const known = (v: number | null | undefined): v is number =>
 function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed {
   // Hours with no data are missing from the rate, not from the span it is about.
   const unknownHours = unknownWeek(view, now).reduce((h, s) => h + (s.to - s.from) / HOUR_MS, 0);
-  const { short, long, week, weekHours, safe } = view.rate;
+  const { short, long, week, weekHours } = view.rate;
   const spanHours = typeof weekHours === "number" ? weekHours + unknownHours : weekHours;
   const rows: SpeedRow[] = [];
   if (known(short)) rows.push([SPEED_LABELS.short, short, false]);
@@ -1951,7 +1954,7 @@ function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed 
   const missing = weekRow ? noDataText(view, now) : null;
   return {
     rows,
-    safe,
+    safe: safePaceOf(view),
     value: rateValue,
     unit: " tok/h",
     cells: 12,
@@ -1980,7 +1983,7 @@ function shareSpeed(
   const hidden = weekRow ? (pace.hiddenUpTo ?? 0) : 0;
   return {
     rows,
-    safe: pace.safe,
+    safe: safePaceOf(view),
     value: shareValue,
     unit: "",
     cells: 6,
@@ -2020,8 +2023,8 @@ function thisMacLine(rate: number | null, columns: number, c: AllowanceColors): 
  * what the percentages are of, how much more the week may have used, and the days left out for want
  * of data (noDataText). The bar is the graphic: it is SPEED_CELLS wide at most and keeps at least
  * SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then the unit
- * (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe pace, the
- * values alone, their unit beside the heading. [] with no rate at all.
+ * (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe pace, or with
+ * no use at a safe pace of 0, the values alone, their unit beside the heading. [] with no rate at all.
  */
 export function speedLines(
   given: AllowanceView,
@@ -2054,8 +2057,9 @@ export function speedLines(
     ...(withUnit && s.unit !== "" ? [dim(s.unit, c)] : []),
   ];
   const rowLabel = (label: string) => padTo([text(label, c)], LABEL_CELLS);
-  const safe = known(s.safe) && s.safe > 0 ? s.safe : null;
-  if (safe === null || rows.length === 0) {
+  const safe = known(s.safe) ? s.safe : null;
+  // No use at a safe pace of 0 leaves nothing to judge.
+  if (safe === null || !rows.some(([, rate]) => safe > 0 || rate > 0)) {
     const head: PaneLine = [...padTo([heading("SPEED", c)], LABEL_CELLS), dim(s.said, c)];
     const beside = rows.length > 0 && (!s.explain || cells(head) <= columns);
     return [
@@ -2122,9 +2126,10 @@ export function speedLines(
  */
 function weekPaceTag(view: AllowanceView, now: number, c: AllowanceColors): PaneSegment[] {
   const drawn = drawnView(view, now);
-  const { week, safe } = drawn.paceShare ?? drawn.rate;
+  const { week } = drawn.paceShare ?? drawn.rate;
+  const safe = safePaceOf(drawn);
   if (week === null || week === undefined || safe === null) return [];
-  if (!Number.isFinite(week) || !Number.isFinite(safe) || safe <= 0) return [];
+  if (!Number.isFinite(week) || !Number.isFinite(safe)) return [];
   const v = paceVerdict(week, safe);
   return v === "a bit fast" || v === "too fast" ? accountsNeededTag(view, c) : [];
 }

@@ -1078,7 +1078,9 @@ added up. Its one entry is this machine's ledger. The one exception is `spending
 account this machine is on.
 
 **The screen.** SPEED's rows are the last day and the last 7 days in percent against the safe pace, and
-the verdicts, the accounts tag and every gauge (`gaugePace`, `row.ts`) read the same figures. This Mac's
+the verdicts, the accounts tag and every gauge (`gaugePace`, `row.ts`) read the same figures. A safe
+pace of 0 % is known (`safePaceOf`): nothing is left at any pace, so any use is `too fast`. In tokens a
+safe pace of 0 is one not known, and no verdict is shown. This Mac's
 tokens over the last 2 hours are a dim row with no bar and no verdict. Tokens elsewhere say once
 that they are this Mac's: the chart's axis, the `THIS MAC/WK` column, the history's heading. Where the
 hours ahead come as shares, the chart scales the past and the future each on its own peak.

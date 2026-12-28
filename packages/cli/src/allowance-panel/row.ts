@@ -97,8 +97,9 @@ export function verdictColor(v: PaceVerdict, c: AllowanceColors): string {
 /**
  * How far the rate is from safe pace, in gauge steps (−4 … 4, a step per quarter doubling), kept
  * to the verdict on the fast side: `a bit fast` is step 1, `too fast` step 2 or more, and up to
- * safe never above the middle. Null, and no gauge, while either value is missing or not finite,
- * or the safe rate is not positive.
+ * safe never above the middle. A safe pace of 0 is known: any use is over it, the fastest step.
+ * Null, and no gauge, while either value is missing or not finite, and with no use at a safe pace
+ * of 0, where there is nothing to compare.
  */
 export function gaugeStep(rate: number | null, safe: number | null): number | null {
   if (
@@ -106,10 +107,10 @@ export function gaugeStep(rate: number | null, safe: number | null): number | nu
     safe === null ||
     !Number.isFinite(rate) ||
     !Number.isFinite(safe) ||
-    safe <= 0
+    safe < 0
   )
     return null;
-  if (rate <= 0) return -GAUGE_CENTRE;
+  if (rate <= 0) return safe > 0 ? -GAUGE_CENTRE : null;
   const raw = Math.max(
     -GAUGE_CENTRE,
     Math.min(GAUGE_CENTRE, Math.round(Math.log2(rate / safe) * 4))
@@ -194,15 +195,25 @@ export type GaugePace = {
 };
 
 /**
+ * The view's safe pace, in its own unit; null while it is not known. The Claude pool's is known at 0
+ * too: its accounts have nothing left at any pace. One in tokens per hour is known only over 0.
+ */
+export function safePaceOf(view: AllowanceView): number | null {
+  if (view.paceShare) return view.paceShare.safe;
+  const { safe } = view.rate;
+  return safe !== null && safe > 0 ? safe : null;
+}
+
+/**
  * The one pace the gauges read: the Claude pool's last day in percent (its last 7 days while the day
  * is not known), else the last 2 hours in tokens. This machine's tokens are never set against the
  * pool's safe pace: other devices spend the same allowance.
  */
 export function gaugePace(view: AllowanceView): GaugePace {
   const p = view.paceShare;
-  if (p === undefined)
-    return { rate: view.rate.short, safe: view.rate.safe, inShares: false, span: "short" };
-  const { day, week, safe } = p;
+  const safe = safePaceOf(view);
+  if (p === undefined) return { rate: view.rate.short, safe, inShares: false, span: "short" };
+  const { day, week } = p;
   return { rate: day ?? week, safe, inShares: true, span: day === null ? "week" : "long" };
 }
 

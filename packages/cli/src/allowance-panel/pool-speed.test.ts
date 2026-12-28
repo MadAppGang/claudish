@@ -58,6 +58,49 @@ describe("SPEED", () => {
     expect(lines).toHaveLength(5);
   });
 
+  describe("a safe pace of 0: the pool has nothing left at any pace", () => {
+    const empty = (o: Partial<AllowanceView> = {}) =>
+      view({ paceShare: share({ day: 0, week: 0.41, safe: 0 }), ...o });
+
+    test("the week's row has its bar, the safe pace and its verdict", () => {
+      const lines = speed(empty());
+      expect(lines[0]).toMatch(/^SPEED +slow +safe│ +fast$/u);
+      expect(row(lines, SPEED_LABELS.long)).toMatch(/^last day {7}░+ +0% +safe 0% {2}fine$/u);
+      expect(row(lines, SPEED_LABELS.week)).toMatch(
+        /^last 7 days {4}█{36} {2}41% +safe 0% {2}too fast$/u
+      );
+    });
+
+    test("the gauge shows its fastest step, and the accounts to add are named", () => {
+      const v = empty({
+        paceShare: share({ day: 0.2, week: 0.41, safe: 0 }),
+        accountsNeeded: { add: 2, at: "week", pace: "long" },
+      });
+      const fastest = speedometer(view({ paceShare: share({ day: 9, week: 9 }) }), c, now);
+      expect(speedometer(v, c, now).slice(0, 9)).toEqual(fastest.slice(0, 9));
+      expect(textOf(speedometer(v, c, now))).toEndWith("20%/wk  safe 0%");
+      expect(row(speed(v), SPEED_LABELS.week)).toContain("pace needs 2 more accounts");
+    });
+
+    test("with no use at all there is nothing to judge", () => {
+      const v = empty({ paceShare: share({ day: 0, week: 0, safe: 0 }) });
+      expect(speed(v).join("\n")).not.toContain("safe");
+      expect(speedometer(v, c, now)).toEqual([]);
+    });
+
+    test("a safe pace that is missing stays missing", () => {
+      const v = empty({ paceShare: share({ safe: null }) });
+      expect(speed(v).join("\n")).not.toContain("safe");
+      expect(speedometer(v, c, now)).toEqual([]);
+    });
+
+    test("a pool counted in tokens shows its rates alone", () => {
+      const v = empty({ paceShare: undefined, rate: { ...view().rate, safe: 0 } });
+      expect(speed(v).join("\n")).not.toContain("safe");
+      expect(speedometer(v, c, now)).toEqual([]);
+    });
+  });
+
   test("this Mac's row is dim, and left out where its rate is not known", () => {
     const line = speedLines(view(), now, 160, c)[3] ?? [];
     expect(line.every((p) => typeof p === "string" || p.color === c.dim)).toBe(true);

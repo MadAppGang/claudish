@@ -50,7 +50,9 @@ describe("the row's parts", () => {
   test.each([
     [null, 100, null],
     [100, null, null],
-    [100, 0, null],
+    [100, 0, 4],
+    [0, 0, null],
+    [100, -1, null],
     [0, 100, -4],
     [-1, 100, -4],
     [100, 100, 0],
