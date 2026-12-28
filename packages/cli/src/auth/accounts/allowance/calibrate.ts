@@ -120,22 +120,38 @@ type Covers = (t0: Ms, t1: Ms) => boolean;
 
 const ALWAYS: Covers = () => true;
 
+/** The time in which a login item's transcripts were read, ascending and apart. */
+function readSpans(state: AllowanceState, item: string): { from: Ms; to: Ms }[] {
+  const interval = state.readIntervals?.[item];
+  const out: { from: Ms; to: Ms }[] = [];
+  const all = [...(state.readDays ?? []), ...(interval ? [interval] : [])]
+    .filter(({ from, to }) => to > from)
+    .sort((a, b) => a.from - b.from);
+  for (const { from, to } of all) {
+    const last = out[out.length - 1];
+    if (last && from <= last.to) last.to = Math.max(last.to, to);
+    else out.push({ from, to });
+  }
+  return out;
+}
+
 /**
  * Where all of an account's use was seen. Codex: everywhere (every request is
  * claudish's). Claude: only inside an observation run of the account
  * (`itemRuns`), cut to the time its login item's transcripts were read
- * (`readIntervals`; none for the item: nowhere). Elsewhere Claude Code may have
+ * (`readIntervals` and `readDays`; neither: nowhere). Elsewhere Claude Code may have
  * spent the account on its own login with no transcript row attributed, and a
  * span there reads that use as a tiny W.
  */
 function coverageOf(state: AllowanceState, account: AccountId, cfg: AllowanceConfig): Covers {
   if (!coverageGated(cfg)) return ALWAYS;
   const runs = Object.entries(state.itemRuns ?? {}).flatMap(([item, itemRuns]) => {
-    const read = state.readIntervals?.[item];
-    if (!read) return [];
+    const read = readSpans(state, item);
     return itemRuns
       .filter((r) => r.account === account)
-      .map((r) => ({ from: Math.max(r.from, read.from), to: Math.min(r.to, read.to) }))
+      .flatMap((r) =>
+        read.map(({ from, to }) => ({ from: Math.max(r.from, from), to: Math.min(r.to, to) }))
+      )
       .filter((r) => r.to > r.from);
   });
   return (t0, t1) => runs.some((r) => r.from <= t0 && t1 <= r.to);

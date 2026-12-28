@@ -98,6 +98,17 @@ export function readThrough(
   return waitedFor.every((item) => covers(read[item]));
 }
 
+/** UTC days as spans of whole days, ascending and apart. */
+export function daySpans(days: Iterable<string>): ReadInterval[] {
+  const out: ReadInterval[] = [];
+  for (const from of [...days].map(dayStart).sort((a, b) => a - b)) {
+    const last = out[out.length - 1];
+    if (last?.to === from) last.to = from + DAY_MS;
+    else out.push({ from, to: from + DAY_MS });
+  }
+  return out;
+}
+
 /**
  * The hours up to `now` whose use is not known, as spans of whole UTC hours, ascending and
  * apart. Days before the first recorded hour are not among them, and with no cursor file only

@@ -352,7 +352,7 @@ export interface AllowanceState {
    * Per login item, its observation runs in time order: one account held from
    * `from` to `to`, observed at most ITEM_RUN_GAP_MS apart (a `switch` closes
    * the run at the switch). Claude calibration counts a span only inside a run
-   * of its account, cut to the item's `readIntervals`. Absent = none observed.
+   * of its account, cut to the item's `readIntervals` and the `readDays`. Absent = none observed.
    */
   itemRuns?: Record<string, ItemRun[]>;
   /**
@@ -361,6 +361,11 @@ export interface AllowanceState {
    * Absent, or without the item: none of the item's use is known to be complete.
    */
   readIntervals?: Record<string, { from: Ms; to: Ms }>;
+  /**
+   * The closed days in which every record of every login item's transcripts was read, as spans of
+   * whole UTC days, ascending and apart. Set by the shell, never folded. Absent = none.
+   */
+  readDays?: { from: Ms; to: Ms }[];
   /**
    * The hours whose use is not known (`unknown.ts`), as spans of whole UTC hours, ascending and
    * apart. Set by the shell, never folded. Absent = every hour is known.

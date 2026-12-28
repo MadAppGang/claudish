@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { unknownSpans } from "./day-read.js";
+import { daySpans, unknownSpans } from "./day-read.js";
 
 const H = 3_600_000;
 const DAY = 24 * H;
@@ -94,6 +94,14 @@ describe("the hours whose use is not known", () => {
     const itemsOf = () => [OTHER];
     expect(spans({ itemsOf, read: { [ITEM]: { from: D22, to: NOW } } })).toEqual(all);
   });
+});
+
+test("days in a row are one span, in any order", () => {
+  expect(daySpans(["2026-12-25", "2026-12-23", "2026-12-22"])).toEqual([
+    { from: D22, to: D24 },
+    { from: D24 + DAY, to: D26 },
+  ]);
+  expect(daySpans([])).toEqual([]);
 });
 
 describe("the login items a day waits for", () => {

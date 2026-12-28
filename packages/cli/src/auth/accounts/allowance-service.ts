@@ -135,7 +135,7 @@ import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
 import { type CursorFile, readCursorFile } from "./harness-usage/cursor.js";
-import { unknownSpans } from "./harness-usage/day-read.js";
+import { daySpans, readIn, unknownSpans } from "./harness-usage/day-read.js";
 import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type RereadOptions, harnessReread } from "./harness-usage/reread.js";
@@ -246,6 +246,17 @@ const DECLINE: AllowanceRank = () => null;
 /** Something that shows the label: a session's `TokenTracker`. */
 export interface AllowanceLabelSink {
   setAllowanceLabel(label: AllowanceLabel | undefined): void;
+}
+
+/** The compacted days marked as read in full, by day. */
+type DayMarks = ReadonlyMap<string, HourlyMark>;
+
+/**
+ * The marked days whose transcripts were read again: their use is in their hourly file only, not in
+ * the raw segment a load would read for the last hours of one.
+ */
+function rereadIn(marks: DayMarks): Set<string> {
+  return new Set([...marks].flatMap(([day, { reread }]) => (reread ? [day] : [])));
 }
 
 /** One provider's model, as this process holds it. */
@@ -1194,20 +1205,18 @@ export class AllowanceService {
     }
   }
 
-  /**
-   * The compacted days of the Claude pool whose transcripts were read again: their use is in
-   * their hourly file only, not in the raw segment a load would read for the last hours of one.
-   */
-  private rereadNow(provider: AccountProvider): Set<string> {
-    const days = new Set<string>();
-    if (provider !== "native-anthropic") return days;
+  /** The marks of a full read on the Claude pool's compacted days, by day. */
+  private marksNow(provider: AccountProvider): DayMarks {
+    const marks = new Map<string, HourlyMark>();
+    if (provider !== "native-anthropic") return marks;
     const now = this.clock();
     // All the days a load reads, not only those still read again: `markUnknown` compares each.
     for (let i = 0; i <= LOAD_HISTORY_MS / DAY_MS; i++) {
       const day = utcDay(now - i * DAY_MS);
-      if (hourlyMark(day, this.env)?.reread) days.add(day);
+      const mark = hourlyMark(day, this.env);
+      if (mark?.complete) marks.set(day, mark);
     }
-    return days;
+    return marks;
   }
 
   /**
@@ -1233,11 +1242,18 @@ export class AllowanceService {
     return this.cursorRead;
   }
 
-  /** Give the model the read intervals of `cursor`. Its rows must be folded first. */
-  private takeCursor(m: ProviderModel, cursor: CursorFile | null): void {
+  /**
+   * Give the model the time that was read: the intervals `cursor` vouches for (`readIn`) and the
+   * days marked as read in full, but one read again since the model was loaded, which has other rows
+   * now. Both must be read before the rows they speak for, and those folded first.
+   */
+  private takeCursor(m: ProviderModel, cursor: CursorFile | null, marks: DayMarks): void {
     if (!m.state) return;
     m.cursor = cursor;
-    m.state.readIntervals = cursor?.read ?? {};
+    m.state.readIntervals = cursor ? readIn(cursor) : {};
+    m.state.readDays = daySpans(
+      [...marks].flatMap(([day, { reread }]) => (!reread || m.reread.has(day) ? [day] : []))
+    );
   }
 
   /**
@@ -1546,7 +1562,8 @@ export class AllowanceService {
       await tail.tail();
       // Before the ledger: the feeder writes its rows first, so every row of the time read is there.
       const reads = this.cursorNow(provider);
-      const reread = this.rereadNow(provider);
+      const marks = this.marksNow(provider);
+      const reread = rereadIn(marks);
       const [older, recent] = await Promise.all([
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
@@ -1561,8 +1578,8 @@ export class AllowanceService {
       events.push(this.accountsEvent(provider, now, rows));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
-      if (reads) this.takeCursor(m, reads.cursor);
       m.reread = reread;
+      if (reads) this.takeCursor(m, reads.cursor, marks);
       this.markUnknown(provider, m);
       dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
@@ -1749,13 +1766,14 @@ export class AllowanceService {
    */
   private async refresh(provider: AccountProvider, m: ProviderModel): Promise<void> {
     if (!m.state) return;
-    if ([...this.rereadNow(provider)].some((day) => !m.reread.has(day))) {
+    if ([...rereadIn(this.marksNow(provider))].some((day) => !m.reread.has(day))) {
       await this.load(provider, m, true);
     }
     const now = this.clock();
     const events = m.pending.splice(0);
     // Before the tail: the feeder writes its rows first, so the tail holds every row of that time.
     let reads = this.cursorNow(provider);
+    const marks = this.marksNow(provider);
     const readOn = reads !== null && reads.cursor !== m.cursor;
     if (m.tail && (readOn || now - m.lastTailAt >= REFRESH_MIN_MS) && this.idle()) {
       m.lastTailAt = now;
@@ -1786,7 +1804,7 @@ export class AllowanceService {
       events.sort((a, b) => eventTime(a) - eventTime(b));
       m.state = observeAllInPlace(m.state, events, m.cfg);
     }
-    if (reads) this.takeCursor(m, reads.cursor);
+    if (reads) this.takeCursor(m, reads.cursor, marks);
     this.markUnknown(provider, m);
     dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
   }

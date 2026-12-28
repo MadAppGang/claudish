@@ -66,10 +66,14 @@ account fractions.
 
 **Only read time is covered.** The observations say which account was in use, not that its
 transcripts were read. A run of the account is therefore cut to its login item's read interval
-(`AllowanceState.readIntervals`, below) before a span is tested against it (`coverageOf`,
-`calibrate.ts`, the one place coverage is computed); an item with no interval covers nothing. Without
-the cut, a span over use still to be read has the window's full rise and part of its tokens, and
-sizes the account too small, with no error anywhere. The service reads the intervals BEFORE the
+(`AllowanceState.readIntervals`, below) and to the closed days marked as read in full
+(`AllowanceState.readDays`, "The mark of a full read" below) before a span is tested against it (`coverageOf`,
+`calibrate.ts`, the one place coverage is computed); an item with neither covers nothing. The interval starts
+anew after 48 h without a run, the mark lasts: with the interval alone every measured size was gone after a
+weekend, and a pool of two plans counted the smaller one as a whole allowance until both were measured
+again. The intervals are those of `readIn`, so a day with a record the ledger did not take sizes nothing.
+Without the cut, a span over use still to be read has the window's full rise and part of its tokens, and
+sizes the account too small, with no error anywhere. The service reads the intervals and the marks BEFORE the
 ledger at a load, and at a refresh sets new ones only together with the rows they speak for: the
 other order trusts time whose rows are not folded yet. The Claude evaluation's `inputsKey` carries the
 sizes, since an interval that grows can change them with no new row. Codex has no gate.

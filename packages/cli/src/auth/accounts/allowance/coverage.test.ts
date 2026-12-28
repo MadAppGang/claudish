@@ -69,9 +69,14 @@ const usage: AllowanceEvent[] = [
 type Read = Record<string, { from: number; to: number }>;
 const ALL_READ: Read = { [ITEM]: { from: T - 24 * H, to: T + 24 * H } };
 
-const betaOf = (events: AllowanceEvent[], cfg: AllowanceConfig, readIntervals: Read = ALL_READ) => {
+const betaOf = (
+  events: AllowanceEvent[],
+  cfg: AllowanceConfig,
+  readIntervals: Read = ALL_READ,
+  readDays?: { from: number; to: number }[]
+) => {
   const state = observeAll(initialState(), events, cfg);
-  return calibration({ ...state, readIntervals }, A, cfg).beta["len:10080"] ?? null;
+  return calibration({ ...state, readIntervals, readDays }, A, cfg).beta["len:10080"] ?? null;
 };
 
 describe("Claude calibration counts only spans its login item's observations cover", () => {
@@ -127,6 +132,19 @@ describe("Claude calibration counts only spans its login item's observations cov
     const events = [seen(T - M, A), seen(T + 50 * M, A), seen(T + 2 * H + M, A), ...usage];
     expect(betaOf(events, CLAUDE, {})).toBeNull();
     expect(betaOf(events, CLAUDE, { ffffffff: { from: 0, to: T + 24 * H } })).toBeNull();
+  });
+
+  test("a day read in full is read time for every item, and one with the interval it meets", () => {
+    const events = [seen(T - M, A), seen(T + 50 * M, A), seen(T + 2 * H + M, A), ...usage];
+    const whole = betaOf(events, CLAUDE);
+    const day = { from: T - 20 * H, to: T + 90 * M };
+    expect(betaOf(events, CLAUDE, {}, [{ from: day.from, to: T + 3 * H }])).toEqual(whole);
+    // The use of both hours lies across the end of the day and the start of the interval.
+    const rest = { [ITEM]: { from: day.to, to: T + 24 * H } };
+    expect(betaOf(events, CLAUDE, rest, [day])).toEqual(whole);
+    expect(betaOf(events, CLAUDE, rest)).toBeNull();
+    // Time between them that nobody read is not bridged.
+    expect(betaOf(events, CLAUDE, rest, [{ ...day, to: T + 50 * M }])).toBeNull();
   });
 
   test("use after the time read is not sized: the span is cut at the interval's end", () => {
