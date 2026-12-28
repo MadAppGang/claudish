@@ -112,7 +112,15 @@ const WINDOW = (usedFraction: number, resetAt: number) => ({
 
 const cfg = { ...DEFAULT_ALLOWANCE_CONFIG, provider: "anthropic" as const };
 
-type Seen = { account: string; at: number; used: number; resetAt: number };
+type Seen = { account: string; at: number; used: number; resetAt: number; session?: number };
+
+/** A window of `minutes` beside the weekly one, as an account's answer gives it. */
+const SHORT = (minutes: number, at: number) => ({
+  ...WINDOW(0.1, at + (minutes * HOUR) / 60),
+  key: `len:${minutes}`,
+  slot: `len:${minutes}`,
+  lengthMinutes: minutes,
+});
 
 function stateOf(readings: Seen[], disabled: string[] = []) {
   const ids = [...new Set(readings.map((r) => r.account))];
@@ -122,7 +130,7 @@ function stateOf(readings: Seen[], disabled: string[] = []) {
         kind: "snapshot",
         at: r.at,
         account: r.account,
-        windows: [WINDOW(r.used, r.resetAt)],
+        windows: [WINDOW(r.used, r.resetAt), ...(r.session ? [SHORT(r.session, r.at)] : [])],
       })
     ),
     {
@@ -206,9 +214,37 @@ describe("reportedRates", () => {
       expect(hidden(T0 + 4 * DAY, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
     });
 
-    test("hides nothing while its last reading is up to 10 minutes old", () => {
+    test("with a weekly window only, hides nothing while its last reading is up to 10 minutes old", () => {
       expect(hidden(now - 10 * MINUTE, T0 + WEEK)).toBe(0);
       expect(hidden(now - 11 * MINUTE, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
+    });
+
+    describe("with a shorter window beside the weekly one", () => {
+      /** `b` last read `minutes` ago, with a second window `session` minutes long. */
+      const hiddenAfter = (minutes: number, session: number) => {
+        const at = now - minutes * MINUTE;
+        const again = { account: "b", at, used: 0.4, resetAt: T0 + WEEK, session };
+        return hidden(at - HOUR, T0 + WEEK, [], [again]);
+      };
+
+      test("hides nothing until that window's length has passed", () => {
+        expect(hiddenAfter(12, 300)).toBe(0);
+        expect(hiddenAfter(300, 300)).toBe(0);
+      });
+
+      test("may have used all it had left once it has", () => {
+        expect(hiddenAfter(301, 300)).toBeCloseTo(0.6 * 0.5, 9);
+      });
+
+      test("takes the length from the account, and no less than 10 minutes", () => {
+        expect(hiddenAfter(61, 60)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(hiddenAfter(10, 5)).toBe(0);
+        expect(hiddenAfter(11, 5)).toBeCloseTo(0.6 * 0.5, 9);
+      });
+
+      test("a second window as long as the weekly one changes nothing", () => {
+        expect(hiddenAfter(11, 10_080)).toBeCloseTo(0.6 * 0.5, 9);
+      });
     });
 
     test("may have used a whole allowance more once its window reset", () => {

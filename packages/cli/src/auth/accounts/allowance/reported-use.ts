@@ -10,15 +10,23 @@
  * - `reportedDays`: the pool's use of each past day beside what the days before it were like.
  */
 
-import { governingKey } from "./calibrate.js";
+import { governingKey, liveTracks } from "./calibrate.js";
 import { median } from "./capacity.js";
 import { USAGE_READ_FRESH_MS } from "./constants.js";
-import type { AccountId, AccountView, AllowanceState, Ms, ReadingPoint } from "./types.js";
+import type {
+  AccountId,
+  AccountTrack,
+  AccountView,
+  AllowanceState,
+  Ms,
+  ReadingPoint,
+} from "./types.js";
 import { weeklyAllowance } from "./weekly.js";
 
 const HOUR_MS = 3_600_000;
 const WEEK_H = 168;
 const DAY_H = 24;
+const MINUTE_MS = 60_000;
 const WEEK_MINUTES = WEEK_H * 60;
 const EPS = 1e-9;
 
@@ -84,10 +92,10 @@ function windowOf(
  * - What was used after the last reading of a window that has ended is not known. It is never in
  *   `used`; `hiddenUpTo` is the most it can be: what was left at that reading, for the part of the
  *   unseen time inside [from, to].
- * - So it is with the time since the last reading once that is over `freshMs` ago: what was left in
- *   the window open then, and a whole allowance for each window that may have opened since. A later
- *   reading of the open window says what was used, and nothing of it is hidden any more. A late
- *   answer for an earlier window is no reading of the open one.
+ * - So it is with the time since the last reading once that is over `freshMs` ago (`freshFor`):
+ *   what was left in the window open then, and a whole allowance for each window that may have
+ *   opened since. A later reading of the open window says what was used, and nothing of it is
+ *   hidden any more. A late answer for an earlier window is no reading of the open one.
  */
 export function reportedUse(
   readings: readonly ReadingPoint[],
@@ -209,11 +217,26 @@ interface PoolReadings {
   first: Ms;
 }
 
+/**
+ * How long ago an enabled account's last reading may be before its unseen use counts as hidden: the
+ * length of its shortest live window under a week, which limits what a pause that short can hide, and
+ * at least USAGE_READ_FRESH_MS. An account turned off is not read any more: its silence says nothing
+ * about its use.
+ */
+function freshFor(track: AccountTrack | undefined): Ms {
+  if (!track?.enabled) return Number.POSITIVE_INFINITY;
+  const shorter = liveTracks(track).flatMap(({ lengthMinutes }) =>
+    lengthMinutes !== null && lengthMinutes < WEEK_MINUTES ? [lengthMinutes * MINUTE_MS] : []
+  );
+  return shorter.length === 0
+    ? USAGE_READ_FRESH_MS
+    : Math.max(USAGE_READ_FRESH_MS, Math.min(...shorter));
+}
+
 function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, number>>): PoolReadings {
   const accounts = Object.keys(s.accounts).map((id) => ({
     size: sizes[id] ?? 1,
-    // An account turned off is not read any more: its silence says nothing about its use.
-    freshMs: s.accounts[id]?.enabled ? USAGE_READ_FRESH_MS : Number.POSITIVE_INFINITY,
+    freshMs: freshFor(s.accounts[id]),
     readings: weeklyReadings(s, id),
   }));
   let first = Number.POSITIVE_INFINITY;
@@ -226,7 +249,7 @@ function poolUse(pool: PoolReadings, from: Ms, to: Ms, now: Ms): ReportedUse {
   let used = 0;
   let hiddenUpTo = 0;
   for (const { size, freshMs, readings } of pool.accounts) {
-    const u = reportedUse(readings, WEEK_MINUTES * 60_000, from, to, now, freshMs);
+    const u = reportedUse(readings, WEEK_MINUTES * MINUTE_MS, from, to, now, freshMs);
     used += size * u.used;
     hiddenUpTo += size * u.hiddenUpTo;
   }

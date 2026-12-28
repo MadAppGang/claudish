@@ -1022,11 +1022,14 @@ use on average.
   since the highest value was last read. What was used after the last reading of a window that has
   refilled is not known: it is never added, and `hiddenUpTo` says the most it can be. A reading with no
   reset time belongs to the window open then.
-- **Not read lately.** An enabled account last read over `USAGE_READ_FRESH_MS` before the pool's last
-  input may have used, unseen, what was left at that reading and a whole allowance for each window that
-  may have opened since, each for the part of its unseen time inside the week. That is in `hiddenUpTo`
-  too. Read again, the account's open window hides nothing; a late answer that names an earlier window's
-reset is no reading of it (one 2 minutes old once hid 60 % of an allowance not read for 11). An idle account is read as often as the one
+- **Not read lately.** An enabled account last read longer before the pool's last input than its shortest
+  live window lasts (5 hours on a Claude plan; `freshFor`), and at least `USAGE_READ_FRESH_MS`, may
+  have used, unseen, what was left at that reading and a whole allowance for each window that may have
+  opened since, each for the part of its unseen time inside the week. That is in `hiddenUpTo` too. That window limits what a shorter pause can hide. An account with only a weekly window keeps
+  `USAGE_READ_FRESH_MS`. With that limit for every account the figure jumped at pauses of 10 to 60 minutes,
+  30 % to 43 % and back: on 7 days of real readings it changed by 3 points or more 47 times, and 16 times
+  with this rule. Read again, the account's open window hides nothing; a late answer that names an
+  earlier window's reset is no reading of it. An idle account is read as often as the one
   in use: over 7 days and 8 accounts the median and the 90th percentile between two readings were
   2 minutes, with 2 or 3 pauses of 6 to 51 hours per account while others were read. The panel says
   "Up to N% more may have been used that claudish did not see" from 5 % on.
