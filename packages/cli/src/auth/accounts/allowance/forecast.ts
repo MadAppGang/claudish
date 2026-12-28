@@ -13,7 +13,8 @@
  *   `account-fraction` the ledger's cu cannot be put into W, so at every level
  *   the ledger gives only the SHAPE and the level is `24·ρ_win^frac` (W/day).
  *   The Claude pool is always counted so, from the percentages its accounts
- *   report (`poolPace`): the week's reported use, unrounded, is its level.
+ *   report (`poolPace`): the week's reported use, unrounded, is its level, and the ledger's shape
+ *   is that of the hours of the day (`profileFor`).
  * - **Paths.** Each joint path draws a level multiplier `exp(N(−v/2, v))`, one
  *   day factor per local day `LogNormal(−σ²/2, σ²)`, and per hour `A ~ Bern(π_h)`
  *   and `M ~ Gamma(ν_m, mean μ_h)`, `μ_h = m_h/π_h`. The quantiles and the

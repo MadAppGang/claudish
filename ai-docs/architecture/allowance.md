@@ -723,8 +723,8 @@ and a replay of the real ledger.
 
 ## Gap alerts
 
-`alerts.ts` simulates demand `ρ·f_h` (the forecast's hour-of-week profile at the long and the short
-burn rate) through `simulate` and returns every blocked run. WARN: a 7d gap ≥ 12 h starting within
+`alerts.ts` simulates demand `ρ·f_h` (the forecast's own factors, of the hour of the week, or of the
+hour of the day for the Claude pool, at the long and the short burn rate) through `simulate` and returns every blocked run. WARN: a 7d gap ≥ 12 h starting within
 72 h at both rates; CRITICAL: ≥ 24 h within 24 h. Entry needs two consecutive true evaluations,
 exit two below the clear threshold for a hold time; a refire guard keys on the gap at raise, and
 episodes are matched against every gap (opus M4). Monte Carlo paths (demand paths plus capacity
@@ -921,17 +921,35 @@ do not carry it; the schema keeps it optional for older ones.
 
 The accounts of a Claude pool are also signed in on other machines and phones. One machine's ledger
 holds a part of their use, while every account reports the share of its weekly window that is used,
-whoever used it. Four ways to predict the next 3 days, replayed at 61 points of the owner's ledger
-(December 2026, mean use 1.59 accounts in 3 days):
+whoever used it.
 
-| Level taken from | Mean error, accounts | Bias |
-|---|---|---|
-| the reported percentages of the last 7 days | 0.435 | +0.01 |
-| this machine's tokens over a fixed account size | 0.79 to 1.09 | −0.73 to −1.09 |
+**The level comes from the percentages.** Measured before the forecast was built, on the level alone (a
+straight line over the next 3 days, no pattern of hours, the smaller plan counted as a quarter of the
+larger one, 61 points of December 2026, mean use 1.59 accounts in 3 days): the reported percentages of the
+last 7 days miss by 0.435 accounts on average (bias +0.01), this machine's tokens over a fixed account
+size by 0.79 to 1.09 (bias −0.73 to −1.09). Three mixtures of the two (tokens since the last reading
+added; a 3-day trend; tokens only raising the level) lowered the error in one half of the points and not
+in the other. So **tokens never change the level**.
 
-Three mixtures of the two (tokens since the last reading added; a 3-day trend; tokens only raising the
-level) lowered the error in one half of the points and not in the other. So **tokens never change the
-level**: they give the forecast its shape over the hours of the week and its spread, nothing else.
+**The tokens give the hour-of-day pattern only** (`profileFor`, `profile.ts`). One machine's tokens show on
+which weekdays that machine was used, not on which the accounts were. So the factor of an hour, and its
+P(active), is the mean over the seven weekdays of the profile's values at that hour of day: any 24 hours
+in a row have a mean factor of 1, and n whole days are forecast at n × 24 × the level, whichever weekday
+they start on. The gap alerts read the same factors. Codex, whose tokens are all of its use, keeps the
+hours of the week.
+
+The figures below are of the forecast itself, replayed on a copy of real use: 61 forecasts 6 h apart,
+each against the use the percentages reported afterwards, in weekly allowances of the largest plan (mean
+use in 3 days 1.63). The mean error is the mean absolute difference between the forecast's expected use of
+the span and the real one.
+
+| Mean error over the next | 1 day | 3 days | 7 days |
+|---|---|---|---|
+| hour-of-week factors (before) | 0.296 | 0.556 | 1.097 |
+| hour-of-day factors (now) | 0.241 | 0.459 | 1.097 |
+| no pattern | 0.241 | 0.459 | 1.097 |
+
+Whole days cannot tell the last two rows apart: the pattern of the day only places the use inside it.
 
 - **Use** (`reportedUse`, `allowance/reported-use.ts`). Within one weekly window only a rise above the
   highest value so far is use; a lower later reading is an old answer. A rise is spread over the time

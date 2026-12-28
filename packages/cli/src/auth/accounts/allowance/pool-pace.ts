@@ -5,7 +5,7 @@
  * every account reports what share of its weekly window is used, whoever used it. So the level of
  * the pool's use, and every size in its forecast, is counted in weekly allowances of its largest
  * plan (`AccountView.share`), and one machine's tokens give the forecast only its shape over the
- * hours and its spread.
+ * hours of the day and its spread.
  *
  * Everything is measured at the time of the last input (`lastInputAt`), never at the time asked:
  * a clock that moves on with no new reading then changes no figure.

@@ -25,6 +25,7 @@
  *   every call and never memoized: the open hour moves it.
  */
 
+import { countsPercent } from "./pool-pace.js";
 import { evidenceOf, hourOf } from "./state.js";
 import { type TokenSource, tokenUse } from "./token-sources.js";
 import type {
@@ -351,14 +352,30 @@ function magnitudeShapeOf(
   return Math.min(SHAPE_MAX, Math.max(SHAPE_MIN, (mean * mean) / variance));
 }
 
-/** The profile a forecast or a burn rate reads: the ledger's, or flat below one day of it. */
+/** Each hour of the week as the mean of the seven weekdays at its hour of day. */
+function overWeekdays(byHour: readonly number[]): number[] {
+  const byHod = new Array<number>(24).fill(0);
+  byHour.forEach((x, h) => {
+    byHod[h % 24] = (byHod[h % 24] ?? 0) + x / 7;
+  });
+  return byHour.map((_, h) => byHod[h % 24] ?? 0);
+}
+
+/**
+ * The profile a forecast reads: the ledger's, or flat below one day of it. For a pool counted in
+ * reported percentages it holds the hours of the day only: one machine's tokens say on which
+ * weekdays that machine was used, not on which the accounts were.
+ */
 export function profileFor(
   s: AllowanceState,
   now: Ms,
   cal: Calendar,
   cfg: AllowanceConfig
 ): DemandProfile {
-  const profile = demandProfile(s, now, cal, cfg);
+  const week = demandProfile(s, now, cal, cfg);
+  const profile = countsPercent(cfg)
+    ? { ...week, factors: overWeekdays(week.factors), active: overWeekdays(week.active) }
+    : week;
   const evidence = evidenceOf(s, now);
   if (evidence === "partial" || evidence === "full") return profile;
   return {
