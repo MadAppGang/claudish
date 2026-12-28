@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { historyViewOf } from "../accounts-cli/views/history-view.js";
+import type { SwitchHistory } from "../auth/accounts/switch-history.js";
 import { ALLOWANCE_DARK } from "./colors.js";
 import { LABEL_CELLS } from "./forecast.js";
 import { HISTORY_CAUSES, HISTORY_TEXT, type HistoryView, historyLines } from "./history.js";
 import type { PaneLine, PaneSegment } from "./lines.js";
 import { profileColor } from "./row.js";
-import { textOf } from "./test-views.js";
+import { eightAccountView, textOf } from "./test-views.js";
+import type { AllowanceView } from "./view.js";
 
 const c = ALLOWANCE_DARK;
 const HOUR = 3_600_000;
@@ -140,4 +143,16 @@ describe("the history view", () => {
       HISTORY_TEXT.empty
     );
   });
+});
+
+test("beside the pool's percentages the heading says whose tokens these are", () => {
+  const history = { start: 0, end: 7 * 86_400_000, days: 7, served: [], switches: [] };
+  const headingOf = (view: AllowanceView) =>
+    textOf(
+      historyLines(historyViewOf(history as unknown as SwitchHistory, view, []), 120, c)[0] ?? []
+    );
+  const view = eightAccountView();
+  const paceShare = { week: 0.67, day: 0.58, safe: 0.84, hiddenUpTo: 0 };
+  expect(headingOf({ ...view, paceShare })).toBe("HISTORY  last 7 days · tokens of this Mac");
+  expect(headingOf(view)).toBe("HISTORY  last 7 days");
 });

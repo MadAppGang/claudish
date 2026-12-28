@@ -66,6 +66,8 @@ export interface HistoryView {
   /** Weighted tokens per account per hour (the hour's start). */
   served: Array<{ number: number; hour: number; tokens: number }>;
   switches: Array<{ at: number; to: number | null; cause: HistoryCauseName }>;
+  /** The tokens are said to be this machine's: the accounts' percentages count every device's use. */
+  thisMac?: boolean;
   /** The hours whose use is not known, as time spans; `served` has of them what was read. */
   unknown?: ReadonlyArray<{ from: number; to: number }>;
 }
@@ -73,6 +75,7 @@ export interface HistoryView {
 export const HISTORY_TEXT = {
   heading: "HISTORY",
   span: (days: number) => `last ${days} days`,
+  thisMac: " · tokens of this Mac",
   active: "active",
   switch: "switch",
   tokens: "TOKENS A DAY",
@@ -118,7 +121,7 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
   const heading: PaneLine = [
     { text: HISTORY_TEXT.heading, color: c.text, bold: true },
     "  ",
-    { text: HISTORY_TEXT.span(h.days), color: c.dim },
+    { text: `${HISTORY_TEXT.span(h.days)}${h.thisMac ? HISTORY_TEXT.thisMac : ""}`, color: c.dim },
   ];
   const perDay = Math.min(MAX_CELLS_PER_DAY, Math.floor((columns - LABEL_CELLS) / h.days));
   if (perDay < MIN_CELLS_PER_DAY) return [heading, [{ text: HISTORY_TEXT.narrow, color: c.dim }]];
