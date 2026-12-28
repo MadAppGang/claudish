@@ -303,6 +303,7 @@ rows are not kept in the hourly file: they stay in the raw segment for its 30 da
 store for 43. The attribution reads only the last 48 h + 2 h; the model's load reads them back for the
 days it takes from hourly files (`missingItemLogins`), since without them no span of a compacted day
 is covered and every restart would lose the sizes measured there.
+Known limit: after a restart, days older than 48 hours have one percentage per account and hour, so an account used in short sessions is sized less exactly (the smaller plan 0.67 before and 0.83 after, the pool's total 7.67 and 7.83 accounts, the last day's pace 112.8 % and 115.1 %, on a real ledger).
 
 **A day is compacted only once it is read** (`compactionPlan`, `dayReads` in `ledger-writer.ts`). A
 record of a compacted day can never be written, so with a feeder cursor present a closed day waits
@@ -1044,10 +1045,11 @@ use on average.
 - **Not read lately.** An enabled account last read longer before the pool's last input than its shortest
   live window lasts (5 hours on a Claude plan; `freshFor`), and at least `USAGE_READ_FRESH_MS`, may
   have used, unseen, what was left at that reading and a whole allowance for each window that may have
-  opened since, each for the part of its unseen time inside the week. That is in `hiddenUpTo` too. That window limits what a shorter pause can hide. An account with only a weekly window keeps
-  `USAGE_READ_FRESH_MS`. With that limit for every account the figure jumped at pauses of 10 to 60 minutes,
-  30 % to 43 % and back: on 7 days of real readings it changed by 3 points or more 47 times, and 16 times
-  with this rule. Read again, the account's open window hides nothing; a late answer that names an
+  opened since, each for the part of its unseen time inside the week. That is in `hiddenUpTo` too. That window limits what a shorter pause can hide. An account with only a weekly window
+  gets the same 5 hours (`WEEKLY_ONLY_UNREAD_MS`): seven of the eight accounts measured report no other
+  window, and at 10 minutes (`USAGE_READ_FRESH_MS`) for them the ends of their windows left 17.3 of the 28.7
+  points above, at 5 hours none. With 10 minutes the figure also jumped at short pauses: over those 7 days
+  it changed by 3 points or more between two looks 10 minutes apart 34 times, and 11 times with 5 hours. Read again, the account's open window hides nothing; a late answer that names an
   earlier window's reset is no reading of it. An idle account is read as often as the one
   in use: over 7 days and 8 accounts the median and the 90th percentile between two readings were
   2 minutes, with 2 or 3 pauses of 6 to 51 hours per account while others were read. The panel says

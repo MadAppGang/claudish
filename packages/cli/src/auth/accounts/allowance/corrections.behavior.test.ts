@@ -8,9 +8,9 @@ import { trajectory } from "./trajectory.js";
 import type { AllowanceEvent, ReadingPoint } from "./types.js";
 
 test.each([
-  { age: USAGE_READ_FRESH_MS + 1, disabled: false, hidden: 0.3, name: "stale and enabled" },
-  { age: USAGE_READ_FRESH_MS, disabled: false, hidden: 0, name: "at the freshness limit" },
-  { age: USAGE_READ_FRESH_MS + 1, disabled: true, hidden: 0, name: "stale and disabled" },
+  { age: 30 * USAGE_READ_FRESH_MS + 1, disabled: false, hidden: 0.3, name: "unread over 5 h" },
+  { age: 30 * USAGE_READ_FRESH_MS, disabled: false, hidden: 0, name: "unread for 5 h" },
+  { age: 30 * USAGE_READ_FRESH_MS + 1, disabled: true, hidden: 0, name: "over 5 h and disabled" },
 ])("R11 a full unobserved tail for an account that is $name", ({ age, disabled, hidden }) => {
   const last = T0;
   const now = last + age;

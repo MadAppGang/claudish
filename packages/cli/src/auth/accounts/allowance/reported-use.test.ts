@@ -214,9 +214,10 @@ describe("reportedRates", () => {
       expect(hidden(T0 + 4 * DAY, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
     });
 
-    test("with a weekly window only, hides nothing while its last reading is up to 10 minutes old", () => {
-      expect(hidden(now - 10 * MINUTE, T0 + WEEK)).toBe(0);
-      expect(hidden(now - 11 * MINUTE, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
+    test("with a weekly window only, hides nothing until 5 hours after its last reading", () => {
+      expect(hidden(now - 57 * MINUTE, T0 + WEEK)).toBe(0);
+      expect(hidden(now - 300 * MINUTE, T0 + WEEK)).toBe(0);
+      expect(hidden(now - 301 * MINUTE, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
     });
 
     describe("with a shorter window beside the weekly one", () => {
@@ -243,7 +244,8 @@ describe("reportedRates", () => {
       });
 
       test("a second window as long as the weekly one changes nothing", () => {
-        expect(hiddenAfter(11, 10_080)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(hiddenAfter(300, 10_080)).toBe(0);
+        expect(hiddenAfter(301, 10_080)).toBeCloseTo(0.6 * 0.5, 9);
       });
     });
 
@@ -268,15 +270,15 @@ describe("reportedRates", () => {
       const late = (at: number, resetAt: number) => ({ account: "b", at, used: 0.9, resetAt });
 
       test("may have used what it had left in its open window", () => {
-        // Read 11 minutes ago; an answer of 2 minutes ago names the reset before.
+        // Read 5 hours and a minute ago; an answer of 2 minutes ago names the reset before.
         const answers = [late(now - 2 * MINUTE, T0 + 5 * DAY)];
         const open = T0 + 5 * DAY + WEEK;
-        expect(hidden(now - 11 * MINUTE, open, [], answers)).toBeCloseTo(0.6 * 0.5, 9);
-        expect(hidden(now - 10 * MINUTE, open, [], answers)).toBe(0);
+        expect(hidden(now - 301 * MINUTE, open, [], answers)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(hidden(now - 300 * MINUTE, open, [], answers)).toBe(0);
       });
 
       test("may have used a whole allowance since that window reset", () => {
-        const reset = now - 11 * MINUTE;
+        const reset = now - 301 * MINUTE;
         const answers = [late(now - 2 * MINUTE, reset)];
         expect(hidden(reset - MINUTE, reset, [], answers)).toBeCloseTo(0.5, 9);
       });
@@ -300,14 +302,19 @@ describe("reportedRates", () => {
 
       test("hides nothing of that window's end", () => {
         expect(ended(1)).toBe(0);
-        expect(ended(10)).toBe(0);
         expect(ended(200, 300)).toBe(0);
         expect(ended(300, 300)).toBe(0);
       });
 
       test("hides it in full once it is longer than the account's shorter window", () => {
-        expect(ended(11)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(ended(61, 60)).toBeCloseTo(0.6 * 0.5, 9);
         expect(ended(301, 300)).toBeCloseTo(0.6 * 0.5, 9);
+      });
+
+      test("with a weekly window only, hides it in full once it is longer than 5 hours", () => {
+        expect(ended(57)).toBe(0);
+        expect(ended(300)).toBe(0);
+        expect(ended(301)).toBeCloseTo(0.6 * 0.5, 9);
       });
 
       test("the same holds for an account turned off", () => {

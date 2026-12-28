@@ -12,7 +12,7 @@
 
 import { governingKey, liveTracks } from "./calibrate.js";
 import { median } from "./capacity.js";
-import { USAGE_READ_FRESH_MS } from "./constants.js";
+import { USAGE_READ_FRESH_MS, WEEKLY_ONLY_UNREAD_MS } from "./constants.js";
 import type {
   AccountId,
   AccountTrack,
@@ -79,11 +79,11 @@ function windowOf(
     : windows.findLast((w) => Math.abs(w.resetAt - resetAt) <= SAME_WINDOW_MS);
 }
 
-/** How long an account may go unread before that time counts as hidden use. */
+/** How long an account may go unread before that time counts as hidden use (`freshFor`). */
 interface Fresh {
   /** At the end of a window that is over. */
   ended: Ms;
-  /** Since the last reading, up to now. */
+  /** Since the last reading, up to now: as long as `ended`, or without end for one turned off. */
   open: Ms;
 }
 
@@ -228,7 +228,7 @@ interface PoolReadings {
 /**
  * How long an account may go unread before that time counts as hidden use: the length of its
  * shortest live window under a week, which limits what a pause that short can hide, and at least
- * USAGE_READ_FRESH_MS. An account turned off is not read any more: its silence since the last
+ * USAGE_READ_FRESH_MS; WEEKLY_ONLY_UNREAD_MS for one with no such window. An account turned off is not read any more: its silence since the last
  * reading says nothing about its use.
  */
 function freshFor(track: AccountTrack | undefined): Fresh {
@@ -237,7 +237,7 @@ function freshFor(track: AccountTrack | undefined): Fresh {
   );
   const ended =
     shorter.length === 0
-      ? USAGE_READ_FRESH_MS
+      ? WEEKLY_ONLY_UNREAD_MS
       : Math.max(USAGE_READ_FRESH_MS, Math.min(...shorter));
   return { ended, open: track?.enabled ? ended : Number.POSITIVE_INFINITY };
 }
