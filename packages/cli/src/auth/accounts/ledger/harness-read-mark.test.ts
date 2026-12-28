@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquireFileLockSync } from "../file-lock.js";
 import { harnessCursorPath, usageHourlyPath, usageRawPath, usageStorePath } from "../paths.js";
 import { _closeUsageStoresForTests, usageStore } from "../usage-store/usage-store.js";
 import { hourlyMark } from "./hourly-mark.js";
@@ -164,6 +165,30 @@ describe("compaction marks a day whose transcripts were all read", () => {
       // The store waits for a writer again when anything else asks it.
       expect(usageStore(env, { now: NOW })?.itemLogins(0)).toHaveLength(2);
     }, 30_000);
+  });
+
+  test("compaction does not wait while another process recovers a corrupt usage database", async () => {
+    const day = rawDay(FORCED);
+    cursor(
+      {
+        [ITEM]: { from: FORCED, to: NOW },
+        [OTHER]: { from: FORCED - 32 * DAY_MS, to: FORCED - 30 * DAY_MS },
+      },
+      [ITEM, OTHER]
+    );
+    const path = usageStorePath(env);
+    writeFileSync(path, "not a database".repeat(1_000));
+    const lock = acquireFileLockSync(`${path}.lock`, { staleMs: 30_000 });
+    try {
+      const started = performance.now();
+      expect((await compactUsageLedgerAsync({ now: NOW, env })).rolledUp).toEqual([day]);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(markOf(day)).toMatchObject({ complete: false });
+    } finally {
+      lock.release();
+    }
+    // With the lock free the same call recovers it, and later ones have a store.
+    expect(usageStore(env, { now: NOW, wait: false })?.itemLogins(0)).toHaveLength(1);
   });
 
   test("no mark when the day is compacted unread after the wait", () => {

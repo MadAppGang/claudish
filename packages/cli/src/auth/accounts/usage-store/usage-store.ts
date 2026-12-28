@@ -866,7 +866,7 @@ function moveAside(path: string): void {
  * when no store can be used now (a newer schema, the rebuild lock held by
  * another process, a disk error): the caller reads the ledger instead. A
  * corrupt file is moved aside and rebuilt from the ledger. With `wait: false` another process that is
- * writing is not waited for either: null at once. Never throws.
+ * writing or recovering the file is not waited for: null at once. Never throws.
  */
 export function usageStore(
   env: NodeJS.ProcessEnv = process.env,
@@ -890,14 +890,15 @@ export function usageStore(
     store?.close();
     open.delete(path);
     if (isCorruption(err)) {
-      const recovered = recover(path, env);
-      if (recovered === null) return null;
+      let recovered: UsageStore | null = null;
       try {
+        recovered = recover(path, env, busyMs);
+        if (recovered === null) return null;
         syncFully(recovered, o);
         open.set(path, recovered);
         return recovered;
       } catch {
-        recovered.close();
+        recovered?.close();
         return null;
       }
     }
@@ -914,7 +915,7 @@ function openOrRecover(path: string, env: NodeJS.ProcessEnv, busyMs: number): Us
       log(`[usage-store] not used: ${err.message}`);
       return null;
     }
-    if (isCorruption(err)) return recover(path, env);
+    if (isCorruption(err)) return recover(path, env, busyMs);
     throw err;
   }
 }
@@ -922,25 +923,28 @@ function openOrRecover(path: string, env: NodeJS.ProcessEnv, busyMs: number): Us
 /**
  * Under the store's lock: open again (another process may have recovered it
  * already), else move the file aside and start an empty one the next sync
- * fills from the ledger. Null when the lock is held elsewhere.
+ * fills from the ledger. Null when the lock is held elsewhere, at once with `busyMs` 0.
  */
-function recover(path: string, env: NodeJS.ProcessEnv): UsageStore | null {
+function recover(path: string, env: NodeJS.ProcessEnv, busyMs: number): UsageStore | null {
   let lock: ReturnType<typeof acquireFileLockSync>;
   try {
-    lock = acquireFileLockSync(`${path}.lock`, { staleMs: 30_000, waitMs: 2_000 });
+    lock = acquireFileLockSync(`${path}.lock`, {
+      staleMs: 30_000,
+      waitMs: Math.min(busyMs, 2_000),
+    });
   } catch (err) {
     if (!(err instanceof FileLockUnavailableError)) throw err;
     return null;
   }
   try {
     try {
-      return UsageStore.openAt(path, env);
+      return UsageStore.openAt(path, env, busyMs);
     } catch (err) {
       if (!isCorruption(err)) throw err;
     }
     log("[usage-store] the store was corrupt; moved aside and rebuilt from the ledger");
     moveAside(path);
-    return UsageStore.openAt(path, env);
+    return UsageStore.openAt(path, env, busyMs);
   } finally {
     lock.release();
   }

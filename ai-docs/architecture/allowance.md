@@ -313,7 +313,8 @@ end and its last login row is at most `READ_WAIT_DAYS` before the day's start. W
 cursor names counted, a config folder used in one feed and never again made all days since then
 unknown, for good. Now it makes unknown at most the days up to 7 days after its last reading, and a folder
 with no transcripts only the days its logins name. A compaction asks the usage store for that last login
-row and does not wait for another process that writes to it (SQLite's wait held the event loop for 5 s):
+row and does not wait for another process that writes to it (SQLite's wait held the event loop for 5 s)
+or recovers a corrupt file (2 s):
 every item the cursor names then counts, and a day left without the mark for that is known by the read
 intervals or read again. Where no item counts, one read interval over the
 whole day says it was read, also when the cursor names no transcript; without one the day is unknown.
@@ -358,6 +359,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   with no raw segment, there would be fewer requests than before, no login was observed that day, or
   the summary has a `native-anthropic` rollup without a session. Such a rollup is requests claudish
   proxied that nothing left on disk names, so their transcripts would be counted a second time.
+- **Known limit.** A request that arrives late for a day already marked complete stays out of that day:
+  the mark says the day was read, so it is neither unknown nor read again.
 - **In slices.** Rows are parsed and serialized `COMPACT_SLICE_ROWS` at a time with a yield between
   them. On 13 real days (23.7 GB of transcripts) one unsliced day blocked the event loop for 434 ms;
   on a synthetic day the longest block went from 692 to 71 ms, with the same bytes written.
@@ -464,7 +467,8 @@ it answers. A sync takes `BEGIN IMMEDIATE` per day, re-reads the day's offset in
 transaction, consumes the complete lines after it and moves the offset in the same transaction, so
 the proxy, the screen, the background switcher and every team pane may sync at once and each line
 counts once (`usage-store.test.ts` runs three writer processes). A request the ledger holds twice (two
-feeds wrote it, one after losing the lock) counts once by its id, as in the model and in a day's summary. A partial trailing line waits for
+feeds wrote it, one after losing the lock) counts once by its id, as in the model and in a day's summary. Known limit: in a new database, two equal
+rows of a day over 8 days old that fall into two passes count twice, since ids are pruned between them. A partial trailing line waits for
 the next sync; a segment that shrank is counted again from byte 0. One sync consumes at most
 `SYNC_MAX_BYTES` (32 MiB), and `usageStore` runs up to eight, so a first build completes in one call.
 
