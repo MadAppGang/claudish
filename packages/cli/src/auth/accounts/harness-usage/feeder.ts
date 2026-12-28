@@ -31,11 +31,24 @@
  * and a day is compacted only once it is inside it. A run a budget, the lock or
  * an error ended changes no interval.
  *
+ * ## Several runs over one listing
+ *
+ * Listing 10,000 folders can take longer than reading what is new in them, so
+ * the runs of one {@link harnessFeed} share one listing, made by the first of
+ * them. The interval the last one sets ends when that listing began: a
+ * transcript that appeared or grew since holds only later records, and the next
+ * feed reads those. A transcript is settled once it was read to its end, waits
+ * for an observation or cannot be read; no later run of the feed opens it again.
+ * So each run reads on or settles something, and the runs come to an end.
+ *
  * ## Limits per run
  *
- * {@link HARNESS_BUDGET_BYTES} read, or {@link HARNESS_BUDGET_MS}, yielding to
- * the event loop every 4 MB; the next run resumes at the cursors. A line over
- * `HARNESS_LINE_MAX` is skipped and counted.
+ * {@link HARNESS_BUDGET_BYTES} read, or {@link HARNESS_BUDGET_MS} from the first
+ * read on, yielding to the event loop every 4 MB; the next run resumes at the
+ * cursors. The first read is always made. The listing is outside both limits and
+ * outside the lock, which goes stale after a minute: it is asynchronous, with
+ * {@link LIST_CONCURRENCY} calls at a time. A line over `HARNESS_LINE_MAX` is
+ * skipped and counted.
  *
  * ## Dedup
  *
@@ -46,8 +59,8 @@
  * proxy, which recorded them itself.
  */
 
-import { type Dirent, type Stats, existsSync, readdirSync } from "node:fs";
-import { lstat, open, readFile } from "node:fs/promises";
+import { type Dirent, existsSync } from "node:fs";
+import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { log } from "../../../logger.js";
 import { fnvHex } from "../allowance/prng.js";
@@ -84,6 +97,8 @@ export const HARNESS_BACKFILL_MS = 172_800_000;
 const DAY_MS = 86_400_000;
 const YIELD_BYTES = 4 * 1024 * 1024;
 const CHUNK_BYTES = 4 * 1024 * 1024;
+/** Folders and transcripts looked at together; the rest of the process needs file reads too. */
+const LIST_CONCURRENCY = 16;
 const LOCK_WAIT_MS = 200;
 const LOCK_STALE_MS = 60_000;
 /** The writer's queue holds 1024 rows; the feeder flushes before it could overflow. */
@@ -110,13 +125,38 @@ export interface FeedResult {
   done: boolean;
   /** Set when a budget stopped the run: another run at once reads on. */
   budget?: true;
+  /** Set when another process held the lock, which it does for one run at a time. */
+  busy?: true;
 }
 
-interface Transcript {
+/** What a transcript's cursor is compared with. */
+interface FileFacts {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+}
+
+interface Transcript extends FileFacts {
   path: string;
   key: string;
   item: string;
-  stat: Stats;
+}
+
+/** The transcripts under a feed's roots, and what its runs found out about them. */
+interface Listing {
+  /** When the listing began. Every record of an earlier time was in its transcripts. */
+  at: number;
+  /** The transcripts no run has settled yet, newest first. */
+  files: Transcript[];
+  /** The cursor keys of every transcript listed. */
+  keys: Set<string>;
+  /** The items with a transcript or a folder that could not be read. */
+  unreadable: Set<string>;
+  /** Per item, the time of the oldest record left for a later feed. */
+  waiting: Map<string, number>;
+  /** A run has removed the cursor entries of the transcripts that are gone. */
+  pruned: boolean;
 }
 
 interface Pending {
@@ -146,39 +186,81 @@ function isGone(err: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-/**
- * Every transcript under `root`, `tool-results/` and symlinks left out.
- * `unreadable` is called for a directory that is there and cannot be listed.
- */
-function transcriptsOf(
-  root: HarnessRoot,
-  unreadable: () => void
-): { path: string; item: string }[] {
-  const out: { path: string; item: string }[] = [];
-  const walk = (dir: string, depth: number): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (err) {
-      if (!isGone(err)) unreadable();
-      return;
-    }
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name !== "tool-results" && depth < 8) walk(path, depth + 1);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        out.push({ path, item: root.item });
-      }
-    }
-  };
-  walk(root.dir, 0);
-  return out;
+function factsOf(stat: FileFacts): FileFacts {
+  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
 }
 
 /**
- * One item's read interval after a finished run at `now`. `to` is the run itself,
- * or just before the oldest record left `waiting`; it never moves back, and does not
+ * Every transcript under `roots`, `tool-results/` and symlinks left out. Never
+ * throws: a folder or file that is there and cannot be read makes its item unreadable.
+ */
+async function listTranscripts(roots: HarnessRoot[], at: number): Promise<Listing> {
+  const files: Transcript[] = [];
+  const unreadable = new Set<string>();
+  interface Entry {
+    path: string;
+    item: string;
+    /** Folders below the root; null for a transcript. */
+    depth: number | null;
+  }
+  const queue: Entry[] = roots.map(({ dir, item }) => ({ path: dir, item, depth: 0 }));
+  const visit = async ({ path, item, depth }: Entry): Promise<void> => {
+    try {
+      if (depth === null) {
+        const stat = await lstat(path);
+        if (stat.isFile()) files.push({ path, item, key: cursorKey(path), ...factsOf(stat) });
+        return;
+      }
+      const entries: Dirent[] = await readdir(path, { withFileTypes: true });
+      for (const entry of entries) {
+        const child = join(path, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "tool-results" && depth < 8) {
+            queue.push({ path: child, item, depth: depth + 1 });
+          }
+        } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+          queue.push({ path: child, item, depth: null });
+        }
+      }
+    } catch (err) {
+      if (!isGone(err)) unreadable.add(item);
+    }
+  };
+  await new Promise<void>((resolve) => {
+    let active = 0;
+    const next = () => {
+      while (active < LIST_CONCURRENCY) {
+        const entry = queue.pop();
+        if (!entry) break;
+        active++;
+        void visit(entry).then(() => {
+          active--;
+          next();
+        });
+      }
+      if (active === 0) resolve();
+    };
+    next();
+  });
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const keys = new Set(files.map((file) => file.key));
+  return { at, files, keys, unreadable, waiting: new Map(), pruned: false };
+}
+
+/**
+ * Where to read `file` on from. A cursor past its size, or of another inode,
+ * starts it again at 0; one first seen past the backfill window starts at its end.
+ */
+function startOf(file: FileFacts, prior: CursorEntry | undefined, listedAt: number): number {
+  if (prior && prior.ino === file.ino && file.size >= prior.offset && prior.offset > 0) {
+    return prior.offset;
+  }
+  return listedAt - file.mtimeMs > HARNESS_BACKFILL_MS ? file.size : 0;
+}
+
+/**
+ * One item's read interval once the listing made at `now` is read. `to` is that
+ * time, or just before the oldest record left `waiting`; it never moves back, and does not
  * move at all when a transcript of the item could not be read (its records' times are
  * unknown). `from` stays while the last interval ended within the backfill window, so
  * no record between the two was left unread; else it is the window's start. It is never
@@ -203,17 +285,36 @@ function nextInterval(o: {
 
 const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+interface FeedOptions {
+  roots: HarnessRoot[];
+  env: { home: string; accountsDir?: string };
+  budgetBytes?: number;
+  budgetMs?: number;
+}
+
 /**
  * Read new transcript records, attribute them, and append one `harness-usage`
  * row per request. Never throws; a failure is logged as a count and ends the run.
  */
-export async function feedHarnessUsage(o: {
-  roots: { dir: string; item: string }[];
-  now: number;
-  env: { home: string; accountsDir?: string };
-  budgetBytes?: number;
-  budgetMs?: number;
-}): Promise<FeedResult> {
+export function feedHarnessUsage(o: FeedOptions & { now: number }): Promise<FeedResult> {
+  return harnessFeed(o)(o.now);
+}
+
+/**
+ * A feed over one listing of the transcripts, as a function that makes one run at
+ * `now`: the first call lists them, and while a call answers `budget`, the next
+ * one reads on. Calls must not overlap. Never throws.
+ */
+export function harnessFeed(o: FeedOptions): (now: number) => Promise<FeedResult> {
+  let listing: Listing | undefined;
+  return async (now) => {
+    listing ??= await listTranscripts(o.roots, now);
+    return feedOnce(o, now, listing);
+  };
+}
+
+/** One run: one hold of the feed lock. */
+async function feedOnce(o: FeedOptions, now: number, listing: Listing): Promise<FeedResult> {
   const env: NodeJS.ProcessEnv = {
     HOME: o.env.home,
     ...(o.env.accountsDir ? { CLAUDISH_ACCOUNTS_DIR: o.env.accountsDir } : {}),
@@ -230,11 +331,13 @@ export async function feedHarnessUsage(o: {
   } catch (err) {
     if (!(err instanceof FileLockUnavailableError)) {
       log("[harness-usage] the feed lock could not be taken");
+    } else if (err.reason === "timeout") {
+      result.busy = true;
     }
     return result;
   }
   try {
-    await runFeed(o, env, result);
+    await runFeed(o, now, listing, env, result);
   } catch {
     result.done = false;
     log("[harness-usage] the feed stopped on an error");
@@ -297,16 +400,14 @@ async function ledgerFacts(
 }
 
 async function runFeed(
-  o: Parameters<typeof feedHarnessUsage>[0],
+  o: FeedOptions,
+  now: number,
+  listing: Listing,
   env: NodeJS.ProcessEnv,
   result: FeedResult
 ): Promise<void> {
-  const started = performance.now();
-  const budgetBytes = o.budgetBytes ?? HARNESS_BUDGET_BYTES;
+  const budgetBytes = Math.max(1, o.budgetBytes ?? HARNESS_BUDGET_BYTES);
   const budgetMs = o.budgetMs ?? HARNESS_BUDGET_MS;
-  const now = o.now;
-  const overBudget = () =>
-    result.bytesRead >= budgetBytes || performance.now() - started >= budgetMs;
 
   const cursorPath = harnessCursorPath(env);
   const cursor = await readCursor(cursorPath);
@@ -314,63 +415,73 @@ async function runFeed(
   // What the ledger already says: the observations, and what to skip.
   const { observations, written, proxiedSessions } = await ledgerFacts(
     env,
-    now - HARNESS_BACKFILL_MS - ATTRIBUTION_MAX_GAP_MS - DAY_MS,
+    listing.at - HARNESS_BACKFILL_MS - ATTRIBUTION_MAX_GAP_MS - DAY_MS,
     now
   );
   const proxied = (r: TranscriptUsage): boolean =>
     r.sessionId !== null &&
     (proxiedSessions.get(r.sessionId) ?? []).some((at) => Math.abs(at - r.at) <= DAY_MS);
 
-  /** The items with a transcript or a directory this run could not read. */
-  const unreadable = new Set<string>();
-  const files: Transcript[] = [];
-  for (const root of o.roots) {
-    for (const t of transcriptsOf(root, () => unreadable.add(root.item))) {
-      try {
-        const stat = await lstat(t.path);
-        if (stat.isFile()) files.push({ ...t, key: cursorKey(t.path), stat });
-      } catch (err) {
-        // Gone between the listing and the stat, or not readable.
-        if (!isGone(err)) unreadable.add(t.item);
-      }
-    }
-  }
-  files.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
-
+  const { unreadable, waiting } = listing;
   const pending = new Map<string, Pending>();
   const roots = new Set(o.roots.map((root) => root.item));
-  // The entries of other roots stay. One of this run's own roots stays only when its transcript
-  // is listed below, or when a part of the root could not be listed.
-  const nextFiles: Record<string, CursorEntry> = {};
-  for (const [key, entry] of Object.entries(cursor.files)) {
-    if (entry.item === undefined || !roots.has(entry.item) || unreadable.has(entry.item)) {
-      nextFiles[key] = entry;
+  const nextFiles: Record<string, CursorEntry> = { ...cursor.files };
+  if (!listing.pruned) {
+    // The entries of other roots stay, and those of a root a part of which could not be listed.
+    // Later runs remove none: another process may have added one for a transcript that is newer
+    // than this listing.
+    for (const [key, { item }] of Object.entries(cursor.files)) {
+      if (item === undefined || !roots.has(item) || unreadable.has(item)) continue;
+      if (!listing.keys.has(key)) delete nextFiles[key];
     }
   }
-  /** Per item, the time of the oldest record left for a later run. */
-  const waiting = new Map<string, number>();
+
+  // The clock starts at the reading: the time before it, whatever it was, takes nothing from it.
+  const started = performance.now();
+  /** This run read something or settled a transcript, so a budget may end it. */
+  let progress = false;
+  const overBudget = () =>
+    progress && (result.bytesRead >= budgetBytes || performance.now() - started >= budgetMs);
   let sinceYield = 0;
   let stopped = false;
-  for (const file of files) {
-    const { stat } = file;
+  const unsettled: Transcript[] = [];
+  for (const file of listing.files) {
     const prior = cursor.files[file.key];
-    const same = prior !== undefined && prior.ino === stat.ino && stat.size >= prior.offset;
-    let offset = same ? prior.offset : 0;
-    if (offset === 0 && now - stat.mtimeMs > HARNESS_BACKFILL_MS) offset = stat.size;
-    const entryAt = (at: number): CursorEntry => ({
-      dev: stat.dev,
-      ino: stat.ino,
-      size: stat.size,
-      offset: at,
+    const entryAt = (facts: FileFacts, offset: number): CursorEntry => ({
+      dev: facts.dev,
+      ino: facts.ino,
+      size: facts.size,
+      offset,
       item: file.item,
     });
-    if (stopped || offset >= stat.size) {
-      nextFiles[file.key] = entryAt(offset);
+    let facts: FileFacts = file;
+    let offset = startOf(facts, prior, listing.at);
+    // A cursor past the listed size: cut short since, or grown and read by another process.
+    const moved = prior !== undefined && prior.offset > facts.size;
+    if (offset >= facts.size && !moved) {
+      nextFiles[file.key] = entryAt(facts, offset);
       continue;
     }
-    const end = await readLines(file.path, offset, stat.size, {
+    if (overBudget()) stopped = true;
+    if (stopped) {
+      nextFiles[file.key] = prior ?? entryAt(facts, offset);
+      unsettled.push(file);
+      continue;
+    }
+    // The listing may be old by now, and another process may have read on since.
+    try {
+      facts = factsOf(await lstat(file.path));
+    } catch (err) {
+      if (isGone(err)) delete nextFiles[file.key];
+      else unreadable.add(file.item);
+      progress = true;
+      continue;
+    }
+    offset = startOf(facts, prior, listing.at);
+    const end = await readLines(file.path, offset, facts.size, {
       budgetLeft: () => budgetBytes - result.bytesRead,
       onBytes: async (n) => {
+        progress = true;
         result.bytesRead += n;
         sinceYield += n;
         if (sinceYield >= YIELD_BYTES) {
@@ -410,9 +521,14 @@ async function runFeed(
       },
       overBudget,
     });
-    nextFiles[file.key] = entryAt(end.offset);
+    nextFiles[file.key] = entryAt(facts, end.offset);
     if (end.failed) unreadable.add(file.item);
-    if (end.budget) stopped = true;
+    if (end.budget) {
+      stopped = true;
+      unsettled.push(file);
+    } else {
+      progress = true;
+    }
   }
 
   const skipped = { ...cursor.skipped };
@@ -445,7 +561,7 @@ async function runFeed(
     for (const item of roots) {
       const next = nextInterval({
         prior: read[item],
-        now,
+        now: listing.at,
         waiting: waiting.get(item),
         unreadable: unreadable.has(item),
         skippedTo: skipped[item],
@@ -458,6 +574,8 @@ async function runFeed(
   if (unreadable.size > 0) log("[harness-usage] a transcript or its folder could not be read");
   // Rows first, then the cursor: a crash between the two rereads, and the id dedup absorbs it.
   atomicWriteFileSync(cursorPath, cursorText({ version: 1, files: nextFiles, read, skipped }));
+  listing.files = unsettled;
+  listing.pruned = true;
   result.done = !stopped;
   if (stopped) result.budget = true;
 }
@@ -491,10 +609,9 @@ async function readLines(
   try {
     fd = await open(path, "r");
     while (offset < size) {
-      const left = h.budgetLeft();
-      if (left <= 0 || h.overBudget()) return { offset, budget: true, failed: false };
+      if (h.overBudget()) return { offset, budget: true, failed: false };
       const unbounded = Math.min(CHUNK_BYTES, size - offset);
-      const want = Math.min(unbounded, left);
+      const want = Math.min(unbounded, h.budgetLeft());
       /** The budget, not the chunk size or the file's end, cut this read short. */
       const cut = want < unbounded;
       const buf = Buffer.alloc(want);
@@ -531,9 +648,9 @@ async function readLines(
       // The file's last line, still being written: read it whole on a later run.
       if (offset + rest >= size) break;
     }
-  } catch {
-    // Unreadable or vanished: keep what was consumed.
-    return { offset, budget: false, failed: true };
+  } catch (err) {
+    // Keep what was consumed. A transcript that is gone holds nothing left to read.
+    return { offset, budget: false, failed: !isGone(err) };
   } finally {
     await fd?.close().catch(() => {});
   }

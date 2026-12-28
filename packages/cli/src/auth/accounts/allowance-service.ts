@@ -128,7 +128,7 @@ import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
 import type { ReadInterval } from "./harness-usage/cursor.js";
-import { type FeedResult, feedHarnessUsage, readIntervals } from "./harness-usage/feeder.js";
+import { type FeedResult, harnessFeed, readIntervals } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
@@ -1098,17 +1098,17 @@ export class AllowanceService {
         dir: join(b.configDir, "projects"),
         item,
       }));
+      const feed = harnessFeed({
+        roots,
+        env: {
+          home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
+          ...(this.env.CLAUDISH_ACCOUNTS_DIR
+            ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
+            : {}),
+        },
+      });
       const run = async (): Promise<FeedResult> => {
-        const fed = await feedHarnessUsage({
-          roots,
-          now: this.clock(),
-          env: {
-            home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
-            ...(this.env.CLAUDISH_ACCOUNTS_DIR
-              ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
-              : {}),
-          },
-        });
+        const fed = await feed(this.clock());
         const m = this.models.get(provider);
         if (fed.rows > 0 && m) m.lastTailAt = 0;
         return fed;
@@ -1124,7 +1124,10 @@ export class AllowanceService {
 
   /**
    * The rest of the transcripts, one feeder run (and one hold of its lock) after
-   * another, until a run ends for another reason than its budget or reads nothing.
+   * another over the first run's listing, until a run ends for another reason than
+   * its budget or another process's hold of the lock. A run that ends on its budget
+   * has read or settled something (`harnessFeed`), and a lock nobody releases goes
+   * stale, so the runs come to an end.
    * The pause before each run is an unref'd timer, so the process may exit between
    * two runs; the next report reads on from the cursors. Never throws.
    */
@@ -1136,7 +1139,7 @@ export class AllowanceService {
           timer.unref?.();
         });
         const fed = await run();
-        more = fed.budget === true && fed.bytesRead > 0;
+        more = fed.budget === true || fed.busy === true;
       }
     } catch {
       this.warnOnce("Claude Code's transcripts could not be read");
