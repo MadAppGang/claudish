@@ -20,7 +20,8 @@
  *
  * The feeder's rules (`attribution.ts`), over the item logins of that time, from the usage store or
  * the raw segments. A request claudish proxied is left out, by its request id or by its session,
- * as the feeder leaves it out. A request the raw segments name stays on the day they have it.
+ * as the feeder leaves it out; one the raw segments have as Claude Code's own, by its request id
+ * only. A request the raw segments name stays on the day they have it.
  *
  * ## Runs
  *
@@ -387,7 +388,9 @@ class Reread {
     if (![...this.days.values()].some((d) => at >= d.start - HOUR_MS && at < d.end + HOUR_MS)) {
       return;
     }
-    if (this.proxied(id, record)) return;
+    // A request the raw segments have as Claude Code's own was judged when it was read. Its session
+    // may have gone through the proxy since, so only the request's own id says otherwise.
+    if (written ? this.proxiedIds.has(id) : this.proxied(id, record)) return;
     const around = logins.around(item, record.at);
     const attributed = attributeAt(around, item, record.at, this.now);
     const known = typeof attributed === "object";

@@ -254,6 +254,24 @@ describe("a compacted day that was not fully read is read again", () => {
     ]);
   });
 
+  test("a request the ledger counted stays when its session later went through the proxy", async () => {
+    partlyRead({ raw: [response(START + 7 * H, "s", "req_other")] });
+    transcript("a.jsonl", [
+      record("one", START + 5 * H, 10),
+      record("other", START + 7 * H, 20),
+      record("unknown", START + 8 * H, 40),
+    ]);
+    await reread()(NOW);
+    expect(figures()).toEqual([[5, A, 1, 10]]);
+  });
+
+  test("a request the ledger counted goes when the proxy recorded that same request", async () => {
+    partlyRead({ raw: [response(START + 5 * H, "x", "req_one")] });
+    transcript("a.jsonl", [record("one", START + 5 * H, 10), record("two", START + 6 * H, 20)]);
+    await reread()(NOW);
+    expect(figures()).toEqual([[6, A, 1, 20]]);
+  });
+
   test("a session only the summary knows as proxied is not counted either", async () => {
     partlyRead();
     transcript("a.jsonl", [

@@ -323,7 +323,9 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   before leaves nothing behind and the next one starts over.
 - **Attribution** is the feeder's, over the item logins of that time from the usage store or the raw
   segments. A proxied request is left out by its request id and by its session; the summary's own
-  `rollup` rows name the sessions once the raw segment is gone.
+  `rollup` rows name the sessions once the raw segment is gone. A request the raw segment has as
+  Claude Code's own is left out by its request id only: its session may have gone through the proxy
+  later that day, and by session a rewritten day once lost use it already counted.
 - **Publishing.** Under `compact.lock`, the file's `harness-rollup` rows are replaced as a whole, every
   other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
   one atomic rename. The same transcripts give the same bytes.
