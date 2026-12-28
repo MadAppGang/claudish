@@ -127,6 +127,7 @@ import {
   classifyNominalBucket,
   providerBucketOf,
   resolveFailoverTargetForSession,
+  holdBusyStep,
   resolveDelegationOwner,
   resolveDelegationExcluding,
   delegationCandidateBound,
@@ -3350,6 +3351,8 @@ export async function createProxyServer(
           if (stepSkip.reason === "content") requestOnlySkips.add(stepIndex);
           // #1998: a media skip is about the request's images alone.
           if (stepSkip.reason === "media") mediaSkips.add(stepIndex);
+          // #2080: a busy step is left for a short hold, not for a dwell.
+          if (stepSkip.reason === "busy") holdBusyStep(role, sessionKey, stepIndex);
           skippedSteps.add(stepIndex);
           try {
             await response.body?.cancel();

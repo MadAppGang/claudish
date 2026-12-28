@@ -30,6 +30,9 @@ import {
   resolveTransientStep,
   getSessionDwellPinForTests,
   getDwellYieldTombstoneCountForTests,
+  holdBusyStep,
+  getBusyHoldCountForTests,
+  BUSY_HOLDS_MAX,
   DWELL_TOMBSTONES_MAX,
   markStepFailed,
   namesShortWindow,
@@ -798,6 +801,143 @@ describe("#1828 — a content-refusal skip leaves the session's dwell pin exactl
   });
 });
 
+// ── #2080 — a busy step is left for a short hold, not for a dwell ──
+
+describe("#2080 — a busy skip holds the step for a fixed time and pins nothing", () => {
+  const ENV = {
+    CLAUDISH_FAILOVER_SONNET: "s0@fake-s0>s1@fake-s1>s2@fake-s2",
+    CLAUDISH_FAILOVER_ACTIVE: "sonnet",
+  } as NodeJS.ProcessEnv;
+  const BUCKET = "fake-bucket";
+  const T0 = 1_800_000_000_000;
+  const realNow = Date.now;
+  let clock = T0;
+
+  beforeEach(() => {
+    clock = T0;
+    Date.now = () => clock;
+    setRoleNominalResolver((r) => (r === "sonnet" ? "nom@fake-nom" : undefined));
+    initFailover(ENV);
+  });
+  afterEach(() => {
+    Date.now = realNow;
+  });
+
+  const next = (key: string) => resolveFailoverTargetForSession("sonnet", key, BUCKET).stepIndex;
+  const pinOf = (key: string) => getSessionDwellPinForTests("sonnet", key);
+  /** What the loop does on `reason=busy`: record the hold, then resolve the
+   *  next attempt with the step in the request's own skips. */
+  const busySkip = (key: string, stepIndex: number, skipped: number[] = [stepIndex]) => {
+    holdBusyStep("sonnet", key, stepIndex);
+    return resolveFailoverTargetForSession("sonnet", key, BUCKET, new Set(skipped)).stepIndex;
+  };
+
+  // Mutation b1 (drop the no-write return) ⇒ red: the pin at step 1 slides with
+  // every request, the measured defect.
+  it("an active session is back on the busy step when the hold lapses, however often it asked meanwhile", () => {
+    expect(next("s-2080-a")).toBe(0);
+    expect(busySkip("s-2080-a", 0)).toBe(1);
+    for (let s = 5; s < 120; s += 5) {
+      clock = T0 + s * 1000;
+      expect(next("s-2080-a")).toBe(1); // the hold keeps one provider meanwhile
+    }
+    clock = T0 + 120_000;
+    expect(next("s-2080-a")).toBe(0); // and it does not slide
+  });
+
+  it("the pin that sat on the busy step is kept as it was, none is written at the successor", () => {
+    expect(next("s-2080-b")).toBe(0);
+    const before = pinOf("s-2080-b");
+    expect(before?.stepIndex).toBe(0);
+    clock = T0 + 1_000;
+    expect(busySkip("s-2080-b", 0)).toBe(1);
+    expect(pinOf("s-2080-b")).toEqual(before);
+    expect(next("s-2080-b")).toBe(1);
+    expect(pinOf("s-2080-b")).toEqual(before);
+  });
+
+  it("a pin a WALL wrote on the busy step keeps its protection through the hold", () => {
+    markStepFailed("sonnet", 0, "s0 benched");
+    expect(next("s-2080-c")).toBe(1);
+    const before = pinOf("s-2080-c");
+    expect(busySkip("s-2080-c", 1)).toBe(2);
+    expect(pinOf("s-2080-c")).toEqual(before);
+    clock = T0 + 120_000;
+    expect(next("s-2080-c")).toBe(1);
+  });
+
+  // Mutation b2 (hold without the servability check) ⇒ red.
+  it("the hold is ignored when no later step can serve: a busy step beats a benched one", () => {
+    expect(busySkip("s-2080-d", 0)).toBe(1);
+    markStepFailed("sonnet", 1, "s1 benched");
+    expect(next("s-2080-d")).toBe(2);
+    markStepFailed("sonnet", 2, "s2 benched");
+    expect(next("s-2080-d")).toBe(0);
+  });
+
+  it("two busy steps in one walk are both left alone", () => {
+    expect(busySkip("s-2080-e", 0)).toBe(1);
+    expect(busySkip("s-2080-e", 1, [0, 1])).toBe(2);
+    expect(next("s-2080-e")).toBe(2);
+    expect(pinOf("s-2080-e")).toBeNull();
+    clock = T0 + 120_000;
+    expect(next("s-2080-e")).toBe(0);
+  });
+
+  it("the hold belongs to one session and one role", () => {
+    expect(busySkip("s-2080-f", 0)).toBe(1);
+    expect(next("s-2080-other")).toBe(0);
+    expect(resolveFailoverTarget("sonnet", BUCKET).stepIndex).toBe(0);
+  });
+
+  it("a landing at the nominal still clears the session's pin", () => {
+    initFailover({ CLAUDISH_FAILOVER_SONNET: ENV.CLAUDISH_FAILOVER_SONNET, CLAUDISH_FAILOVER_AUTO: "1" } as NodeJS.ProcessEnv);
+    armFailover("sonnet", "walled", BUCKET, new Date(T0 + 30_000));
+    expect(next("s-2080-g")).toBe(0);
+    expect(pinOf("s-2080-g")?.stepIndex).toBe(0);
+    expect(busySkip("s-2080-g", 0)).toBe(1);
+    clock = T0 + 60_000; // the wall is over, the hold is not
+    expect(next("s-2080-g")).toBe(-1);
+    expect(pinOf("s-2080-g")).toBeNull();
+  });
+
+  it("CLAUDISH_FAILOVER_BUSY_HOLD_MS=0 restores the dwell pin at the successor; another value sets the length", () => {
+    initFailover({ ...ENV, CLAUDISH_FAILOVER_BUSY_HOLD_MS: "0" } as NodeJS.ProcessEnv);
+    expect(busySkip("s-2080-h", 0)).toBe(1);
+    expect(pinOf("s-2080-h")?.stepIndex).toBe(1);
+    initFailover({ ...ENV, CLAUDISH_FAILOVER_BUSY_HOLD_MS: "30000" } as NodeJS.ProcessEnv);
+    expect(busySkip("s-2080-h", 0)).toBe(1);
+    clock = T0 + 29_999;
+    expect(next("s-2080-h")).toBe(1);
+    clock = T0 + 30_000;
+    expect(next("s-2080-h")).toBe(0);
+    // A restart of the failover state forgets the holds with the rest.
+    holdBusyStep("sonnet", "s-2080-h", 0);
+    initFailover(ENV);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(0);
+  });
+
+  it("without a session key, or with the dwell off, nothing is held", () => {
+    holdBusyStep("sonnet", null, 0);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(0);
+    initFailover({ ...ENV, CLAUDISH_FAILOVER_SESSION_DWELL_MS: "0" } as NodeJS.ProcessEnv);
+    holdBusyStep("sonnet", "s-2080-i", 0);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(0);
+  });
+
+  it("the map is capped: lapsed holds go first, then the oldest", () => {
+    for (let i = 0; i < BUSY_HOLDS_MAX; i++) holdBusyStep("sonnet", `cap-${i}`, 0);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(BUSY_HOLDS_MAX);
+    holdBusyStep("sonnet", "cap-new", 0);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(BUSY_HOLDS_MAX);
+    expect(next("cap-0")).toBe(0); // the oldest was dropped
+    expect(next("cap-1")).toBe(1);
+    clock = T0 + 120_000;
+    holdBusyStep("sonnet", "cap-late", 0);
+    expect(getBusyHoldCountForTests("sonnet")).toBe(1);
+  });
+});
+
 // ── #1998 — a walk that skipped a step on the request's images writes no pin ──
 
 describe("#1998 — a media step-skip touches no dwell pin", () => {
@@ -926,8 +1066,8 @@ describe("#1998 — a media step-skip touches no dwell pin", () => {
   });
 
   // Mutation k5 (widen the guard to every skip class) ⇒ red — the #431 rule
-  // for a context or busy skip is untouched.
-  it("control: a non-media skip (context / busy) still re-pins at the successor", () => {
+  // for a context skip is untouched (a busy one has its own hold, #2080).
+  it("control: a context skip still re-pins at the successor", () => {
     expect(mediaWalk("s-1998-f", new Set([0]), new Set()).stepIndex).toBe(1);
     expect(getSessionDwellPinForTests("sonnet", "s-1998-f")?.stepIndex).toBe(1);
   });

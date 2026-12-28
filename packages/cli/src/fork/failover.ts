@@ -436,6 +436,10 @@ let armRetryAfterCeilingMs = 120_000;
  * in-flight conversation cannot flip providers mid-work (each flip = cold
  * prompt-cache at both ends). 0 disables the per-session dwell. */
 let sessionDwellMs = 600_000;
+/** #2080: how long a session leaves a step that answered "busy" before trying
+ * it again (CLAUDISH_FAILOVER_BUSY_HOLD_MS). Fixed from the skip, never
+ * sliding. 0 = the pre-#2080 dwell pin at the successor. */
+let busyHoldMs = 120_000;
 /** Dwell recovery: how long a VERIFIED nominal recovery (a real request served
  * by the nominal, not a TTL expiry that merely starts a probe) must hold before
  * live dwell pins yield back to it. Bounds the oscillation cost of an
@@ -704,6 +708,7 @@ export function initFailover(env: NodeJS.ProcessEnv = process.env): void {
   armTtlEscalation.clear();
   dwellPins.clear();
   dwellYieldTombstones.clear();
+  busyHolds.clear();
   recoveryYields.clear();
   nominalRecoveredAt.clear();
   stepRecoveredAt.clear();
@@ -717,6 +722,7 @@ export function initFailover(env: NodeJS.ProcessEnv = process.env): void {
   armGraceMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_ARM_GRACE_MS, 0));
   armRetryAfterCeilingMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_ARM_RETRY_AFTER_CEILING_MS, 120_000));
   sessionDwellMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_SESSION_DWELL_MS, 600_000));
+  busyHoldMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_BUSY_HOLD_MS, 120_000));
   recoveryGraceMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_RECOVERY_GRACE_MS, 120_000));
   recoveryYieldCooldownMs = Math.max(0, parseIntEnv(env.CLAUDISH_FAILOVER_YIELD_COOLDOWN_MS, 0));
 
@@ -1848,6 +1854,75 @@ function recordRecoveryYield(role: FailoverRole, session: string, now: number): 
   }
   recoveryYields.set(role, entries);
 }
+/**
+ * #2080: role → session → step index → when that step may be tried again. A
+ * `busy` skip (#431) is a property of the MOMENT: no slot was free for the two
+ * seconds the attempt waited. It writes no failure mark, so a dwell pin born of
+ * it at the successor had no exit (#619 needs a stamp, a stamp needs a mark)
+ * and slid for as long as the session was active. Measured on the hub 28/12,
+ * haiku on the five machines served by the local engine first: 2 272 of the
+ * 2 346 requests served elsewhere in 24 h left while the engine had 7 requests
+ * or fewer in flight, for a cap of 10.
+ *
+ * The hold replaces that pin: until it lapses the session's walk treats the
+ * step as skipped, which keeps a saturated engine from switching a
+ * conversation's provider at every request; then the ordinary walk tries it
+ * again.
+ */
+const busyHolds = new Map<FailoverRole, Map<string, Map<number, number>>>();
+/** Exported for the cap test, like {@link DWELL_TOMBSTONES_MAX}. */
+export const BUSY_HOLDS_MAX = 512;
+
+/**
+ * #2080: record that step `stepIndex` had no room for this session's request.
+ * Called by the cascade loop where it adds the step to the request's skips, so
+ * every later resolution of the same request already reads the hold. Inert
+ * without a session key, with the dwell off (each request re-decides anyway)
+ * or with `CLAUDISH_FAILOVER_BUSY_HOLD_MS=0`.
+ */
+export function holdBusyStep(role: FailoverRole, sessionKey: string | null, stepIndex: number): void {
+  if (!sessionKey || sessionDwellMs <= 0 || busyHoldMs <= 0 || stepIndex < 0) return;
+  const now = Date.now();
+  const sessions = busyHolds.get(role) ?? new Map<string, Map<number, number>>();
+  const steps = sessions.get(sessionKey) ?? new Map<number, number>();
+  steps.set(stepIndex, now + busyHoldMs);
+  // Re-inserted so the map's order is "last held", which is what the cap drops from.
+  sessions.delete(sessionKey);
+  sessions.set(sessionKey, steps);
+  busyHolds.set(role, sessions);
+  if (sessions.size > BUSY_HOLDS_MAX) {
+    for (const [k, held] of sessions) {
+      if ([...held.values()].every((until) => until <= now)) sessions.delete(k);
+    }
+    for (const k of sessions.keys()) {
+      if (sessions.size <= BUSY_HOLDS_MAX) break;
+      sessions.delete(k);
+    }
+  }
+  logStderr(
+    `[Failover] DWELL ${role} session …${sessionKey.slice(-8)} busy hold — step ${stepIndex} (${rules.get(role)?.steps[stepIndex]?.label}) left for ${Math.round(busyHoldMs / 1000)}s, no pin at the successor (#2080)`
+  );
+}
+
+/** #2080: the steps this session still leaves alone, or undefined. Lapsed
+ * entries are dropped on the way. */
+function liveBusyHolds(role: FailoverRole, sessionKey: string, now: number): ReadonlySet<number> | undefined {
+  const sessions = busyHolds.get(role);
+  const steps = sessions?.get(sessionKey);
+  if (!sessions || !steps) return undefined;
+  for (const [index, until] of steps) if (until <= now) steps.delete(index);
+  if (steps.size === 0) {
+    sessions.delete(sessionKey);
+    return undefined;
+  }
+  return new Set(steps.keys());
+}
+
+/** Test seam (#2080): sessions currently holding a step of this role. */
+export function getBusyHoldCountForTests(role: FailoverRole): number {
+  return busyHolds.get(role)?.size ?? 0;
+}
+
 /** Same guard for the #276 forfeit map (review of #316). Exported for the
  * cap test so the constant cannot drift from its assertion. */
 export const DWELL_TOMBSTONES_MAX = 512;
@@ -1930,6 +2005,32 @@ function recoveredStepForPin(
 }
 
 /**
+ * #2080: the held steps the walk should leave alone, or undefined when there is
+ * none. A hold avoids a full engine; it must never cost a refusal: when no later
+ * step can serve (each one skipped by the request, or benched by its own mark),
+ * the held step is the better bet and the hold is ignored. The held steps the
+ * REQUEST itself just skipped stay skipped either way, through `requestSkips`.
+ */
+function heldStepsWorthSkipping(
+  role: FailoverRole,
+  rule: FailoverRule,
+  held: ReadonlySet<number> | undefined,
+  requestSkips: ReadonlySet<number> | undefined
+): ReadonlySet<number> | undefined {
+  if (!held) return undefined;
+  const fails = stepFailures.get(role);
+  const first = Math.min(...held);
+  for (let j = first + 1; j < rule.steps.length; j++) {
+    if (held.has(j) || requestSkips?.has(j)) continue;
+    const step = rule.steps[j];
+    if (stepTtlBinds(role, fails?.[j], step)) continue;
+    if (step.roleRef && resolveRoleStep(role, step) === null) continue;
+    return held;
+  }
+  return undefined;
+}
+
+/**
  * Session-aware cascade resolution — the routing seam `getHandlerForRequest` and
  * the cascade loop use when a session key is available. Same walk as
  * {@link resolveFailoverTarget}, plus the dwell:
@@ -1964,6 +2065,9 @@ function recoveredStepForPin(
  *    request-property refusals, which say nothing about the session: a content
  *    refusal (#1828) keeps the pin untouched, and a media refusal (#1998) keeps
  *    it too and writes none where the walk landed.
+ *  - A BUSY step is left for `CLAUDISH_FAILOVER_BUSY_HOLD_MS` (#2080), not for a
+ *    dwell: while the hold lives the walk skips the step, keeps a pin that sat
+ *    on it and writes none at the successor.
  *  - Nominal (stepIndex -1) is never pinned: pinning it would feed a session
  *    into an armed wall when its own refusal just caused the arm.
  */
@@ -2012,11 +2116,13 @@ export function resolveFailoverTargetForSession(
   const rule = rules.get(role);
   if (!rule) return { step: null, stepIndex: -1 };
   const excluded = excludedStepsForMachine(role, machine);
-  const effSkips = mergeSkips(skipSteps, excluded);
+  const requestSkips = mergeSkips(skipSteps, excluded);
   const dwell = sessionDwellMs;
-  if (!sessionKey || dwell <= 0) return resolveFailoverTarget(role, bucket, effSkips, machine, requestedModel);
+  if (!sessionKey || dwell <= 0) return resolveFailoverTarget(role, bucket, requestSkips, machine, requestedModel);
 
   const now = Date.now();
+  const heldSteps = heldStepsWorthSkipping(role, rule, liveBusyHolds(role, sessionKey, now), requestSkips);
+  const effSkips = mergeSkips(requestSkips, heldSteps);
   const pins = dwellPins.get(role);
   const storedPin = pins?.get(sessionKey);
   // #552 B1: a pin resolved in another bucket does not exist for this request —
@@ -2070,6 +2176,10 @@ export function resolveFailoverTargetForSession(
       logStderr(
         `[Failover] DWELL ${role} session …${sessionKey.slice(-8)} kept on step ${pin.stepIndex} — content refusal for this request only (#1828)`
       );
+    } else if (heldSteps?.has(pin.stepIndex)) {
+      // #2080: the pinned step had no free slot a moment ago. The pin is kept
+      // as it was, for the reason #1998 gives above, and resumes when the hold
+      // lapses if its own dwell has not.
     } else if (skipSteps?.has(pin.stepIndex)) {
       pins?.delete(sessionKey);
       logStderr(
@@ -2188,6 +2298,10 @@ export function resolveFailoverTargetForSession(
     }
     return resolved;
   }
+  // #2080: a walk that leaves a busy step alone writes no pin at the step it
+  // lands on — that pin is the one that never let the session back. A landing
+  // at the nominal goes on: it clears the session's pin, hold or no hold.
+  if (heldSteps && resolved.stepIndex >= 0) return resolved;
   if (pinnedDiedNonQuota) {
     // #276: yield WITHOUT re-pinning. The tombstone keeps the sibling resolution
     // of this same cascade attempt (the loop resolves twice per attempt) from
@@ -4029,6 +4143,7 @@ export function resetFailoverForTests(env?: NodeJS.ProcessEnv): void {
     armTtlEscalation.clear();
     dwellPins.clear();
     dwellYieldTombstones.clear();
+    busyHolds.clear();
     recoveryYields.clear();
     recoveryYieldCooldownMs = 0;
     roleNominalResolver = null;
@@ -4038,6 +4153,7 @@ export function resetFailoverForTests(env?: NodeJS.ProcessEnv): void {
     armGraceMs = 0;
     armRetryAfterCeilingMs = 120_000;
     sessionDwellMs = 600_000;
+    busyHoldMs = 120_000;
     wallTtlFromReset = true;
   }
 }
