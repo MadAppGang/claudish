@@ -108,13 +108,21 @@ export function cursorText(cursor: CursorFile): string {
 }
 
 /**
+ * The cursor file as it is now; null when there is none. One that cannot be read says nothing
+ * was read. Synchronous. Never throws.
+ */
+export function readCursorFile(env: NodeJS.ProcessEnv): CursorFile | null {
+  try {
+    return parseCursor(readFileSync(harnessCursorPath(env), "utf8"));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? null : parseCursor("");
+  }
+}
+
+/**
  * Per login item, the time in which every record of its transcripts was read.
  * Synchronous; {} when the cursor file is absent or unreadable. Never throws.
  */
 export function readIntervals(env: NodeJS.ProcessEnv): Record<string, ReadInterval> {
-  try {
-    return parseCursor(readFileSync(harnessCursorPath(env), "utf8")).read;
-  } catch {
-    return {};
-  }
+  return readCursorFile(env)?.read ?? {};
 }

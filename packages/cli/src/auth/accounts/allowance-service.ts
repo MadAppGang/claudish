@@ -127,9 +127,11 @@ import { claudeTokenWeights } from "./claude-token-weights.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
-import type { ReadInterval } from "./harness-usage/cursor.js";
-import { type FeedResult, harnessFeed, readIntervals } from "./harness-usage/feeder.js";
+import { type CursorFile, readCursorFile } from "./harness-usage/cursor.js";
+import { unknownSpans } from "./harness-usage/day-read.js";
+import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
+import { hourlyMark } from "./ledger/hourly-mark.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
   type ItemLoginRow,
@@ -241,6 +243,8 @@ export interface AllowanceLabelSink {
 interface ProviderModel {
   cfg: AllowanceConfig;
   state: AllowanceState | null;
+  /** The transcript feeder's cursor as of the rows folded so far; null with no cursor file. */
+  cursor: CursorFile | null;
   loading: boolean;
   /** The deferred first load, armed by `requestSettled`. */
   loadTimer: ReturnType<typeof setTimeout> | null;
@@ -467,9 +471,8 @@ export class AllowanceService {
     figures: ApiPriceFigures | null;
     byAccount: Map<string, ApiPriceSpan> | null;
   } | null = null;
-  /** The transcript feeder's read intervals as last parsed, and the file they were parsed from. */
-  private readIntervalsRead: { file: string; intervals: Record<string, ReadInterval> } | null =
-    null;
+  /** The transcript feeder's cursor as last parsed, and the file it was parsed from. */
+  private cursorRead: { file: string; cursor: CursorFile | null } | null = null;
   /** The transcript feeder runs for this process: a report's own run, or the background ones after it. */
   private harnessFeeding = false;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
@@ -1149,11 +1152,12 @@ export class AllowanceService {
   }
 
   /**
-   * The time each login item's transcripts were read (`readIntervals`), for the
-   * Claude pool; null for Codex. Parsed again only when the cursor file changed,
-   * so an unchanged file answers the same object. Never throws.
+   * The transcript feeder's cursor, for the Claude pool: which transcripts of each
+   * login item were read, and over which time; its `cursor` is null with no cursor file. Null
+   * for Codex. Parsed again only when the file changed, so an unchanged file answers the same
+   * object. Never throws.
    */
-  private readIntervalsNow(provider: AccountProvider): Record<string, ReadInterval> | null {
+  private cursorNow(provider: AccountProvider): { cursor: CursorFile | null } | null {
     if (provider !== "native-anthropic") return null;
     // A test with no pinned accounts directory would read the user's real cursor.
     if (this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR) return null;
@@ -1164,10 +1168,41 @@ export class AllowanceService {
     } catch {
       /* absent: nothing is known to be read */
     }
-    if (this.readIntervalsRead?.file !== file) {
-      this.readIntervalsRead = { file, intervals: readIntervals(this.env) };
+    if (this.cursorRead?.file !== file) {
+      this.cursorRead = { file, cursor: readCursorFile(this.env) };
     }
-    return this.readIntervalsRead.intervals;
+    return this.cursorRead;
+  }
+
+  /** Give the model the read intervals of `cursor`. Its rows must be folded first. */
+  private takeCursor(m: ProviderModel, cursor: CursorFile | null): void {
+    if (!m.state) return;
+    m.cursor = cursor;
+    m.state.readIntervals = cursor?.read ?? {};
+  }
+
+  /**
+   * Name the hours whose use is not known, because the transcripts of their day were not all
+   * read: by the cursor the model has, the login items observed that day, and the marks of the
+   * hourly files. Nothing for Codex. Never throws.
+   */
+  private markUnknown(provider: AccountProvider, m: ProviderModel): void {
+    const s = m.state;
+    if (!s || provider !== "native-anthropic") return;
+    const now = this.clock();
+    const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+    const spans = unknownSpans({
+      now,
+      firstAt: first === null ? null : Math.max(first, now - LOAD_HISTORY_MS),
+      cursor: m.cursor,
+      itemsOf: (from, to) =>
+        Object.entries(s.itemRuns ?? {}).flatMap(([item, runs]) =>
+          runs.some((run) => run.to >= from && run.from < to) ? [item] : []
+        ),
+      marked: (day) => hourlyMark(day, this.env)?.complete === true,
+    });
+    if (spans.length > 0) s.unknown = spans;
+    else s.unknown = undefined;
   }
 
   /**
@@ -1272,6 +1307,7 @@ export class AllowanceService {
       m = {
         cfg: this.configFor(provider),
         state: null,
+        cursor: null,
         loading: false,
         loadTimer: null,
         tail: null,
@@ -1436,7 +1472,7 @@ export class AllowanceService {
       });
       await tail.tail();
       // Before the ledger: the feeder writes its rows first, so every row of the time read is there.
-      const intervals = this.readIntervalsNow(provider);
+      const reads = this.cursorNow(provider);
       const [older, recent] = await Promise.all([
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
@@ -1451,7 +1487,8 @@ export class AllowanceService {
       events.push(this.accountsEvent(provider, now, rows));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
-      if (intervals) m.state.readIntervals = intervals;
+      if (reads) this.takeCursor(m, reads.cursor);
+      this.markUnknown(provider, m);
       dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
       m.lastTailAt = now;
@@ -1619,8 +1656,8 @@ export class AllowanceService {
     const now = this.clock();
     const events = m.pending.splice(0);
     // Before the tail: the feeder writes its rows first, so the tail holds every row of that time.
-    let intervals = this.readIntervalsNow(provider);
-    const readOn = intervals !== null && intervals !== m.state.readIntervals;
+    let reads = this.cursorNow(provider);
+    const readOn = reads !== null && reads.cursor !== m.cursor;
     if (m.tail && (readOn || now - m.lastTailAt >= REFRESH_MIN_MS) && this.idle()) {
       m.lastTailAt = now;
       const rows: LedgerRow[] = [];
@@ -1640,7 +1677,7 @@ export class AllowanceService {
       if (cfg.strategy !== m.cfg.strategy) m.plans.clear();
       m.cfg = cfg;
     } else {
-      intervals = null;
+      reads = null;
     }
     if (now - m.calBuiltAt >= DAY_MS) {
       m.cal = localCalendar(now);
@@ -1650,7 +1687,8 @@ export class AllowanceService {
       events.sort((a, b) => eventTime(a) - eventTime(b));
       m.state = observeAllInPlace(m.state, events, m.cfg);
     }
-    if (intervals) m.state.readIntervals = intervals;
+    if (reads) this.takeCursor(m, reads.cursor);
+    this.markUnknown(provider, m);
     dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
   }
 

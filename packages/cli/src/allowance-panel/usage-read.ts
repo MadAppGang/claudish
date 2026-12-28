@@ -5,10 +5,10 @@
  * is wrong, so none is drawn. **Pure**: no I/O, no clock.
  */
 
+import { USAGE_READ_FRESH_MS } from "../auth/accounts/harness-usage/read-fresh.js";
 import type { AllowanceView } from "./view.js";
 
-/** Usage read up to a time further back than this is unread. */
-export const USAGE_READ_FRESH_MS = 600_000;
+export { USAGE_READ_FRESH_MS };
 
 /** Is the usage unread at `now`? Never where the view does not say (Codex, an older report). */
 export function usageUnread(view: AllowanceView, now: number): boolean {
