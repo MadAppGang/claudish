@@ -2,6 +2,99 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.6.0] - 2026-12-28
+
+### Bug Fixes
+
+- move the light at full speed when the safe pace is 0 *(allowance)* ([`a117c4d`](https://github.com/MadAppGang/claudish/commit/a117c4d88659bcc9f9e4ee541eeb18dd63f4de03))
+- give accounts with only a weekly window 5 unread hours *(allowance)* ([`bb97a3e`](https://github.com/MadAppGang/claudish/commit/bb97a3ea17a12cd3a73666035e898161adde881a))
+- keep measured account sizes after a pause over 48 hours *(accounts)* ([`ef772e1`](https://github.com/MadAppGang/claudish/commit/ef772e12f0a676654a44bbe1ca5f0df9c8e30517))
+- ignore the refills of accounts that are turned off *(allowance)* ([`7022cdb`](https://github.com/MadAppGang/claudish/commit/7022cdbe4960554bd86a0480d9a046b71de4b654))
+- say a percentage pool has no switch, not too little data *(allowance)* ([`0bedd3f`](https://github.com/MadAppGang/claudish/commit/0bedd3fa4f78a1597511b76baf43e8fd962d0b24))
+- price a request the ledger holds twice only once *(accounts)* ([`97bcbe4`](https://github.com/MadAppGang/claudish/commit/97bcbe4bd7cc6c3bbe090ec8c55a1e9c375031f1))
+- judge the Claude pool's pace at a safe pace of 0% *(allowance)* ([`278816d`](https://github.com/MadAppGang/claudish/commit/278816dac4c83f739ad4a7e2739a396dc3775e7c))
+- ignore a short unread end of a refilled weekly window *(allowance)* ([`d172763`](https://github.com/MadAppGang/claudish/commit/d172763a9d79309839ad5c9554a1c7ba46cd3d3f))
+- do not wait for a usage database's recovery in compaction *(accounts)* ([`40413bd`](https://github.com/MadAppGang/claudish/commit/40413bd9c601d07b7a354be3423f14d0917c0f41))
+- show a reread day as unknown without a cursor too *(accounts)* ([`5c59514`](https://github.com/MadAppGang/claudish/commit/5c5951472a5117c8594ad5cbd0a56575cff5acbd))
+- keep a request's counted tokens in a repeated read *(accounts)* ([`31d7669`](https://github.com/MadAppGang/claudish/commit/31d7669c9dcae2e614d730d96edbe369bbed7c35))
+- judge a day's kept transcripts by its own config folders *(accounts)* ([`83d3911`](https://github.com/MadAppGang/claudish/commit/83d39113fa4f7292e214321b85bc7bbf8941f605))
+- count unseen use only after the account's short window *(allowance)* ([`271b00d`](https://github.com/MadAppGang/claudish/commit/271b00de2aa683010f65ca05800b7bbc9bfde6a5))
+- ignore a read interval that ends before it starts *(accounts)* ([`a4512e9`](https://github.com/MadAppGang/claudish/commit/a4512e910540b6ceb5fcbcde2eb0ef01b07d910c))
+- do not wait for a locked usage database in compaction *(accounts)* ([`8dca81d`](https://github.com/MadAppGang/claudish/commit/8dca81d7f737484035fc5a330cfba15a5aeb9fae))
+- ignore a late answer for a reset window when judging age *(allowance)* ([`a980c47`](https://github.com/MadAppGang/claudish/commit/a980c47d14c807f2a2f94766d4ae4c75441ca295))
+- show no use of a reread day until its rows are loaded *(accounts)* ([`e0b3ae7`](https://github.com/MadAppGang/claudish/commit/e0b3ae71ac36b285cae464fdc928b8f820263a39))
+- keep an item unread when its folder goes mid-feed *(accounts)* ([`97f62f6`](https://github.com/MadAppGang/claudish/commit/97f62f6743103117826fe5f12e8b44c63943ff65))
+- count a request written twice to the ledger once *(accounts)* ([`0096cb4`](https://github.com/MadAppGang/claudish/commit/0096cb4a9f48a49da88511931d13fdcbeb1e91f8))
+- count a day as unread while a skipped record waits *(accounts)* ([`82d62d3`](https://github.com/MadAppGang/claudish/commit/82d62d314f15db081dd9effbebd914394ddda7c3))
+- keep counted requests whose login is unknown later *(accounts)* ([`ce6d8fc`](https://github.com/MadAppGang/claudish/commit/ce6d8fc1fe7d9a4757f5d9f9c35e1adad379e490))
+- read a day again when an unused config folder is gone *(accounts)* ([`c3631ab`](https://github.com/MadAppGang/claudish/commit/c3631abc45535fe56d99bffdde99e286777c1911))
+- ignore a past outage in the Claude pool's safe pace *(accounts)* ([`bfa1cc3`](https://github.com/MadAppGang/claudish/commit/bfa1cc36edb36563dab9431e0f8fc58ab45d1321))
+- count plan sizes in the pace before a day of readings *(accounts)* ([`a5f7afb`](https://github.com/MadAppGang/claudish/commit/a5f7afbb5ea52d55ba07e5cdf3ef7e16ab8f9b71))
+- count unread accounts in the use claudish did not see *(accounts)* ([`9a91ae1`](https://github.com/MadAppGang/claudish/commit/9a91ae13c21fe5d6c1609960d30ea1db4ce06a9d))
+- hide projected losses while percentages are old *(accounts)* ([`181898f`](https://github.com/MadAppGang/claudish/commit/181898f44d847da3eb0aa6a3d0d814596ca38fd7))
+- keep a reread day unknown until its rows are loaded *(accounts)* ([`39eb141`](https://github.com/MadAppGang/claudish/commit/39eb14171dcddcf4a8a18c48ca23095504aa2da0))
+- leave a day unread while a request's account is unknown *(accounts)* ([`4854a3f`](https://github.com/MadAppGang/claudish/commit/4854a3f8018b43488ede79ca4dd1f8677b6594e9))
+- write no usage rows after losing the feed lock *(accounts)* ([`c4b218f`](https://github.com/MadAppGang/claudish/commit/c4b218fe84d8fe71b3057c3a2baf5db9aac09317))
+- keep a day unread when its raw ledger file is full *(accounts)* ([`f8b7f89`](https://github.com/MadAppGang/claudish/commit/f8b7f89f380994ed8bcc2db6d244567fece037f2))
+- stop read intervals that end before they start *(accounts)* ([`34de064`](https://github.com/MadAppGang/claudish/commit/34de064bec33163a5c50e913298bcabc56c55616))
+- treat a missing transcript folder as unread *(accounts)* ([`89b1cdb`](https://github.com/MadAppGang/claudish/commit/89b1cdb70094d1647baf21c82a29e4cc95f6744f))
+- keep counted requests of sessions proxied later that day *(accounts)* ([`6a8426e`](https://github.com/MadAppGang/claudish/commit/6a8426e34bb88159f3bfe311e8ffa88ece34c987))
+- keep days known after a config folder is no longer used *(accounts)* ([`2d72d36`](https://github.com/MadAppGang/claudish/commit/2d72d36d09bf0fa628b7d901fc51dcb48b7c150a))
+- count 5-hour use beside an unchanged weekly reading *(accounts)* ([`5430567`](https://github.com/MadAppGang/claudish/commit/5430567134782e0a34c6f72d91b30f477a453cca))
+- take the Claude forecast's spread from the percentages *(accounts)* ([`8239c4c`](https://github.com/MadAppGang/claudish/commit/8239c4c3da796c58317dfa6b152ed6f0ef971249))
+- forecast Claude use by hour of day, not by weekday *(accounts)* ([`11f023c`](https://github.com/MadAppGang/claudish/commit/11f023cb82f4de2f1ec711d9b5aa5b8522f8ed9e))
+- skip a reread that would count a proxied request twice *(accounts)* ([`0a82b9d`](https://github.com/MadAppGang/claudish/commit/0a82b9d4b4456dbf786274a54d3ae9f80aa3e927))
+- write reread days in slices, not one 0.4 s block *(accounts)* ([`6c8ba32`](https://github.com/MadAppGang/claudish/commit/6c8ba32c37998ce00f48c535f5aec3759a0fd617))
+- wait an hour after a failed repeated read of a day *(accounts)* ([`611f42a`](https://github.com/MadAppGang/claudish/commit/611f42a490d22e7a1143c6b5aceb63015f312ea9))
+- mark hours with no data on the allowance panel *(accounts)* ([`52493e5`](https://github.com/MadAppGang/claudish/commit/52493e5fa1221696e6045360eee3d6dbad150ca1))
+- refill unread days from the transcripts in background *(accounts)* ([`fceadad`](https://github.com/MadAppGang/claudish/commit/fceadadd8499946173e193ddb139b4742b58de67))
+- name unread hours in the switch history *(accounts)* ([`a911dcb`](https://github.com/MadAppGang/claudish/commit/a911dcb97db4931df3d575c7917b97a05c0fbf70))
+- count a reread day once in the usage store *(accounts)* ([`5eca519`](https://github.com/MadAppGang/claudish/commit/5eca519f5bb27c9a1f0891519bf2a21116f4f708))
+- report hours of unread transcripts as unknown *(accounts)* ([`df43d29`](https://github.com/MadAppGang/claudish/commit/df43d291d779db08573495b0e9ad06a32346314d))
+- leave hours of unread transcripts out of the Claude rates *(accounts)* ([`ed4c0c2`](https://github.com/MadAppGang/claudish/commit/ed4c0c2e29684081e2f7529e9d30d5e08aa11a2a))
+- read all transcripts when their listing is slow *(accounts)* ([`81e831a`](https://github.com/MadAppGang/claudish/commit/81e831a7f33497c2d8b3f9df2b3e01d0f63d5e55))
+- keep a day uncompacted until its own items are read *(accounts)* ([`887a0d6`](https://github.com/MadAppGang/claudish/commit/887a0d6c7c9074f0520d4104e20cfef1c47fc733))
+- count use of unknown account in the hourly chart *(accounts)* ([`f339308`](https://github.com/MadAppGang/claudish/commit/f339308452632004ed7d06e4a1849f53170351bb))
+- keep measured account sizes across a restart *(accounts)* ([`3f62fb8`](https://github.com/MadAppGang/claudish/commit/3f62fb8a615f4c7bce3de4d3a7767d89081ce5a4))
+- send no safe pace without measured account sizes *(accounts)* ([`4a00f48`](https://github.com/MadAppGang/claudish/commit/4a00f487674343f7026c1b30f408f9212ecd17bd))
+- hide the Claude forecast while transcripts are unread *(accounts)* ([`cf1ae94`](https://github.com/MadAppGang/claudish/commit/cf1ae94134b02544d964a96567f73b7d0a43e75d))
+- keep a day uncompacted until its transcripts are read *(accounts)* ([`9525952`](https://github.com/MadAppGang/claudish/commit/95259523c2fc02db5b30d540b81529d42dc86553))
+- count Claude Code use of unknown account in pool demand *(accounts)* ([`a3b0f94`](https://github.com/MadAppGang/claudish/commit/a3b0f94cb51d567f389acb0546481fbb2e8b4953))
+- size Claude accounts only from transcript time that was read *(accounts)* ([`9bfdf99`](https://github.com/MadAppGang/claudish/commit/9bfdf990890b3c609178ab2ef5d9fa74a98611f0))
+- track which transcript time the usage feeder has read *(accounts)* ([`3cd4d4c`](https://github.com/MadAppGang/claudish/commit/3cd4d4cc6a61a9ed7944aa34842d900f0d875700))
+
+### Documentation
+
+- name closed days read in full in the account size rule *(allowance)* ([`8eda6ef`](https://github.com/MadAppGang/claudish/commit/8eda6ef64d5f07352424b4a3689aa7481d0f9d43))
+- name the known limits of the ledger and the forecast *(allowance)* ([`393f56d`](https://github.com/MadAppGang/claudish/commit/393f56d54da62f5f4895f7bf6f28798cbd60ecf1))
+- say what a lower weekly reading changes in reportedUse *(accounts)* ([`ec464f5`](https://github.com/MadAppGang/claudish/commit/ec464f5f8b22235ee6437512940055315c21c242))
+- say how many forecasts the 7-day replay figures cover *(accounts)* ([`60c6ef3`](https://github.com/MadAppGang/claudish/commit/60c6ef3ca9f99b1478c7ffd83c2740c9b770c090))
+- record the Claude pool's percent forecast and figures *(accounts)* ([`3f40163`](https://github.com/MadAppGang/claudish/commit/3f40163bc257871e6aaf91538fe16a03dfa8cbbd))
+- describe the repeated read of a closed day *(accounts)* ([`d27694a`](https://github.com/MadAppGang/claudish/commit/d27694a3bcaeaf97161cbddd91739c3857562dd6))
+- record how the feeder reads many transcripts *(accounts)* ([`c98bab3`](https://github.com/MadAppGang/claudish/commit/c98bab313e27959a2ede127720bfb37ccc6868b2))
+- record the read interval behind the Claude forecast *(accounts)* ([`24143e4`](https://github.com/MadAppGang/claudish/commit/24143e4b51aeb5d6c9948687bcf10c30f8320536))
+- update CHANGELOG.md for v15.5.0([`bd73ae5`](https://github.com/MadAppGang/claudish/commit/bd73ae51719c06f3074372bdb71a5dde5e3f3ac1))
+
+### New Features
+
+- say in the switch history that its tokens are this Mac's *(accounts)* ([`89b801f`](https://github.com/MadAppGang/claudish/commit/89b801f2fced1e3b75dbb49cd3a533af600382e6))
+- show the Claude pool's speed in percent, not tokens *(accounts)* ([`52a37ec`](https://github.com/MadAppGang/claudish/commit/52a37ec69682d57cfc589755f60bfa84f31a8072))
+- report the Claude pool's pace as a share of its week *(accounts)* ([`592f12b`](https://github.com/MadAppGang/claudish/commit/592f12bf454f917498f792ee8cfbbf55c69f6cae))
+- forecast the Claude pool from its reported percentages *(accounts)* ([`ffe363b`](https://github.com/MadAppGang/claudish/commit/ffe363beac9bfe90eac3bd7cdf3f540e93bf9754))
+- read the pool's use from the reported percentages *(accounts)* ([`e8b0b7c`](https://github.com/MadAppGang/claudish/commit/e8b0b7c2528902c42940746d07c815e6ce5078c6))
+- read a compacted day again when transcripts were missed *(accounts)* ([`936a597`](https://github.com/MadAppGang/claudish/commit/936a597ae0334b78b7d43e108048cb5c591af06e))
+- mark a compacted day whose transcripts were read in full *(accounts)* ([`1e81696`](https://github.com/MadAppGang/claudish/commit/1e81696996744a306359f185f17bdecd0e6a8c1d))
+
+### Performance
+
+- skip unchanged day summaries in a usage store sync *(accounts)* ([`79237e7`](https://github.com/MadAppGang/claudish/commit/79237e76113066acc6aed0abd3a38f0607aee87a))
+
+### Refactoring
+
+- use one median in the allowance model *(accounts)* ([`004f1d6`](https://github.com/MadAppGang/claudish/commit/004f1d61c6c1a3d594cb42c9ad2c082b8f49a459))
+- read the model's token figures from one source list *(accounts)* ([`f0a6bdf`](https://github.com/MadAppGang/claudish/commit/f0a6bdf6fdc415a56ec8e941569968c49caa00bb))
+- move transcript file reading into its own module *(accounts)* ([`1a6e2b8`](https://github.com/MadAppGang/claudish/commit/1a6e2b8a9442c2c40c956fa749fc8a4c83843229))
+
 ## [15.5.0] - 2026-12-27
 
 ### ⚠ BREAKING CHANGES
