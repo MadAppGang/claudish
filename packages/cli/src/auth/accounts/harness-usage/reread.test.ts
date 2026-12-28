@@ -318,6 +318,54 @@ test("a login item last read over seven days before the day keeps no day from be
   expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
 });
 
+describe("a login item whose transcripts are out of reach", () => {
+  const AWAY = "claude-away";
+  /** `OTHER`'s interval ended at `to`; the cursor names a transcript of it. */
+  const withOther = (to: number) => {
+    partlyRead();
+    wholeDay();
+    cursor({ [ITEM]: { from: START + DAY_MS, to: NOW }, [OTHER]: { from: to - DAY_MS, to } }, [
+      ITEM,
+      OTHER,
+    ]);
+    return harnessReread({
+      roots: [
+        { dir: projects, item: ITEM },
+        { dir: join(scratch, AWAY, "projects"), item: OTHER },
+      ],
+      env: { home: scratch, accountsDir: join(scratch, "accounts") },
+    });
+  };
+
+  test("stops no day it does not count for when its folder is gone", async () => {
+    expect(await withOther(START - 30 * DAY_MS)(NOW)).toMatchObject({ days: [DAY] });
+    expect(figures()).toEqual(WHOLE);
+  });
+
+  test("stops no day it does not count for when its folder cannot be read", async () => {
+    const run = withOther(START - 30 * DAY_MS);
+    const folder = join(scratch, AWAY, "projects");
+    mkdirSync(folder, { recursive: true });
+    chmodSync(folder, 0);
+    const result = await run(NOW);
+    chmodSync(folder, 0o700);
+    expect(result).toMatchObject({ days: [DAY] });
+  });
+
+  test("stops no day it does not count for when a transcript of it cannot be read", async () => {
+    const run = withOther(START - 30 * DAY_MS);
+    const folder = join(scratch, AWAY, "projects");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "locked.jsonl"), "x\n", { mode: 0 });
+    expect(await run(NOW)).toMatchObject({ days: [DAY] });
+  });
+
+  test("stops a day it counts for", async () => {
+    expect(await withOther(START - 7 * DAY_MS)(NOW)).toMatchObject({ days: [], more: false });
+    expect(complete()).toBe(false);
+  });
+});
+
 describe("over several runs", () => {
   test("a run stops at its budget and the next reads on", async () => {
     partlyRead();

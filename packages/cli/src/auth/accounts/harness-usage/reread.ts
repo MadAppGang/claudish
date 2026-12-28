@@ -9,7 +9,8 @@
  * left as it is, and tried again after an hour, when something of it may be out of reach:
  *
  * - no login item counts for it, or one does whose transcripts are not among the roots;
- * - a folder, or a transcript written since the day began, cannot be read or is gone;
+ * - a folder of an item that counts for it, or a transcript of one written since the day began,
+ *   cannot be read or is gone;
  * - Claude Code keeps its transcripts for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
  *   fewer requests than its summary has, or no observation says which account was used;
@@ -203,6 +204,8 @@ class Reread {
   /** The requests the raw segments name: when, and whether a transcript has them. */
   private readonly written = new Map<string, { at: number; seen: boolean }>();
   private readonly observed: ItemObservation[] = [];
+  /** Per login item with a transcript or folder out of reach, when the newest one was written. */
+  private readonly unread = new Map<string, number>();
   /** The usage store gave the item logins up to now; the raw segments read have only some. */
   private hasStoredLogins = false;
   private logins: Logins | null = null;
@@ -252,9 +255,17 @@ class Reread {
     for (const day of [...this.days.values()]) this.fail(day);
   }
 
-  /** The days a file last written at `mtimeMs` may hold records of. */
-  private failSince(mtimeMs: number): void {
-    for (const day of [...this.days.values()]) if (mtimeMs >= day.start) this.fail(day);
+  /**
+   * A file or a folder last written at `mtimeMs` could not be read: the days it may hold records
+   * of fail, for a login item's transcripts those the item counts for.
+   */
+  private missed(item: string | null, mtimeMs: number): void {
+    if (item === null) {
+      for (const day of [...this.days.values()]) if (mtimeMs >= day.start) this.fail(day);
+    } else if (mtimeMs > (this.unread.get(item) ?? Number.NEGATIVE_INFINITY)) {
+      this.unread.set(item, mtimeMs);
+      this.dropUnfit();
+    }
   }
 
   /** The item logins the usage store has, from before the oldest day on. */
@@ -296,8 +307,10 @@ class Reread {
         continue;
       }
       const items = itemsOn(day.start);
+      const outOfReach = (item: string) =>
+        !roots.has(item) || (this.unread.get(item) ?? Number.NEGATIVE_INFINITY) >= day.start;
       if (readThrough(cursor.read, items, day.start, day.end)) this.days.delete(day.day);
-      else if (items.size === 0 || [...items].some((item) => !roots.has(item))) this.fail(day);
+      else if (items.size === 0 || [...items].some(outOfReach)) this.fail(day);
       else if (this.now - day.start > keptDays * DAY_MS) this.fail(day);
     }
   }
@@ -348,7 +361,7 @@ class Reread {
     }
     const { files, unreadable, gone } = await listTranscripts(this.o.roots);
     addGoneRoots(unreadable, gone, readCursorFile(this.env));
-    if (unreadable.size > 0) this.failSince(Number.POSITIVE_INFINITY);
+    for (const item of unreadable) this.missed(item, Number.POSITIVE_INFINITY);
     for (const { path, item, mtimeMs } of files) {
       this.sources.push({ path, offset: 0, item, mtimeMs });
     }
@@ -443,7 +456,7 @@ class Reread {
         ({ size } = await lstat(source.path));
       } catch {
         // It was there when the files were listed.
-        this.failSince(source.mtimeMs);
+        this.missed(item, source.mtimeMs);
         this.sources.shift();
         continue;
       }
@@ -470,7 +483,7 @@ class Reread {
         result.more = true;
         return;
       }
-      if (end.failed) this.failSince(source.mtimeMs);
+      if (end.failed) this.missed(item, source.mtimeMs);
       this.sources.shift();
     }
     await this.finish(result, holdsLock);

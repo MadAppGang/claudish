@@ -264,7 +264,7 @@ holds later records only, and the next feed reads them), held just before the ol
 still waits for its next observation, and held where it was while a transcript or its folder cannot
 be read; it never moves back. A config folder that is gone counts as one that cannot be read while the
 cursor names transcripts of it (a disk not mounted, a folder moved); one no transcript was ever seen
-in is an empty folder. Neither lets a day be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
+in is an empty folder. Neither lets a day the item counts for be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
 listing's time less 48 h (what the backfill reads). An interval never ends before it starts: where that
 start would lie after a held `to`, the interval stays as it was. A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
@@ -340,8 +340,9 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
   one atomic rename. The same transcripts give the same bytes.
 - **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): no item counts for the
-  day, or one does whose transcripts are not among the roots; a folder, or a transcript written since the day began, cannot be read
-  or is gone since the listing; Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
+  day, or one does whose transcripts are not among the roots; a folder of an item that counts for it, or
+  a transcript of one written since the day began, cannot be read or is gone (an item that does not
+  count stops no day: one deleted config folder once stopped them all); Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
   by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; the login
   of one of its requests is not observed again yet (`attributeAt` answers `"wait"`); or,
   with no raw segment, there would be fewer requests than before, no login was observed that day, or
