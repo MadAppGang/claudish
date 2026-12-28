@@ -951,6 +951,30 @@ the span and the real one.
 
 Whole days cannot tell the last two rows apart: the pattern of the day only places the use inside it.
 
+**The day-to-day spread comes from the percentages** (`poolSpread`, `pool-pace.ts`). The random paths
+multiply each day by a factor of log-variance σ² (`dayVariance`), and the whole path by one of
+`levelVariance`. Read from tokens, σ² measured how unevenly this machine was used, and the wide paths put
+the median far below the mean. Neither variance reads tokens now:
+
+- `reportedDays` takes the whole 24 h blocks back from the hour of the last input, at most 28. r is a
+  block's reported use, e the mean reported use per day over the up to 7 days just before it. It stops at
+  the first block with under 2 days of readings before it.
+- σ² = (ν0·σ0² + Σ log²((r + c)/(e + c))) / (ν0 + n), with c 5 % of the level's use per day, so an idle day
+  counts and stays finite. With no block, or no use, it is σ0². `levelVariance` is σ² over the days the
+  reported week covers, 1 to 7.
+- The sizes that turn percentages into allowances are still measured from tokens (`relativeSizes`).
+
+The same 61 forecasts. CRPS scores the whole spread of paths against the real use (0 is perfect, and it
+is the mean error when there is no spread). The second figure is how far the median path is from the real
+use on average.
+
+| | 1 day | 3 days | 7 days |
+|---|---|---|---|
+| CRPS, spread from tokens, hours of the week (before) | 0.274 | 0.577 | 1.075 |
+| CRPS, spread from percentages, hours of the day (now) | 0.192 | 0.336 | 0.719 |
+| median path minus real use, before | −0.33 | −0.66 | −1.13 |
+| median path minus real use, now | −0.16 | −0.19 | 0.00 |
+
 - **Use** (`reportedUse`, `allowance/reported-use.ts`). Within one weekly window only a rise above the
   highest value so far is use; a lower later reading is an old answer. A rise is spread over the time
   since the highest value was last read. What was used after the last reading of a window that has

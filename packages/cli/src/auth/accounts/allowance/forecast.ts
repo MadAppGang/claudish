@@ -13,8 +13,9 @@
  *   `account-fraction` the ledger's cu cannot be put into W, so at every level
  *   the ledger gives only the SHAPE and the level is `24·ρ_win^frac` (W/day).
  *   The Claude pool is always counted so, from the percentages its accounts
- *   report (`poolPace`): the week's reported use, unrounded, is its level, and the ledger's shape
- *   is that of the hours of the day (`profileFor`).
+ *   report (`poolPace`): the week's reported use, unrounded, is its level, its spread comes from
+ *   the reported days (`poolSpread`), and the ledger's shape is that of the hours of the day
+ *   (`profileFor`).
  * - **Paths.** Each joint path draws a level multiplier `exp(N(−v/2, v))`, one
  *   day factor per local day `LogNormal(−σ²/2, σ²)`, and per hour `A ~ Bern(π_h)`
  *   and `M ~ Gamma(ν_m, mean μ_h)`, `μ_h = m_h/π_h`. The quantiles and the
@@ -23,7 +24,7 @@
 
 import { accountViews, strongBetas, windowRates } from "./capacity.js";
 import { forecastKey, seedOf } from "./digest.js";
-import { countsPercent, poolPace, shareViews } from "./pool-pace.js";
+import { countsPercent, poolPace, poolSpread, shareViews } from "./pool-pace.js";
 import { type Rng, mulberry32, sampleBernoulli, sampleGamma, sampleLognormal } from "./prng.js";
 import { localHourFn, profileFor, rateSpans } from "./profile.js";
 import { evidenceOf, hourOf, ledgerDays } from "./state.js";
@@ -166,7 +167,11 @@ export function demandModel(
     ledgerDays(s, nowH),
     elapsedDays(views, nowH)
   );
-  const level = percent ? poolPace(s, now, cfg).level : windowed / 24;
+  const pace = percent ? poolPace(s, now, cfg) : null;
+  const level = pace ? pace.level : windowed / 24;
+  const spread = pace
+    ? poolSpread(s, pace, cfg)
+    : { dayVariance: profile.dayVariance, levelVariance: profile.dayVariance / weight };
   const local = localHourFn(cal);
   const hours = Array.from({ length: steps }, (_, k) => {
     const start = nowH + k * HOUR_MS;
@@ -182,8 +187,8 @@ export function demandModel(
     hours: hours.map(({ factor: _factor, ...h }) => h),
     level,
     factors: hours.map((h) => h.factor),
-    levelVariance: profile.dayVariance / weight,
-    dayVariance: profile.dayVariance,
+    levelVariance: spread.levelVariance,
+    dayVariance: spread.dayVariance,
     magnitudeShape: profile.magnitudeShape,
   };
 }

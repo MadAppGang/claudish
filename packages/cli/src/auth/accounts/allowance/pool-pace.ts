@@ -4,8 +4,8 @@
  * A pool whose accounts are also used on other machines has no token count of all its use, but
  * every account reports what share of its weekly window is used, whoever used it. So the level of
  * the pool's use, and every size in its forecast, is counted in weekly allowances of its largest
- * plan (`AccountView.share`), and one machine's tokens give the forecast only its shape over the
- * hours of the day and its spread.
+ * plan (`AccountView.share`), and so is how much its days differ (`poolSpread`). One machine's
+ * tokens give the forecast only its shape over the hours of the day.
  *
  * Everything is measured at the time of the last input (`lastInputAt`), never at the time asked:
  * a clock that moves on with no new reading then changes no figure.
@@ -13,7 +13,8 @@
 
 import { governingKey, liveTracks } from "./calibrate.js";
 import { accountView, finishView, isRead, windowRates } from "./capacity.js";
-import { type ReportedRates, relativeSizes, reportedRates } from "./reported-use.js";
+import { type ReportedRates, relativeSizes, reportedDays, reportedRates } from "./reported-use.js";
+import { hourOf } from "./state.js";
 import type {
   AccountId,
   AccountView,
@@ -25,6 +26,8 @@ import type {
 } from "./types.js";
 
 const MINUTE_MS = 60_000;
+/** A day's use and its expectation are compared with this part of the level's day added to each. */
+const IDLE_DAY_SHARE = 0.05;
 const NO_DRIFT: Estimate = { value: 0, relSd: 0, quality: "prior" };
 
 /** Is this pool counted in reported percentages? The Claude pool's accounts serve other devices too. */
@@ -134,6 +137,28 @@ export function poolPace(s: AllowanceState, now: Ms, cfg: AllowanceConfig): Pool
     sizes,
     total: views.reduce((sum, v) => sum + (isRead(v) ? (v.share ?? 1) : 0), 0),
   };
+}
+
+/**
+ * The log-variances of the pool's demand, from the reported use alone: σ² of a day against the days
+ * before it (`reportedDays`), shrunk to the prior σ0² worth ν0 days, and the level's own, σ² over
+ * the days the reported week covers. The prior stands with no day to judge, or no use.
+ */
+export function poolSpread(
+  s: AllowanceState,
+  pace: PoolPace,
+  cfg: Pick<AllowanceConfig, "NU0" | "SIGMA0">
+): { dayVariance: number; levelVariance: number } {
+  const prior = cfg.SIGMA0 ** 2;
+  const c = IDLE_DAY_SHARE * 24 * pace.level;
+  const days = c > 0 ? reportedDays(s, hourOf(pace.at), pace.at, pace.sizes) : [];
+  let dayVariance = prior;
+  if (days.length > 0) {
+    const sum = days.reduce((a, d) => a + Math.log((d.used + c) / (d.before + c)) ** 2, 0);
+    dayVariance = (cfg.NU0 * prior + sum) / (cfg.NU0 + days.length);
+  }
+  const covered = Math.min(7, Math.max(1, pace.rates.weekHours / 24));
+  return { dayVariance, levelVariance: dayVariance / covered };
 }
 
 /** The newest weekly reading of any enabled account at or before `now`; null with none. */

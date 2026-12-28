@@ -7,6 +7,7 @@
  * - `relativeSizes`: how large each plan's weekly allowance is against the largest one, measured.
  * - `reportedRates`: the pool's use per hour over the last week and day, in weekly allowances of
  *   the largest plan.
+ * - `reportedDays`: the pool's use of each past day beside what the days before it were like.
  */
 
 import { governingKey } from "./calibrate.js";
@@ -28,6 +29,11 @@ const SAME_WINDOW_MS = 2 * HOUR_MS;
 /** Under these covered hours a rate is a few turns' mean: half an hour of work reads as a week's pace. */
 const WEEK_MIN_H = 24;
 const DAY_MIN_H = 6;
+
+const DAY_MS = DAY_H * HOUR_MS;
+/** `reportedDays`: how many days back, and how many days of readings a day is judged by. */
+const DAYS_JUDGED = 28;
+const DAYS_BEFORE = { min: 2, max: 7 };
 
 export interface ReportedUse {
   /** How much of the account's weekly allowance was used, in accounts: over 1 across a refill. */
@@ -177,6 +183,34 @@ function weeklyReadings(s: AllowanceState, account: AccountId): readonly Reading
   return window?.lengthMinutes === WEEK_MINUTES ? window.readings : [];
 }
 
+/** Every account's weekly readings and size, and the time of the first reading (Infinity: none). */
+interface PoolReadings {
+  accounts: { size: number; readings: readonly ReadingPoint[] }[];
+  first: Ms;
+}
+
+function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, number>>): PoolReadings {
+  const accounts = Object.keys(s.accounts).map((id) => ({
+    size: sizes[id] ?? 1,
+    readings: weeklyReadings(s, id),
+  }));
+  let first = Number.POSITIVE_INFINITY;
+  for (const { readings } of accounts) first = Math.min(first, readings[0]?.at ?? first);
+  return { accounts, first };
+}
+
+/** The pool's `reportedUse` in [from, to], each account's share times its size. */
+function poolUse(pool: PoolReadings, from: Ms, to: Ms, now: Ms): ReportedUse {
+  let used = 0;
+  let hiddenUpTo = 0;
+  for (const { size, readings } of pool.accounts) {
+    const u = reportedUse(readings, WEEK_MINUTES * 60_000, from, to, now);
+    used += size * u.used;
+    hiddenUpTo += size * u.hiddenUpTo;
+  }
+  return { used, hiddenUpTo };
+}
+
 /**
  * The pool's use per hour as its accounts' percentages report it, every device's use in it. Each
  * account's share counts times its size (`relativeSizes`; 1 where `sizes` names none). A disabled
@@ -188,25 +222,14 @@ export function reportedRates(
   now: Ms,
   sizes: Readonly<Record<AccountId, number>>
 ): ReportedRates {
-  const accounts = Object.keys(s.accounts).map((id) => ({
-    size: sizes[id] ?? 1,
-    readings: weeklyReadings(s, id),
-  }));
-  let first = Number.POSITIVE_INFINITY;
-  for (const { readings } of accounts) first = Math.min(first, readings[0]?.at ?? first);
+  const pool = poolReadings(s, sizes);
   const over = (spanH: number) => {
-    const from = Math.max(first, now - spanH * HOUR_MS);
+    const from = Math.max(pool.first, now - spanH * HOUR_MS);
     const hours = Math.max(0, (now - from) / HOUR_MS);
-    let used = 0;
-    let hiddenUpTo = 0;
-    for (const { size, readings } of accounts) {
-      const u = reportedUse(readings, WEEK_MINUTES * 60_000, from, now, now);
-      used += size * u.used;
-      hiddenUpTo += size * u.hiddenUpTo;
-    }
-    return { used, hiddenUpTo, hours };
+    return { ...poolUse(pool, from, now, now), hours };
   };
-  if (!(first <= now)) return { week: null, day: null, weekHours: 0, dayHours: 0, hiddenUpTo: 0 };
+  if (!(pool.first <= now))
+    return { week: null, day: null, weekHours: 0, dayHours: 0, hiddenUpTo: 0 };
   const week = over(WEEK_H);
   const day = over(DAY_H);
   return {
@@ -216,4 +239,36 @@ export function reportedRates(
     dayHours: day.hours,
     hiddenUpTo: week.hiddenUpTo,
   };
+}
+
+export interface ReportedDay {
+  /** The pool's use in the 24 hours, in weekly allowances of the largest plan. */
+  used: number;
+  /** Its mean use per day over the up to 7 days just before them. */
+  before: number;
+}
+
+/**
+ * The whole days (24 h each) going back from `to`, newest first: what each used, and what the days
+ * before it used. At most 28, ending at the first with under 2 days of readings before it: a level
+ * read over less is no forecast to judge a day by.
+ */
+export function reportedDays(
+  s: AllowanceState,
+  to: Ms,
+  now: Ms,
+  sizes: Readonly<Record<AccountId, number>>
+): ReportedDay[] {
+  const pool = poolReadings(s, sizes);
+  const days: ReportedDay[] = [];
+  for (let start = to - DAY_MS; days.length < DAYS_JUDGED; start -= DAY_MS) {
+    const from = Math.max(pool.first, start - DAYS_BEFORE.max * DAY_MS);
+    const known = (start - from) / DAY_MS;
+    if (!(known >= DAYS_BEFORE.min - EPS)) break;
+    days.push({
+      used: poolUse(pool, start, start + DAY_MS, now).used,
+      before: poolUse(pool, from, start, now).used / known,
+    });
+  }
+  return days;
 }
