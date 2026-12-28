@@ -48,7 +48,11 @@ async function scratch() {
     CLAUDISH_DISABLE_CATALOG_WARM: "1",
     CLAUDISH_DISABLE_BUNDLED_LIST: "1",
   };
-  const saved = Object.keys(overrides).map((key) => [key, process.env[key]] as const);
+  // With TZ deleted, Bun reads the machine's zone, not the UTC the test runner starts in.
+  const startZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const saved = Object.keys(overrides).map(
+    (key) => [key, process.env[key] ?? (key === "TZ" ? startZone : undefined)] as const
+  );
   Object.assign(process.env, overrides);
   onTestFinished(() => {
     for (const [key, value] of saved) {

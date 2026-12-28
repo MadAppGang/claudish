@@ -8,7 +8,9 @@ beforeEach(() => {
   const home = mkdtempSync(join(tmpdir(), "claudish-reported-home-"));
   const accounts = mkdtempSync(join(tmpdir(), "claudish-reported-accounts-"));
   const keys = ["HOME", "CLAUDISH_ACCOUNTS_DIR", "CLAUDE_CONFIG_DIR", "USER", "TZ"] as const;
-  const previous = keys.map((key) => process.env[key]);
+  // With TZ deleted, Bun reads the machine's zone, not the UTC the test runner starts in.
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const previous = keys.map((key) => process.env[key] ?? (key === "TZ" ? zone : undefined));
   process.env.HOME = home;
   process.env.CLAUDISH_ACCOUNTS_DIR = accounts;
   process.env.CLAUDE_CONFIG_DIR = join(home, ".claude");
