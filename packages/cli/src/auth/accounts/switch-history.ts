@@ -11,11 +11,17 @@
  * `switch`) but no cause (a switch made before outcome rows were written), else `outside`:
  * claudish has no record of making it (`/login` in Claude Code, or an older claudish). An
  * outcome row with no observed move is still a switch, and each refused switch is one, `refused`.
+ *
+ * Hours whose use is not known, because the transcripts of their day were not all read, are named
+ * apart (`unknown`): what `served` has of them is only the part that was read.
  */
 
 import { cuOf } from "./allowance/constants.js";
 import type { TokenWeights } from "./allowance/types.js";
 import type { FollowRefusalKind } from "./follow-refusal-kinds.js";
+import { readCursorFile } from "./harness-usage/cursor.js";
+import { unknownSpans } from "./harness-usage/day-read.js";
+import { hourlyMark } from "./ledger/hourly-mark.js";
 import type { LedgerRow, SwitchWhy } from "./ledger/ledger-row.js";
 import { type FeederFacts, type HourlyUsage, usageStore } from "./usage-store/usage-store.js";
 
@@ -48,6 +54,8 @@ export interface SwitchHistory {
   served: Array<{ accountId: string; hour: number; tokens: number }>;
   /** Oldest first. */
   switches: HistorySwitch[];
+  /** The hours whose use is not known, as time spans, ascending; absent when there are none. */
+  unknown?: Array<{ from: number; to: number }>;
 }
 
 /** Local midnight of the day `days - 1` days before `now`'s. */
@@ -103,6 +111,8 @@ export function switchHistoryOf(i: {
   /** Item logins from at least a day before the start, so the first move in the span is seen. */
   logins: FeederFacts["observations"];
   weights: TokenWeights | null;
+  /** The hours whose use is not known; cut here to the history's span. */
+  unknown?: ReadonlyArray<{ from: number; to: number }>;
 }): SwitchHistory {
   const start = historyStart(i.now, i.days);
   const inSpan = (t: number) => t >= start && t <= i.now;
@@ -147,7 +157,17 @@ export function switchHistoryOf(i: {
     }
   }
   switches.sort((a, b) => a.at - b.at);
-  return { start, end: i.now, days: i.days, served, switches };
+  const unknown = (i.unknown ?? [])
+    .map(({ from, to }) => ({ from: Math.max(from, start), to: Math.min(to, i.now) }))
+    .filter(({ from, to }) => to > from);
+  return {
+    start,
+    end: i.now,
+    days: i.days,
+    served,
+    switches,
+    ...(unknown.length > 0 ? { unknown } : {}),
+  };
 }
 
 /**
@@ -162,14 +182,23 @@ export function readSwitchHistory(
     const store = usageStore(env, { now: o.now });
     if (store === null) return null;
     const start = historyStart(o.now, o.days);
+    const logins = store.itemLogins(start - DAY_MS);
+    const first = store.firstHour("native-anthropic");
     return switchHistoryOf({
       now: o.now,
       days: o.days,
       hourly: store.hourly({ provider: "native-anthropic", sinceMs: start - HOUR_MS }),
       outcomes: store.outcomes({ sinceMs: start }),
       refusals: store.switchRefusals({ sinceMs: start }),
-      logins: store.itemLogins(start - DAY_MS),
+      logins,
       weights: o.weights,
+      unknown: unknownSpans({
+        now: o.now,
+        firstAt: first === null ? null : Math.max(first, start - DAY_MS),
+        cursor: readCursorFile(env),
+        itemsOf: (from, to) => logins.flatMap((l) => (l.at >= from && l.at < to ? [l.item] : [])),
+        marked: (day) => hourlyMark(day, env)?.complete === true,
+      }),
     });
   } catch {
     return null;

@@ -666,6 +666,14 @@ export class UsageStore {
     }));
   }
 
+  /** The first hour with usage of `provider`; null with none. */
+  firstHour(provider: string): number | null {
+    const row = this.db
+      .query("SELECT MIN(hour) AS hour FROM usage_hourly WHERE provider = ?")
+      .get(provider) as { hour: number | null } | null;
+    return row?.hour ?? null;
+  }
+
   /** The `forecast` rows in `[sinceMs, untilMs)`, oldest first, each validated again. */
   forecasts(q: { sinceMs: number; untilMs?: number }): Array<
     Extract<LedgerRow, { kind: "forecast" }>
