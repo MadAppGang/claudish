@@ -33,5 +33,7 @@ export function historyViewOf(
       to: s.to === null ? null : (numberOf.get(s.to) ?? null),
       cause: s.cause,
     })),
+    ...(view.paceShare !== undefined ? { thisMac: true } : {}),
+    ...(history.unknown ? { unknown: history.unknown } : {}),
   };
 }

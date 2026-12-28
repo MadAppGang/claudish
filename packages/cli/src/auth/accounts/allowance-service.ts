@@ -48,7 +48,7 @@
  *   token trackers attached for the provider (§3.3).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ENV } from "../../config.js";
@@ -69,7 +69,7 @@ import {
   paceForecast,
   remedyText,
 } from "./allowance/alerts.js";
-import { accountViews, combinedNow, isRead } from "./allowance/capacity.js";
+import { accountViews, combinedNow, isRead, strongBetas } from "./allowance/capacity.js";
 import { choose, planFor } from "./allowance/choose.js";
 import {
   DEFAULT_ALLOWANCE_CONFIG,
@@ -81,7 +81,14 @@ import {
 import { contributions } from "./allowance/contributions.js";
 import { forecastKey } from "./allowance/digest.js";
 import { forecastSliced } from "./allowance/forecast.js";
-import { burnRates, rateSpans, weekRate } from "./allowance/profile.js";
+import {
+  type PoolPace,
+  countsPercent,
+  percentagesReadAt,
+  poolPace,
+  shareViews,
+} from "./allowance/pool-pace.js";
+import { rateSpans } from "./allowance/profile.js";
 import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
 import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
 import { initialState, observeAll, observeAllInPlace } from "./allowance/state.js";
@@ -127,23 +134,36 @@ import { claudeTokenWeights } from "./claude-token-weights.js";
 import { FileLockUnavailableError, acquireFileLock } from "./file-lock.js";
 import { writeExpectedNext } from "./forecast-expectation.js";
 import { recordForecast } from "./forecast-history-record.js";
-import { feedHarnessUsage } from "./harness-usage/feeder.js";
+import { type CursorFile, readCursorFile } from "./harness-usage/cursor.js";
+import { daySpans, readIn, unknownSpans } from "./harness-usage/day-read.js";
+import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
+import { type RereadOptions, harnessReread } from "./harness-usage/reread.js";
+import { type HourlyMark, hourlyMark } from "./ledger/hourly-mark.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
+  type ItemLoginRow,
   type LedgerProvider,
   type LedgerRow,
   SESSION_PATTERN,
+  buildItemLoginRow,
   buildNoEligibleRow,
   buildResponseRow,
   buildSnapshotRow,
+  dayStart,
   modelEventOf,
   toEvent,
   utcDay,
 } from "./ledger/ledger-row.js";
 import { appendUsageRow, ledgerEnabled, setLedgerIdleProbe } from "./ledger/ledger-writer.js";
 import { pickHolds } from "./manual-pick.js";
-import { accountsDir, allowanceAlertsLockPath, allowanceAlertsPath, statePath } from "./paths.js";
+import {
+  accountsDir,
+  allowanceAlertsLockPath,
+  allowanceAlertsPath,
+  harnessCursorPath,
+  statePath,
+} from "./paths.js";
 import type { AllowanceRank, SelectOptions, SelectReason } from "./policy.js";
 import {
   measuredOrder,
@@ -163,6 +183,7 @@ import {
   type UsageSnapshot,
   isAccountProvider,
 } from "./types.js";
+import { usageStore } from "./usage-store/usage-store.js";
 
 /** Thread map bounds (§2.2): LRU 512, entries idle for over 24 h dropped. */
 const THREAD_MAP_MAX = 512;
@@ -181,6 +202,9 @@ const LOAD_RAW_MS = 48 * HOUR_MS;
 const LOAD_DEFER_MS = 1_000;
 /** The ledger tail refreshes the state at most this often (§2.4). */
 const REFRESH_MIN_MS = 60_000;
+
+/** The pause before each background run of the transcript feeder: a process with no other work exits. */
+const HARNESS_RUN_PAUSE_MS = 50;
 
 /** The Claude API price figures are read again at most this often. */
 const API_PRICE_TTL_MS = 10 * 60_000;
@@ -224,10 +248,25 @@ export interface AllowanceLabelSink {
   setAllowanceLabel(label: AllowanceLabel | undefined): void;
 }
 
+/** The compacted days marked as read in full, by day. */
+type DayMarks = ReadonlyMap<string, HourlyMark>;
+
+/**
+ * The marked days whose transcripts were read again: their use is in their hourly file only, not in
+ * the raw segment a load would read for the last hours of one.
+ */
+function rereadIn(marks: DayMarks): Set<string> {
+  return new Set([...marks].flatMap(([day, { reread }]) => (reread ? [day] : [])));
+}
+
 /** One provider's model, as this process holds it. */
 interface ProviderModel {
   cfg: AllowanceConfig;
   state: AllowanceState | null;
+  /** The transcript feeder's cursor as of the rows folded so far; null with no cursor file. */
+  cursor: CursorFile | null;
+  /** The days the last load took from a summary whose transcripts were read again. */
+  reread: ReadonlySet<string>;
   loading: boolean;
   /** The deferred first load, armed by `requestSettled`. */
   loadTimer: ReturnType<typeof setTimeout> | null;
@@ -454,6 +493,12 @@ export class AllowanceService {
     figures: ApiPriceFigures | null;
     byAccount: Map<string, ApiPriceSpan> | null;
   } | null = null;
+  /** The transcript feeder's cursor as last parsed, and the file it was parsed from. */
+  private cursorRead: { file: string; cursor: CursorFile | null } | null = null;
+  /** The transcript feeder runs for this process: a report's own run, or the background ones after it. */
+  private harnessFeeding = false;
+  /** Compacted days are being read again for this process, in the background. */
+  private harnessRereading = false;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
   private readonly parentSession: string | null;
 
@@ -852,6 +897,7 @@ export class AllowanceService {
       pathStart,
       switcher: provider === "native-anthropic" ? this.switcherNow() : null,
       switchBlocked: provider === "native-anthropic" ? this.switchBlockedNow() : null,
+      usageReadTo: provider === "native-anthropic" ? this.usageReadTo(s) : undefined,
       priorityPinned: this.priorityPinned(provider),
       apiPrice: await this.apiPriceNow(provider),
       apiPriceByAccount: await this.apiPriceByAccountNow(provider),
@@ -1022,46 +1068,228 @@ export class AllowanceService {
   }
 
   /**
+   * The login items the Claude pool uses, by ledger key: this process's item, and
+   * each item a held account is bound to.
+   */
+  private harnessItems(): Map<string, ItemBinding> {
+    const bindings = new Map<string, ItemBinding>();
+    const own = claudeCodeItemBinding(this.env);
+    if (own) bindings.set(itemKeyOf(own), own);
+    const snapshot = getStateStore().ownershipSnapshot({ force: false });
+    for (const fields of Object.values(snapshot.accounts)) {
+      if (fields.owner === "claude-code" && fields.heldItem) {
+        bindings.set(itemKeyOf(fields.heldItem), fields.heldItem);
+      }
+    }
+    return bindings;
+  }
+
+  /**
+   * The time up to which the Claude pool's transcripts are read, as the model
+   * `s` has it: the earliest `to` of the items it uses; null when one has none.
+   * Undefined where there is nothing to say: Codex, no item, or a state no
+   * intervals were set on. Never throws.
+   */
+  private usageReadTo(s: AllowanceState): number | null | undefined {
+    if (s.readIntervals === undefined) return undefined;
+    try {
+      const items = [...this.harnessItems().keys()];
+      if (items.length === 0) return undefined;
+      const to = Math.min(
+        ...items.map((item) => s.readIntervals?.[item]?.to ?? Number.NEGATIVE_INFINITY)
+      );
+      return Number.isFinite(to) ? to : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * One run of the transcript feeder (`harness-usage/`) over the transcripts of
-   * every Claude Code config directory a Claude account's login item names:
-   * this process's item, and each item a held account is bound to. Never in a
+   * every Claude Code config directory a Claude account's login item names
+   * ({@link harnessItems}). Never in a
    * pane child, never with the ledger off (a test without a pinned accounts
    * directory), never on a request path: only a report calls it. When it wrote
    * rows, the loaded model tails the ledger at once, so this report sees them.
-   * Never throws.
+   * When its budget ended the run, or this process's own repeated read of a closed day
+   * holds the lock, further runs follow in the background ({@link feedOn}); a report made
+   * meanwhile starts none of its own. Once all is read, the compacted days that were not
+   * are read again ({@link rereadDays}). Never throws.
    */
   private async feedHarness(provider: AccountProvider): Promise<void> {
+    if (isPaneChild(this.env) || !ledgerEnabled(this.env) || this.harnessFeeding) return;
+    this.harnessFeeding = true;
+    let more = false;
     try {
-      if (isPaneChild(this.env) || !ledgerEnabled(this.env)) return;
-      const bindings = new Map<string, ItemBinding>();
-      const own = claudeCodeItemBinding(this.env);
-      if (own) bindings.set(itemKeyOf(own), own);
-      const snapshot = getStateStore().ownershipSnapshot({ force: false });
-      for (const fields of Object.values(snapshot.accounts)) {
-        if (fields.owner === "claude-code" && fields.heldItem) {
-          bindings.set(itemKeyOf(fields.heldItem), fields.heldItem);
-        }
-      }
+      const bindings = this.harnessItems();
       if (bindings.size === 0) return;
       const roots = [...bindings].map(([item, b]) => ({
         dir: join(b.configDir, "projects"),
         item,
       }));
-      const fed = await feedHarnessUsage({
+      const options = {
         roots,
-        now: this.clock(),
         env: {
           home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
           ...(this.env.CLAUDISH_ACCOUNTS_DIR
             ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
             : {}),
         },
-      });
-      const m = this.models.get(provider);
-      if (fed.rows > 0 && m) m.lastTailAt = 0;
+      };
+      const feed = harnessFeed(options);
+      const run = async (): Promise<FeedResult> => {
+        const fed = await feed(this.clock());
+        const m = this.models.get(provider);
+        if (fed.rows > 0 && m) m.lastTailAt = 0;
+        if (fed.done) void this.rereadDays(options);
+        return fed;
+      };
+      const first = await run();
+      more = first.budget === true || (first.busy === true && this.harnessRereading);
+      if (more) void this.feedOn(run);
     } catch {
       this.warnOnce("Claude Code's transcripts could not be read");
+    } finally {
+      if (!more) this.harnessFeeding = false;
     }
+  }
+
+  /**
+   * The rest of the transcripts, one feeder run (and one hold of its lock) after
+   * another over the first run's listing, until a run ends for another reason than
+   * its budget or another process's hold of the lock. A run that ends on its budget
+   * has read or settled something (`harnessFeed`), and a lock nobody releases goes
+   * stale, so the runs come to an end.
+   * The pause before each run is an unref'd timer, so the process may exit between
+   * two runs; the next report reads on from the cursors. Never throws.
+   */
+  private async feedOn(run: () => Promise<FeedResult>): Promise<void> {
+    try {
+      for (let more = true; more; ) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HARNESS_RUN_PAUSE_MS);
+          timer.unref?.();
+        });
+        const fed = await run();
+        more = fed.budget === true || fed.busy === true;
+      }
+    } catch {
+      this.warnOnce("Claude Code's transcripts could not be read");
+    } finally {
+      this.harnessFeeding = false;
+    }
+  }
+
+  /**
+   * Read the compacted days again whose transcripts were not all read (`harness-usage/reread.ts`),
+   * in the background: one run, and one hold of the feeder's lock, after another, none while the
+   * feeder itself reads on. The pause before each run is an unref'd timer, as in {@link feedOn}. A
+   * model takes such a day anew at its next refresh. Never throws.
+   */
+  private async rereadDays(o: RereadOptions): Promise<void> {
+    if (this.harnessRereading) return;
+    this.harnessRereading = true;
+    try {
+      const run = harnessReread(o);
+      for (let more = true; more; ) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HARNESS_RUN_PAUSE_MS);
+          timer.unref?.();
+        });
+        if (!this.harnessFeeding) ({ more } = await run(this.clock()));
+      }
+    } catch {
+      this.warnOnce("Claude Code's transcripts could not be read again");
+    } finally {
+      this.harnessRereading = false;
+    }
+  }
+
+  /** The marks of a full read on the Claude pool's compacted days, by day. */
+  private marksNow(provider: AccountProvider): DayMarks {
+    const marks = new Map<string, HourlyMark>();
+    if (provider !== "native-anthropic") return marks;
+    const now = this.clock();
+    // All the days a load reads, not only those still read again: `markUnknown` compares each.
+    for (let i = 0; i <= LOAD_HISTORY_MS / DAY_MS; i++) {
+      const day = utcDay(now - i * DAY_MS);
+      const mark = hourlyMark(day, this.env);
+      if (mark?.complete) marks.set(day, mark);
+    }
+    return marks;
+  }
+
+  /**
+   * The transcript feeder's cursor, for the Claude pool: which transcripts of each
+   * login item were read, and over which time; its `cursor` is null with no cursor file. Null
+   * for Codex. Parsed again only when the file changed, so an unchanged file answers the same
+   * object. Never throws.
+   */
+  private cursorNow(provider: AccountProvider): { cursor: CursorFile | null } | null {
+    if (provider !== "native-anthropic") return null;
+    // A test with no pinned accounts directory would read the user's real cursor.
+    if (this.env.NODE_ENV === "test" && !this.env.CLAUDISH_ACCOUNTS_DIR) return null;
+    let file = "absent";
+    try {
+      const st = statSync(harnessCursorPath(this.env));
+      file = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      /* absent: nothing is known to be read */
+    }
+    if (this.cursorRead?.file !== file) {
+      this.cursorRead = { file, cursor: readCursorFile(this.env) };
+    }
+    return this.cursorRead;
+  }
+
+  /**
+   * Give the model the time that was read: the intervals `cursor` vouches for (`readIn`) and the
+   * days marked as read in full, but one read again since the model was loaded, which has other rows
+   * now. Both must be read before the rows they speak for, and those folded first.
+   */
+  private takeCursor(m: ProviderModel, cursor: CursorFile | null, marks: DayMarks): void {
+    if (!m.state) return;
+    m.cursor = cursor;
+    m.state.readIntervals = cursor ? readIn(cursor) : {};
+    m.state.readDays = daySpans(
+      [...marks].flatMap(([day, { reread }]) => (!reread || m.reread.has(day) ? [day] : []))
+    );
+  }
+
+  /**
+   * Name the hours whose use is not known, because the transcripts of their day were not all
+   * read: by the cursor the model has, the login items observed that day, and the marks of the
+   * hourly files. Nothing for Codex. Never throws.
+   */
+  private markUnknown(provider: AccountProvider, m: ProviderModel): void {
+    const s = m.state;
+    if (!s || provider !== "native-anthropic") return;
+    const now = this.clock();
+    const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+    // Each day's mark is read once, for both questions: the file may be replaced between two reads.
+    const marks = new Map<string, HourlyMark | null>();
+    const markOf = (day: string) => {
+      let mark = marks.get(day);
+      if (mark === undefined) {
+        mark = hourlyMark(day, this.env);
+        marks.set(day, mark);
+      }
+      return mark;
+    };
+    const spans = unknownSpans({
+      now,
+      firstAt: first === null ? null : Math.max(first, now - LOAD_HISTORY_MS),
+      cursor: m.cursor,
+      itemsOf: (from, to) =>
+        Object.entries(s.itemRuns ?? {}).flatMap(([item, runs]) =>
+          runs.some((run) => run.to >= from && run.from < to) ? [item] : []
+        ),
+      marked: (day) => markOf(day)?.complete === true,
+      // A day read again by any process has other figures than this model until it is loaded anew.
+      outdated: (day) => markOf(day)?.reread === true && !m.reread.has(day),
+    });
+    if (spans.length > 0) s.unknown = spans;
+    else s.unknown = undefined;
   }
 
   /**
@@ -1166,6 +1394,8 @@ export class AllowanceService {
       m = {
         cfg: this.configFor(provider),
         state: null,
+        cursor: null,
+        reread: new Set(),
         loading: false,
         loadTimer: null,
         tail: null,
@@ -1305,10 +1535,11 @@ export class AllowanceService {
   /**
    * The lazy load (§2.4). Idempotent; a failure leaves the state unloaded, is
    * logged once, and holds the next attempt off for LOAD_RETRY_MIN_MS, doubling
-   * per consecutive failure up to LOAD_RETRY_MAX_MS.
+   * per consecutive failure up to LOAD_RETRY_MAX_MS. With `anew` a loaded model is replaced, and
+   * answers until the new one is there; it stays when the load fails.
    */
-  private async load(provider: AccountProvider, m: ProviderModel): Promise<void> {
-    if (m.state || m.loading || !this.idle() || this.clock() < m.nextLoadAt) return;
+  private async load(provider: AccountProvider, m: ProviderModel, anew = false): Promise<void> {
+    if ((m.state && !anew) || m.loading || !this.idle() || this.clock() < m.nextLoadAt) return;
     m.loading = true;
     try {
       const now = this.clock();
@@ -1329,14 +1560,27 @@ export class AllowanceService {
         env: this.env,
       });
       await tail.tail();
+      // Before the ledger: the feeder writes its rows first, so every row of the time read is there.
+      const reads = this.cursorNow(provider);
+      const marks = this.marksNow(provider);
+      const reread = rereadIn(marks);
       const [older, recent] = await Promise.all([
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
       ]);
-      const events = this.eventsOf(provider, [...older.rows, ...recent.rows]);
-      events.push(this.accountsEvent(provider, now, [...older.rows, ...recent.rows]));
+      const rows = [...older.rows, ...(await this.withReread(recent.rows, handoff, reread))];
+      if (provider === "native-anthropic") {
+        rows.push(
+          ...(await this.missingItemLogins(older.rows, now - LOAD_HISTORY_MS, handoff, now))
+        );
+      }
+      const events = this.eventsOf(provider, rows);
+      events.push(this.accountsEvent(provider, now, rows));
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
+      m.reread = reread;
+      if (reads) this.takeCursor(m, reads.cursor, marks);
+      this.markUnknown(provider, m);
       dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
       m.lastTailAt = now;
@@ -1355,6 +1599,60 @@ export class AllowanceService {
     } finally {
       m.loading = false;
     }
+  }
+
+  /**
+   * The raw rows from `sinceMs` on, with the use of each day in `reread` taken from its hourly
+   * file instead of its raw segment.
+   */
+  private async withReread(
+    raw: LedgerRow[],
+    sinceMs: number,
+    reread: ReadonlySet<string>
+  ): Promise<LedgerRow[]> {
+    const last = [...reread].sort().at(-1);
+    const untilMs = last === undefined ? 0 : dayStart(last) + DAY_MS;
+    if (untilMs <= sinceMs) return raw;
+    const { rows } = await readLedger({ sinceMs, untilMs, env: this.env });
+    return [
+      ...raw.filter((r) => r.kind !== "harness-usage" || !reread.has(utcDay(r.at))),
+      ...rows.filter((r) => r.kind === "harness-rollup" && reread.has(utcDay(r.hour))),
+    ];
+  }
+
+  /**
+   * The `item-login` rows of `[sinceMs, untilMs)` that `rows` lacks: an hourly file keeps none, and
+   * without them no span of its day is covered, so an account would lose its measured size at a
+   * restart. From the usage store, or from the raw segments still on disk when it cannot be read.
+   */
+  private async missingItemLogins(
+    rows: readonly LedgerRow[],
+    sinceMs: number,
+    untilMs: number,
+    now: number
+  ): Promise<ItemLoginRow[]> {
+    let logins: ItemLoginRow[] | null = null;
+    try {
+      const store = usageStore(this.env, { now });
+      logins =
+        store?.itemLogins(sinceMs).flatMap((o) => {
+          const row = o.at < untilMs ? buildItemLoginRow(o) : null;
+          return row ? [row] : [];
+        }) ?? null;
+    } catch {
+      /* read the raw segments */
+    }
+    logins ??= (await readLedger({ sinceMs, untilMs, source: "raw", env: this.env })).rows.filter(
+      (r): r is ItemLoginRow => r.kind === "item-login"
+    );
+    const keyOf = (r: ItemLoginRow) => `${r.at}:${r.item}:${r.accountId}:${r.cause}`;
+    const seen = new Set(rows.flatMap((r) => (r.kind === "item-login" ? [keyOf(r)] : [])));
+    return logins.filter((r) => {
+      const key = keyOf(r);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   /** This provider's rows as events, oldest first. */
@@ -1458,23 +1756,45 @@ export class AllowanceService {
     }
   }
 
-  /** Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS. */
+  /**
+   * Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS, or
+   * at once when more transcript time was read. The state takes the new read
+   * intervals only together with the rows of that time: a stretch trusted before
+   * its rows are folded reads its use as a tiny size. A day whose transcripts were read again
+   * since the load has other figures than the ones folded, so the model is loaded anew; the day
+   * stays unknown until that is done, which a request in flight or a failed read puts off.
+   */
   private async refresh(provider: AccountProvider, m: ProviderModel): Promise<void> {
     if (!m.state) return;
+    if ([...rereadIn(this.marksNow(provider))].some((day) => !m.reread.has(day))) {
+      await this.load(provider, m, true);
+    }
     const now = this.clock();
     const events = m.pending.splice(0);
-    if (m.tail && now - m.lastTailAt >= REFRESH_MIN_MS && this.idle()) {
+    // Before the tail: the feeder writes its rows first, so the tail holds every row of that time.
+    let reads = this.cursorNow(provider);
+    const marks = this.marksNow(provider);
+    const readOn = reads !== null && reads.cursor !== m.cursor;
+    if (m.tail && (readOn || now - m.lastTailAt >= REFRESH_MIN_MS) && this.idle()) {
       m.lastTailAt = now;
-      const read = await m.tail.tail();
-      events.push(...this.eventsOf(provider, read.rows));
+      const rows: LedgerRow[] = [];
+      // One call reads a bounded piece of each segment.
+      for (let more = true; more; ) {
+        const read = await m.tail.tail();
+        rows.push(...read.rows);
+        more = readOn && read.rows.length + read.skipped > 0;
+      }
+      events.push(...this.eventsOf(provider, rows));
       try {
-        events.push(this.accountsEvent(provider, now, read.rows));
+        events.push(this.accountsEvent(provider, now, rows));
       } catch {
         /* an unreadable account list keeps the last one */
       }
       const cfg = this.configFor(provider);
       if (cfg.strategy !== m.cfg.strategy) m.plans.clear();
       m.cfg = cfg;
+    } else {
+      reads = null;
     }
     if (now - m.calBuiltAt >= DAY_MS) {
       m.cal = localCalendar(now);
@@ -1484,6 +1804,8 @@ export class AllowanceService {
       events.sort((a, b) => eventTime(a) - eventTime(b));
       m.state = observeAllInPlace(m.state, events, m.cfg);
     }
+    if (reads) this.takeCursor(m, reads.cursor, marks);
+    this.markUnknown(provider, m);
     dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
   }
 
@@ -1669,7 +1991,8 @@ export class AllowanceService {
     let label: AllowanceLabel | undefined;
     if (status === "ok") {
       // The same figure as the report's `combined`, as a share of its capacity.
-      const pool = poolRemaining(accountViews(m.state, now, m.cfg), m.cfg.thresholds);
+      const views = poolViews(m.state, now, m.cfg);
+      const pool = poolRemaining(views, m.cfg.thresholds);
       const remainingPct =
         pool === null || pool.capacity <= 0
           ? null
@@ -1794,6 +2117,7 @@ async function runSliced<T>(gen: Generator<void, T>): Promise<T> {
 }
 
 const iso = (at: number): string => new Date(at).toISOString();
+const isoOrNull = (at: number | null): string | null => (at === null ? null : iso(at));
 
 /**
  * `x` to `digits` significant digits, 0 kept as 0. The report rounds the
@@ -1809,11 +2133,16 @@ export function toSignificant(x: number, digits: number): number {
 /** The forecast quantiles' significant digits (R3): 4 cost the bytes of 3 in cu. */
 const FORECAST_DIGITS = 4;
 
+/** The views the pool's totals are counted on: in shares where the pool counts reported percentages. */
+function poolViews(s: AllowanceState, now: number, cfg: AllowanceConfig): AccountView[] {
+  return countsPercent(cfg) ? shareViews(s, now, cfg).views : accountViews(s, now, cfg);
+}
+
 /**
  * The ONE "remaining" of the report's `combined` and the status line's
  * `pool N%`: `combinedNow` (Σ_a min_w r/β in cu, or Σ_a min_w r in
  * account-fraction) over the full capacity in the same unit (Σ_a min_w 1/β, or
- * the read-account count). Null with no read account.
+ * the read accounts' sizes, 1 each unless counted in shares). Null with no read account.
  */
 export function poolRemaining(
   views: readonly AccountView[],
@@ -1829,12 +2158,26 @@ export function poolRemaining(
   for (const v of read) {
     let least = Number.POSITIVE_INFINITY;
     for (const w of v.windows) {
-      const size = now.unit === "account-fraction" ? 1 : 1 / (v.beta[w.key]?.value ?? 1);
+      const size =
+        now.unit === "account-fraction" ? (v.share ?? 1) : 1 / (v.beta[w.key]?.value ?? 1);
       least = Math.min(least, full(v, w) * size);
     }
     if (Number.isFinite(least)) capacity += least;
   }
   return { remainingNow: now.value, capacity, unit: now.unit };
+}
+
+/** The report's `burn.pool`: rates per hour in the largest plan's weekly allowances → shares per week. */
+function poolBurnView(pace: PoolPace, safe: number | undefined) {
+  const perWeek = (rate: number | null | undefined) =>
+    rate === null || rate === undefined || !(pace.total > 0) ? null : (rate * 168) / pace.total;
+  const { week, day, hiddenUpTo, weekHours } = pace.rates;
+  return {
+    week: perWeek(week),
+    day: perWeek(day),
+    safe: perWeek(safe),
+    hiddenUpTo: weekHours > 0 ? perWeek(hiddenUpTo / weekHours) : null,
+  };
 }
 
 /** What `buildReport` reads of the last alert evaluation. */
@@ -1916,7 +2259,11 @@ export function claudeEligible(
 }
 
 /** A pace-forecast gap as the report writes it. */
-function paceGapView(g: Gap): { kind: "7d" | "5h"; start: string; end: string } {
+function paceGapView(g: Pick<Gap, "kind" | "start" | "end">): {
+  kind: "7d" | "5h";
+  start: string;
+  end: string;
+} {
   return { kind: g.kind, start: iso(g.start), end: iso(g.end) };
 }
 
@@ -1930,7 +2277,9 @@ function reportUnit(unit: "cu" | "account-fraction"): "tok" | "account-fraction"
  * positive cell at least 1 so a served hour never reads as idle. Every
  * `accounts[]` entry first, in its order (all zeros when unused), then any
  * other account that served in the span, by `order` then id. Censored minutes
- * are sparse `[cell, minutes]` pairs, minutes that round to 0 omitted.
+ * are sparse `[cell, minutes]` pairs, minutes that round to 0 omitted; the use
+ * no account is known to have served, sparse `[cell, cu]` pairs where there is any; the hours
+ * whose use is not known, runs `[first cell, cells]` where there are any.
  */
 function usageView(
   s: AllowanceState,
@@ -1949,6 +2298,9 @@ function usageView(
     const m = Math.min(60, Math.round(minutes));
     if (m > 0) censored.push([i, m]);
   });
+  const noAccount = grid.noAccountCu.flatMap((cu, i): [number, number][] =>
+    cu > 0 ? [[i, cell(cu)]] : []
+  );
   return {
     start: iso(grid.start),
     stepHours: 1,
@@ -1962,13 +2314,16 @@ function usageView(
       })),
       ...others.map((a) => ({ accountId: a.account, cu: a.cu.map(cell) })),
     ],
+    ...(noAccount.length > 0 ? { noAccount } : {}),
+    ...(grid.unknown.length > 0 ? { unknown: grid.unknown } : {}),
     censored,
   };
 }
 
 /** The inputs of one report: the model's state and the last evaluation. */
 /**
- * An account's priority-fill fields in the report: its weekly allowance (tokens only), its
+ * An account's priority-fill fields in the report: its weekly allowance (in tokens, while the
+ * pool's sizes are measured), its
  * 1-based place in the fill order (`priority`, else config order), the pin flag, and the whole
  * days since it last served (the ledger's age when it served none in it).
  */
@@ -1979,14 +2334,14 @@ function priorityFieldsOf(
   now: number,
   priority: readonly string[] | undefined,
   pinned: boolean,
-  unit: string
+  sized: boolean
 ): {
   weeklyTokens?: number;
   priority: number;
   priorityPinned?: true;
   unusedDays?: number;
 } {
-  const weekly = unit === "tok" ? weeklyAllowance(v) : null;
+  const weekly = sized ? weeklyAllowance(v) : null;
   const named = new Map((priority ?? []).map((id, i) => [id, i]));
   const place = (x: AccountView) => named.get(x.account) ?? named.size + x.order;
   const rank =
@@ -2037,6 +2392,8 @@ export interface ReportInput {
   switcher?: SwitcherView | null;
   /** The Claude pool's last refused switch while none has gone through since; null: none. */
   switchBlocked?: FollowRefusal | null;
+  /** The Claude pool's transcripts are read up to here; null: not yet; absent: not said. */
+  usageReadTo?: number | null;
   /** `cfg.priority` is the user's pin (`subscriptionAccounts.<provider>.priority`). */
   priorityPinned?: boolean;
   /** The Claude API price of the last 7 and 30 days (`apiPriceOfRows`); null or absent: none. */
@@ -2063,11 +2420,12 @@ const HOURLY_DIGITS = 4;
 /**
  * The drawn path's hours as the report's trajectory carries them. In `cu`, `hourly`: whole tokens,
  * and the demand. In account-fraction, `hourlyFraction`: a part is a share of an account's window,
- * far below 1, so it keeps significant digits instead, and there is no demand.
+ * far below 1, so it keeps significant digits instead, and there is no demand. `tokensPer`: the
+ * tokens one unit of the path stands for (1 in `cu`); null: not known, so it stays a fraction.
  */
-function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, unit: Trajectory["unit"]) {
+function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, tokensPer: number | null) {
   const head = { start: iso(hourly.start), stepHours: 1 as const };
-  if (unit !== "cu") {
+  if (tokensPer === null) {
     return {
       hourlyFraction: {
         ...head,
@@ -2084,12 +2442,12 @@ function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, unit: Trajectory[
     hourly: {
       ...head,
       served: hourly.served.map((parts) =>
-        parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.amount) }))
+        parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.amount * tokensPer) }))
       ),
       demand: {
-        p10: hourly.demand.p10.map((x) => Math.round(x)),
-        p50: hourly.demand.p50.map((x) => Math.round(x)),
-        p90: hourly.demand.p90.map((x) => Math.round(x)),
+        p10: hourly.demand.p10.map((x) => Math.round(x * tokensPer)),
+        p50: hourly.demand.p50.map((x) => Math.round(x * tokensPer)),
+        p90: hourly.demand.p90.map((x) => Math.round(x * tokensPer)),
       },
     },
   };
@@ -2113,13 +2471,22 @@ export function buildReport(input: ReportInput): AllowanceReport {
   const traj = trajectory({ ...s, poolActive: pathStart }, now, horizonMs, cal, cfg);
   // The model counts tokens in its `cu` fields; the report names the unit `tok`.
   const unit = reportUnit(fc?.unit ?? traj.unit);
-  const burn = none ? { long: 0, short: 0 } : burnRates(s, now, cal, cfg);
+  const rates = none ? { long: 0, short: 0, week: null, weekHours: null } : rateSpans(s, now);
   // A rate whose evidence is shorter than its half-life is a few turns' mean, not a rate.
   const ledgerHours = ledgerDays(s, now) * 24;
   const label = (id: string) => input.labels.get(id) ?? id;
-  const pool = poolRemaining(views, cfg.thresholds);
+  const percent = countsPercent(cfg) ? poolPace(s, now, cfg) : null;
+  const sized = percent ? !none && strongBetas(views) : unit === "tok";
+  const pooled = poolViews(s, now, cfg);
+  const pool = poolRemaining(pooled, cfg.thresholds);
+  // Accounts of plans of different sizes are counted at their sizes, not as equal ones.
+  const equalSizes = pooled.every((v) => (v.share ?? 1) === 1);
   const status = none ? "insufficient-evidence" : input.alerts.status;
   const fmt = (at: number) => formatLocalTime(at);
+  // What one unit of the reported pace is in this machine's tokens: the chart ahead is drawn in
+  // the unit of the hours behind it, at this machine's part of the pool's use.
+  const reported = percent?.rates.week ?? 0;
+  const tokensPerShare = reported > 0 && rates.week ? rates.week / reported : null;
   // One simulation at this week's pace: its gaps, its slower gaps and accountsNeeded.
   const pace = none ? null : paceForecast(s, now, cal, cfg);
   const report: AllowanceReport = {
@@ -2131,7 +2498,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
     alertModel: alertStrategy(cfg.strategy),
     evidence,
     unit,
-    assumption: unit === "account-fraction" ? "equal-capacity" : null,
+    assumption: unit === "account-fraction" && equalSizes ? "equal-capacity" : null,
     horizonHours: Math.round(horizonMs / HOUR_MS),
     accounts: views.map((v) => {
       const g = v.governing === null ? undefined : v.beta[v.governing];
@@ -2169,7 +2536,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
               p90: Math.min(1, Math.max(0, lost.q.p90)),
             }
           : null,
-        ...priorityFieldsOf(v, views, s, now, cfg.priority, input.priorityPinned === true, unit),
+        ...priorityFieldsOf(v, views, s, now, cfg.priority, input.priorityPinned === true, sized),
         // With per-account figures, every account carries one: no use in the week prices nothing.
         ...(input.apiPriceByAccount
           ? {
@@ -2189,19 +2556,25 @@ export function buildReport(input: ReportInput): AllowanceReport {
       capacity: pool?.capacity ?? null,
     },
     burn: {
-      long: ledgerHours < cfg.BURN_LONG_HL_H ? null : burn.long,
-      short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : burn.short,
-      week: none ? null : weekRate(s, now),
+      long: ledgerHours < cfg.BURN_LONG_HL_H ? null : rates.long,
+      short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : rates.short,
+      week: rates.week,
       // The hours `week` really covers: under 168 while the ledger is younger than a week, so the
-      // label says "since Dec 2" or "last 3.4 days", never "last 7 days".
-      ...(none ? {} : { weekHours: rateSpans(s, now).weekHours }),
+      // label says "since Dec 2" or "last 3.4 days", never "last 7 days"; and less the hours whose
+      // use is not known.
+      ...(none ? {} : { weekHours: rates.weekHours }),
       // One prediction: the drawn path's highest clean multiple of its own demand, as a rate
-      // (`safeRate`, in tokens); in account fractions that multiple × the week rate.
-      sustainable: (() => {
-        if (traj.safeRate !== undefined) return traj.safeRate;
-        const week = none ? null : weekRate(s, now);
-        return traj.safeK !== undefined && week !== null ? traj.safeK * week : null;
-      })(),
+      // (`safeRate`), in tokens only. In account fractions the demand comes from the windows' use
+      // since their refill, so a multiple of it is no multiple of the ledger's tokens: no safe pace.
+      sustainable: traj.safeRate ?? null,
+      ...(percent && !none
+        ? {
+            pool: poolBurnView(percent, traj.pace?.safe),
+            reportedTo: isoOrNull(percentagesReadAt(s, now)),
+          }
+        : {}),
+      ...(input.provider === "native-anthropic" ? { sized: strongBetas(views) } : {}),
+      ...(input.usageReadTo !== undefined ? { readTo: isoOrNull(input.usageReadTo) } : {}),
       unit: "tok/h",
     },
     alerts: none
@@ -2243,11 +2616,16 @@ export function buildReport(input: ReportInput): AllowanceReport {
           };
         }),
     blockedNow: none ? false : input.alerts.blockedNow,
-    accountsNeeded: pace?.accountsNeeded ?? null,
+    // In reported percentages the drawn path is that simulation: no second answer beside it.
+    accountsNeeded: (percent ? traj.accountsNeeded : pace?.accountsNeeded) ?? null,
     paceForecast: pace
       ? {
           slowerFactor: pace.slowerFactor,
-          gaps: pace.gaps.map(paceGapView),
+          gaps: percent
+            ? (traj.gaps ?? []).map((g) =>
+                paceGapView({ kind: g.kind, start: g.start, end: g.end ?? now + horizonMs })
+              )
+            : pace.gaps.map(paceGapView),
           slowerGaps: pace.slowerGaps.map(paceGapView),
         }
       : null,
@@ -2359,7 +2737,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
           }
         : {}),
       ...(traj.accountsNeeded ? { accountsNeeded: traj.accountsNeeded } : {}),
-      ...(traj.hourly ? hourlyView(traj.hourly, traj.unit) : {}),
+      ...(traj.hourly ? hourlyView(traj.hourly, traj.unit === "cu" ? 1 : tokensPerShare) : {}),
       spark48: sparkline(
         {
           ...traj,

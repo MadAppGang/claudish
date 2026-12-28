@@ -27,6 +27,12 @@
  * point: killed after the rename and before the unlink, the hourly file wins
  * (no double count); killed before the rename, raw is still read.
  *
+ * A compacted day takes no more transcript rows, so where the transcript feeder
+ * has a cursor a day waits until every login item is read past its end, at most
+ * {@link READ_WAIT_DAYS} days ({@link dayReads}). A day read in full, for every item
+ * that counts for it (`countedItems`), ends with a `harness-read` row, which
+ * outlasts the interval; a day compacted without a full read has none.
+ *
  * ## The hourly file
  *
  * One `rollup` row per (hour, provider, account, session, model) with summed
@@ -45,14 +51,25 @@ import { mkdir, open, readFile } from "node:fs/promises";
 import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
+import { parseCursor } from "../harness-usage/cursor.js";
 import {
+  READ_WAIT_DAYS,
+  countedItems,
+  cursorItems,
+  readIn,
+  readThrough,
+} from "../harness-usage/day-read.js";
+import {
+  harnessCursorPath,
   usageCompactLockPath,
   usageHourlyDir,
   usageHourlyPath,
   usageRawDir,
   usageRawPath,
 } from "../paths.js";
+import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
 import {
+  type HarnessReadRow,
   type HarnessRollupRow,
   type HarnessUsageRow,
   LEDGER_ROW_VERSION,
@@ -82,9 +99,9 @@ const COMPACT_LOCK_STALE_MS = 10 * 60_000;
 const COMPACT_DEFER_MS = 60_000;
 /** A compaction that found requests in flight, or a day it could not read, retries after this. */
 const COMPACT_RETRY_MS = 60_000;
-const COMPACT_FAILED_RETRY_MS = 60 * 60_000;
+export const COMPACT_FAILED_RETRY_MS = 60 * 60_000;
 /** Lines parsed (and rows grouped) per `setImmediate` slice of an async compaction. */
-const COMPACT_SLICE_ROWS = 2_000;
+export const COMPACT_SLICE_ROWS = 2_000;
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -222,6 +239,11 @@ async function drain(): Promise<void> {
   }
 }
 
+/** Did this process leave a row of `day` unwritten because its raw file is full? Flush first. */
+export function rawDayFull(day: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return fullDays.has(usageRawPath(day, env));
+}
+
 async function appendToSegment(day: string, env: NodeJS.ProcessEnv, rows: Queued[]): Promise<void> {
   const path = usageRawPath(day, env);
   if (fullDays.has(path)) return;
@@ -334,7 +356,7 @@ export function compactUsageLedger(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, reads } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -346,8 +368,15 @@ export function compactUsageLedger(
         prev = day;
         continue;
       }
-      const rolled = runSteps(rollupDaySteps(day, parseText(text), openAtStart));
-      atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
+      const rows = parseText(text);
+      if (!reads.past(day, itemsIn(rows))) {
+        carry = null;
+        prev = day;
+        continue;
+      }
+      const rolled = runSteps(rollupDaySteps(day, rows, openAtStart));
+      const mark = reads.whole(day, itemsIn(rows)) ? markLine(day) : "";
+      publishHourly(day, rolled.text + mark, env);
       result.rolledUp.push(day);
       carry = rolled.openAtEnd;
       prev = day;
@@ -376,7 +405,7 @@ export async function compactUsageLedgerAsync(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, reads } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -398,8 +427,14 @@ export async function compactUsageLedgerAsync(
         continue;
       }
       const rows = await runStepsAsync(parseTextSteps(text));
+      if (!reads.past(day, itemsIn(rows))) {
+        carry = null;
+        prev = day;
+        continue;
+      }
       const rolled = await runStepsAsync(rollupDaySteps(day, rows, openAtStart));
-      atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
+      const mark = reads.whole(day, itemsIn(rows)) ? markLine(day) : "";
+      publishHourly(day, rolled.text + mark, env);
       result.rolledUp.push(day);
       carry = rolled.openAtEnd;
       prev = day;
@@ -410,6 +445,67 @@ export async function compactUsageLedgerAsync(
   }
   logCompaction(result);
   return result;
+}
+
+function publishHourly(day: string, text: string, env: NodeJS.ProcessEnv): void {
+  atomicWriteFileSync(usageHourlyPath(day, env), text, { mode: 0o600, dirMode: 0o700 });
+}
+
+/**
+ * Replace the `harness-rollup` rows of a compacted day, as a whole, by the rollup of `rows`: all
+ * of its use in the transcripts, read again. Every other line stays byte for byte, the file ends
+ * with the mark of a full read, and one atomic rename publishes it. Under `compact.lock`:
+ * `locked` when another process holds it. `skipped`: the day has no summary, or is marked already.
+ * `lost`: `mayWrite`, asked just before the file is written, said no.
+ * Throws when the file cannot be written; the old one then stays. Works in slices, as the
+ * compaction does.
+ */
+export async function replaceHarnessDay(
+  day: string,
+  rows: HarnessUsageRow[],
+  env: NodeJS.ProcessEnv = process.env,
+  mayWrite: () => boolean = () => true
+): Promise<"done" | "locked" | "skipped" | "lost"> {
+  const lock = tryCompactLock(env);
+  if (lock === null) return "locked";
+  try {
+    const text = readTextSync(usageHourlyPath(day, env));
+    if (text === null) return "skipped";
+    const kept = await runStepsAsync(linesBesideHarnessUse(text));
+    if (kept === null) return "skipped";
+    const lines = kept.concat(await runStepsAsync(harnessRollupLines(day, rows)));
+    if (!mayWrite()) return "lost";
+    publishHourly(day, lines.map((line) => `${line}\n`).join("") + markLine(day, true), env);
+    return "done";
+  } finally {
+    lock.release();
+  }
+}
+
+/** The lines of an hourly file that are no `harness-rollup`, as they are; null when it is marked. */
+function* linesBesideHarnessUse(text: string): Generator<void, string[] | null> {
+  const kept: string[] = [];
+  let n = 0;
+  for (const line of text.split("\n")) {
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
+    if (line.length === 0) continue;
+    const kind = parseLedgerRow(line)?.kind;
+    if (kind === "harness-read") return null;
+    if (kind !== "harness-rollup") kept.push(line);
+  }
+  return kept;
+}
+
+/** The line that ends an hourly file whose day's transcripts were read in full. */
+function markLine(day: string, reread = false): string {
+  const row: HarnessReadRow = {
+    v: LEDGER_ROW_VERSION,
+    kind: "harness-read",
+    at: dayStart(day),
+    provider: "native-anthropic",
+    ...(reread ? { reread: true as const } : {}),
+  };
+  return `${JSON.stringify(row)}\n`;
 }
 
 function emptyResult(): CompactionResult {
@@ -429,18 +525,79 @@ function tryCompactLock(env: NodeJS.ProcessEnv): ReturnType<typeof acquireFileLo
   }
 }
 
-/** Closed (older than yesterday) raw days without an hourly file, ascending. */
+/**
+ * Closed (older than yesterday) raw days without an hourly file whose transcripts are read for every
+ * login item the feeder's cursor names, ascending. `reads`, asked with the login items such a day's
+ * rows name, says whether they are read for those too.
+ */
 function compactionPlan(
   env: NodeJS.ProcessEnv,
   now: number
-): { closed: string[]; rawDays: string[]; todayStart: number } {
+): {
+  closed: string[];
+  rawDays: string[];
+  todayStart: number;
+  reads: DayReads;
+} {
   const todayStart = dayStart(utcDay(now));
   const closedBefore = todayStart - DAY_MS;
   const rawDays = listDays(usageRawDir(env));
+  const reads = dayReads(env, now);
   const closed = rawDays.filter(
-    (day) => dayStart(day) < closedBefore && !exists(usageHourlyPath(day, env))
+    (day) => dayStart(day) < closedBefore && !exists(usageHourlyPath(day, env)) && reads.past(day)
   );
-  return { closed, rawDays, todayStart };
+  return { closed, rawDays, todayStart, reads };
+}
+
+/** The login items a day's rows name. */
+function itemsIn(rows: readonly LedgerRow[]): string[] {
+  return rows.flatMap((r) => (r.kind === "item-login" ? [r.item] : []));
+}
+
+interface DayReads {
+  /** The transcripts are read up to the day's end, or no longer waited for. */
+  past: (day: string, dayItems?: readonly string[]) => boolean;
+  /** Every record of the day is known to be read. */
+  whole: (day: string, dayItems: readonly string[]) => boolean;
+}
+
+/**
+ * How far the transcripts are read. A day waits (`past`) for every login item the feeder's cursor
+ * names and those in `dayItems`, at most {@link READ_WAIT_DAYS} after its end; whether all of it
+ * was read (`whole`) is asked only of the items that count for it. With no cursor there is nothing
+ * to wait for, and nothing says a day was read. With one, an item with no read interval is not read.
+ */
+function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
+  const path = harnessCursorPath(env);
+  if (!exists(path)) return { past: () => true, whole: () => false };
+  const cursor = parseCursor(readTextSync(path) ?? "");
+  const named = cursorItems(cursor);
+  let logins: FeederFacts["observations"] | null = null;
+  /**
+   * The items seen from `at` on; every item the cursor names when no store can say at once, which
+   * may leave a read day without its mark. SQLite's wait would hold the event loop.
+   */
+  const seenSince = (at: number): Iterable<string> => {
+    try {
+      logins ??= usageStore(env, { now, wait: false })?.itemLogins(0) ?? null;
+    } catch {
+      /* no store */
+    }
+    return logins?.flatMap((l) => (l.at >= at ? [l.item] : [])) ?? named;
+  };
+  const readTo = (item: string) => cursor.read[item]?.to ?? Number.NEGATIVE_INFINITY;
+  return {
+    past: (day, dayItems = []) => {
+      const end = dayStart(day) + DAY_MS;
+      if (now >= end + READ_WAIT_DAYS * DAY_MS) return true;
+      return named.size > 0 && [...named, ...dayItems].every((item) => readTo(item) >= end);
+    },
+    whole: (day, dayItems) => {
+      const start = dayStart(day);
+      const items = countedItems(cursor, { on: () => dayItems, since: seenSince })(start);
+      return readThrough(readIn(cursor), items, start, start + DAY_MS);
+    },
+  };
 }
 
 /**
@@ -720,7 +877,7 @@ function* rollupDaySteps(
 
 /**
  * The day's `harness-usage` rows as one `harness-rollup` per (hour, account,
- * session, model), tokens summed. The fold reads a rollup at its hour's
+ * session, model), tokens summed, a request the day holds twice once. The fold reads a rollup at its hour's
  * middle, as it reads a `rollup`.
  */
 function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, string[]> {
@@ -728,23 +885,27 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
     string,
     { head: HarnessUsageRow; hour: number; rows: HarnessUsageRow[] }
   >();
+  const counted = new Set<string>();
   let n = 0;
   for (const row of rows) {
-    if (row.kind !== "harness-usage") continue;
+    if (row.kind !== "harness-usage" || counted.has(row.id)) continue;
+    counted.add(row.id);
     if (++n % COMPACT_SLICE_ROWS === 0) yield;
     const hour = Math.floor(row.at / HOUR_MS) * HOUR_MS;
-    const key = [hour, row.accountId, row.session ?? "-", row.model].join("\u0000");
+    const key = [hour, row.accountId ?? "-", row.session ?? "-", row.model].join("\u0000");
     const group = groups.get(key);
     if (group) group.rows.push(row);
     else groups.set(key, { head: row, hour, rows: [row] });
   }
   const lines: string[] = [];
+  n = 0;
   for (const { head, hour, rows: group } of [...groups.values()].sort((a, b) => a.hour - b.hour)) {
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
     const hh = String(new Date(hour).getUTCHours()).padStart(2, "0");
     const rollup: HarnessRollupRow = {
       v: LEDGER_ROW_VERSION,
       kind: "harness-rollup",
-      id: `harness:${day}:${hh}:${head.accountId}:${head.session ?? "-"}:${head.model}`,
+      id: `harness:${day}:${hh}:${head.accountId ?? "-"}:${head.session ?? "-"}:${head.model}`,
       hour,
       provider: "native-anthropic",
       accountId: head.accountId,
@@ -773,8 +934,8 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
 /**
  * The day's `snapshot` rows, the last of each (hour, provider, account) kept
  * as it was: the readings' history at an hour's resolution. `item-login`
- * rows are not kept: the transcript feeder reads them from the raw segments,
- * which stay for {@link RAW_RETENTION_DAYS}, and only for the last two days.
+ * rows are not kept: their readers have them from the usage store, or from the
+ * raw segments, which stay for {@link RAW_RETENTION_DAYS}.
  */
 function* lastSnapshotLines(rows: LedgerRow[]): Generator<void, string[]> {
   const last = new Map<string, SnapshotRow>();

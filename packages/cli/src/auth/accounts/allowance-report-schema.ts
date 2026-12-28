@@ -378,6 +378,15 @@ const trajectorySchema = z.object({
  * hour the ledger has a row for, clamped to `start`; an earlier zero means
  * claudish was not recording yet. Added within v1; absent from a report of an
  * older claudish.
+ *
+ * `noAccount` lists `[cell, cu]` (ascending) of what the pool used and no
+ * account is known to have served: in no `accounts[]` cell, and part of the
+ * hour's total. Absent when there is none, and from an older claudish.
+ *
+ * `unknown` lists runs `[first cell, cells]` (ascending) of hours whose use is not known,
+ * because the transcripts of their day were not all read. Their `cu` is only the part that was
+ * read: no figure for the hour, in no rate, and never to be drawn as low use. Absent when there
+ * is none, and from an older claudish.
  */
 const usageSchema = z.object({
   start: iso,
@@ -391,6 +400,12 @@ const usageSchema = z.object({
       cu: z.array(z.number().int().min(0)).length(336),
     })
   ),
+  noAccount: z
+    .array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1)]))
+    .optional(),
+  unknown: z
+    .array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1).max(336)]))
+    .optional(),
   censored: z.array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1).max(60)])),
 });
 
@@ -474,11 +489,44 @@ export const allowanceReportSchema = z.object({
      * (resolution about 6 %; a lower bound when capped at 64 × the refill
      * throughput). Reported whenever `status` is `ok`, also while `long` is null
      * (the ledger is shorter than its half-life); null under
-     * `insufficient-evidence`, or in `account-fraction` without a ledger rate.
-     * Before this widening it was set only under an active alert, and in
-     * `account-fraction` it was in window fractions per hour.
+     * `insufficient-evidence`, or while the forecast runs in account fractions
+     * (no measured account size): its demand is then no rate in tokens. Always null for Claude,
+     * whose safe pace is `pool.safe`: the tokens are one machine's, the allowance every device's.
      */
     sustainable: nonNegative.nullable(),
+    /**
+     * Claude only: the pool's pace as the accounts' percentages report it, every device's use in
+     * it. Each figure is a share of all enabled accounts' weekly allowance per 7 days (1: all of
+     * them emptied each week), an account counted at its plan's measured size. `week` and `day`:
+     * the last 7 days and 24 hours, null while too few of their hours are covered. `safe`: the
+     * highest pace with no weekly gap before the horizon; `week` is over it exactly when the
+     * forecast has one. `hiddenUpTo`: the most the week may have used besides, unseen: after the last
+     * reading of windows that have refilled since, and since the last reading of an enabled account,
+     * each only when it is longer than the account's shortest window lasts, or than 5 hours for one
+     * with a weekly window only. Absent for Codex, with no reading, and from an older claudish.
+     */
+    pool: z
+      .object({
+        week: nonNegative.nullable(),
+        day: nonNegative.nullable(),
+        safe: nonNegative.nullable(),
+        hiddenUpTo: nonNegative.nullable(),
+      })
+      .optional(),
+    /** With `pool`: when an account's weekly percentage was last read; null: none was. */
+    reportedTo: iso.nullable().optional(),
+    /**
+     * Claude only: the accounts' sizes in tokens are measured. An older claudish forecast in tokens
+     * only then. Absent for Codex and from an older claudish.
+     */
+    sized: z.boolean().optional(),
+    /**
+     * Claude only: the time up to which Claude Code's own usage is read from its transcripts, the
+     * earliest of the login items the pool uses. Null while one of them is not read yet. The rates
+     * and the forecast are too low by what was used after it. Absent for Codex and from an older
+     * claudish.
+     */
+    readTo: iso.nullable().optional(),
     unit: z.string(),
   }),
   alerts: z.array(alertSchema),

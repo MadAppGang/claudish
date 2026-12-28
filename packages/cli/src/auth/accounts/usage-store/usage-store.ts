@@ -19,7 +19,9 @@
  *   its raw segment whenever this store has ever seen that segment; from the
  *   day's hourly rollup file only when the raw segment was already gone (the
  *   first build after retention unlinked it). Rows carry their file's day, so a
- *   day is reset as one unit.
+ *   day is reset as one unit. One exception: a day whose transcripts were read a
+ *   second time (`hourlyMark`) takes its `harness` usage from its hourly file, and
+ *   none of it from the raw segment. `ledger_files` then has the day under both kinds.
  * - **Numbers, enums and pattern-checked ids only.** Every value comes from a
  *   ledger row that passed its schema; forecast and outcome rows are stored as
  *   that validated row and validated again on read.
@@ -37,9 +39,11 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { log } from "../../../logger.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
+import { hourlyMark } from "../ledger/hourly-mark.js";
 import { type LedgerRow, parseLedgerRow } from "../ledger/ledger-row.js";
 import {
   usageDir,
@@ -58,8 +62,8 @@ const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 export const STORE_HISTORY_DAYS = 180;
 /** The transcript feeder's facts (ids, proxied sessions) are kept this long. */
 export const FEEDER_FACTS_DAYS = 8;
-/** Item logins are kept this long: the switch history's longest span and a day. */
-export const ITEM_LOGIN_DAYS = 15;
+/** Item logins are kept this long: the 42 days of history the allowance model loads, and a day. */
+export const ITEM_LOGIN_DAYS = 43;
 /** Bytes one sync consumes at most; a longer backlog is consumed over several syncs. */
 export const SYNC_MAX_BYTES = 32 * 1024 * 1024;
 /** How long a writer waits for another process's write transaction. */
@@ -118,10 +122,14 @@ const MIGRATIONS: readonly string[] = [
 /** The schema version this build writes. */
 export const USAGE_STORE_VERSION = MIGRATIONS.length;
 
+/** `usage_hourly.account` of use whose account is not known: the column takes no NULL. */
+const UNKNOWN_ACCOUNT = "";
+
 /** One account's usage in one hour from one source, summed. */
 export interface HourlyUsage {
   provider: string;
-  accountId: string;
+  /** null: use of an account of the pool, not known which. */
+  accountId: string | null;
   /** The hour's start, epoch ms. */
   hour: number;
   /** `proxy`: requests claudish served; `harness`: Claude Code's own, from its transcripts. */
@@ -218,20 +226,23 @@ interface Batch {
   forecasts: Array<{ at: number; row: string }>;
   outcomes: Array<{ at: number; row: string }>;
   refusals: Array<{ at: number; row: string }>;
-  written: Array<{ id: string; at: number }>;
+  written: Map<string, number>;
+  /** Has an earlier sync counted this request already? */
+  isWritten: (id: string) => boolean;
   logins: Array<{ at: number; item: string; account: string | null; cause: string }>;
   proxied: Array<{ session: string; at: number }>;
   lines: number;
   skipped: number;
 }
 
-function emptyBatch(): Batch {
+function emptyBatch(isWritten: Batch["isWritten"] = () => false): Batch {
   return {
     buckets: new Map(),
     forecasts: [],
     outcomes: [],
     refusals: [],
-    written: [],
+    written: new Map(),
+    isWritten,
     logins: [],
     proxied: [],
     lines: 0,
@@ -241,7 +252,7 @@ function emptyBatch(): Batch {
 
 function addUsage(batch: Batch, u: Omit<HourlyUsage, "hour"> & { at: number }): void {
   const hour = Math.floor(u.at / HOUR_MS) * HOUR_MS;
-  const key = `${u.provider}\u0000${u.accountId}\u0000${hour}\u0000${u.source}`;
+  const key = `${u.provider}\u0000${u.accountId ?? UNKNOWN_ACCOUNT}\u0000${hour}\u0000${u.source}`;
   const b = batch.buckets.get(key);
   if (!b) {
     batch.buckets.set(key, {
@@ -285,13 +296,15 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
       });
       if (row.provider === "native-anthropic") {
         if (row.upstreamRequestId) {
-          batch.written.push({ id: `h:${row.upstreamRequestId}`, at: row.at });
+          batch.written.set(`h:${row.upstreamRequestId}`, row.at);
         }
         if (row.session) batch.proxied.push({ session: row.session, at: row.at });
       }
       return;
     case "harness-usage":
       if (origin !== "raw") return;
+      // A run that lost the feed's lock may have written a request another run wrote too.
+      if (batch.written.has(row.id) || batch.isWritten(row.id)) return;
       addUsage(batch, {
         provider: row.provider,
         accountId: row.accountId,
@@ -304,7 +317,7 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
         cacheWrite1h: row.tokens.cacheWrite1h ?? 0,
         output: row.tokens.output,
       });
-      batch.written.push({ id: row.id, at: row.at });
+      batch.written.set(row.id, row.at);
       return;
     case "rollup":
     case "harness-rollup":
@@ -335,8 +348,18 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
     case "switch-refused":
       if (origin === "raw") batch.refusals.push({ at: row.at, row: JSON.stringify(row) });
       return;
+    // Read from the file itself (`hourlyMark`), where it stands for the whole day.
+    case "harness-read":
+      return;
     default:
       return;
+  }
+}
+
+/** Leave out of a batch the use Claude Code made on its own login. */
+function dropHarness(batch: Batch): void {
+  for (const [key, bucket] of batch.buckets) {
+    if (bucket.source === "harness") batch.buckets.delete(key);
   }
 }
 
@@ -358,15 +381,18 @@ export class UsageStore {
     readonly path: string
   ) {}
 
-  /** Open (creating and migrating) the file at `path`. Throws on corruption or a newer schema. */
-  static openAt(path: string, env: NodeJS.ProcessEnv): UsageStore {
+  /**
+   * Open (creating and migrating) the file at `path`, waiting up to `busyMs` for another writer.
+   * Throws on corruption or a newer schema.
+   */
+  static openAt(path: string, env: NodeJS.ProcessEnv, busyMs = BUSY_TIMEOUT_MS): UsageStore {
     if (!existsSync(path)) {
       mkdirSync(usageDir(env), { recursive: true, mode: 0o700 });
       closeSync(openSync(path, "a", 0o600));
     }
     const db = new Database(path, { create: true, readwrite: true });
     try {
-      db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+      db.run(`PRAGMA busy_timeout = ${busyMs}`);
       // Changing the journal mode and the first migration can answer SQLITE_BUSY at once while
       // another process opens the same new file: SQLite skips the busy handler there.
       whileBusy(() => {
@@ -377,7 +403,7 @@ export class UsageStore {
         if (mode?.journal_mode !== "wal") db.run("PRAGMA journal_mode = WAL");
         db.run("PRAGMA synchronous = NORMAL");
         migrate(db);
-      });
+      }, busyMs);
       for (const suffix of ["-wal", "-shm"]) {
         try {
           chmodSync(`${path}${suffix}`, 0o600);
@@ -398,6 +424,11 @@ export class UsageStore {
     } catch {
       /* already closed */
     }
+  }
+
+  /** How long a write of this connection waits for another writer. */
+  setBusyTimeout(ms: number): void {
+    this.db.run(`PRAGMA busy_timeout = ${ms}`);
   }
 
   /** The schema version recorded in the file. */
@@ -425,6 +456,7 @@ export class UsageStore {
       budget -= used.bytes;
       if (!used.complete) result.done = false;
     }
+    for (const day of listDays(usageHourlyDir(this.env))) this.syncRereadDay(day);
     this.prune(now);
     return result;
   }
@@ -440,9 +472,7 @@ export class UsageStore {
     let complete = true;
     this.db
       .transaction(() => {
-        const rec = this.db
-          .query("SELECT offset FROM ledger_files WHERE kind = 'raw' AND day = ?")
-          .get(day) as { offset: number } | null;
+        const rec = this.fileOf("raw", day);
         let offset = rec?.offset ?? 0;
         const read = readRange(path, offset, budget);
         if (read === null) return;
@@ -464,8 +494,10 @@ export class UsageStore {
           if (rec === null) this.setFile("raw", day, offset, read.size);
           return;
         }
-        const batch = emptyBatch();
+        const known = this.db.query("SELECT 1 FROM written_ids WHERE id = ?");
+        const batch = emptyBatch((id) => known.get(id) !== null);
         parseInto(batch, read.bytes.subarray(0, nl + 1).toString("utf8"), "raw");
+        if (this.fileOf("hourly", day)) dropHarness(batch);
         this.write(day, "raw", batch);
         this.setFile("raw", day, offset + nl + 1, read.size);
         bytes = nl + 1;
@@ -480,16 +512,9 @@ export class UsageStore {
   private syncHourlyDay(day: string, result: SyncResult): void {
     this.db
       .transaction(() => {
-        const seenRaw = this.db
-          .query("SELECT 1 FROM ledger_files WHERE kind = 'raw' AND day = ?")
-          .get(day);
-        if (seenRaw) return;
-        const read = readRange(usageHourlyPath(day, this.env), 0, Number.MAX_SAFE_INTEGER);
+        if (this.fileOf("raw", day)) return;
+        const read = this.newHourly(day);
         if (read === null) return;
-        const rec = this.db
-          .query("SELECT size FROM ledger_files WHERE kind = 'hourly' AND day = ?")
-          .get(day) as { size: number } | null;
-        if (rec && rec.size === read.size) return;
         this.resetDay(day, "hourly");
         const batch = emptyBatch();
         parseInto(batch, read.bytes.toString("utf8"), "hourly");
@@ -499,6 +524,53 @@ export class UsageStore {
         result.skipped += batch.skipped;
       })
       .immediate();
+  }
+
+  /**
+   * A raw day whose transcripts were read a second time: its `harness` usage is replaced as a
+   * whole by that of its hourly file, in one write transaction, once per version of the file.
+   */
+  private syncRereadDay(day: string): void {
+    const mark = hourlyMark(day, this.env);
+    if (!mark?.reread) return;
+    this.db
+      .transaction(() => {
+        if (!this.fileOf("raw", day)) return;
+        const read = this.newHourly(day);
+        if (read === null) return;
+        const batch = emptyBatch();
+        parseInto(batch, read.bytes.toString("utf8"), "hourly");
+        for (const [key, bucket] of batch.buckets) {
+          if (bucket.source !== "harness") batch.buckets.delete(key);
+        }
+        this.db.query("DELETE FROM usage_hourly WHERE day = ? AND source = 'harness'").run(day);
+        this.write(day, "hourly", batch);
+        this.setFile("hourly", day, read.size, read.size);
+      })
+      .immediate();
+  }
+
+  /**
+   * A day's hourly file; null when it is gone, or was counted at this size already. Asked for every
+   * such day at each sync, so an unchanged file is not read.
+   */
+  private newHourly(day: string): { size: number; bytes: Buffer } | null {
+    const path = usageHourlyPath(day, this.env);
+    let size: number;
+    try {
+      ({ size } = statSync(path));
+    } catch {
+      return null;
+    }
+    if (this.fileOf("hourly", day)?.size === size) return null;
+    return readRange(path, 0, Number.MAX_SAFE_INTEGER);
+  }
+
+  /** What was consumed of one day's file; null when nothing was. */
+  private fileOf(kind: "raw" | "hourly", day: string): { offset: number; size: number } | null {
+    return this.db
+      .query("SELECT offset, size FROM ledger_files WHERE kind = ? AND day = ?")
+      .get(kind, day) as { offset: number; size: number } | null;
   }
 
   private setFile(kind: "raw" | "hourly", day: string, offset: number, size: number): void {
@@ -546,7 +618,7 @@ export class UsageStore {
         day,
         origin,
         b.provider,
-        b.accountId,
+        b.accountId ?? UNKNOWN_ACCOUNT,
         b.hour,
         b.source,
         b.requests,
@@ -564,7 +636,7 @@ export class UsageStore {
     const refusal = this.db.query("INSERT INTO switch_refusals (day, at, row) VALUES (?, ?, ?)");
     for (const f of batch.refusals) refusal.run(day, f.at, f.row);
     const id = this.db.query("INSERT OR IGNORE INTO written_ids (day, id, at) VALUES (?, ?, ?)");
-    for (const w of batch.written) id.run(day, w.id, w.at);
+    for (const [written, at] of batch.written) id.run(day, written, at);
     const login = this.db.query(
       "INSERT INTO item_logins (day, at, item, account, cause) VALUES (?, ?, ?, ?, ?)"
     );
@@ -612,7 +684,7 @@ export class UsageStore {
       ) as Array<Record<string, number | string>>;
     return rows.map((r) => ({
       provider: String(r.provider),
-      accountId: String(r.account),
+      accountId: r.account === UNKNOWN_ACCOUNT ? null : String(r.account),
       hour: Number(r.hour),
       source: r.source === "harness" ? "harness" : "proxy",
       requests: Number(r.requests),
@@ -622,6 +694,14 @@ export class UsageStore {
       cacheWrite1h: Number(r.cache_write_1h),
       output: Number(r.output),
     }));
+  }
+
+  /** The first hour with usage of `provider`; null with none. */
+  firstHour(provider: string): number | null {
+    const row = this.db
+      .query("SELECT MIN(hour) AS hour FROM usage_hourly WHERE provider = ?")
+      .get(provider) as { hour: number | null } | null;
+    return row?.hour ?? null;
   }
 
   /** The `forecast` rows in `[sinceMs, untilMs)`, oldest first, each validated again. */
@@ -709,9 +789,9 @@ function isBusy(err: unknown): boolean {
   );
 }
 
-/** Run `work` again while SQLite answers busy, up to the busy timeout. */
-function whileBusy(work: () => void): void {
-  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+/** Run `work` again while SQLite answers busy, for up to `busyMs`. */
+function whileBusy(work: () => void, busyMs: number): void {
+  const deadline = Date.now() + busyMs;
   for (;;) {
     try {
       work();
@@ -785,35 +865,40 @@ function moveAside(path: string): void {
  * This process's store for `env`, opened once and synced on each call. Null
  * when no store can be used now (a newer schema, the rebuild lock held by
  * another process, a disk error): the caller reads the ledger instead. A
- * corrupt file is moved aside and rebuilt from the ledger. Never throws.
+ * corrupt file is moved aside and rebuilt from the ledger. With `wait: false` another process that is
+ * writing or recovering the file is not waited for: null at once. Never throws.
  */
 export function usageStore(
   env: NodeJS.ProcessEnv = process.env,
-  o: { now?: number; maxBytes?: number } = {}
+  o: { now?: number; maxBytes?: number; wait?: boolean } = {}
 ): UsageStore | null {
   if (realStoreInTest(env)) return null;
+  const busyMs = o.wait === false ? 0 : BUSY_TIMEOUT_MS;
   const path = usageStorePath(env);
   let store = open.get(path) ?? null;
   try {
     if (store === null) {
-      store = openOrRecover(path, env);
+      store = openOrRecover(path, env, busyMs);
       if (store === null) return null;
       open.set(path, store);
     }
+    store.setBusyTimeout(busyMs);
     syncFully(store, o);
+    store.setBusyTimeout(BUSY_TIMEOUT_MS);
     return store;
   } catch (err) {
     store?.close();
     open.delete(path);
     if (isCorruption(err)) {
-      const recovered = recover(path, env);
-      if (recovered === null) return null;
+      let recovered: UsageStore | null = null;
       try {
+        recovered = recover(path, env, busyMs);
+        if (recovered === null) return null;
         syncFully(recovered, o);
         open.set(path, recovered);
         return recovered;
       } catch {
-        recovered.close();
+        recovered?.close();
         return null;
       }
     }
@@ -822,15 +907,15 @@ export function usageStore(
   }
 }
 
-function openOrRecover(path: string, env: NodeJS.ProcessEnv): UsageStore | null {
+function openOrRecover(path: string, env: NodeJS.ProcessEnv, busyMs: number): UsageStore | null {
   try {
-    return UsageStore.openAt(path, env);
+    return UsageStore.openAt(path, env, busyMs);
   } catch (err) {
     if (err instanceof NewerUsageStoreError) {
       log(`[usage-store] not used: ${err.message}`);
       return null;
     }
-    if (isCorruption(err)) return recover(path, env);
+    if (isCorruption(err)) return recover(path, env, busyMs);
     throw err;
   }
 }
@@ -838,25 +923,28 @@ function openOrRecover(path: string, env: NodeJS.ProcessEnv): UsageStore | null 
 /**
  * Under the store's lock: open again (another process may have recovered it
  * already), else move the file aside and start an empty one the next sync
- * fills from the ledger. Null when the lock is held elsewhere.
+ * fills from the ledger. Null when the lock is held elsewhere, at once with `busyMs` 0.
  */
-function recover(path: string, env: NodeJS.ProcessEnv): UsageStore | null {
+function recover(path: string, env: NodeJS.ProcessEnv, busyMs: number): UsageStore | null {
   let lock: ReturnType<typeof acquireFileLockSync>;
   try {
-    lock = acquireFileLockSync(`${path}.lock`, { staleMs: 30_000, waitMs: 2_000 });
+    lock = acquireFileLockSync(`${path}.lock`, {
+      staleMs: 30_000,
+      waitMs: Math.min(busyMs, 2_000),
+    });
   } catch (err) {
     if (!(err instanceof FileLockUnavailableError)) throw err;
     return null;
   }
   try {
     try {
-      return UsageStore.openAt(path, env);
+      return UsageStore.openAt(path, env, busyMs);
     } catch (err) {
       if (!isCorruption(err)) throw err;
     }
     log("[usage-store] the store was corrupt; moved aside and rebuilt from the ledger");
     moveAside(path);
-    return UsageStore.openAt(path, env);
+    return UsageStore.openAt(path, env, busyMs);
   } finally {
     lock.release();
   }

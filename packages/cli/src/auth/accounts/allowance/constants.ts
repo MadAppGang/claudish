@@ -216,3 +216,16 @@ export function cuOf(
       : count(tokens.input);
   return input + count(tokens.output);
 }
+
+/**
+ * What was read up to a time further back than this is unread: a pool in use is read every few
+ * minutes, idle accounts too (measured: every 2 minutes, 90 % of the time).
+ */
+export const USAGE_READ_FRESH_MS = 10 * MINUTE_MS;
+
+/**
+ * How long an account that reports no window under a week may go unread before that time counts as
+ * hidden use: as long as one with a 5-hour window beside its weekly one. Weekly resets fall between
+ * two readings, up to 3.44 hours apart when measured.
+ */
+export const WEEKLY_ONLY_UNREAD_MS = 5 * HOUR_MS;

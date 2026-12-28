@@ -20,7 +20,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -116,6 +116,24 @@ export function claudeCodeGlobalConfigPath(
   return env.CLAUDE_CONFIG_DIR
     ? resolve(claudeCodeConfigDir(env, cwd), name)
     : resolve(env.HOME || homedir(), name);
+}
+
+/** The days Claude Code keeps a transcript with no `cleanupPeriodDays` set, as documented. */
+const TRANSCRIPT_DAYS = 30;
+
+/**
+ * The days Claude Code keeps a transcript after its last write: `cleanupPeriodDays` in the config
+ * directory's `settings.json`, else its default.
+ */
+export function claudeCodeTranscriptDays(configDir: string): number {
+  try {
+    const days = JSON.parse(
+      readFileSync(join(configDir, "settings.json"), "utf8")
+    )?.cleanupPeriodDays;
+    return typeof days === "number" && Number.isFinite(days) && days >= 0 ? days : TRANSCRIPT_DAYS;
+  } catch {
+    return TRANSCRIPT_DAYS;
+  }
 }
 
 // ---------------------------------------------------------------------------

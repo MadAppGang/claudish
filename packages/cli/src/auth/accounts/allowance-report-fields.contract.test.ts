@@ -286,7 +286,7 @@ describe("MTL-290 C-T1 sustainable pace", () => {
     const levels = r.alerts.map((a) => a.level);
     expect(levels).toEqual([...levels].sort((a, b) => (a === b ? 0 : a === "critical" ? -1 : 1)));
   }, 30000);
-  test("C-T1.4,7 a non-addressable external-use alert reports zero safe pace", async () => {
+  test("C-T1.4,7 a non-addressable external-use alert without a measured size has no safe pace", async () => {
     seed({ used: [0.99, 0.99], resetHours: [100, 120], rate: 100 });
     // Large observed consumption without corresponding ledger tokens is external demand.
     const extra = [];
@@ -319,7 +319,11 @@ describe("MTL-290 C-T1 sustainable pace", () => {
     );
     const r = await report(168 * H, true);
     expect(["pause", "not-addressable"]).toContain(r.alerts[0]?.remedy.kind);
-    assertAlertPace(r);
+    // The external use leaves no size: the forecast runs in account fractions, and a multiple of
+    // that demand is no rate in tokens.
+    expect(r.unit).toBe("account-fraction");
+    expect(r.burn.week).toBeGreaterThan(0);
+    expect(r.burn.sustainable).toBeNull();
   }, 30000);
 });
 

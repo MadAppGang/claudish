@@ -110,8 +110,10 @@ export function claudeApiPriceFor(
   return prices.get(model) ?? prices.get(model.replace(/-\d{8}$/u, "")) ?? null;
 }
 
-/** A Claude pool usage row's account, model and tokens; null for any other row. */
-function usageOf(row: LedgerRow): { accountId: string; model: string; tokens: TokenCounts } | null {
+/** A Claude pool usage row's account (null: not known which), model and tokens; null for any other row. */
+function usageOf(
+  row: LedgerRow
+): { accountId: string | null; model: string; tokens: TokenCounts } | null {
   if (row.provider !== "native-anthropic") return null;
   switch (row.kind) {
     case "response":
@@ -192,15 +194,24 @@ function spanOf(s: SpanSum): ApiPriceSpan {
   return { usd: s.priced ? s.usd : null, tokens: s.tokens, unpricedTokens: s.unpriced };
 }
 
-/** Each Claude pool usage row at or before `now`, with its time, its account and its priced tokens. */
+/**
+ * Each Claude pool usage row at or before `now`, with its time, its account and its priced tokens. A
+ * request a raw segment holds twice (two feeds wrote it) counts once, its first row, as it does in
+ * the model, the usage store and a day's summary.
+ */
 function* pricedRows(
   rows: readonly LedgerRow[],
   prices: ReadonlyMap<string, ClaudeApiPrice>,
   now: number
-): Generator<{ at: number; accountId: string; cost: ReturnType<typeof priceRow> }> {
+): Generator<{ at: number; accountId: string | null; cost: ReturnType<typeof priceRow> }> {
+  const counted = new Set<string>();
   for (const row of rows) {
     const use = usageOf(row);
     if (use === null) continue;
+    if (row.kind === "harness-usage") {
+      if (counted.has(row.id)) continue;
+      counted.add(row.id);
+    }
     const at = ledgerRowTime(row);
     if (!(at <= now)) continue;
     yield {
@@ -244,7 +255,7 @@ export function apiPriceByAccount(
   if (prices.size === 0) return null;
   const sums = new Map<string, SpanSum>();
   for (const { at, accountId, cost } of pricedRows(rows, prices, now)) {
-    if (at < now - API_PRICE_WEEK_MS) continue;
+    if (accountId === null || at < now - API_PRICE_WEEK_MS) continue;
     let s = sums.get(accountId);
     if (s === undefined) {
       s = emptySum();

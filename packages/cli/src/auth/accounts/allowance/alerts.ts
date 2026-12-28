@@ -57,8 +57,9 @@ import {
   alertStrategy,
   trajPaths,
 } from "./constants.js";
-import { seedOf, thresholdsDigest, viewsDigest } from "./digest.js";
+import { paceDigest, seedOf, thresholdsDigest, viewsDigest } from "./digest.js";
 import { type DemandModel, demandModel, quantilesOf, sampleDemandPath } from "./forecast.js";
+import { countsPercent, poolPace, shareViews } from "./pool-pace.js";
 import { fnvHex, mulberry32, sampleLognormal } from "./prng.js";
 import { burnRates, demandDigest, localHourFn, profileFor } from "./profile.js";
 import { simulate } from "./simulate.js";
@@ -130,9 +131,10 @@ export function inFractions(v: AccountView): AccountView {
 }
 
 function gapContext(s: AllowanceState, now: Ms, cal: Calendar, cfg: AllowanceConfig): GapContext {
-  const all = accountViews(s, now, cfg);
-  const unit: ForecastUnit = strongBetas(all) ? "cu" : "account-fraction";
-  const views = unit === "cu" ? all : all.map(inFractions);
+  const percent = countsPercent(cfg);
+  const all = percent ? shareViews(s, now, cfg).views : accountViews(s, now, cfg);
+  const unit: ForecastUnit = !percent && strongBetas(all) ? "cu" : "account-fraction";
+  const views = unit === "cu" || percent ? all : all.map(inFractions);
   let end = now + 96 * HOUR_MS;
   for (const v of all) {
     const g = v.windows.find((w) => w.key === v.governing);
@@ -221,7 +223,8 @@ function longestFirst(gs: readonly Gap[]): Gap[] {
  * The burn rates in the simulation's unit. In `cu` they are the ledger's. In
  * `account-fraction` the ledger's cu cannot be put into W, so the long rate is
  * the window rate ρ_win^frac (the forecast's level, §1.7) and the short rate
- * scales it by the ledger's short/long ratio.
+ * scales it by the ledger's short/long ratio. A pool counted in reported percentages takes both
+ * from them: the forecast's level, and the last day's rate.
  */
 function simRates(
   s: AllowanceState,
@@ -230,6 +233,10 @@ function simRates(
   cfg: AllowanceConfig,
   unit: ForecastUnit
 ): BurnRates {
+  if (countsPercent(cfg)) {
+    const { level, rates } = poolPace(s, now, cfg);
+    return { long: level, short: rates.day ?? level };
+  }
   const burn = burnRates(s, now, cal, cfg);
   if (unit === "cu") return burn;
   const frac = windowRates(accountViews(s, now, cfg), now).frac;
@@ -588,7 +595,7 @@ function* cutScan(
 /**
  * ρ_C, the pool's refill throughput in the simulation's unit per hour: Σ over
  * read accounts of the governing window's capacity (1/β_g in cu, 1 in
- * account-fraction) over its length in hours. An account whose governing
+ * account-fraction, its size in shares) over its length in hours. An account whose governing
  * length is unknown adds nothing.
  */
 function refillThroughput(ctx: GapContext): number {
@@ -597,7 +604,7 @@ function refillThroughput(ctx: GapContext): number {
     const g = v.windows.find((w) => w.key === v.governing);
     if (!g || g.lengthMinutes === null || g.lengthMinutes <= 0) continue;
     const beta = ctx.unit === "cu" ? v.beta[g.key]?.value : undefined;
-    const capacity = beta !== undefined && beta > 0 ? 1 / beta : 1;
+    const capacity = beta !== undefined && beta > 0 ? 1 / beta : (v.share ?? 1);
     total += capacity / (g.lengthMinutes / 60);
   }
   return total;
@@ -657,7 +664,10 @@ export interface AccountsNeeded {
 function typicalView(ctx: GapContext): AccountView | null {
   const read = ctx.views.filter((v) => isRead(v) && v.governing !== null);
   if (read.length === 0) return null;
-  const betaOf = (v: AccountView) => (v.governing ? (v.beta[v.governing]?.value ?? 0) : 0);
+  const betaOf = (v: AccountView) => {
+    if (v.share !== undefined) return 1 / v.share;
+    return v.governing ? (v.beta[v.governing]?.value ?? 0) : 0;
+  };
   const sorted = [...read].sort((a, b) => betaOf(a) - betaOf(b));
   return sorted[Math.floor((sorted.length - 1) / 2)] ?? null;
 }
@@ -1032,6 +1042,8 @@ export function* alertsSliced(
   const inputsKey = fnvHex(
     [
       viewsDigest(ctx.views),
+      // Its sizes move without a reading when more transcript time is read.
+      ...(countsPercent(cfg) ? [paceDigest(s, now, cfg)] : []),
       // The demand, not the rate: the rate drifts as time passes on an unchanged ledger.
       rateBin(digest.long),
       rateBin(digest.short),

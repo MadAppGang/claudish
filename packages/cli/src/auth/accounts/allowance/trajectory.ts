@@ -33,6 +33,11 @@
  *   each account's governing window still unused at its next governing reset.
  *   The grid always reaches that reset + 24 h, so it does not depend on the
  *   horizon's length (only on the rng draws a longer grid consumes).
+ * - **In reported percentages** (`countsPercent`, `percentTrajectory`) the
+ *   drawn future is ONE deterministic run at the reported pace, and the pace's
+ *   verdict, the safe pace, the gaps, the takeovers and the accounts needed all
+ *   come from it; the random paths give only the bands and likelihoods. Every
+ *   run starts at the last input, so a clock that moves on changes nothing.
  * - **`sparkline`** is the ONE compact renderer (R21): history then p50, `▒`
  *   where p90 − p10 exceeds 15 % of the scale, `▓` on a projected block, `┊`
  *   at a reset, from a closed glyph set.
@@ -41,9 +46,10 @@
 import { drawCapacity, inFractions } from "./alerts.js";
 import { isStrong } from "./calibrate.js";
 import { accountViews, finishView, isRead, strongBetas } from "./capacity.js";
-import { MIN_PATH_SHARE, alertModelConfig, trajPaths } from "./constants.js";
+import { MIN_PATH_SHARE, PACE_MAX_MULT, alertModelConfig, trajPaths } from "./constants.js";
 import { seedOf } from "./digest.js";
 import { demandModel, quantilesOf, sampleDemandPath } from "./forecast.js";
+import { countsPercent, lastInputAt, poolPace, shareViews } from "./pool-pace.js";
 import { mulberry32 } from "./prng.js";
 import { switchAtOf } from "./request.js";
 import { type SimResult, gridBuckets, simulate } from "./simulate.js";
@@ -134,10 +140,10 @@ function viewAt(
   return { view: finishView({ ...view, windows, observedAt: t }, t), inferred };
 }
 
-/** A view's deliverable in the unit: governing fraction, or cu through β_g. */
+/** A view's deliverable in the unit: governing fraction (times its size in shares), or cu through β_g. */
 function deliverableIn(view: AccountView, unit: ForecastUnit): number {
   const d = view.deliverable ?? 0;
-  if (unit === "account-fraction") return d;
+  if (unit === "account-fraction") return d * (view.share ?? 1);
   const beta = view.governing === null ? undefined : view.beta[view.governing];
   return isStrong(beta) && beta.value > 0 ? d / beta.value : d;
 }
@@ -636,6 +642,178 @@ export function lostAtResetOf(
   return out;
 }
 
+/** Halvings of the safe pace's bracket: from a factor of 2 they leave it under half a percent wide. */
+const PERCENT_SAFE_STEPS = 8;
+
+/**
+ * The highest pace `clean` accepts, where the run at `level` itself decides which side of it the
+ * level is on: over it exactly when that run is not clean. A clean level is doubled, from at least
+ * `refill` (the pace that empties the pool once a week), until a pace is not clean.
+ */
+function safePaceFrom(level: number, refill: number, clean: (pace: number) => boolean): number {
+  let lo = 0;
+  let hi = level;
+  if (!(level > 0) || clean(level)) {
+    lo = level;
+    const from = Math.max(level, refill);
+    let mult = from > level ? 1 : 2;
+    while (mult <= PACE_MAX_MULT && clean(mult * from)) {
+      lo = mult * from;
+      mult *= 2;
+    }
+    if (mult > PACE_MAX_MULT) return lo;
+    hi = mult * from;
+  }
+  for (let i = 0; i < PERCENT_SAFE_STEPS; i++) {
+    const mid = (lo + hi) / 2;
+    if (clean(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The trajectory of a pool counted in reported percentages (see the header). */
+function percentTrajectory(
+  s: AllowanceState,
+  now: Ms,
+  horizonMs: Ms,
+  cal: Calendar,
+  cfg: AllowanceConfig
+): Trajectory {
+  const unit: ForecastUnit = "account-fraction";
+  const current = shareViews(s, now, cfg).views.filter(isRead);
+  const { history, byAccount: historyByAccount } = historyOf(
+    s,
+    current.filter((v) => !v.unread),
+    now,
+    unit
+  );
+  const span = Math.max(0, horizonMs);
+  const end = now + span;
+  const empty: Trajectory = {
+    unit,
+    history,
+    forecast: [],
+    resets: resetsOf(current, now, end),
+    blocked: [],
+    switches: [],
+    lostAtReset: {},
+    historyByAccount,
+  };
+  if (evidenceOf(s, now) === "none" || current.length === 0) return empty;
+
+  // The runs start at the last input, or as far back as still leaves the horizon on the grid.
+  const earliest = Math.min(now, end - cfg.SIM_MAX_STEPS * HOUR_MS);
+  const from = Math.max(lastInputAt(s, now), earliest);
+  const views = shareViews(s, from, cfg).views.filter(isRead);
+  const buckets = gridBuckets(views, from, end - from, cfg);
+  const model = demandModel(s, from, buckets * HOUR_MS, cal, cfg);
+  if (model === null || buckets === 0) return empty;
+  const poolActive = s.poolActive ?? null;
+  const run = (demand: number[]) =>
+    simulate(views, demand, cfg, {
+      now: from,
+      strategy: STRATEGIES[alertModelConfig(cfg).strategy],
+      thread: { account: null, lastSwitchAt: null, contextTokens: null },
+      poolActive,
+      horizonMs: end - from,
+    });
+
+  // The verdict's horizon ends as far after the last input as the drawn one after `now`, and it is
+  // judged by the outages the panel lists: one over before `now` counts in neither.
+  const until = from + span;
+  const at = (pace: number) => run(model.factors.map((f) => pace * f));
+  const weekly = (r: SimResult) =>
+    r.gaps.some((g) => g.kind === "7d" && g.start < until && g.end > now);
+  const drawn = at(model.level);
+  const safe = safePaceFrom(
+    model.level,
+    poolPace(s, from, cfg).total / (WEEK_MS / HOUR_MS),
+    (pace) => !weekly(pace === model.level ? drawn : at(pace))
+  );
+
+  const rng = mulberry32(seedOf(s, from, cfg));
+  const paths = trajPaths(alertModelConfig(cfg));
+  const results: SimResult[] = [];
+  for (let p = 0; p < paths; p++) results.push(run(sampleDemandPath(model, rng)));
+
+  const first = Math.round((hourStart(now) - drawn.start) / HOUR_MS);
+  const forecast: Trajectory["forecast"] = [];
+  for (let k = first; k < buckets && drawn.start + k * HOUR_MS <= end; k++) {
+    forecast.push({
+      at: drawn.start + k * HOUR_MS,
+      q: quantilesOf(results.map((r) => r.remainingCombined[k] ?? 0)),
+      pBlocked: results.filter((r) => r.blocked[k]?.blocked).length / paths,
+    });
+  }
+
+  // A takeover the run has before `now` and no reading has shown yet is due now.
+  const start = views.some((v) => v.account === poolActive) ? poolActive : null;
+  const due = (t: Ms) => Math.max(now, t);
+  const takeovers = allTakeovers(drawn, start, from, end).map(([account, t]) => ({
+    account,
+    at: due(t),
+  }));
+  const exhausted = exhaustedOn(drawn, start, from, end, spentBy(views, cfg))
+    .filter((e) => e.to > now)
+    .map((e) => ({ ...e, from: due(e.from) }));
+  const times = new Map<AccountId, number[]>();
+  for (const r of results) {
+    for (const [account, t] of firstTakeovers(r, start, from, end)) {
+      times.set(account, [...(times.get(account) ?? []), due(t)]);
+    }
+  }
+  const legs = [...firstTakeovers(drawn, start, from, end)].map(([account, t]): [AccountId, Ms] => [
+    account,
+    due(t),
+  ]);
+  const h0 = hourStart(now);
+  const sizes = weekTokensOf(accountViews(s, now, cfg));
+  const outlook = pathOutlook(drawn, results, views, cfg, now, end, unit, until, sizes);
+  return {
+    ...empty,
+    forecast,
+    ...(model.level > 0 ? { safeK: safe / model.level } : {}),
+    pace: { level: model.level, safe },
+    blocked: blockedRuns(results, forecast),
+    ...(takeovers.length > 0 ? { takeovers } : {}),
+    ...(exhausted.length > 0 ? { exhaustedByAccount: exhausted } : {}),
+    switches: switchesOfPath(legs, times, paths, h0, Math.floor((end - h0) / HOUR_MS) + 1),
+    lostAtReset: lostAtResetOf(
+      results,
+      views.filter((v) => !v.unread),
+      cfg
+    ),
+    ...(outlook.gaps.length > 0 ? { gaps: outlook.gaps } : {}),
+    weekUnused: outlook.weekUnused,
+    accountsNeeded: outlook.accountsNeeded,
+    hourly: outlook.hourly,
+  };
+}
+
+/** Each account's governing window in tokens; null while some window's size is not measured. */
+function weekTokensOf(views: readonly AccountView[]): Map<AccountId, number> | null {
+  if (!strongBetas(views)) return null;
+  return new Map(
+    views.map((v) => [
+      v.account,
+      1 / (v.beta[v.governing ?? ""]?.value ?? Number.POSITIVE_INFINITY),
+    ])
+  );
+}
+
+/** Is a window at or past its account's switch-at, as the real rule reads it? */
+function spentBy(views: readonly AccountView[], cfg: Pick<AllowanceConfig, "thresholds">) {
+  const byAccount = new Map(views.map((v) => [v.account, v]));
+  return (account: AccountId, key: string, used: number): boolean => {
+    const v = byAccount.get(account);
+    const slot = v?.windows.find((w) => w.key === key)?.slot;
+    return (
+      v !== undefined && slot !== undefined && used >= switchAtOf(v, slot, cfg.thresholds) - 1e-9
+    );
+  };
+}
+
 export function trajectory(
   s: AllowanceState,
   now: Ms,
@@ -643,6 +821,7 @@ export function trajectory(
   cal: Calendar,
   cfg: AllowanceConfig
 ): Trajectory {
+  if (countsPercent(cfg)) return percentTrajectory(s, now, horizonMs, cal, cfg);
   const all = accountViews(s, now, cfg).filter(isRead);
   const unit: ForecastUnit = strongBetas(all) ? "cu" : "account-fraction";
   const { history, byAccount: historyByAccount } = historyOf(
@@ -710,16 +889,9 @@ export function trajectory(
   const takeovers = rep
     ? allTakeovers(rep.result, rep.from, now, end).map(([account, at]) => ({ account, at }))
     : [];
-  // Spent: the window at or past the account's switch-at, as the real rule reads it.
-  const byAccount = new Map(views.map((v) => [v.account, v]));
-  const spent = (account: AccountId, key: string, used: number) => {
-    const v = byAccount.get(account);
-    const slot = v?.windows.find((w) => w.key === key)?.slot;
-    return (
-      v !== undefined && slot !== undefined && used >= switchAtOf(v, slot, cfg.thresholds) - 1e-9
-    );
-  };
-  const exhaustedByAccount = rep ? exhaustedOn(rep.result, rep.from, now, end, spent) : [];
+  const exhaustedByAccount = rep
+    ? exhaustedOn(rep.result, rep.from, now, end, spentBy(views, cfg))
+    : [];
   // The safe pace: on each of the run's first paths, the highest multiple of its own demand draw
   // with no gap starting inside the horizon (the gaps `pathOutlook` lists), on the same capacity
   // draws; the median over them (`safeOverPaths`). In cu, the rate is that multiple of the
@@ -781,6 +953,10 @@ function lostAtEnd(
  *   to its refill);
  * - `accountsNeeded`: how many accounts like the pool's typical one would serve the path's
  *   unserved demand.
+ *
+ * `until` ends the gaps and the unserved demand (`end` when absent). A path that starts before
+ * `now` is read from `now` on, but for its unserved demand. `weekTokens` puts what is left unused
+ * into tokens where the unit is not: each account's weekly allowance, or null when not all known.
  */
 export function pathOutlook(
   rep: SimResult,
@@ -789,7 +965,9 @@ export function pathOutlook(
   cfg: Pick<AllowanceConfig, "thresholds">,
   now: Ms,
   end: Ms,
-  unit: ForecastUnit
+  unit: ForecastUnit,
+  until: Ms = end,
+  weekTokens: ReadonlyMap<AccountId, number> | null = null
 ): {
   gaps: TrajectoryGap[];
   weekUnused: WeekUnused;
@@ -799,7 +977,7 @@ export function pathOutlook(
   const bucketOf = (at: Ms) => Math.floor((at - rep.start) / HOUR_MS);
   const gaps: TrajectoryGap[] = [];
   for (const g of rep.gaps) {
-    if (g.start >= end) continue;
+    if (g.start >= until || g.end <= now) continue;
     const from = Math.max(now, g.start);
     const open = g.end >= rep.start + rep.buckets * HOUR_MS || g.end > end;
     const to = open ? null : g.end;
@@ -834,52 +1012,63 @@ export function pathOutlook(
   // An unread account's one window is the simulator's assumption, not allowance anyone read.
   const read = views.filter((v) => isRead(v) && !v.unread);
   let unused = 0;
+  let unusedTokens = 0;
   let full = 0;
   const sizes: number[] = [];
   for (const v of read) {
     const g = v.windows.find((w) => w.key === v.governing);
     if (!g) continue;
-    const size = unit === "cu" ? 1 / (v.beta[g.key]?.value ?? 1) : 1;
+    const size = unit === "cu" ? 1 / (v.beta[g.key]?.value ?? 1) : (v.share ?? 1);
     const mark = switchAtOf(v, g.slot, cfg.thresholds);
     const left = rep.leftoverAtReset[v.account] ?? lostAtEnd(rep, v, cfg) ?? 0;
     unused += left * size;
+    unusedTokens += left * (unit === "cu" ? size : (weekTokens?.get(v.account) ?? 0));
     full += mark * size;
     sizes.push(mark * size);
   }
   sizes.sort((a, b) => a - b);
   const typical = sizes.length > 0 ? (sizes[Math.floor(sizes.length / 2)] ?? 0) : 0;
   let deficit = 0;
-  for (let k = 0; k < rep.buckets && rep.start + k * HOUR_MS < end; k++)
+  for (let k = 0; k < rep.buckets && rep.start + k * HOUR_MS < until; k++)
     deficit += rep.unserved[k] ?? 0;
   const add = deficit > 0 && typical > 0 ? Math.min(20, Math.ceil(deficit / typical)) : 0;
+  // Counted in shares, the pace is judged by the week: any weekly gap makes the need the week's.
+  const shares = views.some((v) => v.share !== undefined);
+  const weekGap = shares && rep.gaps.some((g) => g.kind === "7d" && g.start < until);
+  const at = rep.gaps[0]?.kind === "5h" && !weekGap ? "5h" : "week";
   // Per hour of the horizon (at most a week): the drawn path's own decisions, and every path's
   // demand (what it served plus what it could not).
-  const hours = Math.min(rep.buckets, 168, Math.max(0, Math.ceil((end - rep.start) / HOUR_MS)));
+  const first = Math.max(0, bucketOf(hourStart(now)));
+  const start = rep.start + first * HOUR_MS;
+  const hours = Math.max(0, Math.min(rep.buckets - first, 168, Math.ceil((end - start) / HOUR_MS)));
   const served: TrajectoryHourly["served"] = Array.from({ length: hours }, () => []);
   for (const d of rep.decisions) {
-    if (d.account === null || d.cu <= 0 || d.k >= hours) continue;
-    const parts = served[d.k] as { account: AccountId; amount: number }[];
+    const k = d.k - first;
+    if (d.account === null || d.cu <= 0 || k < 0 || k >= hours) continue;
+    const parts = served[k] as { account: AccountId; amount: number }[];
     const prior = parts.find((p) => p.account === d.account);
     if (prior) prior.amount += d.cu;
     else parts.push({ account: d.account, amount: d.cu });
   }
   const demand: TrajectoryHourly["demand"] = { p10: [], p50: [], p90: [] };
   for (let k = 0; k < hours; k++) {
-    const q = quantilesOf(results.map((r) => (r.served[k] ?? 0) + (r.unserved[k] ?? 0)));
+    const q = quantilesOf(
+      results.map((r) => (r.served[first + k] ?? 0) + (r.unserved[first + k] ?? 0))
+    );
     demand.p10.push(q.p10);
     demand.p50.push(q.p50);
     demand.p90.push(q.p90);
   }
   return {
-    hourly: { start: rep.start, served, demand },
+    hourly: { start, served, demand },
     gaps,
     weekUnused: {
       accountsInUse: used.size,
       accounts: read.length,
       unusedShare: full > 0 ? Math.min(1, unused / full) : 0,
-      unusedTokens: unit === "cu" ? unused : null,
+      unusedTokens: unit === "cu" || weekTokens !== null ? unusedTokens : null,
     },
-    accountsNeeded: { add, at: rep.gaps[0]?.kind === "5h" ? "5h" : "week", pace: "long" },
+    accountsNeeded: { add, at, pace: "long" },
   };
 }
 

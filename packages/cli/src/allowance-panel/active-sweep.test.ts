@@ -58,6 +58,9 @@ describe("the spend rate drives the light", () => {
     expect(spendStep(0, 250_000)).toBe(0);
     expect(spendStep(null, 250_000)).toBe(0);
     expect(spendStep(500_000, null)).toBe(spendStep(250_000, 250_000));
+    // Nothing is left at any pace: any use is as far over it as can be.
+    expect(spendStep(0.2, 0)).toBe(4);
+    expect(spendStep(0, 0)).toBe(0);
     expect(isSpending(0)).toBe(false);
     expect(isSpending(Number.NaN)).toBe(false);
     expect(isSpending(3)).toBe(true);
@@ -159,24 +162,41 @@ describe("the account in use's block on the panel", () => {
     for (let f = 0; f <= 80; f += 3) expect(textOf(panel(view, f)[row]!)).toBe(textOf(still[row]!));
   });
 
+  /** The colour of the light's head in account 1's lane. */
+  const headColour = (view: AllowanceView) => {
+    for (let f = 0; f <= 120; f++) {
+      const lines = panel(view, f);
+      const lane = lines[laneIndex(lines, 1, "work")]!;
+      const head = lane.find(
+        (p): p is PaneSegment => typeof p !== "string" && p.bold === true && p.text === "━"
+      );
+      if (head) return head.color;
+    }
+    return undefined;
+  };
+
   test("the light takes the pace verdict's colour above safe pace, the account's own at or below", () => {
-    const headColour = (view: AllowanceView) => {
-      for (let f = 0; f <= 120; f++) {
-        const lines = panel(view, f);
-        const lane = lines[laneIndex(lines, 1, "work")]!;
-        const head = lane.find(
-          (p): p is PaneSegment => typeof p !== "string" && p.bold === true && p.text === "━"
-        );
-        if (head) return head.color;
-      }
-      return undefined;
-    };
     const fast = warnView();
     expect(fast.rate.short!).toBeGreaterThan(fast.rate.safe! * 1.2);
     expect(headColour(fast)).toBe(c.bad);
     const fine = warnView();
     fine.rate.short = fine.rate.safe! * 0.8;
     expect(headColour(fine)).toBe(profileColor(1, c));
+  });
+
+  test("in percent, a safe pace of 0 is over by any use; one not known leaves the light calm", () => {
+    const inShares = (safe: number | null): AllowanceView => ({
+      ...warnView(),
+      usageReadTo: GOLDEN_NOW,
+      percentReadAt: GOLDEN_NOW,
+      paceShare: { day: 0.2, week: 0.41, safe, hiddenUpTo: 0 },
+    });
+    expect(headColour(inShares(0))).toBe(c.bad);
+    expect(headColour(inShares(null))).toBe(profileColor(1, c));
+    // In tokens a safe pace of 0 is one not known.
+    const tokens = warnView();
+    tokens.rate.safe = 0;
+    expect(headColour(tokens)).toBe(profileColor(1, c));
   });
 
   test("idle: nothing changes between frames, and the block is drawn as without a frame", () => {

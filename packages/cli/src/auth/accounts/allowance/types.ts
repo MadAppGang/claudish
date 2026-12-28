@@ -69,7 +69,8 @@ export type AllowanceEvent =
       /** `requestId:attempt:account`. */
       id: string;
       at: Ms;
-      account: AccountId;
+      /** null: an account of the pool, not known which. Only the pool's demand takes it. */
+      account: AccountId | null;
       session: SessionKey | null;
       model: string;
       tokens: TokenCounts;
@@ -132,7 +133,8 @@ export type AllowanceEvent =
       id: string;
       /** The hour's start. */
       hour: Ms;
-      account: AccountId;
+      /** null: as on a `response`. */
+      account: AccountId | null;
       session: SessionKey | null;
       model: string;
       n: number;
@@ -302,6 +304,8 @@ export interface HourBucket {
   /** The hour's start. */
   hour: Ms;
   cu: number;
+  /** The part of `cu` an account of the pool served and which one is not known; absent = none. */
+  noAccountCu?: number;
   n: number;
   /** Minutes of the hour the POOL was unavailable (§1.4), at most 60. */
   censoredMinutes: number;
@@ -348,9 +352,25 @@ export interface AllowanceState {
    * Per login item, its observation runs in time order: one account held from
    * `from` to `to`, observed at most ITEM_RUN_GAP_MS apart (a `switch` closes
    * the run at the switch). Claude calibration counts a span only inside a run
-   * of its account. Absent = none observed.
+   * of its account, cut to the item's `readIntervals` and the `readDays`. Absent = none observed.
    */
   itemRuns?: Record<string, ItemRun[]>;
+  /**
+   * Per login item, the time in which every record of its transcripts was read.
+   * Set by the shell, never folded, and never past the rows folded so far.
+   * Absent, or without the item: none of the item's use is known to be complete.
+   */
+  readIntervals?: Record<string, { from: Ms; to: Ms }>;
+  /**
+   * The closed days in which every record of every login item's transcripts was read, as spans of
+   * whole UTC days, ascending and apart. Set by the shell, never folded. Absent = none.
+   */
+  readDays?: { from: Ms; to: Ms }[];
+  /**
+   * The hours whose use is not known (`unknown.ts`), as spans of whole UTC hours, ascending and
+   * apart. Set by the shell, never folded. Absent = every hour is known.
+   */
+  unknown?: { from: Ms; to: Ms }[];
 }
 
 /** One stretch of time a login item was observed holding one account. */
@@ -371,6 +391,8 @@ export interface UsageGrid {
   hours: number;
   /** Every account in the state, each with `hours` cells; ordering is the shell's. */
   accounts: { account: AccountId; order: number; enabled: boolean; cu: number[] }[];
+  /** The pool's use no account is known to have served, `hours` cells: in no account's cells. */
+  noAccountCu: number[];
   /**
    * Minutes of each cell the POOL had no eligible account, `hours` cells, at
    * most 60: the sealed minutes plus an interval still open, up to `now`.
@@ -378,6 +400,8 @@ export interface UsageGrid {
   censoredMinutes: number[];
   /** The first recorded ledger hour (`recordedFrom`), clamped up to `start`; null with none. */
   coveredFrom: Ms | null;
+  /** Runs `[first cell, cells]` whose use is not known: their `cu` is only what was read of it. */
+  unknown: [number, number][];
 }
 
 export type Semantics = "fixed-start" | "sliding" | "unknown";
@@ -446,6 +470,12 @@ export interface AccountView {
   sizing?: "measured" | "peer" | "assumed";
   /** A quota rejection's `exhaustedUntil` (state.json): the simulator serves nothing before it. */
   exhaustedUntil?: Ms;
+  /**
+   * Its weekly allowance against the pool's largest plan's (`relativeSizes`), set only where the
+   * pool is counted in reported percentages (`pool-pace.ts`): demand and capacity are then in weekly
+   * allowances of that plan, and `beta` is empty.
+   */
+  share?: number;
   /**
    * Never read: its one window is the simulator's assumption (`sizeViews`), so
    * the report shows no window, history or lost share for it.
@@ -776,7 +806,10 @@ export interface AlertsResult {
 // Step 9: trajectory and contributions (§1.10).
 
 export interface Trajectory {
-  /** `cu` when every β is at least coarse, else `account-fraction` (equal-size accounts). */
+  /**
+   * `cu` when every β is at least coarse, else `account-fraction`: equal-size accounts, or in a
+   * pool counted in reported percentages weekly allowances of its largest plan.
+   */
   unit: ForecastUnit;
   /**
    * The highest multiplier of the drawn path's demand with no gap inside the horizon, on the
@@ -784,6 +817,12 @@ export interface Trajectory {
    * no path was simulated.
    */
   safeK?: number;
+  /**
+   * In a pool counted in reported percentages (`pool-pace.ts`): the pace the drawn path runs at
+   * and the highest one with no weekly gap before the horizon, per hour, in weekly allowances of
+   * the largest plan. `level > safe` exactly when `gaps` has a weekly one.
+   */
+  pace?: { level: number; safe: number };
   /** In `cu`: `safeK` × the drawn path's mean demand per hour, the safe pace in tokens per hour. */
   safeRate?: number;
   /** One point per hour, oldest first, ending at `now`: Σ deliverable from each account's latest reading then. */

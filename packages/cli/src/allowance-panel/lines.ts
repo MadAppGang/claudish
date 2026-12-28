@@ -24,6 +24,12 @@ export function lineCells(line: readonly (string | PaneSegment)[]): number {
   return n;
 }
 
+/**
+ * A cell of a chart or a strip whose hours' use is not known, drawn dim: unlike a blank or `·` (no
+ * use) and a block (use).
+ */
+export const NO_DATA_MARK = "╌";
+
 /** Whether `text` is only drawn marks (box, block and geometric glyphs) and blanks; a `·` is text. */
 export function isGraphic(text: string): boolean {
   return /^[\s\u2500-\u25FF]*$/u.test(text);

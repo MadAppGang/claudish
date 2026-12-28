@@ -18,6 +18,7 @@
 
 import { accountViews, feasible, isRead, overlayReadings, requestCostCu } from "./capacity.js";
 import { forecast } from "./forecast.js";
+import { countsPercent, inShares, shareViews } from "./pool-pace.js";
 import { hourStart } from "./step.js";
 import { assess, switchCostCu } from "./strategies/lookahead.js";
 import { STRATEGIES } from "./strategies/strategy.js";
@@ -76,9 +77,20 @@ function decisionInput(s: AllowanceState, req: ChooseRequest, cfg: AllowanceConf
 /**
  * In `account-fraction` the forecast's demand is in governing-window fractions,
  * so the plan reads every window in fractions too (β 1, no κ): it never mixes a
- * prior β's cu with a W demand. The decision keeps the real views.
+ * prior β's cu with a W demand. The decision keeps the real views. The Claude pool's demand is in
+ * weekly allowances of its largest plan, so its views carry their sizes (`inShares`).
  */
-function inUnit(views: readonly AccountView[], unit: Forecast["unit"]): AccountView[] {
+function inUnit(
+  s: AllowanceState,
+  views: readonly AccountView[],
+  unit: Forecast["unit"],
+  now: number,
+  cfg: AllowanceConfig
+): AccountView[] {
+  if (countsPercent(cfg)) {
+    const { sizes } = shareViews(s, now, cfg);
+    return views.map((v) => inShares(v, sizes[v.account] ?? 1, now));
+  }
   if (unit === "cu") return [...views];
   return views.map((v) => ({ ...v, beta: {}, kappa: {} }));
 }
@@ -109,7 +121,7 @@ export function planFor(
   return strategy.plan(
     {
       ...input,
-      views: inUnit(input.views, f.unit),
+      views: inUnit(s, input.views, f.unit, req.now, cfg),
       forecastKey: f.key,
       withLambda: true,
       demand: { d75: demandFrom(f, req.now, f.scale75), d90: demandFrom(f, req.now, f.scale90) },

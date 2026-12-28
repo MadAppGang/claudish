@@ -22,6 +22,7 @@ let dir: string;
 let config: string;
 let accountsDir: string;
 let oldAccounts: string | undefined;
+let oldZone: string;
 let serial = 0;
 
 /**
@@ -136,6 +137,10 @@ beforeEach(() => {
   accountsDir = join(dir, "accounts");
   mkdirSync(accountsDir);
   oldAccounts = process.env.CLAUDISH_ACCOUNTS_DIR;
+  // The forecast follows the local hours of the week; the baseline was recorded in UTC.
+  // The zone is put back by name: with TZ deleted, Bun reads the machine's zone.
+  oldZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  process.env.TZ = "UTC";
   process.env.CLAUDISH_ACCOUNTS_DIR = accountsDir;
   setConfigFileOverride(config);
   writeFileSync(
@@ -181,6 +186,7 @@ afterEach(async () => {
   _resetLedgerWriterForTests();
   if (oldAccounts === undefined) delete process.env.CLAUDISH_ACCOUNTS_DIR;
   else process.env.CLAUDISH_ACCOUNTS_DIR = oldAccounts;
+  process.env.TZ = oldZone;
   rmSync(dir, { recursive: true, force: true });
 });
 

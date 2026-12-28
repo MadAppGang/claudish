@@ -26,6 +26,8 @@ import type {
   SwitchAtValues,
 } from "./view.js";
 
+const HOUR_MS = 3_600_000;
+
 /** The display caps (characters). */
 const LABEL_MAX = 40;
 const PLAN_MAX = 40;
@@ -389,23 +391,49 @@ function hourlyOf(raw: unknown, byId: Numbering): AllowanceHourly | null {
 
 /**
  * The report's `usage` → the view's `pastUse`: the ledger's tokens per hour, summed over every
- * account it lists. An account the view does not list counts too: its use is in the forecast's
- * level. A cell that is no positive number adds nothing; null when absent or its start does not decode.
+ * account it lists and the use of no known account. An account the view does not list counts too:
+ * all of it is in the rates and the forecast's level. A cell that is no positive number adds nothing; null when absent or its start does not decode.
  */
 function pastUseOf(raw: unknown): AllowanceView["pastUse"] {
   if (raw === null || typeof raw !== "object") return null;
-  const r = raw as { start?: unknown; stepHours?: unknown; accounts?: unknown };
+  const r = raw as {
+    start?: unknown;
+    stepHours?: unknown;
+    accounts?: unknown;
+    noAccount?: unknown;
+  };
   const start = typeof r.start === "string" ? time(r.start) : null;
   if (start === null || r.stepHours !== 1 || !Array.isArray(r.accounts)) return null;
   const used: number[] = [];
+  const add = (i: number, v: unknown) => {
+    const tokens = typeof v === "number" ? num(v) : null;
+    used[i] = (used[i] ?? 0) + Math.max(0, tokens ?? 0);
+  };
   for (const a of r.accounts as ({ cu?: unknown } | null)[]) {
-    if (!Array.isArray(a?.cu)) continue;
-    a.cu.forEach((v: unknown, i) => {
-      const tokens = typeof v === "number" ? num(v) : null;
-      used[i] = (used[i] ?? 0) + Math.max(0, tokens ?? 0);
-    });
+    if (Array.isArray(a?.cu)) a.cu.forEach((v: unknown, i) => add(i, v));
+  }
+  if (Array.isArray(r.noAccount)) {
+    for (const pair of r.noAccount as unknown[]) {
+      if (Array.isArray(pair) && pair[0] in used) add(pair[0], pair[1]);
+    }
   }
   return { start, used };
+}
+
+/** The report's `usage.unknown` → the view's `unknownUse`; undefined when there is none. */
+function unknownUseOf(raw: unknown): AllowanceView["unknownUse"] {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const r = raw as { start?: unknown; stepHours?: unknown; unknown?: unknown };
+  const start = typeof r.start === "string" ? time(r.start) : null;
+  if (start === null || r.stepHours !== 1 || !Array.isArray(r.unknown)) return undefined;
+  const spans = r.unknown.flatMap((run: unknown) => {
+    const [cell, count] = Array.isArray(run) ? run.map((v) => num(v)) : [];
+    if (cell === null || cell === undefined || cell < 0) return [];
+    if (count === null || count === undefined || count <= 0) return [];
+    const from = start + cell * HOUR_MS;
+    return [{ from, to: from + count * HOUR_MS }];
+  });
+  return spans.length > 0 ? spans : undefined;
 }
 
 /** The report's account ids in the order `view` lists its accounts (by account number). */
@@ -437,6 +465,19 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
       weekHours: num((burn as { weekHours?: number | null } | null)?.weekHours),
       safe: num(burn?.sustainable),
     },
+    ...(report.burn.pool !== undefined
+      ? {
+          paceShare: {
+            week: num(report.burn.pool.week),
+            day: num(report.burn.pool.day),
+            safe: num(report.burn.pool.safe),
+            hiddenUpTo: num(report.burn.pool.hiddenUpTo),
+          },
+          percentReadAt: report.burn.reportedTo ? time(report.burn.reportedTo) : null,
+        }
+      : {}),
+    ...(report.burn.readTo !== undefined ? { usageReadTo: time(report.burn.readTo) } : {}),
+    ...(report.burn.sized !== undefined ? { usageSized: report.burn.sized } : {}),
     accounts: inPriorityOrder(accountsOf(report.accounts)),
     pool: {
       remaining: num(report.combined.remainingNow),
@@ -500,11 +541,18 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
     view.priorityPinned = true;
   const series = trajectory as { hourly?: unknown; hourlyFraction?: unknown };
   const hourly = hourlyOf(series.hourly ?? series.hourlyFraction, byId);
-  if (hourly !== null) view.hourly = hourly;
-  // With a day or more of ledger, a forecast in tokens takes its level from the ledger, not the windows.
+  const inTokens = series.hourly !== undefined && series.hourly !== null;
+  // Only the Claude pool's past is in tokens beside a forecast in shares: the chart must know.
+  if (hourly !== null)
+    view.hourly =
+      view.paceShare !== undefined && !inTokens ? { ...hourly, inShares: true } : hourly;
+  // With a day or more of ledger, a forecast in tokens takes its level from the ledger, not the
+  // windows; the Claude pool's past is this machine's tokens whatever its forecast is in.
   const fromLedger = report.evidence === "partial" || report.evidence === "full";
-  if (fromLedger && series.hourly !== undefined && series.hourly !== null)
+  if (fromLedger && (inTokens || view.paceShare !== undefined))
     view.pastUse = pastUseOf(report.usage);
+  const unknownUse = unknownUseOf(report.usage);
+  if (unknownUse) view.unknownUse = unknownUse;
   const horizonHours = num(report.horizonHours);
   if (horizonHours !== null) view.horizonHours = horizonHours;
   const weekUnused = weekUnusedOf((trajectory as { weekUnused?: unknown }).weekUnused);

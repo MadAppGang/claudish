@@ -66,8 +66,18 @@ const usage: AllowanceEvent[] = [
   snapshot(T + 2 * H, 0.7),
 ];
 
-const betaOf = (events: AllowanceEvent[], cfg: AllowanceConfig) =>
-  calibration(observeAll(initialState(), events, cfg), A, cfg).beta["len:10080"] ?? null;
+type Read = Record<string, { from: number; to: number }>;
+const ALL_READ: Read = { [ITEM]: { from: T - 24 * H, to: T + 24 * H } };
+
+const betaOf = (
+  events: AllowanceEvent[],
+  cfg: AllowanceConfig,
+  readIntervals: Read = ALL_READ,
+  readDays?: { from: number; to: number }[]
+) => {
+  const state = observeAll(initialState(), events, cfg);
+  return calibration({ ...state, readIntervals, readDays }, A, cfg).beta["len:10080"] ?? null;
+};
 
 describe("Claude calibration counts only spans its login item's observations cover", () => {
   test("covered by observations at most 2 h apart that name the account: W is learned", () => {
@@ -118,12 +128,46 @@ describe("Claude calibration counts only spans its login item's observations cov
     expect(beta?.value).toBeCloseTo(0.02 / 1_000_000, 12);
   });
 
+  test("an item with no read interval is trusted nowhere, whatever its observations", () => {
+    const events = [seen(T - M, A), seen(T + 50 * M, A), seen(T + 2 * H + M, A), ...usage];
+    expect(betaOf(events, CLAUDE, {})).toBeNull();
+    expect(betaOf(events, CLAUDE, { ffffffff: { from: 0, to: T + 24 * H } })).toBeNull();
+  });
+
+  test("a day read in full is read time for every item, and one with the interval it meets", () => {
+    const events = [seen(T - M, A), seen(T + 50 * M, A), seen(T + 2 * H + M, A), ...usage];
+    const whole = betaOf(events, CLAUDE);
+    const day = { from: T - 20 * H, to: T + 90 * M };
+    expect(betaOf(events, CLAUDE, {}, [{ from: day.from, to: T + 3 * H }])).toEqual(whole);
+    // The use of both hours lies across the end of the day and the start of the interval.
+    const rest = { [ITEM]: { from: day.to, to: T + 24 * H } };
+    expect(betaOf(events, CLAUDE, rest, [day])).toEqual(whole);
+    expect(betaOf(events, CLAUDE, rest)).toBeNull();
+    // Time between them that nobody read is not bridged.
+    expect(betaOf(events, CLAUDE, rest, [{ ...day, to: T + 50 * M }])).toBeNull();
+  });
+
+  test("use after the time read is not sized: the span is cut at the interval's end", () => {
+    // The second hour's record is not read yet, so its rise stands against no tokens.
+    const events = [
+      seen(T - M, A),
+      seen(T + H + M, A),
+      seen(T + 2 * H + M, A),
+      ...usage.filter((e) => !(e.kind === "response" && e.at > T + H)),
+    ];
+    const read = { [ITEM]: { from: T - H, to: T + H + M } };
+    // The rise of the read hour over its 1M tokens.
+    expect(betaOf(events, CLAUDE, read)?.value).toBeCloseTo(0.1 / 1_000_000, 12);
+    // Trusted whole, the same readings size the account at half that or less.
+    expect(betaOf(events, CLAUDE)?.value).toBeGreaterThan(0.19 / 1_000_000);
+  });
+
   test("Codex needs no coverage: every span counts, as before", () => {
     const codex = usage.map((e) =>
       e.kind === "response"
         ? { ...e, tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0 } }
         : e
     );
-    expect(betaOf(codex, CODEX)).not.toBeNull();
+    expect(betaOf(codex, CODEX, {})).not.toBeNull();
   });
 });

@@ -12,6 +12,10 @@
  *   `ℓ = w·ℓ_hist + (1 − w)·24·ρ_win^cu`, `w = days/7`. `full`: `ℓ_hist`. In
  *   `account-fraction` the ledger's cu cannot be put into W, so at every level
  *   the ledger gives only the SHAPE and the level is `24·ρ_win^frac` (W/day).
+ *   The Claude pool is always counted so, from the percentages its accounts
+ *   report (`poolPace`): the week's reported use, unrounded, is its level, its spread comes from
+ *   the reported days (`poolSpread`), and the ledger's shape is that of the hours of the day
+ *   (`profileFor`).
  * - **Paths.** Each joint path draws a level multiplier `exp(N(−v/2, v))`, one
  *   day factor per local day `LogNormal(−σ²/2, σ²)`, and per hour `A ~ Bern(π_h)`
  *   and `M ~ Gamma(ν_m, mean μ_h)`, `μ_h = m_h/π_h`. The quantiles and the
@@ -20,6 +24,7 @@
 
 import { accountViews, strongBetas, windowRates } from "./capacity.js";
 import { forecastKey, seedOf } from "./digest.js";
+import { countsPercent, poolPace, poolSpread, shareViews } from "./pool-pace.js";
 import { type Rng, mulberry32, sampleBernoulli, sampleGamma, sampleLognormal } from "./prng.js";
 import { localHourFn, profileFor, rateSpans } from "./profile.js";
 import { evidenceOf, hourOf, ledgerDays } from "./state.js";
@@ -102,6 +107,15 @@ function levelFor(
   return { level: windowLevel, weight };
 }
 
+/** `cu` when every size is measured, and never in a pool counted in reported percentages. */
+function unitOf(
+  evidence: Forecast["evidence"],
+  views: readonly AccountView[],
+  percent: boolean
+): ForecastUnit {
+  return !percent && evidence !== "none" && strongBetas(views) ? "cu" : "account-fraction";
+}
+
 /**
  * The demand model a forecast samples (§1.7): per bucket from `hourOf(now)`
  * its mean, P(active) and local day, and the level and day-factor variances.
@@ -113,6 +127,9 @@ export interface DemandModel {
   evidence: Forecast["evidence"];
   unit: ForecastUnit;
   hours: { start: Ms; day: number; mean: number; pi: number; mu: number }[];
+  /** The mean per hour before the profile, and the profile's factor of each hour: `mean` is their product. */
+  level: number;
+  factors: number[];
   /** The level's log-variance v. */
   levelVariance: number;
   /** σ², the day factor's log-variance. */
@@ -129,8 +146,9 @@ export function demandModel(
   cfg: AllowanceConfig
 ): DemandModel | null {
   const evidence = evidenceOf(s, now);
-  const views = accountViews(s, now, cfg);
-  const unit: ForecastUnit = evidence !== "none" && strongBetas(views) ? "cu" : "account-fraction";
+  const percent = countsPercent(cfg);
+  const views = percent ? shareViews(s, now, cfg).views : accountViews(s, now, cfg);
+  const unit = unitOf(evidence, views, percent);
   const steps = Math.ceil(horizonMs / HOUR_MS);
   if (evidence === "none" || !(steps > 0)) return null;
 
@@ -140,7 +158,7 @@ export function demandModel(
   const rate = { frac: sig3(raw.frac), cu: raw.cu === null ? null : sig3(raw.cu) };
   // Closed hours only: the open hour moves the displayed rates, never the forecast (keyed by hour).
   const week = rateSpans(s, hourOf(now)).week;
-  const { level, weight } = levelFor(
+  const { level: windowed, weight } = levelFor(
     evidence,
     unit,
     week === null ? null : 24 * week,
@@ -149,20 +167,28 @@ export function demandModel(
     ledgerDays(s, nowH),
     elapsedDays(views, nowH)
   );
+  const pace = percent ? poolPace(s, now, cfg) : null;
+  const level = pace ? pace.level : windowed / 24;
+  const spread = pace
+    ? poolSpread(s, pace, cfg)
+    : { dayVariance: profile.dayVariance, levelVariance: profile.dayVariance / weight };
   const local = localHourFn(cal);
   const hours = Array.from({ length: steps }, (_, k) => {
     const start = nowH + k * HOUR_MS;
     const at = local(start);
-    const mean = (level / 24) * (profile.factors[at.how] ?? 1);
+    const factor = profile.factors[at.how] ?? 1;
+    const mean = level * factor;
     const pi = profile.active[at.how] ?? 1;
-    return { start, day: at.day, mean, pi, mu: mean / pi };
+    return { start, day: at.day, factor, mean, pi, mu: mean / pi };
   });
   return {
     evidence,
     unit,
-    hours,
-    levelVariance: profile.dayVariance / weight,
-    dayVariance: profile.dayVariance,
+    hours: hours.map(({ factor: _factor, ...h }) => h),
+    level,
+    factors: hours.map((h) => h.factor),
+    levelVariance: spread.levelVariance,
+    dayVariance: spread.dayVariance,
     magnitudeShape: profile.magnitudeShape,
   };
 }
@@ -234,8 +260,7 @@ export function* forecastSliced(
   const model = demandModel(s, now, horizonMs, cal, cfg);
   if (model === null) {
     const evidence = evidenceOf(s, now);
-    const unit: ForecastUnit =
-      evidence !== "none" && strongBetas(accountViews(s, now, cfg)) ? "cu" : "account-fraction";
+    const unit = unitOf(evidence, accountViews(s, now, cfg), countsPercent(cfg));
     return { evidence, unit, buckets: [], cumulative: [], scale75: 1, scale90: 1, paths: 0, key };
   }
   yield;

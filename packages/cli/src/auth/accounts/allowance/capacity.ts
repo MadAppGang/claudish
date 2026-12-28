@@ -22,9 +22,9 @@
 
 import { calibration, isStrong, liveTracks } from "./calibrate.js";
 import { classifySemantics } from "./semantics.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
-  AccountTrack,
   AccountView,
   AllowanceConfig,
   AllowanceState,
@@ -79,7 +79,7 @@ function resetInferred(
  * hourly. Without β everything is spread uniformly.
  */
 function slidingWindow(
-  track: AccountTrack,
+  served: readonly { at: Ms; cu: number }[],
   base: Omit<ViewWindow, "remaining" | "resetAt" | "provenance" | "rejected" | "releases">,
   head: { at: Ms; usedFraction: number; rejected: boolean },
   beta: Estimate | undefined,
@@ -99,7 +99,7 @@ function slidingWindow(
   const releases: { at: Ms; amount: number }[] = [];
   let local = 0;
   if (beta) {
-    for (const s of track.served) {
+    for (const s of served) {
       if (s.at <= head.at - L || s.at > head.at) continue;
       const amount = beta.value * s.cu;
       local += amount;
@@ -151,7 +151,7 @@ export function accountView(
     };
     const beta = cal.beta[w.key];
     if (semantics === "sliding") {
-      windows.push(slidingWindow(track, base, head, beta, now));
+      windows.push(slidingWindow(tokenUse(state).served[account] ?? [], base, head, beta, now));
     } else if (head.resetAt !== null && head.resetAt <= now) {
       windows.push(resetInferred(base, head.resetAt, now, driftPerHour(beta, cal.externalPerHour)));
     } else {
@@ -197,7 +197,8 @@ function ownMeasurement(e: Estimate | undefined): boolean {
   return isStrong(e) && e.quality !== "peer" && e.quality !== "assumed" && e.value > 0;
 }
 
-function median(values: readonly number[]): number | null {
+/** The middle value, or the mean of the two middle ones; null of none. */
+export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const v = [...values].sort((a, b) => a - b);
   const mid = v.length / 2;
@@ -441,7 +442,8 @@ export interface Combined {
  * Combined immediate capacity: `Σ_a min_w r_{a,w}/β_{a,w}` in cu, summed across
  * accounts and never across nested windows. With any β below coarse the unit is
  * `account-fraction` for EVERY account (`Σ_a min_w r_{a,w}`), assuming
- * equal-size accounts. Unread accounts count nothing.
+ * equal-size accounts; views counted in shares (`share`) count each account at its size. Unread
+ * accounts count nothing.
  */
 export function combinedNow(
   views: readonly AccountView[],
@@ -450,6 +452,7 @@ export function combinedNow(
 ): Combined {
   const read = views.filter(isRead);
   const cu = strongBetas(read);
+  const inShares = read.length > 0 && read.every((v) => v.share !== undefined);
   let value = 0;
   for (const v of read) {
     let least = Number.POSITIVE_INFINITY;
@@ -457,7 +460,11 @@ export function combinedNow(
       const r = Math.max(0, (w.remaining ?? 0) - (1 - (fullOf ? fullOf(v, w) : 1)));
       least = Math.min(least, cu ? r / (v.beta[w.key]?.value ?? 1) : r);
     }
-    if (Number.isFinite(least)) value += least;
+    if (Number.isFinite(least)) value += least * (v.share ?? 1);
+  }
+  if (inShares) {
+    const equal = read.every((v) => v.share === 1);
+    return { value, unit: "account-fraction", assumption: equal ? "equal-capacity" : null };
   }
   return cu
     ? { value, unit: "cu", assumption: null }
@@ -566,22 +573,17 @@ export function typicalCapacity(views: readonly AccountView[]): number | null {
     .filter(isRead)
     .map((v) => (v.governing === null ? undefined : v.beta[v.governing]))
     .filter((e): e is Estimate => isStrong(e) && e.value > 0)
-    .map((e) => e.value)
-    .sort((a, b) => a - b);
-  if (betas.length === 0) return null;
-  const mid = betas.length / 2;
-  const median =
-    betas.length % 2 === 1
-      ? (betas[Math.floor(mid)] ?? 0)
-      : ((betas[mid - 1] ?? 0) + (betas[mid] ?? 0)) / 2;
-  return median > 0 ? 1 / median : null;
+    .map((e) => e.value);
+  const typical = median(betas);
+  return typical !== null && typical > 0 ? 1 / typical : null;
 }
 
 /**
  * The window rates of §1.7 (`window-only` evidence), from each account's
  * governing window: the pool's used share `Σ u_g` over the longest elapsed
  * span, elapsed = now − (R_g − L_g) in hours (at least 15 min). `frac` in W/h
- * with no β; `cu` in cu/h only when every β is at least coarse, else null.
+ * with no β, an account counted in shares at its share; `cu` in cu/h only when
+ * every β is at least coarse, else null.
  */
 export function windowRates(
   views: readonly AccountView[],
@@ -601,7 +603,7 @@ export function windowRates(
     if (!g || g.remaining === null || g.resetAt === null || L === null) continue;
     const elapsedH = Math.max(0.25, (now - (g.resetAt - L)) / HOUR_MS);
     const used = 1 - g.remaining;
-    usedFrac += used;
+    usedFrac += used * (v.share ?? 1);
     if (usedCu !== null) usedCu += used / (v.beta[g.key]?.value ?? 1);
     spanH = Math.max(spanH, elapsedH);
   }

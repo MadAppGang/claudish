@@ -27,11 +27,14 @@
  *   that is more than 3× the fitted drift raises `recalibrate` and halves the
  *   weight of every span closed before it (a mid-week plan change).
  * - **κ** per shorter window s against the governing window g: ΣΔu_s / ΣΔu_g
- *   over readings taken together inside one epoch of each; `calibrated` once
+ *   over readings taken together inside one epoch of each, a time inside a run of
+ *   unchanged readings counting as one of them; `calibrated` once
  *   ΣΔu_g ≥ KAPPA_MIN_LONG and ΣΔu_s ≥ CAL_MIN_DELTA.
  */
 
 import { classifySemantics, epochOf } from "./semantics.js";
+import { unchanged } from "./state.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
   AccountTrack,
@@ -117,31 +120,53 @@ type Covers = (t0: Ms, t1: Ms) => boolean;
 
 const ALWAYS: Covers = () => true;
 
+/** The time in which a login item's transcripts were read, ascending and apart. */
+function readSpans(state: AllowanceState, item: string): { from: Ms; to: Ms }[] {
+  const interval = state.readIntervals?.[item];
+  const out: { from: Ms; to: Ms }[] = [];
+  const all = [...(state.readDays ?? []), ...(interval ? [interval] : [])]
+    .filter(({ from, to }) => to > from)
+    .sort((a, b) => a.from - b.from);
+  for (const { from, to } of all) {
+    const last = out[out.length - 1];
+    if (last && from <= last.to) last.to = Math.max(last.to, to);
+    else out.push({ from, to });
+  }
+  return out;
+}
+
 /**
  * Where all of an account's use was seen. Codex: everywhere (every request is
  * claudish's). Claude: only inside an observation run of the account
- * (`itemRuns`): elsewhere Claude Code may have spent the account on its own
- * login with no transcript row attributed, and a span there reads that use as
- * a tiny W.
+ * (`itemRuns`), cut to the time its login item's transcripts were read
+ * (`readIntervals` and `readDays`; neither: nowhere). Elsewhere Claude Code may have
+ * spent the account on its own login with no transcript row attributed, and a
+ * span there reads that use as a tiny W.
  */
 function coverageOf(state: AllowanceState, account: AccountId, cfg: AllowanceConfig): Covers {
   if (!coverageGated(cfg)) return ALWAYS;
-  const runs = Object.values(state.itemRuns ?? {})
-    .flat()
-    .filter((r) => r.account === account && r.to > r.from);
+  const runs = Object.entries(state.itemRuns ?? {}).flatMap(([item, itemRuns]) => {
+    const read = readSpans(state, item);
+    return itemRuns
+      .filter((r) => r.account === account)
+      .flatMap((r) =>
+        read.map(({ from, to }) => ({ from: Math.max(r.from, from), to: Math.min(r.to, to) }))
+      )
+      .filter((r) => r.to > r.from);
+  });
   return (t0, t1) => runs.some((r) => r.from <= t0 && t1 <= r.to);
 }
 
-/** Do calibration spans count only inside the account's observation runs (the Claude pool)? */
+/** Do calibration spans count only inside the account's read observation runs (the Claude pool)? */
 function coverageGated(cfg: Pick<AllowanceConfig, "provider">): boolean {
   return cfg.provider === "anthropic";
 }
 
 /** cu served in (t0, t1], by prefix sums over the account's served list. */
-function cuCounter(track: AccountTrack): (t0: Ms, t1: Ms) => number {
-  const times = track.served.map((s) => s.at);
+function cuCounter(served: readonly { at: Ms; cu: number }[]): (t0: Ms, t1: Ms) => number {
+  const times = served.map((s) => s.at);
   const cum: number[] = [0];
-  for (const s of track.served) cum.push((cum[cum.length - 1] ?? 0) + s.cu);
+  for (const s of served) cum.push((cum[cum.length - 1] ?? 0) + s.cu);
   // Number of entries with at ≤ t.
   const upTo = (t: Ms) => {
     let lo = 0;
@@ -443,7 +468,7 @@ function ownCalibration(
   track: AccountTrack,
   cfg: AllowanceConfig
 ): OwnCalibration {
-  const cuBetween = cuCounter(track);
+  const cuBetween = cuCounter(tokenUse(state).served[track.id] ?? []);
   const covers = coverageOf(state, track.id, cfg);
   const refAt = state.lastAt ?? 0;
   const windows: Record<WindowKey, WindowCalibration> = {};
@@ -456,7 +481,34 @@ function ownCalibration(
   return { windows, recalibrate };
 }
 
-/** ΣΔu_s and ΣΔu_g over readings of s and g taken together, inside one epoch of each. */
+/**
+ * What `w` read at a time: a reading taken then, or the value of the two kept readings around it
+ * when both read the same (a run of unchanged readings keeps its first and newest only). Between
+ * two that differ it is not known: null.
+ */
+function readAt(
+  w: WindowTrack,
+  epochs: readonly number[],
+  cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS">
+): (t: Ms) => { used: number; epoch: number } | null {
+  return (t) => {
+    // The first reading after t, and the one before it.
+    let next = 0;
+    let hi = w.readings.length;
+    while (next < hi) {
+      const mid = (next + hi) >> 1;
+      if ((w.readings[mid]?.at ?? 0) <= t) next = mid + 1;
+      else hi = mid;
+    }
+    const r = w.readings[next - 1];
+    if (!r) return null;
+    const epoch = epochs[next - 1] ?? 0;
+    const held = unchanged(r, w.readings[next], cfg) && epochs[next] === epoch;
+    return r.at === t || held ? { used: r.usedFraction, epoch } : null;
+  };
+}
+
+/** ΣΔu_s and ΣΔu_g over the times s was read and g is known (`readAt`), inside one epoch of each. */
 function coObserved(
   s: WindowTrack,
   g: WindowTrack,
@@ -465,20 +517,18 @@ function coObserved(
   cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS">
 ): { dS: number; dG: number } {
   const epochS = epochOf(s.readings, semS, s.quantum, cfg);
-  const epochG = epochOf(g.readings, semG, g.quantum, cfg);
-  const gAt = new Map<Ms, { r: ReadingPoint; epoch: number }>();
-  g.readings.forEach((r, i) => gAt.set(r.at, { r, epoch: epochG[i] ?? 0 }));
+  const gAt = readAt(g, epochOf(g.readings, semG, g.quantum, cfg), cfg);
   let dS = 0;
   let dG = 0;
   for (let i = 1; i < s.readings.length; i++) {
     const a = s.readings[i - 1];
     const b = s.readings[i];
     if (!a || !b || epochS[i - 1] !== epochS[i]) continue;
-    const ga = gAt.get(a.at);
-    const gb = gAt.get(b.at);
+    const ga = gAt(a.at);
+    const gb = gAt(b.at);
     if (!ga || !gb || ga.epoch !== gb.epoch) continue;
     dS += b.usedFraction - a.usedFraction;
-    dG += gb.r.usedFraction - ga.r.usedFraction;
+    dG += gb.used - ga.used;
   }
   return { dS, dG };
 }

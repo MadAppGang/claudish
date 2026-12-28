@@ -87,14 +87,14 @@ function response(o: {
   });
 }
 
-function harness(o: { at: number; account?: string; id: string }): string {
+function harness(o: { at: number; account?: string | null; id: string }): string {
   return JSON.stringify({
     v: 1,
     kind: "harness-usage",
     at: o.at,
     provider: "native-anthropic",
     id: o.id,
-    accountId: o.account ?? A,
+    accountId: o.account === undefined ? A : o.account,
     item: "0123abcd",
     session: "sess-h",
     model: "claude-opus-5",
@@ -159,6 +159,25 @@ describe("the usage store", () => {
     db.close();
   });
 
+  test("keeps use of an unknown account apart, its account null, its id written", () => {
+    appendRaw(
+      DAY1,
+      harness({ at: T1, id: "h:req_known1" }),
+      harness({ at: T1, id: "h:req_lost1", account: null }),
+      harness({ at: T1 + 60_000, id: "h:req_lost2", account: null })
+    );
+    const store = open();
+    expect(totals(store).map((r) => [r.accountId, r.requests])).toEqual([
+      [null, 2],
+      [A, 1],
+    ]);
+    expect([...store.feederFacts(0).written].sort()).toEqual([
+      "h:req_known1",
+      "h:req_lost1",
+      "h:req_lost2",
+    ]);
+  });
+
   test("sums each account's hour per token type and source, requests counted", () => {
     appendRaw(
       DAY1,
@@ -219,6 +238,21 @@ describe("the usage store", () => {
     expect(totals(open())[0]?.input).toBe(3);
     expect(totals(open())[0]?.input).toBe(3);
     expect(totals(open())[0]?.requests).toBe(2);
+  });
+
+  test("a request the ledger holds twice counts once, in one sync, in two and in the summary", () => {
+    const line = harness({ at: T1, id: "h:req_twice" });
+    const once = { requests: 1, input: 1, cacheRead: 2, cacheWrite: 3, output: 4 };
+    appendRaw(DAY1, line, line);
+    expect(totals(open())).toMatchObject([once]);
+    appendRaw(DAY1, line);
+    expect(totals(open())).toMatchObject([once]);
+    expect(rebuildUsageStore(env, { now: NOW })!.hourly({ sinceMs: 0 })).toMatchObject([once]);
+    const row = parseLedgerRow(line)!;
+    expect(JSON.parse(rollupDay(DAY1, [row, row]))).toMatchObject({
+      n: 1,
+      tokens: { input: 1, cacheRead: 2, cacheWrite: 3, output: 4 },
+    });
   });
 
   test("an invalid line is skipped and counted, the rest of the segment still read", () => {

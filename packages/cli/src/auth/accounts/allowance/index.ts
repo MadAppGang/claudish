@@ -95,7 +95,24 @@ export {
   type ThreadHint,
   viewsToCandidates,
 } from "./request.js";
+export {
+  type PoolPace,
+  countsPercent,
+  inShares,
+  lastInputAt,
+  percentagesReadAt,
+  poolPace,
+  shareViews,
+} from "./pool-pace.js";
+export {
+  type ReportedRates,
+  type ReportedUse,
+  relativeSizes,
+  reportedRates,
+  reportedUse,
+} from "./reported-use.js";
 export { classifySemantics, epochOf } from "./semantics.js";
+export { type TokenSource, mergeSources, tokenSources, tokenUse } from "./token-sources.js";
 export {
   gridBuckets,
   type SimDecision,

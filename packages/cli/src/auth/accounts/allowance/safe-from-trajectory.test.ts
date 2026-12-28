@@ -100,6 +100,7 @@ describe("the report's safe pace", () => {
     for (const id of IDS) events.push(response(T - H / 4, id, 0, id === IDS[2] ? 0 : 0.3));
     const s = M.observeAll(M.initialState(), events, cfg);
     const r = buildReport({
+      provider: "native-anthropic",
       s,
       now: T,
       horizonMs: 168 * H,
@@ -112,8 +113,89 @@ describe("the report's safe pace", () => {
     });
     expect(r.trajectory.gaps ?? []).toEqual([]);
     expect(r.burn.week).not.toBeNull();
+    expect(r.burn.sized).toBe(true);
     expect(r.burn.sustainable).not.toBeNull();
     expect(r.burn.sustainable!).toBeGreaterThanOrEqual(r.burn.week!);
+  });
+});
+
+describe("without a measured account size", () => {
+  const H = 3_600_000;
+  const T = Date.parse("2026-10-26T00:00:00Z");
+  const IDS = ["111111111111", "222222222222"];
+  const cfg: AllowanceConfig = {
+    ...M.DEFAULT_ALLOWANCE_CONFIG,
+    seed: 7,
+    FORECAST_PATHS: 30,
+    TRAJ_PATHS: 20,
+  };
+  /** A week of 10M tokens an hour, then each account's weekly window at `used`; no size. */
+  const report = (used: number, provider?: "native-anthropic") => {
+    const events: AllowanceEvent[] = [
+      {
+        kind: "accounts",
+        at: T - 169 * H,
+        accounts: IDS.map((id, order) => ({ id, order, enabled: true, planClass: null })),
+      },
+    ];
+    for (let i = 168; i > 0; i--)
+      events.push({
+        kind: "response",
+        id: `r${i}`,
+        at: T - i * H,
+        account: IDS[0]!,
+        session: null,
+        model: "m",
+        tokens: { input: 1e7, output: 0, cacheRead: 0, cacheWrite: 0 },
+        finalInput: 1e7,
+        outcome: "ok",
+        windows: null,
+      });
+    for (const account of IDS)
+      events.push({
+        kind: "snapshot",
+        at: T - H / 12,
+        account,
+        windows: [
+          {
+            key: "len:10080",
+            slot: "secondary",
+            lengthMinutes: 10080,
+            usedFraction: used,
+            resetAt: T + 167 * H,
+            quantum: 0.01,
+            rejected: false,
+          },
+        ],
+      });
+    return buildReport({
+      s: M.observeAll(M.initialState(), events, cfg),
+      now: T,
+      horizonMs: 168 * H,
+      cfg,
+      cal: { offsets: [] },
+      fc: null,
+      labels: new Map(),
+      alerts: { active: [], blockedNow: false, status: "ok" },
+      poolActive: IDS[0]!,
+      ...(provider ? { provider } : {}),
+    });
+  };
+
+  test("no safe pace, whatever share of the windows is used, beside the measured rates", () => {
+    for (const used of [0, 0.01, 0.05, 0.3]) {
+      const { burn, unit } = report(used, "native-anthropic");
+      expect(unit).toBe("account-fraction");
+      expect(burn.week).toBeCloseTo(1e7, -5);
+      expect(burn.sustainable).toBeNull();
+      expect(burn.sized).toBe(false);
+    }
+  });
+
+  test("a Codex pool has no safe pace either, and does not say whether it is sized", () => {
+    const { burn } = report(0.01);
+    expect(burn.sustainable).toBeNull();
+    expect("sized" in burn).toBe(false);
   });
 });
 

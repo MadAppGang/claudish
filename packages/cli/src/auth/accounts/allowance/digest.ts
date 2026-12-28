@@ -14,8 +14,10 @@
  */
 
 import { accountViews, strongBetas, windowRates } from "./capacity.js";
+import { countsPercent, poolPace, poolSpread } from "./pool-pace.js";
 import { fnv1a32, fnvHex } from "./prng.js";
 import { evidenceOf, ledgerDays } from "./state.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountView,
   AllowanceConfig,
@@ -81,18 +83,22 @@ export function planKey(input: PlanInput): string {
 }
 
 /**
- * Every CLOSED hour's demand (hour, cu, censored minutes), in order, and a
- * censored interval still open since before the open hour: it censors the
- * closed hours it covers.
+ * Every CLOSED hour's demand (hour, cu, censored minutes), in order, a
+ * censored interval still open since before the open hour (it censors the
+ * closed hours it covers), and the hours whose use is not known.
  */
 export function closedHourDemandDigest(s: AllowanceState, now: Ms): string {
   const parts: string[] = [];
-  for (const b of s.demand) {
+  const use = tokenUse(s);
+  for (const b of use.demand) {
     if (b.hour + HOUR_MS > now) break;
     parts.push(`${b.hour}:${b.cu}:${b.censoredMinutes}`);
   }
   const openHour = Math.floor(now / HOUR_MS) * HOUR_MS;
-  if (s.censorOpenAt !== null && s.censorOpenAt < openHour) parts.push(`open:${s.censorOpenAt}`);
+  if (use.censorOpenAt !== null && use.censorOpenAt < openHour) {
+    parts.push(`open:${use.censorOpenAt}`);
+  }
+  for (const span of use.unknown) parts.push(`unknown:${span.from}-${span.to}`);
   return fnvHex(parts.join(","));
 }
 
@@ -111,14 +117,28 @@ function sig3(n: number): string {
   return Number.isFinite(n) && n !== 0 ? n.toPrecision(3) : "0";
 }
 
+/** What a pool counted in reported percentages runs at: its level, day's rate, spread and sizes. */
+export function paceDigest(s: AllowanceState, now: Ms, cfg: AllowanceConfig): string {
+  const pace = poolPace(s, now, cfg);
+  const { level, rates, sizes } = pace;
+  const { dayVariance, levelVariance } = poolSpread(s, pace, cfg);
+  const bySize = Object.entries(sizes)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([id, size]) => `${id}=${size}`);
+  const spread = `${dayVariance}/${levelVariance}`;
+  return `percent:${level}:${rates.day ?? "-"}:${spread}:${bySize.join(",")}`;
+}
+
 /**
  * What the forecast reads from the readings: nothing under `none`, nothing but
  * the unit under `full` in `cu`. In `account-fraction` the level is the window
- * rate at EVERY evidence level (§1.7), so the rate is in the key then too.
+ * rate at EVERY evidence level (§1.7), so the rate is in the key then too. A pool counted in
+ * reported percentages holds its level, spread and sizes exactly: they move with a reading only.
  */
 export function evidenceInputs(s: AllowanceState, now: Ms, cfg: AllowanceConfig): string {
   const evidence = evidenceOf(s, now);
   if (evidence === "none") return evidence;
+  if (countsPercent(cfg)) return `${evidence}:${paceDigest(s, now, cfg)}`;
   const views = accountViews(s, now, cfg);
   const cu = strongBetas(views);
   if (evidence === "full" && cu) return "full:cu";
