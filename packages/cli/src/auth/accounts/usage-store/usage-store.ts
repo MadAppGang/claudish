@@ -19,7 +19,9 @@
  *   its raw segment whenever this store has ever seen that segment; from the
  *   day's hourly rollup file only when the raw segment was already gone (the
  *   first build after retention unlinked it). Rows carry their file's day, so a
- *   day is reset as one unit.
+ *   day is reset as one unit. One exception: a day whose transcripts were read a
+ *   second time (`hourlyMark`) takes its `harness` usage from its hourly file, and
+ *   none of it from the raw segment. `ledger_files` then has the day under both kinds.
  * - **Numbers, enums and pattern-checked ids only.** Every value comes from a
  *   ledger row that passed its schema; forecast and outcome rows are stored as
  *   that validated row and validated again on read.
@@ -40,6 +42,7 @@ import {
 } from "node:fs";
 import { log } from "../../../logger.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
+import { hourlyMark } from "../ledger/hourly-mark.js";
 import { type LedgerRow, parseLedgerRow } from "../ledger/ledger-row.js";
 import {
   usageDir,
@@ -339,8 +342,18 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
     case "switch-refused":
       if (origin === "raw") batch.refusals.push({ at: row.at, row: JSON.stringify(row) });
       return;
+    // Read from the file itself (`hourlyMark`), where it stands for the whole day.
+    case "harness-read":
+      return;
     default:
       return;
+  }
+}
+
+/** Leave out of a batch the use Claude Code made on its own login. */
+function dropHarness(batch: Batch): void {
+  for (const [key, bucket] of batch.buckets) {
+    if (bucket.source === "harness") batch.buckets.delete(key);
   }
 }
 
@@ -429,6 +442,7 @@ export class UsageStore {
       budget -= used.bytes;
       if (!used.complete) result.done = false;
     }
+    for (const day of listDays(usageHourlyDir(this.env))) this.syncRereadDay(day);
     this.prune(now);
     return result;
   }
@@ -444,9 +458,7 @@ export class UsageStore {
     let complete = true;
     this.db
       .transaction(() => {
-        const rec = this.db
-          .query("SELECT offset FROM ledger_files WHERE kind = 'raw' AND day = ?")
-          .get(day) as { offset: number } | null;
+        const rec = this.fileOf("raw", day);
         let offset = rec?.offset ?? 0;
         const read = readRange(path, offset, budget);
         if (read === null) return;
@@ -470,6 +482,7 @@ export class UsageStore {
         }
         const batch = emptyBatch();
         parseInto(batch, read.bytes.subarray(0, nl + 1).toString("utf8"), "raw");
+        if (this.fileOf("hourly", day)) dropHarness(batch);
         this.write(day, "raw", batch);
         this.setFile("raw", day, offset + nl + 1, read.size);
         bytes = nl + 1;
@@ -484,16 +497,10 @@ export class UsageStore {
   private syncHourlyDay(day: string, result: SyncResult): void {
     this.db
       .transaction(() => {
-        const seenRaw = this.db
-          .query("SELECT 1 FROM ledger_files WHERE kind = 'raw' AND day = ?")
-          .get(day);
-        if (seenRaw) return;
+        if (this.fileOf("raw", day)) return;
         const read = readRange(usageHourlyPath(day, this.env), 0, Number.MAX_SAFE_INTEGER);
         if (read === null) return;
-        const rec = this.db
-          .query("SELECT size FROM ledger_files WHERE kind = 'hourly' AND day = ?")
-          .get(day) as { size: number } | null;
-        if (rec && rec.size === read.size) return;
+        if (this.fileOf("hourly", day)?.size === read.size) return;
         this.resetDay(day, "hourly");
         const batch = emptyBatch();
         parseInto(batch, read.bytes.toString("utf8"), "hourly");
@@ -503,6 +510,37 @@ export class UsageStore {
         result.skipped += batch.skipped;
       })
       .immediate();
+  }
+
+  /**
+   * A raw day whose transcripts were read a second time: its `harness` usage is replaced as a
+   * whole by that of its hourly file, in one write transaction, once per version of the file.
+   */
+  private syncRereadDay(day: string): void {
+    const mark = hourlyMark(day, this.env);
+    if (!mark?.reread) return;
+    this.db
+      .transaction(() => {
+        if (!this.fileOf("raw", day)) return;
+        const read = readRange(usageHourlyPath(day, this.env), 0, Number.MAX_SAFE_INTEGER);
+        if (read === null || this.fileOf("hourly", day)?.size === read.size) return;
+        const batch = emptyBatch();
+        parseInto(batch, read.bytes.toString("utf8"), "hourly");
+        for (const [key, bucket] of batch.buckets) {
+          if (bucket.source !== "harness") batch.buckets.delete(key);
+        }
+        this.db.query("DELETE FROM usage_hourly WHERE day = ? AND source = 'harness'").run(day);
+        this.write(day, "hourly", batch);
+        this.setFile("hourly", day, read.size, read.size);
+      })
+      .immediate();
+  }
+
+  /** What was consumed of one day's file; null when nothing was. */
+  private fileOf(kind: "raw" | "hourly", day: string): { offset: number; size: number } | null {
+    return this.db
+      .query("SELECT offset, size FROM ledger_files WHERE kind = ? AND day = ?")
+      .get(kind, day) as { offset: number; size: number } | null;
   }
 
   private setFile(kind: "raw" | "hourly", day: string, offset: number, size: number): void {
