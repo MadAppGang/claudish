@@ -37,11 +37,13 @@ export function countsPercent(cfg: Pick<AllowanceConfig, "provider">): boolean {
 
 /**
  * When the pool's readings last changed what is known, at or before `now`: the newest reading of
- * any window, or a refill since (each length after a passed reset, too). `now` with no reading.
+ * any window of an account in use, or a refill since (each length after a passed reset, too). An
+ * account turned off or removed has no allowance to refill. `now` with no reading.
  */
 export function lastInputAt(s: AllowanceState, now: Ms): Ms {
   let last = Number.NEGATIVE_INFINITY;
   for (const track of Object.values(s.accounts)) {
+    if (!track.enabled) continue;
     for (const w of liveTracks(track)) {
       const r = w.readings.findLast((x) => x.at <= now);
       if (!r) continue;

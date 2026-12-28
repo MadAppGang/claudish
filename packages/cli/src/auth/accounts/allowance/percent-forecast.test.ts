@@ -49,6 +49,17 @@ describe("the unit and the level", () => {
     }
   });
 
+  test("only an account in use gives input: a refill of one turned off changes nothing", () => {
+    const at = (disabled: boolean, asked: number) => {
+      // `off` refills 50 minutes after the last reading.
+      const off = { perDay: 0.05, resetH: 20 * 24 + 1, disabled };
+      return poolPace(pool({ a: { perDay: 0.1, resetH: 40 }, off }, 15, now), asked, cfg);
+    };
+    expect(at(true, now + 90 * MINUTE).at).toBe(now);
+    expect(at(true, now + 90 * MINUTE).level).toBe(at(true, now).level);
+    expect(at(false, now + 90 * MINUTE).at).toBe(now + 50 * MINUTE);
+  });
+
   test("under a day of readings the window rate stands in for it", () => {
     const s = pool({ a: { perDay: 0.1, resetH: 460 } }, 0.5, now);
     const pace = poolPace(s, now, cfg);

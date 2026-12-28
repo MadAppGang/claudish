@@ -1055,7 +1055,7 @@ use on average.
   (`AccountView.share`). A 5-hour window is its κ of its account's week, κ measured from the
   percentages. The readings hold every device's use, so no drift is added to them.
 - **Time.** The forecast is measured and simulated from the last input (`lastInputAt`: the newest
-  reading, or a refill since), never from `now`. Time passing without an input changes no figure, except that an outage that is
+  reading of an enabled account, or its refill since), never from `now`. Time passing without an input changes no figure, except that an outage that is
   over leaves the gaps and the safe pace together.
 - **One prediction.** One run at the reported pace is the drawn path, and its gaps, takeovers and
   hours are what the panel shows. The random paths give only the bands and likelihoods. The safe pace
