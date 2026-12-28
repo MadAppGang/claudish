@@ -76,7 +76,8 @@ function windowOf(
  * its length with nothing used, and ends at its reset, or where the next one starts.
  *
  * - Only a rise above the window's highest value so far is use. A lower later reading is an old
- *   answer, not a refund: it says nothing, not even when the use after it happened.
+ *   answer, not a refund: it is no use, and the next rise is still spread from the highest value's
+ *   own reading. It does say that the window was read then, so the unseen time starts after it.
  * - A rise is spread evenly over the time since the highest value was last read (since the window's
  *   start for its first reading), and only the part inside [from, to] counts.
  * - What was used after the last reading of a window that has ended is not known. It is never in
