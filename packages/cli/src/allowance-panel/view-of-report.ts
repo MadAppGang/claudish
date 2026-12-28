@@ -465,6 +465,17 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
       weekHours: num((burn as { weekHours?: number | null } | null)?.weekHours),
       safe: num(burn?.sustainable),
     },
+    ...(report.burn.pool !== undefined
+      ? {
+          paceShare: {
+            week: num(report.burn.pool.week),
+            day: num(report.burn.pool.day),
+            safe: num(report.burn.pool.safe),
+            hiddenUpTo: num(report.burn.pool.hiddenUpTo),
+          },
+          percentReadAt: report.burn.reportedTo ? time(report.burn.reportedTo) : null,
+        }
+      : {}),
     ...(report.burn.readTo !== undefined ? { usageReadTo: time(report.burn.readTo) } : {}),
     ...(report.burn.sized !== undefined ? { usageSized: report.burn.sized } : {}),
     accounts: inPriorityOrder(accountsOf(report.accounts)),
@@ -530,10 +541,15 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
     view.priorityPinned = true;
   const series = trajectory as { hourly?: unknown; hourlyFraction?: unknown };
   const hourly = hourlyOf(series.hourly ?? series.hourlyFraction, byId);
-  if (hourly !== null) view.hourly = hourly;
-  // With a day or more of ledger, a forecast in tokens takes its level from the ledger, not the windows.
+  const inTokens = series.hourly !== undefined && series.hourly !== null;
+  // Only the Claude pool's past is in tokens beside a forecast in shares: the chart must know.
+  if (hourly !== null)
+    view.hourly =
+      view.paceShare !== undefined && !inTokens ? { ...hourly, inShares: true } : hourly;
+  // With a day or more of ledger, a forecast in tokens takes its level from the ledger, not the
+  // windows; the Claude pool's past is this machine's tokens whatever its forecast is in.
   const fromLedger = report.evidence === "partial" || report.evidence === "full";
-  if (fromLedger && series.hourly !== undefined && series.hourly !== null)
+  if (fromLedger && (inTokens || view.paceShare !== undefined))
     view.pastUse = pastUseOf(report.usage);
   const unknownUse = unknownUseOf(report.usage);
   if (unknownUse) view.unknownUse = unknownUse;

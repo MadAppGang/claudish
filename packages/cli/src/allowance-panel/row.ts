@@ -179,15 +179,49 @@ export function rateValue(rate: number): string {
   return compact(Math.max(0, rate));
 }
 
+/** A share of the pool's weekly allowance in whole percent: `58%`. */
+export function shareValue(share: number): string {
+  return `${Math.round(Math.max(0, share) * 100)}%`;
+}
+
+/** What a gauge reads: a rate, the safe pace in the same unit, how to write them, and the rate's span. */
+export type GaugePace = {
+  rate: number | null;
+  safe: number | null;
+  /** shares of all accounts' weekly allowance per week, not tokens per hour */
+  inShares: boolean;
+  span: "short" | "long" | "week";
+};
+
 /**
- * The rate (claudish's short burn, per hour) as its value then a dim `/h`. The value takes the
+ * The one pace the gauges read: the Claude pool's last day in percent (its last 7 days while the day
+ * is not known), else the last 2 hours in tokens. This machine's tokens are never set against the
+ * pool's safe pace: other devices spend the same allowance.
+ */
+export function gaugePace(view: AllowanceView): GaugePace {
+  const p = view.paceShare;
+  if (p === undefined)
+    return { rate: view.rate.short, safe: view.rate.safe, inShares: false, span: "short" };
+  const { day, week, safe } = p;
+  return { rate: day ?? week, safe, inShares: true, span: day === null ? "week" : "long" };
+}
+
+/** A gauge's rate as text, without its unit: `124k`, or `58%`. */
+export function paceValue(rate: number, p: Pick<GaugePace, "inShares">): string {
+  return p.inShares ? shareValue(rate) : rateValue(rate);
+}
+
+/**
+ * The rate (claudish's short burn, per hour) as its value then a dim `/h`, or a share of the week's
+ * allowance and `/wk` (`inShares`). The value takes the
  * colour of the gauge's lit tip, so the two never disagree; plain text inside the safe band or with
  * no gauge. None while the rate is missing or not finite.
  */
 export function rateCells(
   rate: number | null,
   safe: number | null,
-  c: AllowanceColors
+  c: AllowanceColors,
+  inShares = false
 ): PaneSegment[] {
   if (rate === null || !Number.isFinite(rate)) return [];
   // The verdict's colour over safe; the slow side keeps the gauge's heat, plain near safe.
@@ -201,8 +235,8 @@ export function rateCells(
           ? c.text
           : heat(GAUGE_CENTRE + step, c);
   return [
-    { text: rateValue(rate), color: tone, bold: true },
-    { text: "/h", color: c.dim },
+    { text: paceValue(rate, { inShares }), color: tone, bold: true },
+    { text: inShares ? "/wk" : "/h", color: c.dim },
   ];
 }
 
@@ -424,7 +458,7 @@ function liveMiniCells(window: AllowanceWindow, c: AllowanceColors): PaneSegment
  * Left to right: the profile chip, the 5h and week minis, the gauge, the rate, the ruler. The
  * ruler takes every column left (`now` + line + `6d`), so with a ruler `cells` is exactly
  * `columns − SHOW_CELLS − 1`. Short of room, the ruler narrows to 12 cells of line, then goes;
- * then the minis, the chip, the gauge, and last the rate's `/h`; without a ruler `cells` is less.
+ * then the minis, the chip, the gauge, and last the rate's unit; without a ruler `cells` is less.
  * Null while the report is not `ok`, below 20 columns, or when nothing is left to draw. While the
  * forecast is held (`drawnView`) there is no gauge, takeover or gap, and no rate while the usage is
  * unread.
@@ -449,8 +483,9 @@ export function allowanceRow(
     fiveHour.length === 0 && read ? noWindowMiniCells(c) : fiveHour,
     miniCells(windowOf("week"), c),
   ].filter((m) => m.length > 0);
-  let gauge = gaugeCells(view.rate.short, view.rate.safe, c);
-  let rate = rateCells(view.rate.short, view.rate.safe, c);
+  const pace = gaugePace(view);
+  let gauge = gaugeCells(pace.rate, pace.safe, c);
+  let rate = rateCells(pace.rate, pace.safe, c, pace.inShares);
   if (view.blockedNow && rate.length > 0) rate = [{ ...rate[0]!, color: c.bad }, ...rate.slice(1)];
 
   const parts = () => [chip, ...minis, gauge, rate].filter((p) => p.length > 0);

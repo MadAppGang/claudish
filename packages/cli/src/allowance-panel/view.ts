@@ -124,6 +124,8 @@ export type AllowanceTakeover = { account: number; at: number };
 export type AllowanceHourly = {
   start: number;
   served: { account: number; amount: number }[][];
+  /** beside `paceShare`: the amounts are shares of an account's window, while `pastUse` is tokens */
+  inShares?: true;
 };
 
 export type AllowanceWeekUnused = {
@@ -175,6 +177,20 @@ export type AllowanceView = {
     weekHours?: number | null;
     safe: number | null;
   };
+  /**
+   * the Claude pool's pace, every device's use in it (the report's `burn.pool`): shares of all
+   * accounts' weekly allowance per 7 days, null where not known. `hiddenUpTo`: the most the week
+   * may have used besides. With it, every gauge and verdict is its, and `rate` is this machine's
+   * tokens alone; absent for Codex and from an older claudish
+   */
+  paceShare?: {
+    week: number | null;
+    day: number | null;
+    safe: number | null;
+    hiddenUpTo: number | null;
+  };
+  /** with `paceShare`: when an account's weekly percentage was last read (`burn.reportedTo`); null: never */
+  percentReadAt?: number | null;
   /**
    * the time up to which Claude Code's own usage is read (the report's `burn.readTo`); null: not
    * read yet; absent where the report does not say (Codex, an older claudish)
