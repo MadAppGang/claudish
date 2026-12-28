@@ -11,6 +11,7 @@
  */
 
 import { governingKey } from "./calibrate.js";
+import { median } from "./capacity.js";
 import { USAGE_READ_FRESH_MS } from "./constants.js";
 import type { AccountId, AccountView, AllowanceState, Ms, ReadingPoint } from "./types.js";
 import { weeklyAllowance } from "./weekly.js";
@@ -136,12 +137,6 @@ export function reportedUse(
   return { used, hiddenUpTo };
 }
 
-function median(values: readonly number[]): number {
-  const v = [...values].sort((a, b) => a - b);
-  const mid = v.length / 2;
-  return v.length % 2 === 1 ? (v[Math.floor(mid)] ?? 0) : ((v[mid - 1] ?? 0) + (v[mid] ?? 0)) / 2;
-}
-
 /** An account's own measured weekly size, in tokens; null when borrowed, assumed or not known. */
 function measuredWeekly(view: AccountView): number | null {
   if (view.sizing === "peer" || view.sizing === "assumed") return null;
@@ -167,7 +162,7 @@ export function relativeSizes(
     if (group === null || weekly === null) continue;
     measured.set(group, [...(measured.get(group) ?? []), weekly]);
   }
-  const sizes = new Map([...measured].map(([group, all]) => [group, median(all)]));
+  const sizes = new Map([...measured].map(([group, all]) => [group, median(all) ?? 0]));
   const largest = Math.max(0, ...sizes.values());
   const sizeOf = (group: string | null) => {
     const own = group === null ? undefined : sizes.get(group);

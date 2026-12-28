@@ -197,7 +197,8 @@ function ownMeasurement(e: Estimate | undefined): boolean {
   return isStrong(e) && e.quality !== "peer" && e.quality !== "assumed" && e.value > 0;
 }
 
-function median(values: readonly number[]): number | null {
+/** The middle value, or the mean of the two middle ones; null of none. */
+export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const v = [...values].sort((a, b) => a - b);
   const mid = v.length / 2;
@@ -572,15 +573,9 @@ export function typicalCapacity(views: readonly AccountView[]): number | null {
     .filter(isRead)
     .map((v) => (v.governing === null ? undefined : v.beta[v.governing]))
     .filter((e): e is Estimate => isStrong(e) && e.value > 0)
-    .map((e) => e.value)
-    .sort((a, b) => a - b);
-  if (betas.length === 0) return null;
-  const mid = betas.length / 2;
-  const median =
-    betas.length % 2 === 1
-      ? (betas[Math.floor(mid)] ?? 0)
-      : ((betas[mid - 1] ?? 0) + (betas[mid] ?? 0)) / 2;
-  return median > 0 ? 1 / median : null;
+    .map((e) => e.value);
+  const typical = median(betas);
+  return typical !== null && typical > 0 ? 1 / typical : null;
 }
 
 /**
