@@ -228,8 +228,8 @@ interface PoolReadings {
 /**
  * How long an account may go unread before that time counts as hidden use: the length of its
  * shortest live window under a week, which limits what a pause that short can hide, and at least
- * USAGE_READ_FRESH_MS; WEEKLY_ONLY_UNREAD_MS for one with no such window. An account turned off is not read any more: its silence since the last
- * reading says nothing about its use.
+ * USAGE_READ_FRESH_MS; WEEKLY_ONLY_UNREAD_MS for one with no such window. An account turned off is
+ * not read any more: its silence since the last reading says nothing about its use.
  */
 function freshFor(track: AccountTrack | undefined): Fresh {
   const shorter = (track ? liveTracks(track) : []).flatMap(({ lengthMinutes }) =>

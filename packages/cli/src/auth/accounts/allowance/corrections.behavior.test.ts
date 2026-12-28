@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { USAGE_READ_FRESH_MS } from "../harness-usage/read-fresh.js";
 import { HOUR, T0, UTC, WEEK, cfg, pool } from "./percent-pool.test-data.js";
 import { poolPace } from "./pool-pace.js";
 import { reportedRates, reportedUse } from "./reported-use.js";
@@ -8,9 +7,9 @@ import { trajectory } from "./trajectory.js";
 import type { AllowanceEvent, ReadingPoint } from "./types.js";
 
 test.each([
-  { age: 30 * USAGE_READ_FRESH_MS + 1, disabled: false, hidden: 0.3, name: "unread over 5 h" },
-  { age: 30 * USAGE_READ_FRESH_MS, disabled: false, hidden: 0, name: "unread for 5 h" },
-  { age: 30 * USAGE_READ_FRESH_MS + 1, disabled: true, hidden: 0, name: "over 5 h and disabled" },
+  { age: 5 * HOUR + 1, disabled: false, hidden: 0.3, name: "unread over 5 h" },
+  { age: 5 * HOUR, disabled: false, hidden: 0, name: "unread for 5 h" },
+  { age: 5 * HOUR + 1, disabled: true, hidden: 0, name: "over 5 h and disabled" },
 ])("R11 a full unobserved tail for an account that is $name", ({ age, disabled, hidden }) => {
   const last = T0;
   const now = last + age;
