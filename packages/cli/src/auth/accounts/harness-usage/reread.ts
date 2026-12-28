@@ -13,6 +13,7 @@
  * - Claude Code keeps its transcripts for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
  *   fewer requests than its summary has, or no observation says which account was used;
+ * - no observation after one of its requests says yet whose it is;
  * - it has no raw segment, and its summary has requests claudish proxied without their session:
  *   nothing then says which of the transcripts' requests those are.
  *
@@ -395,6 +396,12 @@ class Reread {
     if (written ? this.proxiedIds.has(id) : this.proxied(id, record)) return;
     const around = logins.around(item, record.at);
     const attributed = attributeAt(around, item, record.at, this.now);
+    if (attributed === "wait") {
+      // Whose it is shows with the login's next observation.
+      const day = [...this.days.values()].find((d) => at >= d.start && at < d.end);
+      if (day) this.fail(day);
+      return;
+    }
     const known = typeof attributed === "object";
     if (!known && !dropIsPoolUse(around, item, record.at)) return;
     const found: Request = { record, item, account: known ? attributed.account : null };

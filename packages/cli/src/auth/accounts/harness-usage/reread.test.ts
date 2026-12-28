@@ -421,6 +421,20 @@ describe("the day stays as it was", () => {
     await unchanged();
   });
 
+  test("while no observation yet says whose a request of it is", async () => {
+    partlyRead();
+    wholeDay();
+    // The day has just ended, and its last hour follows the login's last observation.
+    const now = START + DAY_MS + H / 2;
+    unlinkSync(usageRawPath("2026-12-23", env));
+    transcript("late.jsonl", [record("late", START + 23 * H + 60_000, 5)], now);
+    cursor({ [ITEM]: { from: START + H, to: START + 2 * H } });
+    await unchanged(now);
+    writeFileSync(usageRawPath("2026-12-23", env), lines([login(now, B)]));
+    expect(await reread()(now + H + 1)).toMatchObject({ days: [DAY] });
+    expect(figures().at(-1)).toEqual([23, B, 1, 5]);
+  });
+
   test("when another process took the feed lock over before it is written", async () => {
     partlyRead();
     wholeDay();

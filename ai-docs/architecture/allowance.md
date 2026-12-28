@@ -342,7 +342,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
 - **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): no item counts for the
   day, or one does whose transcripts are not among the roots; a folder, or a transcript written since the day began, cannot be read
   or is gone since the listing; Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
-  by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; or,
+  by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; the login
+  of one of its requests is not observed again yet (`attributeAt` answers `"wait"`); or,
   with no raw segment, there would be fewer requests than before, no login was observed that day, or
   the summary has a `native-anthropic` rollup without a session. Such a rollup is requests claudish
   proxied that nothing left on disk names, so their transcripts would be counted a second time.
