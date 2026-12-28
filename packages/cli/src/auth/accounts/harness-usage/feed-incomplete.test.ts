@@ -153,6 +153,23 @@ describe("a transcript folder that is gone", () => {
   });
 });
 
+test("an interval in the cursor that ends before it starts is ignored", async () => {
+  transcript("a.jsonl", [], NOW - H);
+  await feed();
+  const path = harnessCursorPath(env);
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  const write = (from: number, to: number) =>
+    writeFileSync(path, JSON.stringify({ ...saved, read: { [ITEM]: { from, to } } }));
+  write(NOW + 1, NOW);
+  expect(readIntervals(env)).toEqual({});
+  write(NOW, NOW);
+  expect(interval()).toEqual({ from: NOW, to: NOW });
+  // Kept, it would hold the next interval's start after the time that was read.
+  write(NOW + 2 * DAY, NOW);
+  await feed(NOW + H);
+  expect(interval()).toEqual({ from: NOW + H - 2 * DAY, to: NOW + H });
+});
+
 test("an item that cannot be read keeps an interval that ended before the backfill window", async () => {
   transcript("a.jsonl", [], NOW - H);
   await feed();

@@ -90,7 +90,7 @@ export function parseCursor(text: string): CursorFile {
     if (entry) out.files[key] = entry;
   }
   out.read = byItem(raw.read, (v) =>
-    isRecord(v) && isFiniteNumber(v.from) && isFiniteNumber(v.to)
+    isRecord(v) && isFiniteNumber(v.from) && isFiniteNumber(v.to) && v.from <= v.to
       ? { from: v.from, to: v.to }
       : null
   );

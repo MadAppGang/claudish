@@ -267,7 +267,7 @@ cursor names transcripts of it (a disk not mounted, a folder moved), also when i
 listing and the reading; one no transcript was ever seen in is an empty folder, and a single transcript
 deleted from a folder that is there holds nothing left to read. Neither lets a day the item counts for be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
 listing's time less 48 h (what the backfill reads). An interval never ends before it starts: where that
-start would lie after a held `to`, the interval stays as it was. A run a budget, the lock or an error ended changes no interval, and a run over
+start would lie after a held `to`, the interval stays as it was, and one in the file that does is ignored. A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
 skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the
 cursor's `skipped`, for the next finished one. Until then no day before the end of `skipped` counts as
