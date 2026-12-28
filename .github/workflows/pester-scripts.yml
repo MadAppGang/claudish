@@ -200,7 +200,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         if: matrix.shell == 'pwsh' && matrix.suite == 'drain-lag'
         with:
-          bun-version: 1.4.0  # same pin as test.yml - commensurable counts
+          bun-version-file: .bun-version  # same pin as test.yml - commensurable counts
       - name: Windows-only tests (#1918)
         if: matrix.shell == 'pwsh' && matrix.suite == 'drain-lag'
         shell: pwsh

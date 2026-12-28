@@ -24,9 +24,12 @@ jobs:
       # Pinned, unlike release.yml's `latest`: a CI result must be commensurable
       # with a seat (CLAUDE.md §Debugging & Tests — "a seat on an older bun is
       # not commensurable with CI"). Bump deliberately, never drift.
+      # The pin is ONE file, `.bun-version` at the repository root: the runner
+      # of the Windows-only leg prints the version it runs beside the version
+      # this file pins, so the two can never drift apart unnoticed.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version-file: .bun-version
 
       - name: Install dependencies (frozen)
         run: bun install --frozen-lockfile
@@ -102,7 +105,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0  # same pin as `test` — commensurable counts
+          bun-version-file: .bun-version  # same pin as `test` — commensurable counts
       - name: Install dependencies (frozen)
         run: bun install --frozen-lockfile
 

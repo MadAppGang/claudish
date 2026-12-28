@@ -14,6 +14,20 @@
 # The list below is the running answer; the guard in the runner reads the tree,
 # so a NEW group cannot be skipped in silence again.
 #
+# The line net is a CANDIDATE net: the gate it points at is READ before the
+# candidate is reported. The condition of the gate must NAME Windows - `win32`,
+# `windows`, or the word `win` as a token of its own (the rule the ternary
+# reader has had since #1975, Test-ClaudishNamesWindows). Another platform has
+# those letters too: `darwin` CONTAINS them, and a condition on one says the
+# group is skipped THERE - a read exclusion, not a Windows gate. The reader is
+# Read-ClaudishGateCall, shared by the scan and the liveness check, so a file
+# is never seen by one and live by the other.
+#
+# One exception, and it is the pytest one: Python reports sys.platform `nt` on
+# Windows. `nt` is not a Windows token, so the token rule alone would withdraw
+# the pin `skipif(sys.platform <> "nt")` that this net has always accepted. The
+# clause is pytest-only and reads the LITERAL `nt` of the condition.
+#
 # Shape of an entry:
 #   Kind    'pytest' | 'bun'
 #   File    repository-relative path, forward slashes
@@ -176,19 +190,87 @@ function Get-ClaudishDeclarationLine {
 }
 
 # The marker net is regexes on one line, except a ternary: its direction is
-# read from the file, never by the line.
+# read from the file, never by the line. A line-net match is a CANDIDATE: the
+# gate it points at is read (Read-ClaudishGateCall) and must name Windows
+# (Test-ClaudishNamesWindows), or the candidate is withdrawn.
 function Find-ClaudishWindowsOnlyMarker {
     param([string]$Kind, [string]$Text)
-    foreach ($pat in (Get-ClaudishWindowsOnlyMarkers)[$Kind]) {
-        # A line net reports the marker. A bun ternary is NOT a line net:
-        # returning its line pattern would accept a negated positive-order
-        # ternary - POSIX-only - without ever reading its direction, and would
-        # turn a liveness check green on a gate that does not name Windows at
-        # all. The ternaries of the file are read below, one declaration at a
-        # time.
-        if ($Text -match $pat) { return $pat }
-    }
+    # A line net reports the marker. A bun ternary is NOT a line net:
+    # returning its line pattern would accept a negated positive-order
+    # ternary - POSIX-only - without ever reading its direction, and would
+    # turn a liveness check green on a gate that does not name Windows at
+    # all. The ternaries of the file are read below, one declaration at a
+    # time.
+    $net = Find-ClaudishLineNetMarker -Kind $Kind -Text $Text
+    if ($net) { return $net }
     if ($Kind -eq 'bun') { return (Find-ClaudishBunTernaryMarker -Text $Text) }
+    return $null
+}
+
+# The first marker of $Kind whose line net matches $Text through a gate that
+# names Windows; $null when none does. $Prefix narrows the match to a
+# declaration shape and $Suffix requires what follows the call (the class a
+# pytest decorator belongs to); neither is part of the gate that is read.
+function Find-ClaudishLineNetMarker {
+    param([string]$Kind, [string]$Text, [string]$Prefix = '', [string]$Suffix = '')
+    foreach ($pat in (Get-ClaudishWindowsOnlyMarkers)[$Kind]) {
+        foreach ($m in [regex]::Matches($Text, $Prefix + '(' + $pat + ')' + $Suffix)) {
+            $head = $m.Groups[1].Value
+            $call = Read-ClaudishGateCall -Text $Text -OpenParenIndex ($m.Index + $head.IndexOf('('))
+            # A call that never closes is NOT read: the candidate is kept, so
+            # the scan surfaces it (a surfaced gate is reviewed, a dropped one
+            # is not).
+            if ($null -eq $call) { return $pat }
+            $names = Test-ClaudishNamesWindows -Text $call.Condition
+            # Python reports sys.platform `nt` on Windows: a token of the
+            # pytest net only, which this repo's regex accepts and the token
+            # rule must too - without it the pin `skipif(sys.platform <> "nt")`
+            # went red (measured 27/12).
+            if (-not $names -and $Kind -eq 'pytest' -and $call.Condition -match '["'']nt["'']') { $names = $true }
+            if ($names) { return $pat }
+        }
+    }
+    return $null
+}
+
+# The call that opens at $OpenParenIndex: its CONDITION - the text up to the
+# first top-level comma (pytest writes `skipif(condition, reason=...)`), or to
+# the closing parenthesis - and $End, the offset just after that parenthesis.
+# A quote is skipped as text, backslash escapes included, so a comma or a
+# parenthesis inside a literal is not a separator. $null when the call never
+# closes in $Text: NOT read, and the caller surfaces it.
+function Read-ClaudishGateCall {
+    param([string]$Text, [int]$OpenParenIndex)
+    if ($OpenParenIndex -lt 0 -or $OpenParenIndex -ge $Text.Length -or $Text[$OpenParenIndex] -ne '(') { return $null }
+    $depth = 0
+    $quote = [char]0
+    $comma = -1
+    $body = [System.Text.StringBuilder]::new()
+    for ($i = $OpenParenIndex; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($quote -ne [char]0) {
+            [void]$body.Append($c)
+            if ($c -eq $quote) { $quote = [char]0 }
+            elseif ($c -eq '\' -and $quote -ne "'" -and $i + 1 -lt $Text.Length) { $i++; [void]$body.Append($Text[$i]) }
+            continue
+        }
+        if ($c -eq '"' -or $c -eq "'" -or $c -eq '`') { $quote = $c; [void]$body.Append($c); continue }
+        if ($c -eq '(') { $depth++; if ($depth -gt 1) { [void]$body.Append($c) }; continue }
+        if ($c -eq ')') {
+            $depth--
+            if ($depth -eq 0) {
+                $all = $body.ToString()
+                $condition = if ($comma -ge 0) { $all.Substring(0, $comma) } else { $all }
+                return [pscustomobject]@{ Condition = $condition.Trim(); End = $i + 1 }
+            }
+            [void]$body.Append($c); continue
+        }
+        if ($c -eq ',' -and $depth -eq 1) {
+            if ($comma -lt 0) { $comma = $body.Length }
+            continue
+        }
+        [void]$body.Append($c)
+    }
     return $null
 }
 
@@ -444,15 +526,11 @@ function Test-ClaudishBunTernary {
 # a renamed group selects nothing, and a zero would read as coverage.
 function Test-ClaudishWindowsOnlyGroup {
     param($Entry, [string]$Text)
-    $markers = Get-ClaudishWindowsOnlyMarkers
     if ($Entry.Kind -eq 'pytest') {
         # <decorator line> then the class line, adjacent: a decorator that
         # belongs to ANOTHER class of the file does not make the entry live.
         $class = '[^\n]*\r?\n\s*class\s+' + [regex]::Escape($Entry.Group) + '\b'
-        foreach ($pat in $markers.pytest) {
-            if ($Text -match ($pat + $class)) { return $true }
-        }
-        return $false
+        return ($null -ne (Find-ClaudishLineNetMarker -Kind 'pytest' -Text $Text -Suffix $class))
     }
     # bun: the alias must be a platform-gated describe (its declaration line
     # is read by the same markers as the scan, direction included), and the
@@ -475,13 +553,12 @@ function Test-ClaudishWindowsOnlyGroup {
     if ($code -match '^\s*[^?]*\?\s*[A-Za-z_$][\w$]*(?:\.skip)?\s*:\s*[A-Za-z_$][\w$]*(?:\.skip)?\s*;?\s*$') {
         $gated = Test-ClaudishBunTernary -Text $Text -Name $Entry.Group
     } else {
-        foreach ($pat in $markers.bun) {
-            # The marker begins with the METHOD (.skipIf / .runIf ...); the
-            # declaration captures only the right-hand side of "=", so the
-            # method is the start of that line, not something preceded by a
-            # callee name.
-            if ($code -match ('^(?:describe|test|it|suite)' + $pat)) { $gated = $true }
-        }
+        # The marker begins with the METHOD (.skipIf / .runIf ...); the
+        # declaration captures only the right-hand side of "=", so the
+        # method is the start of that line, not something preceded by a
+        # callee name. Read by the same net as the scan: the direction of
+        # the gate and the platform its condition names.
+        $gated = ($null -ne (Find-ClaudishLineNetMarker -Kind 'bun' -Text $code -Prefix '^(?:describe|test|it|suite)'))
     }
     if (-not $gated) { return $false }
     # NOT anchored at the line start: a describe title is written after the
@@ -583,4 +660,36 @@ function Read-ClaudishBunGroup {
         }
     }
     return @{ Passed = $passed; Skipped = $skipped; Failed = $failed; Group = $verdictLines; Other = @() }
+}
+
+# ---- the bun version line ----------------------------------------------------
+# The version of bun this run will use, and the version the repo pins. They
+# are printed BEFORE the first group, because a run under a bun that is not
+# the pinned one does not measure what CI measures: the review of #2048 was
+# red on its seat until 1.4.0 replaced the bun that was on its PATH (27/12),
+# and the log could not say which of the two had run.
+# The pin is read from `.bun-version` at the repository root - the file the
+# workflows install from (`bun-version-file: .bun-version`), so the number
+# printed here and the number installed in CI are the same number.
+# A missing bun is reported as `unknown`, never as a match: a run under no
+# bun at all is not a run under the pin.
+function Get-ClaudishBunVersionLine {
+    param([string]$Root)
+    $runtime = 'unknown'
+    try {
+        $v = & bun --version 2>$null | Select-Object -First 1
+        if ($v) { $runtime = ("$v").Trim() }
+    }
+    catch { $runtime = 'unknown' }
+    $pin = 'unknown'
+    $pinFile = Join-Path $Root '.bun-version'
+    if (Test-Path -LiteralPath $pinFile) {
+        $p = Get-Content -LiteralPath $pinFile -Raw
+        if ($p) { $pin = ("$p").Trim() }
+    }
+    $line = "bun $runtime, pin $pin"
+    if ($runtime -ne $pin) {
+        $line += " - THEY DIFFER: this run is not the pinned bun, and its verdicts are not commensurable with CI's"
+    }
+    return $line
 }

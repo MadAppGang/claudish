@@ -156,6 +156,43 @@ Describe 'Windows-only test manifest - markers and group liveness (#1918)' {
         (& $script:HitsMarker 'bun' $Text) | Should -BeFalse
     }
 
+    # A candidate is READ before it is reported: the condition of the gate
+    # must name Windows. Another platform has the letters too - `darwin`
+    # CONTAINS `win` - and a gate skipped THERE is not a Windows gate. This
+    # is the rule the ternary reader has had since #1975; the line net now
+    # reads it too, through the same reader (Read-ClaudishGateCall).
+    It 'withdraws a gate whose condition names another platform <Text>' -TestCases @(
+        @{ Text = 'const macOnly = describe.skipIf(process.platform !== "darwin");' }
+        @{ Text = 'const cygOnly = describe.skipIf(process.platform !== "cygwin");' }
+    ) {
+        (& $script:HitsMarker 'bun' $Text) | Should -BeFalse -Because 'the condition names no Windows'
+    }
+
+    # `nt` is the pytest one: Python reports sys.platform `nt` on Windows, so
+    # `skipif(sys.platform <> "nt")` IS a Windows-only gate - and `nt` is not
+    # a Windows token, so the token rule alone would withdraw the pin. The
+    # clause is pytest-only: a bun gate on `nt` is nothing.
+    It 'sees the pytest `nt` token as Windows, and only there' {
+        (& $script:HitsMarker 'pytest' '@pytest.mark.skipif(sys.platform <> "nt", reason="w")') | Should -BeTrue
+        # The bun witness: the condition carries the literal `nt` AND the
+        # letters `win` (inside `isDarwin`), so the line net matches it and
+        # only the token rule can withdraw it.
+        (& $script:HitsMarker 'bun' 'const ntOnly = describe.skipIf(process.platform !== "nt" && isDarwin);') |
+            Should -BeFalse -Because 'the `nt` clause is pytest-only'
+    }
+
+    # The gate reader: the CONDITION of the call, up to its first top-level
+    # comma - a comma inside a literal is not a separator.
+    It 'reads the condition of a gate, up to its first top-level comma' {
+        $text = '@pytest.mark.skipif(sys.platform <> "nt", reason="a, b")'
+        $call = Read-ClaudishGateCall -Text $text -OpenParenIndex $text.IndexOf('(')
+        $call | Should -Not -BeNullOrEmpty
+        $call.Condition | Should -Be 'sys.platform <> "nt"'
+        $text2 = '@pytest.mark.skipif(sys.platform == "nt,win32", reason="x")'
+        $call2 = Read-ClaudishGateCall -Text $text2 -OpenParenIndex $text2.IndexOf('(')
+        $call2.Condition | Should -Be 'sys.platform == "nt,win32"'
+    }
+
     It 'reads all three live groups of this tree as declared through a marker' {
         $py = @($script:Entries | Where-Object { $_.Kind -eq 'pytest' })[0]
         $bun = @($script:Entries | Where-Object { $_.Group -eq 'win32Only' })[0]
@@ -986,5 +1023,60 @@ Describe 'Windows-only test manifest - the runner, from a child interpreter (#19
         New-Item -ItemType Directory -Path $root -Force | Out-Null
         $r = & $script:InvokeRunner $root @('-CheckOnly')
         $r.Code | Should -Not -Be 0 -Because $r.Text
+    }
+
+    It 'prints the bun it runs and the bun the repo pins, before the first group' {
+        $r = & $script:InvokeRunner $script:RepoRoot @('-CheckOnly')
+        $r.Code | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Match 'WINDOWS-ONLY-BUN: bun \S+, pin \S+'
+        $pin = (Get-Content -LiteralPath (Join-Path $script:RepoRoot '.bun-version') -Raw).Trim()
+        $pin | Should -Not -BeNullOrEmpty
+        $r.Text | Should -Match ('WINDOWS-ONLY-BUN: bun \S+, pin ' + [regex]::Escape($pin))
+    }
+
+    It 'is strict in the guard and continues on a native error in the run' {
+        # The guard section stays strict: a failure there must be a failure,
+        # not a line of text.
+        $text = [System.IO.File]::ReadAllText($script:Runner)
+        # The guard section stays strict: a failure there must be a failure,
+        # not a line of text.
+        $stop = $text.IndexOf("`$ErrorActionPreference = 'Stop'")
+        $stop | Should -BeGreaterThan -1 -Because 'the runner sets a preference at all'
+        # The run section does not: under Windows PowerShell 5.1 a native
+        # command's stderr line is an ErrorRecord under 2>&1, and a Stop
+        # preference turns the FIRST one into a thrown error - bun and pytest
+        # write their whole log there (measured 27/12: NativeCommandError
+        # before any verdict was read). The verdict is read from the exit
+        # code and the report, never from a throw that hides them.
+        $run = $text.IndexOf('# ---- run each entry')
+        $run | Should -BeGreaterThan 0 -Because 'the run section is the one the preference applies to'
+        $stop | Should -BeLessThan $run -Because 'the guard is strict'
+        $pref = $text.IndexOf("`$ErrorActionPreference = 'Continue'")
+        $pref | Should -BeGreaterThan $run -Because 'the preference must be set in the run section'
+        $pref | Should -BeLessThan ($text.IndexOf('foreach ($e in $entries)', $run)) -Because 'the preference must be set BEFORE the first group runs'
+    }
+}
+
+Describe 'Windows-only test manifest - the bun version line (#1949)' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'windows-only-tests.ps1')
+        $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+    }
+
+    It 'prints the bun that runs and the bun the repo pins' {
+        $line = Get-ClaudishBunVersionLine -Root $script:RepoRoot
+        $line | Should -Match '^bun \S+, pin \S+'
+        $pin = (Get-Content -LiteralPath (Join-Path $script:RepoRoot '.bun-version') -Raw).Trim()
+        $pin | Should -Not -BeNullOrEmpty
+        $line | Should -Match ('^bun \S+, pin ' + [regex]::Escape($pin) + '($| )')
+    }
+
+    It 'says so when the bun that runs is not the pinned one' {
+        $root = Join-Path $TestDrive 'wrong-pin'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $root '.bun-version'), "0.0.0-not-a-real-bun`n", [System.Text.UTF8Encoding]::new($false))
+        $line = Get-ClaudishBunVersionLine -Root $root
+        $line | Should -Match 'pin 0\.0\.0-not-a-real-bun'
+        $line | Should -Match 'THEY DIFFER'
     }
 }

@@ -239,11 +239,31 @@ def main():
                   len(p["if"]) == 1 and info["if"] and p["if"][0] == info["if"][0],
                   str(p["if"]))
     if "bun" in pins:
-        m = re.search(r"bun-version:\s*(\S+)", pins["bun"])
-        t = re.search(r"bun-version:\s*(\S+)", test)
-        check("the bun pin equals test.yml's (one version per CI, commensurable counts)",
-              m is not None and t is not None and m.group(1) == t.group(1),
+        # The pin is ONE file, `.bun-version` at the repository root: both
+        # workflows install from it, so the number the Windows-only runner
+        # prints (WINDOWS-ONLY-BUN) and the number CI installs are the same
+        # number. Two literal pins in two files is how they drift apart.
+        pinfile = os.path.join(_ROOT, ".bun-version")
+        content = read(pinfile).strip() if os.path.exists(pinfile) else ""
+        check("the repo pins bun in ONE file (.bun-version at the root)", content != "",
+              "no .bun-version at the repository root")
+        check("the pinned bun is a version, not a range or a word",
+              re.match(r"^\d+\.\d+\.\d+$", content) is not None, content)
+        m = re.search(r"bun-version-file:\s*(\S+)", pins["bun"])
+        t = re.search(r"bun-version-file:\s*(\S+)", test)
+        check("the bun pin is read from .bun-version in both workflows (one version per CI, commensurable counts)",
+              m is not None and t is not None and m.group(1) == t.group(1) == ".bun-version",
               "%s vs %s" % (m.group(1) if m else "?", t.group(1) if t else "?"))
+        # EVERY setup-bun of both workflows reads that file: a literal
+        # `bun-version:` left in one of them is a second source of truth, and
+        # the pin above would not see it.
+        for name, text_of in (("pester-scripts.yml", pester), ("test.yml", test)):
+            literals = re.findall(r"bun-version:\s*(\S+)", text_of)
+            check("%s has no literal bun-version left (one pin, one file)" % name,
+                  not literals, str(literals))
+            froms = re.findall(r"bun-version-file:\s*(\S+)", text_of)
+            check("%s installs bun from .bun-version, on every setup-bun" % name,
+                  bool(froms) and all(f == ".bun-version" for f in froms), str(froms))
     check("the job stays a windows-latest job", "runs-on: windows-latest" in pester)
     check("the job still has its timeout (the #1032 pin's object)",
           re.search(r"^\s+timeout-minutes:\s*\d+", pester, re.M) is not None)

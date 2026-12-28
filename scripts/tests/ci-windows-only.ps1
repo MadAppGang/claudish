@@ -122,6 +122,11 @@ Write-Host ('WINDOWS-ONLY-MANIFEST: {0} entry/entries, {1} file(s) with a Window
 foreach ($e in $entries) {
     Write-Host ('  manifest: {0}: {1} [{2}] - {3}' -f $e.Kind, $e.File, $e.Group, $e.Reason)
 }
+# The bun this run uses, and the bun the repo pins: printed before the first
+# group, because a run under a bun that is not the pinned one does not
+# measure what CI measures, and the log must say which one ran. It is
+# printed here, before the guard's verdict, so a red guard carries it too.
+Write-Host ('WINDOWS-ONLY-BUN: {0}' -f (Get-ClaudishBunVersionLine -Root $Root))
 if ($failures.Count) {
     foreach ($f in $failures) { Write-Host "WINDOWS-ONLY-GUARD: $f" }
     exit 1
@@ -130,6 +135,13 @@ Write-Host 'WINDOWS-ONLY-GUARD: OK - every Windows-only group is listed and ever
 if ($CheckOnly) { exit 0 }
 
 # ---- run each entry, from the repository root ----
+# Continue from here on, locally to the run: a native command's stderr line
+# is an ErrorRecord under 2>&1, and a Stop preference turns the FIRST one
+# into a thrown error - bun and pytest write their whole log there (measured
+# 27/12 under Windows PowerShell 5.1: NativeCommandError before any verdict
+# was read, the guard already green above). Red is said by the exit code and
+# by the reader, never by a throw that hides them.
+$ErrorActionPreference = 'Continue'
 $failed = [System.Collections.Generic.List[string]]::new()
 $n = 0
 foreach ($e in $entries) {
