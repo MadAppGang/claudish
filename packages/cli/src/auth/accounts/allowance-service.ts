@@ -131,6 +131,7 @@ import { type CursorFile, readCursorFile } from "./harness-usage/cursor.js";
 import { unknownSpans } from "./harness-usage/day-read.js";
 import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
+import { REREAD_DAYS, type RereadOptions, harnessReread } from "./harness-usage/reread.js";
 import { hourlyMark } from "./ledger/hourly-mark.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
@@ -142,6 +143,7 @@ import {
   buildNoEligibleRow,
   buildResponseRow,
   buildSnapshotRow,
+  dayStart,
   modelEventOf,
   toEvent,
   utcDay,
@@ -245,6 +247,8 @@ interface ProviderModel {
   state: AllowanceState | null;
   /** The transcript feeder's cursor as of the rows folded so far; null with no cursor file. */
   cursor: CursorFile | null;
+  /** The days the last load took from a summary whose transcripts were read again. */
+  reread: ReadonlySet<string>;
   loading: boolean;
   /** The deferred first load, armed by `requestSettled`. */
   loadTimer: ReturnType<typeof setTimeout> | null;
@@ -475,6 +479,8 @@ export class AllowanceService {
   private cursorRead: { file: string; cursor: CursorFile | null } | null = null;
   /** The transcript feeder runs for this process: a report's own run, or the background ones after it. */
   private harnessFeeding = false;
+  /** Compacted days are being read again for this process, in the background. */
+  private harnessRereading = false;
   /** The delegating conversation every row of this process carries (`delegatingSession`). */
   private readonly parentSession: string | null;
 
@@ -1087,8 +1093,10 @@ export class AllowanceService {
    * pane child, never with the ledger off (a test without a pinned accounts
    * directory), never on a request path: only a report calls it. When it wrote
    * rows, the loaded model tails the ledger at once, so this report sees them.
-   * When its budget ended the run, further runs follow in the background
-   * ({@link feedOn}); a report made meanwhile starts none of its own. Never throws.
+   * When its budget ended the run, or this process's own repeated read of a closed day
+   * holds the lock, further runs follow in the background ({@link feedOn}); a report made
+   * meanwhile starts none of its own. Once all is read, the compacted days that were not
+   * are read again ({@link rereadDays}). Never throws.
    */
   private async feedHarness(provider: AccountProvider): Promise<void> {
     if (isPaneChild(this.env) || !ledgerEnabled(this.env) || this.harnessFeeding) return;
@@ -1101,7 +1109,7 @@ export class AllowanceService {
         dir: join(b.configDir, "projects"),
         item,
       }));
-      const feed = harnessFeed({
+      const options = {
         roots,
         env: {
           home: this.env.HOME && this.env.HOME.length > 0 ? this.env.HOME : homedir(),
@@ -1109,14 +1117,17 @@ export class AllowanceService {
             ? { accountsDir: this.env.CLAUDISH_ACCOUNTS_DIR }
             : {}),
         },
-      });
+      };
+      const feed = harnessFeed(options);
       const run = async (): Promise<FeedResult> => {
         const fed = await feed(this.clock());
         const m = this.models.get(provider);
         if (fed.rows > 0 && m) m.lastTailAt = 0;
+        if (fed.done) void this.rereadDays(options);
         return fed;
       };
-      more = (await run()).budget === true;
+      const first = await run();
+      more = first.budget === true || (first.busy === true && this.harnessRereading);
       if (more) void this.feedOn(run);
     } catch {
       this.warnOnce("Claude Code's transcripts could not be read");
@@ -1149,6 +1160,46 @@ export class AllowanceService {
     } finally {
       this.harnessFeeding = false;
     }
+  }
+
+  /**
+   * Read the compacted days again whose transcripts were not all read (`harness-usage/reread.ts`),
+   * in the background: one run, and one hold of the feeder's lock, after another, none while the
+   * feeder itself reads on. The pause before each run is an unref'd timer, as in {@link feedOn}. A
+   * model takes such a day anew at its next refresh. Never throws.
+   */
+  private async rereadDays(o: RereadOptions): Promise<void> {
+    if (this.harnessRereading) return;
+    this.harnessRereading = true;
+    try {
+      const run = harnessReread(o);
+      for (let more = true; more; ) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HARNESS_RUN_PAUSE_MS);
+          timer.unref?.();
+        });
+        if (!this.harnessFeeding) ({ more } = await run(this.clock()));
+      }
+    } catch {
+      this.warnOnce("Claude Code's transcripts could not be read again");
+    } finally {
+      this.harnessRereading = false;
+    }
+  }
+
+  /**
+   * The compacted days of the Claude pool whose transcripts were read again: their use is in
+   * their hourly file only, not in the raw segment a load would read for the last hours of one.
+   */
+  private rereadNow(provider: AccountProvider): Set<string> {
+    const days = new Set<string>();
+    if (provider !== "native-anthropic") return days;
+    const now = this.clock();
+    for (let i = 0; i <= REREAD_DAYS; i++) {
+      const day = utcDay(now - i * DAY_MS);
+      if (hourlyMark(day, this.env)?.reread) days.add(day);
+    }
+    return days;
   }
 
   /**
@@ -1308,6 +1359,7 @@ export class AllowanceService {
         cfg: this.configFor(provider),
         state: null,
         cursor: null,
+        reread: new Set(),
         loading: false,
         loadTimer: null,
         tail: null,
@@ -1473,11 +1525,12 @@ export class AllowanceService {
       await tail.tail();
       // Before the ledger: the feeder writes its rows first, so every row of the time read is there.
       const reads = this.cursorNow(provider);
+      const reread = this.rereadNow(provider);
       const [older, recent] = await Promise.all([
         readLedger({ sinceMs: now - LOAD_HISTORY_MS, untilMs: handoff, env: this.env }),
         readLedger({ sinceMs: handoff, source: "raw", env: this.env }),
       ]);
-      const rows = [...older.rows, ...recent.rows];
+      const rows = [...older.rows, ...(await this.withReread(recent.rows, handoff, reread))];
       if (provider === "native-anthropic") {
         rows.push(
           ...(await this.missingItemLogins(older.rows, now - LOAD_HISTORY_MS, handoff, now))
@@ -1488,6 +1541,7 @@ export class AllowanceService {
       m.cfg = this.configFor(provider);
       m.state = observeAll(initialState(), events, m.cfg);
       if (reads) this.takeCursor(m, reads.cursor);
+      m.reread = reread;
       this.markUnknown(provider, m);
       dropReadingsBeforeLogin(m.state, this.loginTimes(provider));
       m.tail = tail;
@@ -1507,6 +1561,25 @@ export class AllowanceService {
     } finally {
       m.loading = false;
     }
+  }
+
+  /**
+   * The raw rows from `sinceMs` on, with the use of each day in `reread` taken from its hourly
+   * file instead of its raw segment.
+   */
+  private async withReread(
+    raw: LedgerRow[],
+    sinceMs: number,
+    reread: ReadonlySet<string>
+  ): Promise<LedgerRow[]> {
+    const last = [...reread].sort().at(-1);
+    const untilMs = last === undefined ? 0 : dayStart(last) + DAY_MS;
+    if (untilMs <= sinceMs) return raw;
+    const { rows } = await readLedger({ sinceMs, untilMs, env: this.env });
+    return [
+      ...raw.filter((r) => r.kind !== "harness-usage" || !reread.has(utcDay(r.at))),
+      ...rows.filter((r) => r.kind === "harness-rollup" && reread.has(utcDay(r.hour))),
+    ];
   }
 
   /**
@@ -1649,10 +1722,17 @@ export class AllowanceService {
    * Fold pending own rows, and the ledger tail at most every REFRESH_MIN_MS, or
    * at once when more transcript time was read. The state takes the new read
    * intervals only together with the rows of that time: a stretch trusted before
-   * its rows are folded reads its use as a tiny size.
+   * its rows are folded reads its use as a tiny size. A day whose transcripts were read again
+   * since the load has other figures than the ones folded, so the model is loaded anew.
    */
   private async refresh(provider: AccountProvider, m: ProviderModel): Promise<void> {
     if (!m.state) return;
+    if ([...this.rereadNow(provider)].some((day) => !m.reread.has(day))) {
+      const old = m.state;
+      m.state = null;
+      await this.load(provider, m);
+      m.state ??= old;
+    }
     const now = this.clock();
     const events = m.pending.splice(0);
     // Before the tail: the feeder writes its rows first, so the tail holds every row of that time.
