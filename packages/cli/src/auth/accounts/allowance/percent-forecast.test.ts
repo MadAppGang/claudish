@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { demandModel, forecast } from "./forecast.js";
-import { DAY, HOUR, MINUTE, T0, UTC, WEEK, cfg, pool } from "./percent-pool.test-data.js";
+import { DAY, MINUTE, T0, UTC, WEEK, cfg, pool } from "./percent-pool.test-data.js";
 import { poolPace, shareViews } from "./pool-pace.js";
 import { reportedRates } from "./reported-use.js";
 import { simBeta } from "./step.js";
