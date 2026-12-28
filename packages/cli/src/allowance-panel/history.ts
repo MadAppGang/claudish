@@ -7,13 +7,15 @@
 // - `switch`: each real switch as its cause's letter (HISTORY_CAUSES) in the colour of the account
 //   it went to, a refused one as `✕` in `bad`; two causes in one cell show `+`;
 // - one lane per account: `█` in its colour where it served in the cell, `·` where it did not;
+// - a cell with an hour whose use is not known has NO_DATA_MARK in `active` and in every lane;
 // - then each account's weighted tokens per day, a column a day, the oldest days dropped first
-//   where they do not all fit; and the legend of the letters drawn.
+//   where they do not all fit, `no data` for a day with an hour not known; and the legend of the
+//   letters and marks drawn.
 
 import { truncate } from "../tui/viz/text.js";
 import type { AllowanceColors } from "./colors.js";
 import { LABEL_CELLS } from "./forecast.js";
-import { type PaneLine, type PaneSegment, lineCells, padLine } from "./lines.js";
+import { NO_DATA_MARK, type PaneLine, type PaneSegment, lineCells, padLine } from "./lines.js";
 import { profileChip, profileColor, profileNameColor } from "./row.js";
 
 const HOUR_MS = 3_600_000;
@@ -23,6 +25,8 @@ const MIN_CELLS_PER_DAY = 3;
 const MAX_CELLS_PER_DAY = 24;
 /** A day's column of the token table: `Mon 30` or `12.3M`, and a gap. */
 const DAY_COLUMN = 7;
+/** The same with a `no data` in the table, two blanks between two of them. */
+const NO_DATA_COLUMN = 9;
 
 /** The spans the history view offers, in days. */
 export type HistoryDays = 7 | 14;
@@ -62,6 +66,8 @@ export interface HistoryView {
   /** Weighted tokens per account per hour (the hour's start). */
   served: Array<{ number: number; hour: number; tokens: number }>;
   switches: Array<{ at: number; to: number | null; cause: HistoryCauseName }>;
+  /** The hours whose use is not known, as time spans; `served` has of them what was read. */
+  unknown?: ReadonlyArray<{ from: number; to: number }>;
 }
 
 export const HISTORY_TEXT = {
@@ -73,6 +79,7 @@ export const HISTORY_TEXT = {
   narrow: "The terminal is too narrow for the history.",
   several: "more than one in the cell",
   empty: "Nothing recorded in this span yet.",
+  unknown: "no data",
 } as const;
 
 /** The switch row's mark for a cell holding switches of more than one cause. */
@@ -115,7 +122,11 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
   ];
   const perDay = Math.min(MAX_CELLS_PER_DAY, Math.floor((columns - LABEL_CELLS) / h.days));
   if (perDay < MIN_CELLS_PER_DAY) return [heading, [{ text: HISTORY_TEXT.narrow, color: c.dim }]];
-  if (h.accounts.length === 0 || (h.served.length === 0 && h.switches.length === 0)) {
+  const spans = (h.unknown ?? [])
+    .map(({ from, to }) => ({ from: Math.max(from, h.start), to: Math.min(to, h.end) }))
+    .filter(({ from, to }) => to > from);
+  const nothing = h.served.length === 0 && h.switches.length === 0 && spans.length === 0;
+  if (h.accounts.length === 0 || nothing) {
     return [heading, [], [{ text: HISTORY_TEXT.empty, color: c.dim }]];
   }
   // Days are whole local days from `start`; a cell is a fixed share of 24 hours.
@@ -151,6 +162,11 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
     for (let i = first; i <= last; i++) if (i >= 0 && i < n) lane[i] += s.tokens / span;
   }
   const lastCell = Math.min(n - 1, cellOf(h.end));
+  const unknownCells = new Set<number>();
+  for (const { from, to } of spans) {
+    for (let i = cellOf(from); i <= cellOf(to - 1); i++) unknownCells.add(i);
+  }
+  const noData: PaneSegment = { text: NO_DATA_MARK, color: c.dim };
 
   const active: PaneLine = [...label([{ text: HISTORY_TEXT.active, color: c.text }])];
   for (let i = 0; i < n; i++) {
@@ -162,11 +178,9 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
         best = num;
       }
     }
-    active.push(
-      best === null
-        ? { text: i > lastCell ? " " : "·", color: c.dim }
-        : { text: "█", color: profileColor(best, c) }
-    );
+    if (unknownCells.has(i)) active.push(noData);
+    else if (best === null) active.push({ text: i > lastCell ? " " : "·", color: c.dim });
+    else active.push({ text: "█", color: profileColor(best, c) });
   }
   out.push(active);
 
@@ -194,17 +208,16 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
     const lane = perCell.get(a.number) as Float64Array;
     const row: PaneLine = [...label(name(h, a.number, c))];
     for (let i = 0; i < n; i++) {
-      row.push(
-        (lane[i] as number) > 0
-          ? { text: "█", color: profileColor(a.number, c) }
-          : { text: i > lastCell ? " " : "·", color: c.dim }
-      );
+      if (unknownCells.has(i)) row.push(noData);
+      else if ((lane[i] as number) > 0) row.push({ text: "█", color: profileColor(a.number, c) });
+      else row.push({ text: i > lastCell ? " " : "·", color: c.dim });
     }
     out.push(row);
   }
 
   // Each account's tokens per day: the newest days, as many as fit.
-  const fit = Math.max(1, Math.floor((columns - LABEL_CELLS) / DAY_COLUMN));
+  const dayColumn = spans.length > 0 ? NO_DATA_COLUMN : DAY_COLUMN;
+  const fit = Math.max(1, Math.floor((columns - LABEL_CELLS) / dayColumn));
   const shown = Math.min(h.days, fit);
   const firstDay = h.days - shown;
   const dayStarts = marks.slice(firstDay, h.days);
@@ -224,7 +237,13 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
     const d = dayOf(s.hour);
     if (row && d >= 0 && d < h.days) row[d] = (row[d] as number) + s.tokens;
   }
-  const col = (t: string) => t.padStart(DAY_COLUMN - 1).padEnd(DAY_COLUMN);
+  const unknownDays = new Set<number>();
+  for (const { from, to } of spans) {
+    for (let d = dayOf(from); d <= dayOf(to - 1); d++) unknownDays.add(d);
+  }
+  const cellText = (v: number, d: number) =>
+    unknownDays.has(d) ? HISTORY_TEXT.unknown : v > 0 ? tokensShort(v) : "–";
+  const col = (t: string) => t.padStart(dayColumn - 1).padEnd(dayColumn);
   out.push([]);
   out.push([
     ...label([{ text: HISTORY_TEXT.tokens, color: c.text, bold: true }]),
@@ -243,7 +262,7 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
       {
         text: row
           .slice(firstDay)
-          .map((v) => col(v > 0 ? tokensShort(v) : "–"))
+          .map((v, i) => col(cellText(v, firstDay + i)))
           .join("")
           .trimEnd(),
         color: c.text,
@@ -251,7 +270,7 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
     ]);
   }
 
-  // The legend explains exactly the marks the switch row shows, wrapped to the strip's width.
+  // The legend explains exactly the marks the switch row and the lanes show, wrapped to the strip's width.
   const shownMarks = new Set(switchCells.flatMap((seg) => (seg ? [seg.text] : [])));
   const items: PaneLine[] = [
     ...HISTORY_CAUSES.filter(([, mark]) => shownMarks.has(mark)).map(
@@ -267,6 +286,9 @@ export function historyLines(h: HistoryView, columns: number, c: AllowanceColors
             { text: ` ${HISTORY_TEXT.several}`, color: c.dim },
           ] as PaneLine,
         ]
+      : []),
+    ...(unknownCells.size > 0
+      ? [[noData, { text: ` ${HISTORY_TEXT.unknown}`, color: c.dim }] as PaneLine]
       : []),
   ];
   if (items.length > 0) {

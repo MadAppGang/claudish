@@ -242,6 +242,12 @@ export type AllowanceView = {
    * drop in `history`
    */
   pastUse?: { start: number; used: number[] } | null;
+  /**
+   * the past hours whose use is not known, because Claude Code's transcripts of them were not all
+   * read (the report's `usage.unknown`), as spans of whole hours (ms): in none of the rates, and in
+   * `pastUse` only the part that was read. Absent when there is none
+   */
+  unknownUse?: { from: number; to: number }[];
   /** how many hours ahead the forecast reaches (the report's `horizonHours`); absent when not known */
   horizonHours?: number;
   /**

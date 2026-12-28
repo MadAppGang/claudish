@@ -26,6 +26,8 @@ import type {
   SwitchAtValues,
 } from "./view.js";
 
+const HOUR_MS = 3_600_000;
+
 /** The display caps (characters). */
 const LABEL_MAX = 40;
 const PLAN_MAX = 40;
@@ -418,6 +420,22 @@ function pastUseOf(raw: unknown): AllowanceView["pastUse"] {
   return { start, used };
 }
 
+/** The report's `usage.unknown` → the view's `unknownUse`; undefined when there is none. */
+function unknownUseOf(raw: unknown): AllowanceView["unknownUse"] {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const r = raw as { start?: unknown; stepHours?: unknown; unknown?: unknown };
+  const start = typeof r.start === "string" ? time(r.start) : null;
+  if (start === null || r.stepHours !== 1 || !Array.isArray(r.unknown)) return undefined;
+  const spans = r.unknown.flatMap((run: unknown) => {
+    const [cell, count] = Array.isArray(run) ? run.map((v) => num(v)) : [];
+    if (cell === null || cell === undefined || cell < 0) return [];
+    if (count === null || count === undefined || count <= 0) return [];
+    const from = start + cell * HOUR_MS;
+    return [{ from, to: from + count * HOUR_MS }];
+  });
+  return spans.length > 0 ? spans : undefined;
+}
+
 /** The report's account ids in the order `view` lists its accounts (by account number). */
 export function viewAccountIds(report: AllowanceReport, view: AllowanceView): string[] {
   const { byId } = numbering(report.accounts);
@@ -517,6 +535,8 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
   const fromLedger = report.evidence === "partial" || report.evidence === "full";
   if (fromLedger && series.hourly !== undefined && series.hourly !== null)
     view.pastUse = pastUseOf(report.usage);
+  const unknownUse = unknownUseOf(report.usage);
+  if (unknownUse) view.unknownUse = unknownUse;
   const horizonHours = num(report.horizonHours);
   if (horizonHours !== null) view.horizonHours = horizonHours;
   const weekUnused = weekUnusedOf((trajectory as { weekUnused?: unknown }).weekUnused);

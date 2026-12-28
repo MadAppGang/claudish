@@ -33,5 +33,6 @@ export function historyViewOf(
       to: s.to === null ? null : (numberOf.get(s.to) ?? null),
       cause: s.cause,
     })),
+    ...(history.unknown ? { unknown: history.unknown } : {}),
   };
 }

@@ -26,7 +26,14 @@ import { switchAtPercent } from "../auth/accounts/types.js";
 import { truncate } from "../tui/viz/text.js";
 import { SWEEP_CELLS, lightLine, spendSweepHead, sweepHead, sweepTintAt } from "./active-sweep.js";
 import { type AllowanceColors, badgeInk, tint } from "./colors.js";
-import { type PaneLine, type PaneSegment, isGraphic, lineCells, padLine } from "./lines.js";
+import {
+  NO_DATA_MARK,
+  type PaneLine,
+  type PaneSegment,
+  isGraphic,
+  lineCells,
+  padLine,
+} from "./lines.js";
 import {
   MINUS,
   NO_WINDOW,
@@ -762,6 +769,30 @@ function ledgerUsageValues(
   return Math.max(...value) > 0 ? value : null;
 }
 
+/**
+ * Which columns of ledgerUsageValues cover an hour whose use is not known (the view's
+ * `unknownUse`); null when none does.
+ */
+function unknownPastCells(
+  view: AllowanceView,
+  now: number,
+  hours: number,
+  cells: number
+): boolean[] | null {
+  if (!view.pastUse || cells < 1 || !(hours > 0)) return null;
+  const perCol = Math.max(HOUR_MS, (hours * HOUR_MS) / cells);
+  const unknown = new Array<boolean>(cells).fill(false);
+  for (const span of view.unknownUse ?? []) {
+    const oldest = now - cells * perCol;
+    const first = span.from + Math.max(0, Math.floor((oldest - span.from) / HOUR_MS)) * HOUR_MS;
+    for (let start = first; start < Math.min(span.to, now); start += HOUR_MS) {
+      const back = now - Math.min(start + HOUR_MS, now);
+      if (back < cells * perCol) unknown[cells - 1 - Math.floor(back / perCol)] = true;
+    }
+  }
+  return unknown.includes(true) ? unknown : null;
+}
+
 /** A window's short label: `5h`, `7d`. */
 const SPAN_LABEL = { "5h": "5h", week: "7d" } as const;
 
@@ -1099,7 +1130,8 @@ export const HOURLY_CHART_HOURS = 168;
  * about a fifth of it, 6 to 24 hours), the real use per hour over the recent past, dim: this
  * machine's ledger (ledgerUsageValues, the view's pastUse) where the forecast's level came from it,
  * else the drops in remaining (pastUsageValues, the view's history); none without usage, and the
- * axis then starts at `now`. From `now`, what the drawn path serves per hour for the next 7 days
+ * axis then starts at `now`. A column of the ledger's past with an hour whose use is not known has
+ * the dim NO_DATA_MARK in place of its bar, and is not in the scale. From `now`, what the drawn path serves per hour for the next 7 days
  * (view.hourly, from the one simulation run), each column as tall as the busiest hour it covers, in
  * the colour of the account the path serves most from in it (dim where it serves none), so a switch
  * is a colour change; empty without view.hourly. Then the axis: `−Nh`, `now`, and a tick per day.
@@ -1118,11 +1150,13 @@ function hourlyChart(
   const hourly = view.hourly ?? { start: now, served: [] };
   const end = HOURLY_CHART_HOURS;
   const span = pastSpan(axisCells, end);
-  const past = !span
+  const known = !span
     ? null
     : view.pastUse === undefined
       ? pastUsageValues(view.history, now, span.hours, span.cells)
       : ledgerUsageValues(view.pastUse, now, span.hours, span.cells);
+  const unknown = span ? unknownPastCells(view, now, span.hours, span.cells) : null;
+  const past = unknown ? unknown.map((u, i) => (u ? 0 : (known?.[i] ?? 0))) : known;
   const pastCells = past && span ? span.cells : 0;
   const futureCells = Math.max(1, axisCells - pastCells);
   const perCol = end / futureCells;
@@ -1164,7 +1198,9 @@ function hourlyChart(
       if (last !== undefined && last.color === color) last.text += text;
       else segs.push({ text, color });
     };
-    for (let i = 0; i < pastCells; i++) push(glyph(past![i]!), c.dim);
+    for (let i = 0; i < pastCells; i++) {
+      push(unknown?.[i] && floor === 0 ? NO_DATA_MARK : glyph(past![i]!), c.dim);
+    }
     for (let i = 0; i < futureCells; i++) {
       const n = account[i];
       push(glyph(value[i]!), n === undefined ? c.dim : profileColor(n, c));
@@ -1788,6 +1824,40 @@ export function weekLabel(hours: number | null | undefined): string {
   return `last ${(Math.max(0, hours) / 24).toFixed(1)} days`;
 }
 
+/** This many missing days are named; more are counted. */
+const NAMED_DAYS = 3;
+const WEEK_DAYS = 7;
+
+/** The hours of the last 7 days whose use is not known (the view's `unknownUse`), as spans. */
+function unknownWeek(view: AllowanceView, now: number): { from: number; to: number }[] {
+  const start = now - WEEK_DAYS * 24 * HOUR_MS;
+  return (view.unknownUse ?? [])
+    .map(({ from, to }) => ({ from: Math.max(from, start), to: Math.min(to, now) }))
+    .filter(({ from, to }) => to > from);
+}
+
+/**
+ * The local days the 7-day rate leaves out, for some or all of their hours: `No data for 23 Dec and
+ * 26 Dec; the 7-day figure leaves them out.`, over NAMED_DAYS of them counted; null for none.
+ */
+function noDataText(view: AllowanceView, now: number): string | null {
+  const days = new Map<number, string>();
+  for (const { from, to } of unknownWeek(view, now)) {
+    for (const d = new Date(from); d.getTime() < to; d.setHours(24, 0, 0, 0)) {
+      const key = new Date(d).setHours(0, 0, 0, 0);
+      days.set(key, `${d.getDate()} ${MONTHS[d.getMonth()]}`);
+    }
+  }
+  const named = [...days].sort(([a], [b]) => a - b).map(([, name]) => name);
+  if (named.length === 0) return null;
+  // The last 7 days touch eight local ones.
+  const what =
+    named.length > NAMED_DAYS
+      ? `${Math.min(WEEK_DAYS, named.length)} of the last ${WEEK_DAYS} days`
+      : [named.slice(0, -1).join(", "), named.at(-1)].filter((s) => s !== "").join(" and ");
+  return `No data for ${what}; the 7-day figure leaves ${named.length === 1 ? "it" : "them"} out.`;
+}
+
 /** What follows the speed bar, widest first: each rung drops one more column (verdict, then `safe …`, then the unit). */
 const SPEED_TAILS: readonly { unit: boolean; safe: boolean; verdict: boolean }[] = [
   { unit: true, safe: true, verdict: true },
@@ -1803,7 +1873,8 @@ const SPEED_TAILS: readonly { unit: boolean; safe: boolean; verdict: boolean }[]
  * `slow` under SPEED_SLOW_SHARE × safe, where the bar is blue, and in the warn colour since unused
  * allowance is lost; `fine` from there to safe; `a bit fast` over safe; `too fast` over
  * TOO_FAST_OVER × safe), the week row ending with how many accounts
- * to add to keep the pace (weekPaceTag), when any. No sentence follows. The bar is the graphic: it is SPEED_CELLS wide at most and keeps at
+ * to add to keep the pace (weekPaceTag), when any. Under the rows, dim, the days the week row
+ * leaves out for want of data (noDataText), when any; no other sentence follows. The bar is the graphic: it is SPEED_CELLS wide at most and keeps at
  * least SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then
  * the unit (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe
  * pace (none is drawn while the accounts' sizes are not measured), the values alone, under `SPEED  per hour`. Values carry ` tok/h`: claudish's rates are in
@@ -1817,16 +1888,32 @@ export function speedLines(
   opts: { week?: boolean } = {}
 ): PaneLine[] {
   const view = drawnView(given, now);
+  // Hours with no data are missing from the rate, not from the span it is about.
+  const unknownHours = unknownWeek(view, now).reduce((h, s) => h + (s.to - s.from) / HOUR_MS, 0);
+  const { weekHours } = view.rate;
+  const spanHours = typeof weekHours === "number" ? weekHours + unknownHours : weekHours;
   const rows: (readonly [label: string, rate: number, week: boolean])[] = [];
   for (const [label, rate, week] of [
     [SPEED_LABELS.short, view.rate.short, false],
     [SPEED_LABELS.long, view.rate.long, false],
     // The first row a short screen drops (`opts.week: false`).
-    [weekLabel(view.rate.weekHours), opts.week === false ? null : (view.rate.week ?? null), true],
+    [weekLabel(spanHours), opts.week === false ? null : (view.rate.week ?? null), true],
   ] as const) {
     if (rate !== null && Number.isFinite(rate)) rows.push([label, rate, week]);
   }
   if (rows.length === 0) return [];
+  const missing = rows.some(([, , week]) => week) ? noDataText(view, now) : null;
+  const note =
+    missing === null
+      ? []
+      : cells([missing]) <= columns
+        ? [[dim(missing, c)]]
+        : flow(
+            [],
+            words(missing, (t) => dim(t, c)),
+            columns,
+            ""
+          );
   const safe =
     view.rate.safe !== null && Number.isFinite(view.rate.safe) && view.rate.safe > 0
       ? view.rate.safe
@@ -1843,6 +1930,7 @@ export function speedLines(
     return [
       [...padTo([heading("SPEED", c)], LABEL_CELLS), dim("per hour", c)],
       ...rows.map(([label, rate]): PaneLine => [...rowLabel(label), ...value(rate, true)]),
+      ...note,
     ];
   }
 
@@ -1888,7 +1976,7 @@ export function speedLines(
       tagged([...rowLabel(label), ...speedBar(rate, safe, bar, c), ...tailOf(rate, tail)], week)
     );
   }
-  return out;
+  return [...out, ...note];
 }
 
 /**
