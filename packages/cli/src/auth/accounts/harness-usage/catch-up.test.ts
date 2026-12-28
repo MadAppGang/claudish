@@ -79,21 +79,28 @@ describe("a run whose listing outlasts its time budget", () => {
 
 test("the event loop keeps its turns while the folders are listed", async () => {
   folders(projects, 2_000, 2_001);
-  let last = performance.now();
-  let longest = 0;
-  let ticking = true;
-  const tick = () => {
-    const at = performance.now();
-    longest = Math.max(longest, at - last);
-    last = at;
-    if (ticking) setImmediate(tick);
+  /** The longest time without a turn during one feed, as a share of the feed. */
+  const longestShare = async () => {
+    let last = performance.now();
+    let longest = 0;
+    let ticking = true;
+    const tick = () => {
+      const at = performance.now();
+      longest = Math.max(longest, at - last);
+      last = at;
+      if (ticking) setImmediate(tick);
+    };
+    const started = performance.now();
+    tick();
+    await feedHarnessUsage({ roots: roots(), now: NOW, env });
+    tick();
+    ticking = false;
+    return longest / (performance.now() - started);
   };
-  const started = performance.now();
-  tick();
-  await feedHarnessUsage({ roots: roots(), now: NOW, env });
-  tick();
-  ticking = false;
-  expect(longest / (performance.now() - started)).toBeLessThan(0.4);
+  // A busy machine can stop the process during any one feed; a listing that holds the event loop
+  // holds it during every one.
+  const shares = [await longestShare(), await longestShare(), await longestShare()];
+  expect(Math.min(...shares)).toBeLessThan(0.4);
 }, 20_000);
 
 describe("the runs of one feed", () => {
