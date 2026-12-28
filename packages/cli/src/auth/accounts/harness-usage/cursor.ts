@@ -9,8 +9,10 @@
  * - `read`: per login item, the time from `from` to `to` in which every record of
  *   its transcripts was read and handed to the ledger. Absent: nothing is known to
  *   be read.
- * - `skipped`: per login item, the end of the newest compacted day a run that did
- *   not finish skipped records of. The next finished run moves `from` past it.
+ * - `skipped`: per login item, the end of the newest day the ledger did not take a
+ *   record of, compacted or with a full raw file, while the interval is not past it
+ *   yet: a run did not finish, or the day still runs. A finished run then moves
+ *   `from` past it.
  *
  * An entry that is malformed is ignored, never fatal. The file holds no path text.
  */

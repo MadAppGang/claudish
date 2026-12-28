@@ -6,9 +6,11 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -16,7 +18,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { usageRawDir } from "../paths.js";
+import { buildItemLoginRow } from "../ledger/ledger-row.js";
+import { RAW_DAY_MAX_BYTES } from "../ledger/ledger-writer.js";
+import { usageRawDir, usageRawPath } from "../paths.js";
 import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
 import { feedHarnessUsage, readIntervals } from "./feeder.js";
 
@@ -49,6 +53,19 @@ const feed = (now = NOW) =>
     now,
   });
 const interval = () => readIntervals(env)[ITEM];
+const rawText = (at: number) => readFileSync(usageRawPath(dateOf(at), env), "utf8");
+const dateOf = (at: number) => new Date(at).toISOString().slice(0, 10);
+
+/** The item held one account over the UTC day that starts at `start`. */
+function loggedIn(start: number): void {
+  const rows = Array.from({ length: 24 }, (_, i) =>
+    buildItemLoginRow({ at: start + i * H, item: ITEM, accountId: "aaaaaaaaaaaa", cause: "read" })
+  );
+  appendFileSync(
+    usageRawPath(dateOf(start), env),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join("")
+  );
+}
 
 function transcript(name: string, usedAt: number[], modified = NOW): string {
   const path = join(projects, name);
@@ -97,4 +114,39 @@ test("an item that cannot be read keeps an interval that ended before the backfi
   await feed(NOW + 5 * DAY);
   chmodSync(projects, 0o700);
   expect(interval()).toEqual(read);
+});
+
+describe("a day whose raw file is full", () => {
+  /** Whole lines no reader knows, up to the size at which nothing more is appended. */
+  function fill(start: number): void {
+    const line = `${"x".repeat(1024 * 1024 - 1)}\n`;
+    appendFileSync(usageRawPath(dateOf(start), env), line.repeat(RAW_DAY_MAX_BYTES / line.length));
+  }
+
+  test("is outside the interval when a request of it could not be written", async () => {
+    const yesterday = TODAY - DAY;
+    loggedIn(yesterday);
+    loggedIn(TODAY);
+    fill(yesterday);
+    transcript("a.jsonl", [yesterday + 5.5 * H, TODAY + 5.5 * H]);
+    await feed();
+    expect(rawText(TODAY)).toContain("harness-usage");
+    expect(interval()).toEqual({ from: TODAY, to: NOW });
+  }, 20_000);
+
+  test("stops the interval while that day still runs, and is behind it afterwards", async () => {
+    loggedIn(TODAY);
+    transcript("a.jsonl", [], TODAY + H);
+    await feed(TODAY + 2 * H);
+    const read = { from: TODAY + 2 * H - 2 * DAY, to: TODAY + 2 * H };
+    expect(interval()).toEqual(read);
+    fill(TODAY);
+    transcript("b.jsonl", [TODAY + 5.5 * H]);
+    await feed(NOW);
+    expect(interval()).toEqual(read);
+    await feed(NOW + H);
+    expect(interval()).toEqual(read);
+    await feed(TODAY + DAY + H);
+    expect(interval()).toEqual({ from: TODAY + DAY, to: TODAY + DAY + H });
+  }, 20_000);
 });

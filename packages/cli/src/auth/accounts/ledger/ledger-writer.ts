@@ -238,6 +238,11 @@ async function drain(): Promise<void> {
   }
 }
 
+/** Did this process leave a row of `day` unwritten because its raw file is full? Flush first. */
+export function rawDayFull(day: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return fullDays.has(usageRawPath(day, env));
+}
+
 async function appendToSegment(day: string, env: NodeJS.ProcessEnv, rows: Queued[]): Promise<void> {
   const path = usageRawPath(day, env);
   if (fullDays.has(path)) return;

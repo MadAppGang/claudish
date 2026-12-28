@@ -65,7 +65,7 @@ import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { readLedger } from "../ledger/ledger-reader.js";
 import { buildHarnessUsageRow, dayStart, utcDay } from "../ledger/ledger-row.js";
-import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
+import { appendUsageRow, flushUsageLedger, rawDayFull } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, usageHourlyPath } from "../paths.js";
 import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
 import {
@@ -187,9 +187,10 @@ function startOf(file: FileFacts, prior: CursorEntry | undefined, listedAt: numb
  * move at all when a transcript of the item could not be read (its records' times are
  * unknown). `from` stays while the last interval ended within the backfill window, so
  * no record between the two was left unread; else it is the window's start. It is never
- * before `skippedTo`, the end of the newest compacted day whose records were skipped.
+ * before `skippedTo`, the end of the newest day whose records the ledger did not take.
  * Null: the interval stays as it was, or absent. Nothing is known to be read, or it would end
- * before it starts: an item that cannot be read any more last ended before the window.
+ * before it starts: an item that cannot be read any more last ended before the window, or the
+ * day whose records were not taken still runs.
  */
 function nextInterval(o: {
   prior: ReadInterval | undefined;
@@ -439,13 +440,18 @@ async function runFeed(
   }
 
   const skipped = { ...cursor.skipped };
+  const skipDay = (item: string, day: string) => {
+    skipped[item] = Math.max(skipped[item] ?? 0, dayStart(day) + DAY_MS);
+  };
+  /** The days a row was handed to the ledger for, by item. */
+  const handed = new Set<string>();
   let enqueued = 0;
   for (const { record, account, item } of pending.values()) {
     const day = utcDay(record.at);
     if (existsSync(usageHourlyPath(day, env))) {
       // A compacted day's raw segment is no longer read by the model.
       result.skipped++;
-      skipped[item] = Math.max(skipped[item] ?? 0, dayStart(day) + DAY_MS);
+      skipDay(item, day);
       continue;
     }
     const row = buildHarnessUsageRow({
@@ -459,10 +465,16 @@ async function runFeed(
     });
     if (!row) continue;
     appendUsageRow(row, env);
+    handed.add(`${item} ${day}`);
     result.rows++;
     if (++enqueued % FLUSH_EVERY_ROWS === 0) await flushUsageLedger();
   }
   await flushUsageLedger();
+  for (const key of handed) {
+    const [item, day] = key.split(" ") as [string, string];
+    // The row may be one the ledger had no room for.
+    if (rawDayFull(day, env)) skipDay(item, day);
+  }
   const read = { ...cursor.read };
   if (!stopped) {
     for (const item of roots) {
