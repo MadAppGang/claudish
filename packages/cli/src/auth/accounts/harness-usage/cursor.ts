@@ -12,7 +12,7 @@
  * - `skipped`: per login item, the end of the newest day the ledger did not take a
  *   record of, compacted or with a full raw file, while the interval is not past it
  *   yet: a run did not finish, or the day still runs. A finished run then moves
- *   `from` past it.
+ *   `from` past it; until then no day before it was read in full (`readIn`).
  *
  * An entry that is malformed is ignored, never fatal. The file holds no path text.
  */

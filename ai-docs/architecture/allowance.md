@@ -269,7 +269,9 @@ listing's time less 48 h (what the backfill reads). An interval never ends befor
 start would lie after a held `to`, the interval stays as it was. A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
 skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the
-cursor's `skipped`, for the next finished one. The same holds for a record the ledger had no room for,
+cursor's `skipped`, for the next finished one. Until then no day before the end of `skipped` counts as
+read, though the interval still covers it (`readIn`, `day-read.ts`: the mark, the unknown hours and
+the repeated read all ask it). The same holds for a record the ledger had no room for,
 its day's raw file being at `RAW_DAY_MAX_BYTES` (`rawDayFull`): the transcript's offset is past the record,
 so only a repeated read of the closed day brings it back. While that day still runs the interval
 stays where it was, and the skip stays in `skipped`.

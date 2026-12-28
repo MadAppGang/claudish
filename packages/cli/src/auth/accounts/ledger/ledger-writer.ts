@@ -56,6 +56,7 @@ import {
   READ_WAIT_DAYS,
   countedItems,
   cursorItems,
+  readIn,
   readThrough,
 } from "../harness-usage/day-read.js";
 import {
@@ -591,7 +592,7 @@ function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
     whole: (day, dayItems) => {
       const start = dayStart(day);
       const items = countedItems(cursor, { on: () => dayItems, since: seenSince })(start);
-      return readThrough(cursor.read, items, start, start + DAY_MS);
+      return readThrough(readIn(cursor), items, start, start + DAY_MS);
     },
   };
 }

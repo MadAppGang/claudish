@@ -24,7 +24,7 @@ const DAY_MS = 24 * HOUR_MS;
  */
 export const READ_WAIT_DAYS = 7;
 
-export type ReadCursor = Pick<CursorFile, "files" | "read">;
+export type ReadCursor = Pick<CursorFile, "files" | "read"> & Partial<Pick<CursorFile, "skipped">>;
 type Intervals = Readonly<Record<string, ReadInterval>>;
 
 /** The login items a cursor names, by an interval or by a transcript. */
@@ -68,8 +68,22 @@ export function countedItems(cursor: ReadCursor, seen: SeenItems): (start: numbe
 }
 
 /**
+ * The read intervals a cursor vouches for, by item: none begins before the end of the newest day the
+ * ledger did not take a record of. A run that did not finish leaves the interval in the file as it was
+ * and says so in `skipped` only.
+ */
+export function readIn(cursor: ReadCursor): Record<string, ReadInterval> {
+  return Object.fromEntries(
+    Object.entries(cursor.read).map(([item, { from, to }]) => [
+      item,
+      { from: Math.max(from, cursor.skipped?.[item] ?? from), to },
+    ])
+  );
+}
+
+/**
  * Was the time from `from` to `to` read: is it inside the read interval of every one of `items`,
- * or with none of them, inside that of any login item?
+ * or with none of them, inside that of any login item? `read` is `readIn` of the cursor.
  */
 export function readThrough(
   read: Intervals,
@@ -109,7 +123,7 @@ export function unknownSpans(o: {
   });
   // Read a moment ago is read up to now.
   const read: Record<string, ReadInterval> = {};
-  for (const [item, { from, to }] of Object.entries(cursor.read)) {
+  for (const [item, { from, to }] of Object.entries(readIn(cursor))) {
     read[item] = { from, to: now - to <= USAGE_READ_FRESH_MS ? Math.max(to, now) : to };
   }
   const out: ReadInterval[] = [];

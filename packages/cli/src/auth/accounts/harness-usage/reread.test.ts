@@ -513,6 +513,17 @@ describe("the day stays as it was", () => {
     await unchanged();
   });
 
+  test("but not while a run that did not finish left out a record of it", async () => {
+    partlyRead();
+    wholeDay();
+    cursor({ [ITEM]: { from: START, to: NOW } });
+    const path = harnessCursorPath(env);
+    const read = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...read, skipped: { [ITEM]: START + DAY_MS } }));
+    expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
+    expect(figures()).toEqual(WHOLE);
+  });
+
   test("while no observation yet says whose a request of it is", async () => {
     partlyRead();
     wholeDay();

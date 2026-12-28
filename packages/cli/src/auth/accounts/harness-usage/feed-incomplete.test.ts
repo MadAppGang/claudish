@@ -15,13 +15,15 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hourlyMark } from "../ledger/hourly-mark.js";
 import { buildItemLoginRow } from "../ledger/ledger-row.js";
-import { RAW_DAY_MAX_BYTES } from "../ledger/ledger-writer.js";
+import { RAW_DAY_MAX_BYTES, compactUsageLedgerAsync } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, harnessFeedLockPath, usageRawDir, usageRawPath } from "../paths.js";
 import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
 import { feedHarnessUsage, readIntervals } from "./feeder.js";
@@ -48,11 +50,12 @@ afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-const feed = (now = NOW) =>
+const feed = (now = NOW, budgetBytes?: number) =>
   feedHarnessUsage({
     roots: [{ dir: projects, item: ITEM }],
     env: { home: scratch, accountsDir: join(scratch, "accounts") },
     now,
+    ...(budgetBytes === undefined ? {} : { budgetBytes }),
   });
 const interval = () => readIntervals(env)[ITEM];
 const rawText = (at: number) => readFileSync(usageRawPath(dateOf(at), env), "utf8");
@@ -134,6 +137,23 @@ describe("a day whose raw file is full", () => {
     await feed();
     expect(rawText(TODAY)).toContain("harness-usage");
     expect(interval()).toEqual({ from: TODAY, to: NOW });
+  }, 20_000);
+
+  test("is not marked as read when it is compacted before a stopped run goes on", async () => {
+    const yesterday = TODAY - DAY;
+    loggedIn(yesterday);
+    loggedIn(TODAY);
+    transcript("a.jsonl", [], NOW - H);
+    await feed();
+    fill(yesterday);
+    // A transcript that turns up late, and one more the budget leaves for the next run.
+    const late = transcript("late.jsonl", [yesterday + 5.5 * H], NOW + 2);
+    transcript("rest.jsonl", [TODAY + 5.5 * H], NOW + 1);
+    expect(await feed(NOW + H, statSync(late).size)).toMatchObject({ budget: true });
+    expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW });
+    const day = dateOf(yesterday);
+    expect((await compactUsageLedgerAsync({ now: TODAY + DAY, env })).rolledUp).toEqual([day]);
+    expect(hourlyMark(day, env)?.complete).toBe(false);
   }, 20_000);
 
   test("stops the interval while that day still runs, and is behind it afterwards", async () => {

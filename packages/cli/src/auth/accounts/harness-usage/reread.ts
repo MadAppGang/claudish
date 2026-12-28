@@ -55,7 +55,7 @@ import { usageHourlyPath, usageRawPath } from "../paths.js";
 import { usageStore } from "../usage-store/usage-store.js";
 import { type ItemObservation, attributeAt, dropIsPoolUse } from "./attribution.js";
 import { readCursorFile } from "./cursor.js";
-import { READ_WAIT_DAYS, countedItems, cursorItems, readThrough } from "./day-read.js";
+import { READ_WAIT_DAYS, countedItems, cursorItems, readIn, readThrough } from "./day-read.js";
 import {
   HARNESS_BUDGET_BYTES,
   HARNESS_BUDGET_MS,
@@ -313,7 +313,7 @@ class Reread {
       const items = itemsOn(day.start);
       const outOfReach = (item: string) =>
         !roots.has(item) || (this.unread.get(item) ?? Number.NEGATIVE_INFINITY) >= day.start;
-      if (readThrough(cursor.read, items, day.start, day.end)) this.days.delete(day.day);
+      if (readThrough(readIn(cursor), items, day.start, day.end)) this.days.delete(day.day);
       else if (items.size === 0 || [...items].some(outOfReach)) this.fail(day);
       else if (this.now - day.start > keptDays * DAY_MS) this.fail(day);
     }

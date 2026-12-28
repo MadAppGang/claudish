@@ -58,6 +58,29 @@ describe("the hours whose use is not known", () => {
     ]);
   });
 
+  describe("a record the ledger did not take, in a run that did not finish", () => {
+    const cursorWith = (skipped: Record<string, number>) => ({
+      files: transcriptsOf(ITEM),
+      read: { [ITEM]: { from: D22, to: NOW } },
+      skipped,
+    });
+
+    test("leaves the days up to the end of its day unread, inside the interval too", () => {
+      expect(spans({ read: {}, cursor: cursorWith({ [ITEM]: D23 }) })).toEqual([
+        { from: D22, to: D23 },
+      ]);
+      expect(spans({ read: {}, cursor: cursorWith({ [OTHER]: D23 }) })).toEqual([]);
+    });
+
+    test("leaves the day in progress unread from its start", () => {
+      const cursor = {
+        ...cursorWith({ [ITEM]: D26 + DAY }),
+        read: { [ITEM]: { from: D26, to: NOW } },
+      };
+      expect(spans({ read: {}, cursor, firstAt: D26 })).toEqual([{ from: D26, to: D26 + 13 * H }]);
+    });
+  });
+
   test("an item only a day's own observations name counts for that day", () => {
     const itemsOf = (from: number) => (from === D23 ? [OTHER] : []);
     expect(spans({ itemsOf, read: { [ITEM]: { from: D22, to: NOW } } })).toEqual([
