@@ -96,6 +96,15 @@ export {
   viewsToCandidates,
 } from "./request.js";
 export {
+  type PoolPace,
+  countsPercent,
+  inShares,
+  lastInputAt,
+  percentagesReadAt,
+  poolPace,
+  shareViews,
+} from "./pool-pace.js";
+export {
   type ReportedRates,
   type ReportedUse,
   relativeSizes,

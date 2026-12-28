@@ -466,6 +466,12 @@ export interface AccountView {
   /** A quota rejection's `exhaustedUntil` (state.json): the simulator serves nothing before it. */
   exhaustedUntil?: Ms;
   /**
+   * Its weekly allowance against the pool's largest plan's (`relativeSizes`), set only where the
+   * pool is counted in reported percentages (`pool-pace.ts`): demand and capacity are then in weekly
+   * allowances of that plan, and `beta` is empty.
+   */
+  share?: number;
+  /**
    * Never read: its one window is the simulator's assumption (`sizeViews`), so
    * the report shows no window, history or lost share for it.
    */
@@ -795,7 +801,10 @@ export interface AlertsResult {
 // Step 9: trajectory and contributions (§1.10).
 
 export interface Trajectory {
-  /** `cu` when every β is at least coarse, else `account-fraction` (equal-size accounts). */
+  /**
+   * `cu` when every β is at least coarse, else `account-fraction`: equal-size accounts, or in a
+   * pool counted in reported percentages weekly allowances of its largest plan.
+   */
   unit: ForecastUnit;
   /**
    * The highest multiplier of the drawn path's demand with no gap inside the horizon, on the
@@ -803,6 +812,12 @@ export interface Trajectory {
    * no path was simulated.
    */
   safeK?: number;
+  /**
+   * In a pool counted in reported percentages (`pool-pace.ts`): the pace the drawn path runs at
+   * and the highest one with no weekly gap before the horizon, per hour, in weekly allowances of
+   * the largest plan. `level > safe` exactly when `gaps` has a weekly one.
+   */
+  pace?: { level: number; safe: number };
   /** In `cu`: `safeK` × the drawn path's mean demand per hour, the safe pace in tokens per hour. */
   safeRate?: number;
   /** One point per hour, oldest first, ending at `now`: Σ deliverable from each account's latest reading then. */

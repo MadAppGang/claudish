@@ -69,7 +69,7 @@ import {
   paceForecast,
   remedyText,
 } from "./allowance/alerts.js";
-import { accountViews, combinedNow, isRead } from "./allowance/capacity.js";
+import { accountViews, combinedNow, isRead, strongBetas } from "./allowance/capacity.js";
 import { choose, planFor } from "./allowance/choose.js";
 import {
   DEFAULT_ALLOWANCE_CONFIG,
@@ -81,6 +81,7 @@ import {
 import { contributions } from "./allowance/contributions.js";
 import { forecastKey } from "./allowance/digest.js";
 import { forecastSliced } from "./allowance/forecast.js";
+import { countsPercent, poolPace, shareViews } from "./allowance/pool-pace.js";
 import { rateSpans } from "./allowance/profile.js";
 import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
 import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
@@ -1954,7 +1955,8 @@ export class AllowanceService {
     let label: AllowanceLabel | undefined;
     if (status === "ok") {
       // The same figure as the report's `combined`, as a share of its capacity.
-      const pool = poolRemaining(accountViews(m.state, now, m.cfg), m.cfg.thresholds);
+      const views = poolViews(m.state, now, m.cfg);
+      const pool = poolRemaining(views, m.cfg.thresholds);
       const remainingPct =
         pool === null || pool.capacity <= 0
           ? null
@@ -2094,11 +2096,16 @@ export function toSignificant(x: number, digits: number): number {
 /** The forecast quantiles' significant digits (R3): 4 cost the bytes of 3 in cu. */
 const FORECAST_DIGITS = 4;
 
+/** The views the pool's totals are counted on: in shares where the pool counts reported percentages. */
+function poolViews(s: AllowanceState, now: number, cfg: AllowanceConfig): AccountView[] {
+  return countsPercent(cfg) ? shareViews(s, now, cfg).views : accountViews(s, now, cfg);
+}
+
 /**
  * The ONE "remaining" of the report's `combined` and the status line's
  * `pool N%`: `combinedNow` (Σ_a min_w r/β in cu, or Σ_a min_w r in
  * account-fraction) over the full capacity in the same unit (Σ_a min_w 1/β, or
- * the read-account count). Null with no read account.
+ * the read accounts' sizes, 1 each unless counted in shares). Null with no read account.
  */
 export function poolRemaining(
   views: readonly AccountView[],
@@ -2114,7 +2121,8 @@ export function poolRemaining(
   for (const v of read) {
     let least = Number.POSITIVE_INFINITY;
     for (const w of v.windows) {
-      const size = now.unit === "account-fraction" ? 1 : 1 / (v.beta[w.key]?.value ?? 1);
+      const size =
+        now.unit === "account-fraction" ? (v.share ?? 1) : 1 / (v.beta[w.key]?.value ?? 1);
       least = Math.min(least, full(v, w) * size);
     }
     if (Number.isFinite(least)) capacity += least;
@@ -2201,7 +2209,11 @@ export function claudeEligible(
 }
 
 /** A pace-forecast gap as the report writes it. */
-function paceGapView(g: Gap): { kind: "7d" | "5h"; start: string; end: string } {
+function paceGapView(g: Pick<Gap, "kind" | "start" | "end">): {
+  kind: "7d" | "5h";
+  start: string;
+  end: string;
+} {
   return { kind: g.kind, start: iso(g.start), end: iso(g.end) };
 }
 
@@ -2260,7 +2272,8 @@ function usageView(
 
 /** The inputs of one report: the model's state and the last evaluation. */
 /**
- * An account's priority-fill fields in the report: its weekly allowance (tokens only), its
+ * An account's priority-fill fields in the report: its weekly allowance (in tokens, while the
+ * pool's sizes are measured), its
  * 1-based place in the fill order (`priority`, else config order), the pin flag, and the whole
  * days since it last served (the ledger's age when it served none in it).
  */
@@ -2271,14 +2284,14 @@ function priorityFieldsOf(
   now: number,
   priority: readonly string[] | undefined,
   pinned: boolean,
-  unit: string
+  sized: boolean
 ): {
   weeklyTokens?: number;
   priority: number;
   priorityPinned?: true;
   unusedDays?: number;
 } {
-  const weekly = unit === "tok" ? weeklyAllowance(v) : null;
+  const weekly = sized ? weeklyAllowance(v) : null;
   const named = new Map((priority ?? []).map((id, i) => [id, i]));
   const place = (x: AccountView) => named.get(x.account) ?? named.size + x.order;
   const rank =
@@ -2357,11 +2370,12 @@ const HOURLY_DIGITS = 4;
 /**
  * The drawn path's hours as the report's trajectory carries them. In `cu`, `hourly`: whole tokens,
  * and the demand. In account-fraction, `hourlyFraction`: a part is a share of an account's window,
- * far below 1, so it keeps significant digits instead, and there is no demand.
+ * far below 1, so it keeps significant digits instead, and there is no demand. `tokensPer`: the
+ * tokens one unit of the path stands for (1 in `cu`); null: not known, so it stays a fraction.
  */
-function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, unit: Trajectory["unit"]) {
+function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, tokensPer: number | null) {
   const head = { start: iso(hourly.start), stepHours: 1 as const };
-  if (unit !== "cu") {
+  if (tokensPer === null) {
     return {
       hourlyFraction: {
         ...head,
@@ -2378,12 +2392,12 @@ function hourlyView(hourly: NonNullable<Trajectory["hourly"]>, unit: Trajectory[
     hourly: {
       ...head,
       served: hourly.served.map((parts) =>
-        parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.amount) }))
+        parts.map((p) => ({ accountId: p.account, tokens: Math.round(p.amount * tokensPer) }))
       ),
       demand: {
-        p10: hourly.demand.p10.map((x) => Math.round(x)),
-        p50: hourly.demand.p50.map((x) => Math.round(x)),
-        p90: hourly.demand.p90.map((x) => Math.round(x)),
+        p10: hourly.demand.p10.map((x) => Math.round(x * tokensPer)),
+        p50: hourly.demand.p50.map((x) => Math.round(x * tokensPer)),
+        p90: hourly.demand.p90.map((x) => Math.round(x * tokensPer)),
       },
     },
   };
@@ -2411,9 +2425,18 @@ export function buildReport(input: ReportInput): AllowanceReport {
   // A rate whose evidence is shorter than its half-life is a few turns' mean, not a rate.
   const ledgerHours = ledgerDays(s, now) * 24;
   const label = (id: string) => input.labels.get(id) ?? id;
-  const pool = poolRemaining(views, cfg.thresholds);
+  const percent = countsPercent(cfg) ? poolPace(s, now, cfg) : null;
+  const sized = percent ? !none && strongBetas(views) : unit === "tok";
+  const pooled = poolViews(s, now, cfg);
+  const pool = poolRemaining(pooled, cfg.thresholds);
+  // Accounts of plans of different sizes are counted at their sizes, not as equal ones.
+  const equalSizes = pooled.every((v) => (v.share ?? 1) === 1);
   const status = none ? "insufficient-evidence" : input.alerts.status;
   const fmt = (at: number) => formatLocalTime(at);
+  // What one unit of the reported pace is in this machine's tokens: the chart ahead is drawn in
+  // the unit of the hours behind it, at this machine's part of the pool's use.
+  const reported = percent?.rates.week ?? 0;
+  const tokensPerShare = reported > 0 && rates.week ? rates.week / reported : null;
   // One simulation at this week's pace: its gaps, its slower gaps and accountsNeeded.
   const pace = none ? null : paceForecast(s, now, cal, cfg);
   const report: AllowanceReport = {
@@ -2425,7 +2448,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
     alertModel: alertStrategy(cfg.strategy),
     evidence,
     unit,
-    assumption: unit === "account-fraction" ? "equal-capacity" : null,
+    assumption: unit === "account-fraction" && equalSizes ? "equal-capacity" : null,
     horizonHours: Math.round(horizonMs / HOUR_MS),
     accounts: views.map((v) => {
       const g = v.governing === null ? undefined : v.beta[v.governing];
@@ -2463,7 +2486,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
               p90: Math.min(1, Math.max(0, lost.q.p90)),
             }
           : null,
-        ...priorityFieldsOf(v, views, s, now, cfg.priority, input.priorityPinned === true, unit),
+        ...priorityFieldsOf(v, views, s, now, cfg.priority, input.priorityPinned === true, sized),
         // With per-account figures, every account carries one: no use in the week prices nothing.
         ...(input.apiPriceByAccount
           ? {
@@ -2494,7 +2517,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
       // (`safeRate`), in tokens only. In account fractions the demand comes from the windows' use
       // since their refill, so a multiple of it is no multiple of the ledger's tokens: no safe pace.
       sustainable: traj.safeRate ?? null,
-      ...(input.provider === "native-anthropic" ? { sized: traj.unit === "cu" } : {}),
+      ...(input.provider === "native-anthropic" ? { sized: strongBetas(views) } : {}),
       ...(input.usageReadTo !== undefined
         ? { readTo: input.usageReadTo === null ? null : iso(input.usageReadTo) }
         : {}),
@@ -2539,11 +2562,16 @@ export function buildReport(input: ReportInput): AllowanceReport {
           };
         }),
     blockedNow: none ? false : input.alerts.blockedNow,
-    accountsNeeded: pace?.accountsNeeded ?? null,
+    // In reported percentages the drawn path is that simulation: no second answer beside it.
+    accountsNeeded: (percent ? traj.accountsNeeded : pace?.accountsNeeded) ?? null,
     paceForecast: pace
       ? {
           slowerFactor: pace.slowerFactor,
-          gaps: pace.gaps.map(paceGapView),
+          gaps: percent
+            ? (traj.gaps ?? []).map((g) =>
+                paceGapView({ kind: g.kind, start: g.start, end: g.end ?? now + horizonMs })
+              )
+            : pace.gaps.map(paceGapView),
           slowerGaps: pace.slowerGaps.map(paceGapView),
         }
       : null,
@@ -2655,7 +2683,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
           }
         : {}),
       ...(traj.accountsNeeded ? { accountsNeeded: traj.accountsNeeded } : {}),
-      ...(traj.hourly ? hourlyView(traj.hourly, traj.unit) : {}),
+      ...(traj.hourly ? hourlyView(traj.hourly, traj.unit === "cu" ? 1 : tokensPerShare) : {}),
       spark48: sparkline(
         {
           ...traj,

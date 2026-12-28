@@ -14,6 +14,7 @@
  */
 
 import { accountViews, strongBetas, windowRates } from "./capacity.js";
+import { countsPercent, poolPace } from "./pool-pace.js";
 import { fnv1a32, fnvHex } from "./prng.js";
 import { evidenceOf, ledgerDays } from "./state.js";
 import type {
@@ -112,14 +113,25 @@ function sig3(n: number): string {
   return Number.isFinite(n) && n !== 0 ? n.toPrecision(3) : "0";
 }
 
+/** What a pool counted in reported percentages runs at: its level, its day's rate and its sizes. */
+export function paceDigest(s: AllowanceState, now: Ms, cfg: AllowanceConfig): string {
+  const { level, rates, sizes } = poolPace(s, now, cfg);
+  const bySize = Object.entries(sizes)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([id, size]) => `${id}=${size}`);
+  return `percent:${level}:${rates.day ?? "-"}:${bySize.join(",")}`;
+}
+
 /**
  * What the forecast reads from the readings: nothing under `none`, nothing but
  * the unit under `full` in `cu`. In `account-fraction` the level is the window
- * rate at EVERY evidence level (§1.7), so the rate is in the key then too.
+ * rate at EVERY evidence level (§1.7), so the rate is in the key then too. A pool counted in
+ * reported percentages holds its level and its sizes exactly: they move with a reading only.
  */
 export function evidenceInputs(s: AllowanceState, now: Ms, cfg: AllowanceConfig): string {
   const evidence = evidenceOf(s, now);
   if (evidence === "none") return evidence;
+  if (countsPercent(cfg)) return `${evidence}:${paceDigest(s, now, cfg)}`;
   const views = accountViews(s, now, cfg);
   const cu = strongBetas(views);
   if (evidence === "full" && cu) return "full:cu";

@@ -441,7 +441,8 @@ export interface Combined {
  * Combined immediate capacity: `Σ_a min_w r_{a,w}/β_{a,w}` in cu, summed across
  * accounts and never across nested windows. With any β below coarse the unit is
  * `account-fraction` for EVERY account (`Σ_a min_w r_{a,w}`), assuming
- * equal-size accounts. Unread accounts count nothing.
+ * equal-size accounts; views counted in shares (`share`) count each account at its size. Unread
+ * accounts count nothing.
  */
 export function combinedNow(
   views: readonly AccountView[],
@@ -450,6 +451,7 @@ export function combinedNow(
 ): Combined {
   const read = views.filter(isRead);
   const cu = strongBetas(read);
+  const inShares = read.length > 0 && read.every((v) => v.share !== undefined);
   let value = 0;
   for (const v of read) {
     let least = Number.POSITIVE_INFINITY;
@@ -457,7 +459,11 @@ export function combinedNow(
       const r = Math.max(0, (w.remaining ?? 0) - (1 - (fullOf ? fullOf(v, w) : 1)));
       least = Math.min(least, cu ? r / (v.beta[w.key]?.value ?? 1) : r);
     }
-    if (Number.isFinite(least)) value += least;
+    if (Number.isFinite(least)) value += least * (v.share ?? 1);
+  }
+  if (inShares) {
+    const equal = read.every((v) => v.share === 1);
+    return { value, unit: "account-fraction", assumption: equal ? "equal-capacity" : null };
   }
   return cu
     ? { value, unit: "cu", assumption: null }

@@ -26,6 +26,7 @@
  * (the demand is then read in that window's fractions).
  */
 
+import { isStrong } from "./calibrate.js";
 import { finishView, windowBlocks } from "./capacity.js";
 import { switchAtOf } from "./request.js";
 import type {
@@ -113,8 +114,17 @@ export function cloneWorld(world: SimWorld): SimWorld {
   };
 }
 
-/** β of a window in the simulation: its own, else κ·β_governing, else 1. */
+/**
+ * β of a window in the simulation: its own, else κ·β_governing, else 1. A view counted in shares
+ * (`share`) loses 1/share of its week per unit of demand, and κ times that of a shorter window
+ * (as much as of its week while κ is not measured).
+ */
 export function simBeta(view: AccountView, key: WindowKey): number {
+  if (view.share !== undefined) {
+    const kappa = view.kappa[key];
+    const k = key !== view.governing && isStrong(kappa) && kappa.value > 0 ? kappa.value : 1;
+    return k / view.share;
+  }
   const own = view.beta[key]?.value;
   if (own !== undefined && own > 0) return own;
   const kappa = view.kappa[key]?.value;
