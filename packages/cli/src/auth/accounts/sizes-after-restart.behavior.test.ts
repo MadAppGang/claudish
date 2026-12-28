@@ -222,9 +222,10 @@ test("a pool with measured account sizes still has a finite safe pace", () => {
   const { running } = run({ used: 0.1, measured: true });
 
   expect(running.sizes).toEqual(measuredSizes);
-  expect(running.burn.sustainable).not.toBeNull();
-  expect(Number.isFinite(running.burn.sustainable)).toBe(true);
-  expect(running.burn.sustainable!).toBeGreaterThan(0);
+  // The Claude pool's safe pace is a share of its weekly allowance, never tokens per hour.
+  expect(running.burn.sustainable).toBeNull();
+  expect(Number.isFinite(running.burn.pool?.safe)).toBe(true);
+  expect(running.burn.pool!.safe!).toBeGreaterThan(0);
 });
 
 function expectSizesSurviveRestart(source: RestartSource) {
