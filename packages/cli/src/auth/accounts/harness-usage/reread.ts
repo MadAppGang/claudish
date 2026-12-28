@@ -14,7 +14,7 @@
  * - Claude Code keeps its transcripts for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
  *   fewer requests than its summary has, or no observation says which account was used;
- * - no observation after one of its requests says yet whose it is;
+ * - no observation after one of its requests says yet whose it is, nor does the raw segment;
  * - it has no raw segment, and its summary has requests claudish proxied without their session:
  *   nothing then says which of the transcripts' requests those are.
  *
@@ -23,7 +23,8 @@
  * The feeder's rules (`attribution.ts`), over the item logins of that time, from the usage store or
  * the raw segments. A request claudish proxied is left out, by its request id or by its session,
  * as the feeder leaves it out; one the raw segments have as Claude Code's own, by its request id
- * only. A request the raw segments name stays on the day they have it.
+ * only. A request the raw segments name stays on the day they have it, and on the account they give
+ * it when the item logins do not say whose it is.
  *
  * ## Runs
  *
@@ -201,8 +202,11 @@ class Reread {
   /** Ids of requests claudish proxied, and the times of its sessions. */
   private readonly proxiedIds = new Set<string>();
   private readonly proxiedSessions = new Map<string, number[]>();
-  /** The requests the raw segments name: when, and whether a transcript has them. */
-  private readonly written = new Map<string, { at: number; seen: boolean }>();
+  /** The requests the raw segments name: when, on which account, and whether a transcript has them. */
+  private readonly written = new Map<
+    string,
+    { at: number; account: string | null; seen: boolean }
+  >();
   private readonly observed: ItemObservation[] = [];
   /** Per login item with a transcript or folder out of reach, when the newest one was written. */
   private readonly unread = new Map<string, number>();
@@ -379,7 +383,7 @@ class Reread {
         cause: row.cause,
       });
     } else if (row?.kind === "harness-usage") {
-      this.written.set(row.id, { at: row.at, seen: false });
+      this.written.set(row.id, { at: row.at, account: row.accountId, seen: false });
     } else if (row?.kind === "response" && row.provider === "native-anthropic") {
       if (row.upstreamRequestId) this.proxiedIds.add(`h:${row.upstreamRequestId}`);
       if (row.session) this.addProxied(row.session, row.at);
@@ -409,15 +413,18 @@ class Reread {
     if (written ? this.proxiedIds.has(id) : this.proxied(id, record)) return;
     const around = logins.around(item, record.at);
     const attributed = attributeAt(around, item, record.at, this.now);
-    if (attributed === "wait") {
+    if (attributed === "wait" && !written) {
       // Whose it is shows with the login's next observation.
       const day = [...this.days.values()].find((d) => at >= d.start && at < d.end);
       if (day) this.fail(day);
       return;
     }
     const known = typeof attributed === "object";
-    if (!known && !dropIsPoolUse(around, item, record.at)) return;
-    const found: Request = { record, item, account: known ? attributed.account : null };
+    // A request already counted stays, on the account it was counted on, when the logins seen since
+    // do not say whose it is.
+    if (!known && !written && !dropIsPoolUse(around, item, record.at)) return;
+    const account = known ? attributed.account : (written?.account ?? null);
+    const found: Request = { record, item, account };
     const kept = this.requests.get(id);
     if (!kept) this.requests.set(id, found);
     else if (outranks(found, kept)) {

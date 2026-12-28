@@ -335,7 +335,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   segments. A proxied request is left out by its request id and by its session; the summary's own
   `rollup` rows name the sessions once the raw segment is gone. A request the raw segment has as
   Claude Code's own is left out by its request id only: its session may have gone through the proxy
-  later that day, and by session a rewritten day once lost use it already counted.
+  later that day, and by session a rewritten day once lost use it already counted. When the logins seen
+  since no longer say whose such a request is, it keeps the account of its raw row, or none.
 - **Publishing.** Under `compact.lock`, the file's `harness-rollup` rows are replaced as a whole, every
   other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
   one atomic rename. The same transcripts give the same bytes.
@@ -344,7 +345,7 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   a transcript of one written since the day began, cannot be read or is gone (an item that does not
   count stops no day: one deleted config folder once stopped them all); Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
   by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; the login
-  of one of its requests is not observed again yet (`attributeAt` answers `"wait"`); or,
+  of one of its requests the raw segment does not have is not observed again yet (`attributeAt` answers `"wait"`); or,
   with no raw segment, there would be fewer requests than before, no login was observed that day, or
   the summary has a `native-anthropic` rollup without a session. Such a rollup is requests claudish
   proxied that nothing left on disk names, so their transcripts would be counted a second time.

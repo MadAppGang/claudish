@@ -272,6 +272,50 @@ describe("a compacted day that was not fully read is read again", () => {
     expect(figures()).toEqual([[6, A, 1, 20]]);
   });
 
+  describe("a request the ledger counted, whose account no observation tells any more", () => {
+    /** Read again with these logins alone, the ledger having `accountId` for the request. */
+    const kept = async (accountId: string | null, logins: object[], now = NOW) => {
+      partlyRead();
+      writeFileSync(
+        usageRawPath(DAY, env),
+        lines([...logins, { ...filed("one", START + 5 * H), accountId }])
+      );
+      unlinkSync(usageRawPath("2026-12-23", env));
+      transcript("a.jsonl", [record("one", START + 5 * H, 500)]);
+      expect(await reread()(now)).toMatchObject({ days: [DAY] });
+      return figures();
+    };
+
+    test("keeps none when a login claudish does not know follows it", async () => {
+      const logins = [login(START + 5 * H - 60_000, A), login(START + 6 * H, null)];
+      expect(await kept(null, logins)).toEqual([[5, null, 1, 500]]);
+    });
+
+    test("keeps its account when an unknown login was seen just before it", async () => {
+      const logins = [
+        login(START + 4 * H, A),
+        login(START + 5 * H - 60_000, null),
+        login(START + 6 * H, A),
+      ];
+      expect(await kept(A, logins)).toEqual([[5, A, 1, 500]]);
+    });
+
+    test("keeps its account while the next observation is still to come", async () => {
+      const logins = [login(START + 23 * H, A)];
+      const at = START + 23 * H + 60_000;
+      partlyRead();
+      writeFileSync(
+        usageRawPath(DAY, env),
+        lines([...logins, { ...filed("one", at), accountId: B }])
+      );
+      unlinkSync(usageRawPath("2026-12-23", env));
+      transcript("a.jsonl", [record("one", at, 500)]);
+      cursor({ [ITEM]: { from: START + H, to: START + 2 * H } });
+      expect(await reread()(START + DAY_MS + H / 2)).toMatchObject({ days: [DAY] });
+      expect(figures()).toEqual([[23, B, 1, 500]]);
+    });
+  });
+
   test("a session only the summary knows as proxied is not counted either", async () => {
     partlyRead();
     transcript("a.jsonl", [
