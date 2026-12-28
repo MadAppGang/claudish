@@ -161,6 +161,14 @@ interface StepFailure {
    * still extends the bench. Recorded at MARK time, as `own` is, and for the same
    * reason. Absent = ordinary ladder. */
   shortWindow?: true;
+  /** #2064: the same concrete model answered another request — a role's nominal, another
+   * cascade's step — on an attempt that STARTED after this mark
+   * (`noteConcreteServed`). The refusal described a meter, and that meter is open
+   * again: the record stays benched for the first rung only (`stepTtlMs`), and the
+   * next refusal is a new wall (`nextEpisodeBase`). Quota marks only, and never one
+   * that carried a reset date still ahead. The record is replaced whole on each mark,
+   * so the flag never outlives the mark it qualifies. */
+  servedSince?: true;
   /** #331: the CONCRETE target this failure was recorded against. For a
    * `role:` step the backoff measures one concrete the delegation happened to
    * resolve to — the delegation itself may have since ADVANCED (the target
@@ -1259,11 +1267,16 @@ export function delegationCandidateBound(step: FailoverStep): number {
 
 // ─── per-step backoff ──────────────────────────────────────────────────────────
 
-function stepTtlMs(f: Pick<StepFailure, "count" | "own" | "shortWindow">): number {
+function stepTtlMs(
+  f: Pick<StepFailure, "count" | "own" | "shortWindow" | "servedSince">
+): number {
   // #1883: a short-window wall is re-probed on the first rung, whatever count the
   // record carries. One wasted probe per 10 min costs a fast refusal; a 4 h bench on a
   // window that reopened after 5 h sends paid-for traffic to the PAYG step.
   if (f.shortWindow === true) return BACKOFF_MS[0];
+  // #2064: the model behind this record answered someone else since the mark: same bound,
+  // for the walls that name no window at all (`noteConcreteServed`).
+  if (f.servedSince === true && servedReopensEnabled()) return BACKOFF_MS[0];
   const count = f.count;
   const ladder = f.own === true ? OWN_BACKOFF_MS : BACKOFF_MS;
   const idx = Math.min(Math.max(count, 1), ladder.length) - 1;
@@ -1443,8 +1456,60 @@ function gapStampEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
  * re-probe after the erasure is the next episode on THAT count; any other
  * record climbs from its own. */
 function nextEpisodeBase(prev: StepFailure): number {
+  // #2064: the model answered between the two refusals: the first wall is over, and this
+  // one starts a ladder of its own.
+  if (prev.servedSince === true && servedReopensEnabled()) return 0;
   if (prev.gapErased !== true || !gapStampEnabled()) return prev.count;
   return prev.erasedCount ?? 0;
+}
+
+/** #2064: `CLAUDISH_FAILOVER_SERVED_REOPENS=0` disarms `noteConcreteServed`: every mark
+ * climbs the plain ladder whatever its model answers elsewhere. Read on EVERY call;
+ * on a compose-deployed hub a new value enters at the next recreate (#310). */
+function servedReopensEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.CLAUDISH_FAILOVER_SERVED_REOPENS || "").trim() !== "0";
+}
+
+/** #2064: one model, one plan meter — but a step's bench is written per ROLE, so a refusal
+ * read by one cascade said nothing to a request that saw the same model serve.
+ *
+ * Hub 2026-12-28: MiniMax M3.1-Flash is both the haiku nominal and `sonnet[3]`. Its
+ * wall ("Token Plan usage limit reached … (2056)") names neither a window
+ * (`namesShortWindow`) nor a date (`parseResetAtFromBody`), so `sonnet[3]` climbed to
+ * the 4 h rung at 04:48Z, twelve minutes before the 5-hour window reopened. Haiku was
+ * served by that very model from 05:00:09Z; `sonnet[3]` stayed closed until 08:48Z,
+ * and the sonnet overflow went to the PAYG step at its peak-hour price.
+ *
+ * Called on every served attempt that carries a role. It flags each QUOTA record
+ * written against `concrete` BEFORE the attempt started — a success admitted earlier
+ * than the refusal proves nothing about the meter afterwards. The flag shortens the
+ * bench to the first rung, it does not erase it: near a wall a provider still answers
+ * some requests, and the step then stays closed ten minutes after each refusal. That
+ * bounds the refused probes per ROUND, not per ten minutes: requests that select the
+ * step together, before the first refusal is recorded, all pay one.
+ * Out of its reach: a NON-quota death (a broken step is not a meter) and a record whose
+ * reset date was still ahead when it was marked. That date owns the bench, and the
+ * plain ladder resumes after it. A date already past at the mark (a stale `..._RESET`)
+ * announced nothing, so it excludes nothing.
+ * The callers report a real answer only: a 200 the proxy built itself (`readStepSkip`)
+ * proves nothing about the meter. */
+export function noteConcreteServed(concrete: string | undefined, attemptStartedAtMs: number): void {
+  if (!concrete) return;
+  for (const [role, arr] of stepFailures) {
+    arr.forEach((f, idx) => {
+      if (f.count === 0 || f.nonQuota === true || f.servedSince === true) return;
+      if (f.concrete !== concrete || attemptStartedAtMs <= f.lastFailure.getTime()) return;
+      if (f.resetAt && f.resetAt.getTime() > f.lastFailure.getTime()) return;
+      const before = stepTtlMs(f);
+      f.servedSince = true;
+      const after = stepTtlMs(f);
+      // Silent when the bench was already on the first rung: nothing changed.
+      if (after >= before) return;
+      logStderr(
+        `[Failover] step ${role}[${idx}] SERVED-ELSEWHERE — ${concrete} answered since the mark (count=${f.count}); ttl ${Math.round(before / 60000)}min → ${Math.round(after / 60000)}min`
+      );
+    });
+  }
 }
 
 /** Clear one step's failure state after it answered successfully. */

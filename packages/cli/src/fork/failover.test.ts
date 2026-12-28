@@ -33,6 +33,7 @@ import {
   DWELL_TOMBSTONES_MAX,
   markStepFailed,
   namesShortWindow,
+  noteConcreteServed,
   parseResetAtFromBody,
   stepFailBodyClass,
   resetStepSuccess,
@@ -5275,6 +5276,150 @@ describe("#1883 — a short rolling window never climbs the ladder", () => {
     clock += 10 * 60_000;
     markStepFailed("opus", 0, "HTTP 500", undefined, { nonQuota: true, shortWindow: true });
     expect(horizonMin()).toBe(30);
+  });
+});
+
+// ── a model that answers another role reopens the step benched on it ─────────
+//
+// Hub 2026-12-28: MiniMax is the haiku nominal AND sonnet[3]. Its wall names no
+// window and no date, so sonnet[3] sat on the 4 h rung until 08:48Z while haiku was
+// served by the same model from 05:00:09Z; PAYG served the sonnet overflow meanwhile.
+describe("#2064 noteConcreteServed — a wall outdated by the same model's own answer", () => {
+  const realNow = Date.now;
+  const MIN = 60_000;
+  let concrete = "";
+  let clock = 1_000_000;
+
+  function horizonMin(): number {
+    return (earliestWalledReprobeAt("opus")!.getTime() - Date.now()) / MIN;
+  }
+  /** Four refusals in a row: the step sits on the 4 h rung, marked at `clock`. */
+  function refuseFourTimes(lastReset?: Date): void {
+    for (const rung of [10, 30, 60]) {
+      markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", undefined, { concrete });
+      clock += rung * MIN;
+    }
+    markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", lastReset, { concrete });
+  }
+  function climbToFourHours(): void {
+    refuseFourTimes();
+    expect(horizonMin()).toBe(240);
+  }
+
+  beforeEach(() => {
+    clock = 1_000_000;
+    Date.now = () => clock;
+    delete process.env.CLAUDISH_FAILOVER_SERVED_REOPENS;
+    initFailover({ ...OPUS_CASCADE, CLAUDISH_FAILOVER_ACTIVE: "opus" });
+    concrete = resolveFailoverTarget("opus").step!.target;
+  });
+  afterEach(() => {
+    Date.now = realNow;
+    delete process.env.CLAUDISH_FAILOVER_SERVED_REOPENS;
+  });
+
+  it("an answer started after the refusal brings the 4 h bench down to 10 min", () => {
+    climbToFourHours();
+    clock += 12 * MIN;
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1); // still benched
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(0);
+  });
+
+  it("inside the first ten minutes the step stays benched: near a wall some requests still pass", () => {
+    climbToFourHours();
+    clock += 2 * MIN;
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+    expect(horizonMin()).toBe(8);
+  });
+
+  it("an answer whose attempt started before the refusal, or with it, proves nothing", () => {
+    climbToFourHours();
+    noteConcreteServed(concrete, clock - 1);
+    noteConcreteServed(concrete, clock);
+    expect(horizonMin()).toBe(240);
+  });
+
+  it("another model's answer leaves the bench alone", () => {
+    climbToFourHours();
+    clock += 1;
+    noteConcreteServed(`${concrete}-other`, clock);
+    noteConcreteServed(undefined, clock);
+    expect(Math.round(horizonMin())).toBe(240);
+  });
+
+  it("the next refusal is a new wall: 10 min, then 30", () => {
+    climbToFourHours();
+    clock += 12 * MIN;
+    noteConcreteServed(concrete, clock);
+    markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", undefined, { concrete });
+    expect(horizonMin()).toBe(10);
+    clock += 10 * MIN;
+    markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", undefined, { concrete });
+    expect(horizonMin()).toBe(30);
+  });
+
+  it("a NON-quota death is a broken step, not a meter: its ladder is untouched", () => {
+    const broken = { concrete, nonQuota: true } as const;
+    markStepFailed("opus", 0, "HTTP 500", undefined, broken);
+    clock += 10 * MIN;
+    markStepFailed("opus", 0, "HTTP 500", undefined, broken);
+    clock += 12 * MIN;
+    noteConcreteServed(concrete, clock);
+    expect(horizonMin()).toBe(18);
+  });
+
+  it("a reset the body names still holds the step until that instant", () => {
+    markStepFailed("opus", 0, "walled until 3 h from now", new Date(clock + 180 * MIN), { concrete });
+    clock += 60 * MIN;
+    noteConcreteServed(concrete, clock);
+    expect(horizonMin()).toBe(120);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+  });
+
+  it("a reset still ahead at the mark keeps its rules after it passes: same rung, same climb", () => {
+    const mark = clock + 100 * MIN; // the fourth refusal, after 10 + 30 + 60 min
+    refuseFourTimes(new Date(mark + 30 * MIN));
+    clock = mark + 31 * MIN;
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1); // the first rung would have reopened it
+    clock = mark + 240 * MIN - 1;
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+    clock = mark + 240 * MIN;
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(0);
+    markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", undefined, { concrete });
+    expect(horizonMin()).toBe(1440); // the fifth episode, not a first
+  });
+
+  it("a config reset already past at the mark announced nothing: the bench still reopens", () => {
+    initFailover({
+      ...OPUS_CASCADE,
+      CLAUDISH_FAILOVER_ACTIVE: "opus",
+      CLAUDISH_FAILOVER_OPUS_RESET: `${new Date(clock - MIN).toISOString()}>>`,
+    });
+    refuseFourTimes();
+    clock += 12 * MIN;
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(0);
+  });
+
+  it("the kill switch is read on every call", () => {
+    climbToFourHours();
+    clock += 12 * MIN;
+    process.env.CLAUDISH_FAILOVER_SERVED_REOPENS = "0";
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+    process.env.CLAUDISH_FAILOVER_SERVED_REOPENS = "";
+    noteConcreteServed(concrete, clock);
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(0);
+    // Set again: a flag already written stops counting too.
+    process.env.CLAUDISH_FAILOVER_SERVED_REOPENS = "0";
+    expect(resolveFailoverTarget("opus").stepIndex).toBe(1);
+    clock += 240 * MIN;
+    markStepFailed("opus", 0, "Token Plan usage limit reached (2056)", undefined, { concrete });
+    expect(horizonMin()).toBe(1440); // the count it had climbed to is the base again
   });
 });
 

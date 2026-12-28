@@ -433,6 +433,10 @@ services:
       # that names a window of a few hours (Kimi's "5-hour usage limit") back on
       # the general ladder, up to 4 h then 24 h. Unset = on (always 10 min).
       - CLAUDISH_FAILOVER_SHORT_WINDOW=${CLAUDISH_FAILOVER_SHORT_WINDOW:-}
+      # #2064 — served-elsewhere kill switch, read on every call: "0" keeps a step benched
+      # on its full rung (4 h, 24 h) although the same model has answered another
+      # role since the refusal. Unset = on (the bench falls back to 10 min).
+      - CLAUDISH_FAILOVER_SERVED_REOPENS=${CLAUDISH_FAILOVER_SERVED_REOPENS:-}
       # #1751 — persistence-note gate: the list of SERVED-model patterns that
       # carry the operator note in the top-level `system` (comma-separated,
       # e.g. `cx@gpt-6*`). Unset or empty = OFF (default): nothing is read,

@@ -350,6 +350,28 @@ whose body names its date (Z.AI) still prints `ttl=until …`, without the suffi
 (`proxy-server-wall-surface-route.test.ts`), D3b and D3c (`proxy-server-delegation-walk-route.test.ts`),
 W35b (`proxy-server-overload-walk-route.test.ts`).
 
+**A wall outdated by the same model's own answer falls back to the first rung (#2064).** A bench is written per
+role and per step, but the meter behind it belongs to the model's plan. MiniMax's wall (`Token Plan usage
+limit reached: Upgrade your Token Plan or purchase Credits for more usage. (2056)`) names neither a window
+nor a date, so neither rule above applies to it. Hub, 2026-12-28: `sonnet[3]` (MiniMax) climbed to the 4 h
+rung at 04:48Z, its 5-hour window reopened at 05:00Z, haiku — whose nominal is the same model — was served
+by it from 05:00:09Z, and `sonnet[3]` stayed closed until 08:48Z. The machines allowed on MiniMax sent
+4 430 sonnet requests to PAYG in between (13.45 $). `noteConcreteServed(concrete, startedAt)` is called at
+the two sites that serve a request (the loop and the overload walk) and flags every QUOTA record written
+against that concrete before the attempt **started**: an answer already in flight when the refusal landed
+proves nothing. A flagged record is benched 10 min from its mark, whatever its count, and the next refusal
+starts a ladder of its own. Ten minutes and not zero: close to a wall a provider still answers some
+requests, so the step closes again for 10 min after each refusal. That bounds the probes per round, not per
+10 min: requests that select the step together, before the first refusal is recorded, each pay one. Out of
+its reach: non-quota deaths, and a record whose reset (body or `..._RESET`) was still ahead when it was
+marked — that date holds the bench, then the plain ladder resumes. A `..._RESET` already past at the mark
+excludes nothing. A 200 the proxy built itself (`x-claudish-step-skip`, the #79 recovery turn) is not an
+answer of the model and reports nothing. The comparison is on the concrete as configured
+(`mmc@MiniMax-M3.1-Flash`): two spellings of one model are two concretes. One line per reopening:
+`step sonnet[3] SERVED-ELSEWHERE`. Kill switch `CLAUDISH_FAILOVER_SERVED_REOPENS=0`, read on every call;
+a value enters a container at its recreate (#310). Pins: `failover.test.ts` "noteConcreteServed", and
+SE0–SE4 (`proxy-server-overload-walk-route.test.ts`).
+
 **Reset-time dominance.** The backoff assumes the wall's duration is unknown. When it IS known —
 body-parsed, or declared via `..._RESET` — `StepFailure.resetAt` holds the step skipped until that
 instant, overriding the backoff entirely (a 24h-capped re-probe cycle against an 11-day wall is pure
