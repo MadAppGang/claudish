@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +17,7 @@ import { hourlyMark } from "../ledger/hourly-mark.js";
 import {
   harnessCursorPath,
   harnessFeedLockPath,
+  usageCompactLockPath,
   usageHourlyDir,
   usageHourlyPath,
   usageRawDir,
@@ -290,6 +292,48 @@ describe("over several runs", () => {
     expect(results.slice(0, -1).every((r) => r.days.length === 0 && r.bytesRead > 0)).toBe(true);
     expect(results.at(-1)).toMatchObject({ days: [DAY], more: false });
     expect(figures()).toEqual(WHOLE);
+  });
+
+  /** Read again, looking at the disk at every turn of the event loop. */
+  async function watched<T>(look: () => T): Promise<T[]> {
+    const seen: T[] = [];
+    let running = true;
+    const turn = () => {
+      seen.push(look());
+      if (running) setImmediate(turn);
+    };
+    setImmediate(turn);
+    await reread()(NOW);
+    running = false;
+    return seen;
+  }
+
+  test("the event loop gets turns between the days it writes", async () => {
+    partlyRead();
+    wholeDay();
+    const before = "2026-12-21";
+    writeFileSync(usageHourlyPath(before, env), OLD);
+    writeFileSync(
+      usageRawPath(before, env),
+      lines(Array.from({ length: 24 }, (_, i) => login(START - DAY_MS + i * H, A)))
+    );
+    transcript("c.jsonl", [record("zero", START - DAY_MS + H, 5)]);
+    const done = await watched(
+      () => [DAY, before].filter((day) => hourlyMark(day, env)?.complete).length
+    );
+    expect(done).toContain(1);
+    expect([DAY, before].map((day) => hourlyMark(day, env)?.complete)).toEqual([true, true]);
+  });
+
+  test("the event loop gets turns while one large day is written", async () => {
+    partlyRead();
+    transcript("a.jsonl", [
+      record("one", START + 5 * H, 10),
+      ...Array.from({ length: 5_000 }, (_, i) => record(`n${i}`, START + 6 * H + i, 1, `s${i}`)),
+    ]);
+    const locked = await watched(() => existsSync(usageCompactLockPath(env)));
+    expect(locked).toContain(true);
+    expect(figures()).toHaveLength(5_001);
   });
 
   test("a run that finds the feed lock held reads nothing and is tried again", async () => {

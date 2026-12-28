@@ -40,7 +40,11 @@ import {
   parseLedgerRow,
   utcDay,
 } from "../ledger/ledger-row.js";
-import { COMPACT_FAILED_RETRY_MS, replaceHarnessDay } from "../ledger/ledger-writer.js";
+import {
+  COMPACT_FAILED_RETRY_MS,
+  COMPACT_SLICE_ROWS,
+  replaceHarnessDay,
+} from "../ledger/ledger-writer.js";
 import { usageHourlyPath, usageRawPath } from "../paths.js";
 import { usageStore } from "../usage-store/usage-store.js";
 import { type ItemObservation, attributeAt, dropIsPoolUse } from "./attribution.js";
@@ -430,7 +434,7 @@ class Reread {
       if (end.failed) this.failSince(source.mtimeMs);
       this.sources.shift();
     }
-    this.finish(result);
+    await this.finish(result);
   }
 
   /** The observations, each once: the usage store and the raw segments have the same ones. */
@@ -442,18 +446,21 @@ class Reread {
   }
 
   /** Everything is read: publish each day that nothing is missing from. */
-  private finish(result: RereadResult): void {
+  private async finish(result: RereadResult): Promise<void> {
     // The raw segments may have named items the store did not.
     this.logins ??= new Logins(this.uniqueLogins());
     this.dropUnfit();
+    const byDay = await this.rowsByDay();
     for (const day of [...this.days.values()]) {
-      const rows = this.rowsOf(day);
-      if (rows === null) {
+      await yieldTick();
+      const rows = byDay.get(day.start);
+      if (!rows || !this.holdsAll(day, rows)) {
         this.fail(day);
         continue;
       }
+      rows.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
       try {
-        const replaced = replaceHarnessDay(day.day, rows, this.env);
+        const replaced = await replaceHarnessDay(day.day, rows, this.env);
         if (replaced === "locked") {
           result.more = true;
           continue;
@@ -466,14 +473,25 @@ class Reread {
     }
   }
 
-  /** The day's use, one row per request, always in the same order; null when some is missing. */
-  private rowsOf(day: Day): HarnessUsageRow[] | null {
-    const inDay = (at: number) => at >= day.start && at < day.end;
-    for (const { at, seen } of this.written.values()) if (!seen && inDay(at)) return null;
-    const rows: HarnessUsageRow[] = [];
+  /**
+   * The use of each day by its start, one row per request, in slices. A day with a request the raw
+   * segments name and no transcript has is left out.
+   */
+  private async rowsByDay(): Promise<Map<number, HarnessUsageRow[]>> {
+    const byDay = new Map<number, HarnessUsageRow[]>(
+      [...this.days.values()].map((day) => [day.start, []])
+    );
+    const startOf = (at: number) => Math.floor(at / DAY_MS) * DAY_MS;
+    let n = 0;
+    for (const { at, seen } of this.written.values()) {
+      if (++n % COMPACT_SLICE_ROWS === 0) await yieldTick();
+      if (!seen) byDay.delete(startOf(at));
+    }
     for (const [id, { record, item, account }] of this.requests) {
+      if (++n % COMPACT_SLICE_ROWS === 0) await yieldTick();
       const at = this.written.get(id)?.at ?? record.at;
-      if (!inDay(at)) continue;
+      const rows = byDay.get(startOf(at));
+      if (!rows) continue;
       const row = buildHarnessUsageRow({
         at,
         requestId: record.requestId,
@@ -485,11 +503,14 @@ class Reread {
       });
       if (row) rows.push(row);
     }
-    if (!day.raw) {
-      const observed = (this.logins?.itemsIn(day.start, day.end).length ?? 0) > 0;
-      if (!observed || rows.length < day.requests) return null;
-    }
-    return rows.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+    return byDay;
+  }
+
+  /** With no raw segment to compare them with, do `rows` hold as much as the day's summary? */
+  private holdsAll(day: Day, rows: readonly HarnessUsageRow[]): boolean {
+    if (day.raw) return true;
+    const observed = (this.logins?.itemsIn(day.start, day.end).length ?? 0) > 0;
+    return observed && rows.length >= day.requests;
   }
 }
 

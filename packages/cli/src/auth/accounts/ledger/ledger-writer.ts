@@ -96,7 +96,7 @@ const COMPACT_DEFER_MS = 60_000;
 const COMPACT_RETRY_MS = 60_000;
 export const COMPACT_FAILED_RETRY_MS = 60 * 60_000;
 /** Lines parsed (and rows grouped) per `setImmediate` slice of an async compaction. */
-const COMPACT_SLICE_ROWS = 2_000;
+export const COMPACT_SLICE_ROWS = 2_000;
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -446,31 +446,41 @@ function publishHourly(day: string, text: string, env: NodeJS.ProcessEnv): void 
  * of its use in the transcripts, read again. Every other line stays byte for byte, the file ends
  * with the mark of a full read, and one atomic rename publishes it. Under `compact.lock`:
  * `locked` when another process holds it. `skipped`: the day has no summary, or is marked already.
- * Throws when the file cannot be written; the old one then stays.
+ * Throws when the file cannot be written; the old one then stays. Works in slices, as the
+ * compaction does.
  */
-export function replaceHarnessDay(
+export async function replaceHarnessDay(
   day: string,
   rows: HarnessUsageRow[],
   env: NodeJS.ProcessEnv = process.env
-): "done" | "locked" | "skipped" {
+): Promise<"done" | "locked" | "skipped"> {
   const lock = tryCompactLock(env);
   if (lock === null) return "locked";
   try {
     const text = readTextSync(usageHourlyPath(day, env));
     if (text === null) return "skipped";
-    const kept: string[] = [];
-    for (const line of text.split("\n")) {
-      if (line.length === 0) continue;
-      const kind = parseLedgerRow(line)?.kind;
-      if (kind === "harness-read") return "skipped";
-      if (kind !== "harness-rollup") kept.push(line);
-    }
-    kept.push(...runSteps(harnessRollupLines(day, rows)));
-    publishHourly(day, kept.map((line) => `${line}\n`).join("") + markLine(day, true), env);
+    const kept = await runStepsAsync(linesBesideHarnessUse(text));
+    if (kept === null) return "skipped";
+    const lines = kept.concat(await runStepsAsync(harnessRollupLines(day, rows)));
+    publishHourly(day, lines.map((line) => `${line}\n`).join("") + markLine(day, true), env);
     return "done";
   } finally {
     lock.release();
   }
+}
+
+/** The lines of an hourly file that are no `harness-rollup`, as they are; null when it is marked. */
+function* linesBesideHarnessUse(text: string): Generator<void, string[] | null> {
+  const kept: string[] = [];
+  let n = 0;
+  for (const line of text.split("\n")) {
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
+    if (line.length === 0) continue;
+    const kind = parseLedgerRow(line)?.kind;
+    if (kind === "harness-read") return null;
+    if (kind !== "harness-rollup") kept.push(line);
+  }
+  return kept;
 }
 
 /** The line that ends an hourly file whose day's transcripts were read in full. */
@@ -859,7 +869,9 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
     else groups.set(key, { head: row, hour, rows: [row] });
   }
   const lines: string[] = [];
+  n = 0;
   for (const { head, hour, rows: group } of [...groups.values()].sort((a, b) => a.hour - b.hour)) {
+    if (++n % COMPACT_SLICE_ROWS === 0) yield;
     const hh = String(new Date(hour).getUTCHours()).padStart(2, "0");
     const rollup: HarnessRollupRow = {
       v: LEDGER_ROW_VERSION,
