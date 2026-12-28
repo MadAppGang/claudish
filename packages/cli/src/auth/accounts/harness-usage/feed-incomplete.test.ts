@@ -5,7 +5,15 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { usageRawDir } from "../paths.js";
@@ -79,4 +87,14 @@ describe("a transcript folder that is gone", () => {
     await feed();
     expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW });
   });
+});
+
+test("an item that cannot be read keeps an interval that ended before the backfill window", async () => {
+  transcript("a.jsonl", [], NOW - H);
+  await feed();
+  const read = interval();
+  chmodSync(projects, 0);
+  await feed(NOW + 5 * DAY);
+  chmodSync(projects, 0o700);
+  expect(interval()).toEqual(read);
 });

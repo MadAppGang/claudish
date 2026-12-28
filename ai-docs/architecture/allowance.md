@@ -261,7 +261,8 @@ still waits for its next observation, and held where it was while a transcript o
 be read; it never moves back. A config folder that is gone counts as one that cannot be read while the
 cursor names transcripts of it (a disk not mounted, a folder moved); one no transcript was ever seen
 in is an empty folder. Neither lets a day be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
-listing's time less 48 h (what the backfill reads). A run a budget, the lock or an error ended changes no interval, and a run over
+listing's time less 48 h (what the backfill reads). An interval never ends before it starts: where that
+start would lie after a held `to`, the interval stays as it was. A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
 skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the
 cursor's `skipped`, for the next finished one.

@@ -188,7 +188,8 @@ function startOf(file: FileFacts, prior: CursorEntry | undefined, listedAt: numb
  * unknown). `from` stays while the last interval ended within the backfill window, so
  * no record between the two was left unread; else it is the window's start. It is never
  * before `skippedTo`, the end of the newest compacted day whose records were skipped.
- * Null: nothing is known to be read.
+ * Null: the interval stays as it was, or absent. Nothing is known to be read, or it would end
+ * before it starts: an item that cannot be read any more last ended before the window.
  */
 function nextInterval(o: {
   prior: ReadInterval | undefined;
@@ -202,8 +203,9 @@ function nextInterval(o: {
   const read = o.unreadable ? Number.NEGATIVE_INFINITY : Math.min(now, (o.waiting ?? now + 1) - 1);
   const to = Math.max(prior?.to ?? Number.NEGATIVE_INFINITY, read);
   const windowStart = now - HARNESS_BACKFILL_MS;
-  const from = prior && prior.to >= windowStart ? prior.from : windowStart;
-  return { from: Math.max(from, o.skippedTo ?? from), to };
+  const start = prior && prior.to >= windowStart ? prior.from : windowStart;
+  const from = Math.max(start, o.skippedTo ?? start);
+  return from <= to ? { from, to } : null;
 }
 
 interface FeedOptions {
