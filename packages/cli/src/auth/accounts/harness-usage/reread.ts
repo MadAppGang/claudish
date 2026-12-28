@@ -11,7 +11,7 @@
  * - no login item counts for it, or one does whose transcripts are not among the roots;
  * - a folder of an item that counts for it, or a transcript of one written since the day began,
  *   cannot be read or is gone;
- * - Claude Code keeps its transcripts for less time than that;
+ * - Claude Code keeps the transcripts of an item that counts for it for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
  *   fewer requests than its summary has, or no observation says which account was used;
  * - no observation after one of its requests says yet whose it is, nor does the raw segment;
@@ -297,8 +297,8 @@ class Reread {
         since: (at) =>
           this.hasStoredLogins ? logins.itemsIn(at, Number.POSITIVE_INFINITY) : cursorItems(cursor),
       });
-    const keptDays = Math.min(
-      ...[...roots.values()].map((dir) => claudeCodeTranscriptDays(dirname(dir)))
+    const keptDays = new Map(
+      [...roots].map(([item, dir]) => [item, claudeCodeTranscriptDays(dirname(dir))])
     );
     for (const day of [...this.days.values()]) {
       // Another process may have read it meanwhile, or with no cursor nothing says it was not read.
@@ -315,7 +315,9 @@ class Reread {
         !roots.has(item) || (this.unread.get(item) ?? Number.NEGATIVE_INFINITY) >= day.start;
       if (readThrough(readIn(cursor), items, day.start, day.end)) this.days.delete(day.day);
       else if (items.size === 0 || [...items].some(outOfReach)) this.fail(day);
-      else if (this.now - day.start > keptDays * DAY_MS) this.fail(day);
+      else if ([...items].some((i) => this.now - day.start > (keptDays.get(i) ?? 0) * DAY_MS)) {
+        this.fail(day);
+      }
     }
   }
 

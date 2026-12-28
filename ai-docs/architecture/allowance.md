@@ -349,7 +349,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
 - **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): no item counts for the
   day, or one does whose transcripts are not among the roots; a folder of an item that counts for it, or
   a transcript of one written since the day began, cannot be read or is gone (an item that does not
-  count stops no day: one deleted config folder once stopped them all); Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
+  count stops no day: one deleted config folder once stopped them all); Claude Code keeps the transcripts
+  of an item that counts for it for less time (`cleanupPeriodDays`, 30 days
   by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; the login
   of one of its requests the raw segment does not have is not observed again yet (`attributeAt` answers `"wait"`); or,
   with no raw segment, there would be fewer requests than before, no login was observed that day, or

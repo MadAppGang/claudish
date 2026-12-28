@@ -404,6 +404,14 @@ describe("a login item whose transcripts are out of reach", () => {
     expect(await run(NOW)).toMatchObject({ days: [DAY] });
   });
 
+  test("stops no day it does not count for when its transcripts are kept a shorter time", async () => {
+    const run = withOther(START - 30 * DAY_MS);
+    mkdirSync(join(scratch, AWAY, "projects"), { recursive: true });
+    writeFileSync(join(scratch, AWAY, "settings.json"), '{"cleanupPeriodDays":1}');
+    expect(await run(NOW)).toMatchObject({ days: [DAY] });
+    expect(figures()).toEqual(WHOLE);
+  });
+
   test("stops a day it counts for", async () => {
     expect(await withOther(START - 7 * DAY_MS)(NOW)).toMatchObject({ days: [], more: false });
     expect(complete()).toBe(false);
