@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { demandModel, forecast } from "./forecast.js";
-import { DAY, MINUTE, T0, UTC, WEEK, cfg, pool } from "./percent-pool.test-data.js";
+import { DAY, HOUR, MINUTE, T0, UTC, WEEK, cfg, pool } from "./percent-pool.test-data.js";
 import { poolPace, shareViews } from "./pool-pace.js";
 import { reportedRates } from "./reported-use.js";
 import { simBeta } from "./step.js";
@@ -155,6 +155,18 @@ describe("one prediction", () => {
       seen.add(over);
     }
     expect([...seen].sort()).toEqual([false, true]);
+  });
+
+  test("a weekly outage over before now is neither listed nor counted against the pace", () => {
+    const s = pool({ a: { perDay: 0.1, resetH: 40 }, b: { perDay: 0.05, resetH: 100 } }, 15, now);
+    // Both were refused until 4 hours after the last reading, and nothing was read since.
+    for (const a of Object.values(s.accounts)) a.exhaustedUntil = now + 4 * HOUR;
+    const during = trajectory(s, now + HOUR, WEEK, UTC, cfg);
+    expect(during.gaps?.map((g) => g.kind)).toEqual(["7d"]);
+    expect(during.pace!.level).toBeGreaterThan(during.pace!.safe);
+    const after = trajectory(s, now + 5 * HOUR, WEEK, UTC, cfg);
+    expect(after.gaps ?? []).toEqual([]);
+    expect(after.pace!.safe).toBeGreaterThan(after.pace!.level);
   });
 
   test("a pool nobody used still has a safe pace, about its whole allowance a week or more", () => {

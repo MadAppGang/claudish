@@ -719,10 +719,12 @@ function percentTrajectory(
       horizonMs: end - from,
     });
 
-  // The verdict's horizon ends as far after the last input as the drawn one after `now`.
+  // The verdict's horizon ends as far after the last input as the drawn one after `now`, and it is
+  // judged by the outages the panel lists: one over before `now` counts in neither.
   const until = from + span;
   const at = (pace: number) => run(model.factors.map((f) => pace * f));
-  const weekly = (r: SimResult) => r.gaps.some((g) => g.kind === "7d" && g.start < until);
+  const weekly = (r: SimResult) =>
+    r.gaps.some((g) => g.kind === "7d" && g.start < until && g.end > now);
   const drawn = at(model.level);
   const safe = safePaceFrom(
     model.level,

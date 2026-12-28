@@ -1031,12 +1031,14 @@ use on average.
   (`AccountView.share`). A 5-hour window is its κ of its account's week, κ measured from the
   percentages. The readings hold every device's use, so no drift is added to them.
 - **Time.** The forecast is measured and simulated from the last input (`lastInputAt`: the newest
-  reading, or a refill since), never from `now`. Time passing without an input changes no figure.
+  reading, or a refill since), never from `now`. Time passing without an input changes no figure, except that an outage that is
+  over leaves the gaps and the safe pace together.
 - **One prediction.** One run at the reported pace is the drawn path, and its gaps, takeovers and
   hours are what the panel shows. The random paths give only the bands and likelihoods. The safe pace
   is searched with the same run (`safePaceFrom`): the level's own run decides which side of it the
   level is on, so the pace is above the safe pace exactly when the drawn path has a weekly gap within
-  the horizon. A 5-hour gap does not count. The accounts to add come from that run too.
+  the horizon that is not over at `now`, which is the range the panel lists its gaps in. A 5-hour gap
+  does not count. The accounts to add come from that run too.
 - **Not under `lookahead`'s switch gate.** The opt-in strategy plans in shares while a request's cost
   is in tokens, so its gate does not pass and it stays sticky, as it did in account fractions.
 
