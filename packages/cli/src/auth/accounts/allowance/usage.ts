@@ -17,6 +17,8 @@
  * - **Coverage** starts at `recordedFrom`, the first hour any ledger row was
  *   folded for, zero cu included, so "idle" and "not recording yet" differ
  *   the same way for raw rows and their hourly rollups.
+ * - **Unknown hours** (`unknown.ts`) are named beside the cells, whose cu is then only the
+ *   part of the hour's use that was read.
  * - **Raw sums.** Every account in the state, in no particular order and
  *   unrounded; ordering, dropping and rounding are the shell's.
  */
@@ -63,6 +65,11 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
     }
   }
   const recorded = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+  const unknown = (s.unknown ?? []).flatMap((span): [number, number][] => {
+    const from = Math.max(span.from, start);
+    const to = Math.min(span.to, end);
+    return to > from ? [[cellOf(from), Math.ceil((to - from) / HOUR_MS)]] : [];
+  });
   return {
     start,
     hours: cells,
@@ -70,5 +77,6 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
     noAccountCu,
     censoredMinutes,
     coveredFrom: recorded === null ? null : Math.max(recorded, start),
+    unknown,
   };
 }

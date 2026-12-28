@@ -10,7 +10,7 @@
  * - **Censoring (§1.4).** An hour with ≥ 30 censored minutes is left out of every
  *   statistic; one with fewer counts with weight `1 − c/60`. A censored interval
  *   still open (a `no-eligible` with no success since) censors the closed hours
- *   it covers.
+ *   it covers. An hour whose use is not known (`unknown.ts`) has weight 0 too.
  * - **Profile.** `f̂_h` is the weighted mean of `d_k / (ℓ_k/24)`, divided by the
  *   LEVEL and never by the day's own total, so a zero day is no division by
  *   zero. Each factor shrinks to its parent: hour-of-week → (weekday|weekend,
@@ -34,6 +34,7 @@ import type {
   DemandProfile,
   Ms,
 } from "./types.js";
+import { isUnknownHour, unknownMs } from "./unknown.js";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -100,7 +101,7 @@ export function localHourFn(cal: Calendar): (t: Ms) => LocalHour {
 export interface HourPoint extends LocalHour {
   hour: Ms;
   cu: number;
-  /** 1 − censored/60; 0 at ≥ 30 censored minutes. */
+  /** 1 − censored/60; 0 at ≥ 30 censored minutes, and for an hour whose use is not known. */
   weight: number;
 }
 
@@ -129,7 +130,8 @@ export function closedHours(s: AllowanceState, now: Ms, cal: Calendar): HourPoin
       60,
       Math.max(b?.censoredMinutes ?? 0, openCensorMinutes(s, hour, hour + HOUR_MS))
     );
-    out.push({ hour, cu: b?.cu ?? 0, weight: censorWeight(minutes), ...local(hour) });
+    const weight = isUnknownHour(s, hour) ? 0 : censorWeight(minutes);
+    out.push({ hour, cu: b?.cu ?? 0, weight, ...local(hour) });
   }
   return out;
 }
@@ -372,7 +374,8 @@ const WEEK_H = 168;
 /**
  * Plain tokens per hour over the `spanH` hours before `now`, the ledger's demand
  * summed and divided by the hours it covers: the span, or less when the ledger
- * began inside it (`recordedFrom`). Null when it covers under `minH` hours.
+ * began inside it (`recordedFrom`) or part of it is not known (`unknown`: neither its
+ * tokens nor its hours count). Null when it covers under `minH` hours.
  */
 function spanRate(
   s: AllowanceState,
@@ -383,7 +386,8 @@ function spanRate(
   const from = now - spanH * HOUR_MS;
   const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
   if (first === null) return null;
-  const covered = Math.min(spanH, (now - Math.max(first, from)) / HOUR_MS);
+  const begin = Math.max(first, from);
+  const covered = Math.min(spanH, (now - begin - unknownMs(s, begin, now)) / HOUR_MS);
   if (!(covered >= minH)) return null;
   // The ledger keeps hours. An hour that began before the span counts for the part of it inside
   // the span, as if spread evenly over the hour; counted whole, the 2-hour rate would carry up
@@ -391,7 +395,7 @@ function spanRate(
   // all came before `now`, so it counts whole.
   let total = 0;
   for (const b of s.demand) {
-    if (!(b.hour + HOUR_MS > from && b.hour < now)) continue;
+    if (!(b.hour + HOUR_MS > from && b.hour < now) || isUnknownHour(s, b.hour)) continue;
     total += b.hour < from ? b.cu * ((b.hour + HOUR_MS - from) / HOUR_MS) : b.cu;
   }
   return { rate: total / covered, hours: covered };
@@ -402,9 +406,9 @@ export interface RateSpans {
   short: number | null;
   /** The last day. */
   long: number | null;
-  /** The last 7 days, or since the ledger began when that is shorter (`weekHours`). */
+  /** The known hours of the last 7 days, or since the ledger began when that is shorter. */
   week: number | null;
-  /** The hours `week` covers: 168, or fewer while the ledger is younger than a week. */
+  /** The hours `week` covers: 168, fewer while the ledger is younger than a week or hours are unknown. */
   weekHours: number | null;
 }
 
@@ -428,7 +432,7 @@ export function rateSpans(s: AllowanceState, now: Ms): RateSpans {
 }
 
 /**
- * The ledger's tokens in the hours touching the last 2 hours and the last day, each hour whole:
+ * The ledger's tokens in the known hours touching the last 2 hours and the last day, each hour whole:
  * not a rate (an hour partly inside a span counts in full), but a digest that holds while no
  * tokens arrive, for a cache key. The rate itself drifts minute by minute on an unchanged ledger
  * as the span's start moves through its oldest hour.
@@ -437,7 +441,9 @@ export function demandDigest(s: AllowanceState, now: Ms): { short: number; long:
   const sum = (spanH: number) => {
     const from = now - spanH * HOUR_MS;
     let total = 0;
-    for (const b of s.demand) if (b.hour + HOUR_MS > from && b.hour < now) total += b.cu;
+    for (const b of s.demand) {
+      if (b.hour + HOUR_MS > from && b.hour < now && !isUnknownHour(s, b.hour)) total += b.cu;
+    }
     return total;
   };
   return { short: sum(2), long: sum(24) };
@@ -449,8 +455,10 @@ export function weekRate(s: AllowanceState, now: Ms): number | null {
 }
 
 /**
- * ρ_L and ρ_S in tokens per hour: the plain last day and last 2 hours of
- * `rateSpans`, 0 where the ledger covers too little. Never memoized (§1.1).
+ * ρ_L and ρ_S in tokens per hour, as the alerts simulate them: the plain last day and
+ * last 2 hours of `rateSpans`, 0 where the ledger covers too little. A span that is short of
+ * known hours takes the next longer one, so unread use never simulates as no use. Never
+ * memoized (§1.1).
  */
 export function burnRates(
   s: AllowanceState,
@@ -459,5 +467,7 @@ export function burnRates(
   _cfg: AllowanceConfig
 ): BurnRates {
   const r = rateSpans(s, now);
-  return { long: r.long ?? 0, short: r.short ?? 0 };
+  if (!s.unknown?.length) return { long: r.long ?? 0, short: r.short ?? 0 };
+  const long = r.long ?? r.week ?? 0;
+  return { long, short: r.short ?? long };
 }

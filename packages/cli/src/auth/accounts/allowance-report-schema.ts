@@ -382,6 +382,11 @@ const trajectorySchema = z.object({
  * `noAccount` lists `[cell, cu]` (ascending) of what the pool used and no
  * account is known to have served: in no `accounts[]` cell, and part of the
  * hour's total. Absent when there is none, and from an older claudish.
+ *
+ * `unknown` lists runs `[first cell, cells]` (ascending) of hours whose use is not known,
+ * because the transcripts of their day were not all read. Their `cu` is only the part that was
+ * read: no figure for the hour, in no rate, and never to be drawn as low use. Absent when there
+ * is none, and from an older claudish.
  */
 const usageSchema = z.object({
   start: iso,
@@ -397,6 +402,9 @@ const usageSchema = z.object({
   ),
   noAccount: z
     .array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1)]))
+    .optional(),
+  unknown: z
+    .array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1).max(336)]))
     .optional(),
   censored: z.array(z.tuple([z.number().int().min(0).max(335), z.number().int().min(1).max(60)])),
 });

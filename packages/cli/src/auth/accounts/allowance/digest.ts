@@ -81,9 +81,9 @@ export function planKey(input: PlanInput): string {
 }
 
 /**
- * Every CLOSED hour's demand (hour, cu, censored minutes), in order, and a
- * censored interval still open since before the open hour: it censors the
- * closed hours it covers.
+ * Every CLOSED hour's demand (hour, cu, censored minutes), in order, a
+ * censored interval still open since before the open hour (it censors the
+ * closed hours it covers), and the hours whose use is not known.
  */
 export function closedHourDemandDigest(s: AllowanceState, now: Ms): string {
   const parts: string[] = [];
@@ -93,6 +93,7 @@ export function closedHourDemandDigest(s: AllowanceState, now: Ms): string {
   }
   const openHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   if (s.censorOpenAt !== null && s.censorOpenAt < openHour) parts.push(`open:${s.censorOpenAt}`);
+  for (const span of s.unknown ?? []) parts.push(`unknown:${span.from}-${span.to}`);
   return fnvHex(parts.join(","));
 }
 

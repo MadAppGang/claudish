@@ -361,6 +361,11 @@ export interface AllowanceState {
    * Absent, or without the item: none of the item's use is known to be complete.
    */
   readIntervals?: Record<string, { from: Ms; to: Ms }>;
+  /**
+   * The hours whose use is not known (`unknown.ts`), as spans of whole UTC hours, ascending and
+   * apart. Set by the shell, never folded. Absent = every hour is known.
+   */
+  unknown?: { from: Ms; to: Ms }[];
 }
 
 /** One stretch of time a login item was observed holding one account. */
@@ -390,6 +395,8 @@ export interface UsageGrid {
   censoredMinutes: number[];
   /** The first recorded ledger hour (`recordedFrom`), clamped up to `start`; null with none. */
   coveredFrom: Ms | null;
+  /** Runs `[first cell, cells]` whose use is not known: their `cu` is only what was read of it. */
+  unknown: [number, number][];
 }
 
 export type Semantics = "fixed-start" | "sliding" | "unknown";

@@ -81,7 +81,7 @@ import {
 import { contributions } from "./allowance/contributions.js";
 import { forecastKey } from "./allowance/digest.js";
 import { forecastSliced } from "./allowance/forecast.js";
-import { burnRates, rateSpans, weekRate } from "./allowance/profile.js";
+import { rateSpans } from "./allowance/profile.js";
 import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
 import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
 import { initialState, observeAll, observeAllInPlace } from "./allowance/state.js";
@@ -2098,7 +2098,8 @@ function reportUnit(unit: "cu" | "account-fraction"): "tok" | "account-fraction"
  * `accounts[]` entry first, in its order (all zeros when unused), then any
  * other account that served in the span, by `order` then id. Censored minutes
  * are sparse `[cell, minutes]` pairs, minutes that round to 0 omitted; the use
- * no account is known to have served, sparse `[cell, cu]` pairs where there is any.
+ * no account is known to have served, sparse `[cell, cu]` pairs where there is any; the hours
+ * whose use is not known, runs `[first cell, cells]` where there are any.
  */
 function usageView(
   s: AllowanceState,
@@ -2134,6 +2135,7 @@ function usageView(
       ...others.map((a) => ({ accountId: a.account, cu: a.cu.map(cell) })),
     ],
     ...(noAccount.length > 0 ? { noAccount } : {}),
+    ...(grid.unknown.length > 0 ? { unknown: grid.unknown } : {}),
     censored,
   };
 }
@@ -2287,7 +2289,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
   const traj = trajectory({ ...s, poolActive: pathStart }, now, horizonMs, cal, cfg);
   // The model counts tokens in its `cu` fields; the report names the unit `tok`.
   const unit = reportUnit(fc?.unit ?? traj.unit);
-  const burn = none ? { long: 0, short: 0 } : burnRates(s, now, cal, cfg);
+  const rates = none ? { long: 0, short: 0, week: null, weekHours: null } : rateSpans(s, now);
   // A rate whose evidence is shorter than its half-life is a few turns' mean, not a rate.
   const ledgerHours = ledgerDays(s, now) * 24;
   const label = (id: string) => input.labels.get(id) ?? id;
@@ -2363,12 +2365,13 @@ export function buildReport(input: ReportInput): AllowanceReport {
       capacity: pool?.capacity ?? null,
     },
     burn: {
-      long: ledgerHours < cfg.BURN_LONG_HL_H ? null : burn.long,
-      short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : burn.short,
-      week: none ? null : weekRate(s, now),
+      long: ledgerHours < cfg.BURN_LONG_HL_H ? null : rates.long,
+      short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : rates.short,
+      week: rates.week,
       // The hours `week` really covers: under 168 while the ledger is younger than a week, so the
-      // label says "since Dec 2" or "last 3.4 days", never "last 7 days".
-      ...(none ? {} : { weekHours: rateSpans(s, now).weekHours }),
+      // label says "since Dec 2" or "last 3.4 days", never "last 7 days"; and less the hours whose
+      // use is not known.
+      ...(none ? {} : { weekHours: rates.weekHours }),
       // One prediction: the drawn path's highest clean multiple of its own demand, as a rate
       // (`safeRate`), in tokens only. In account fractions the demand comes from the windows' use
       // since their refill, so a multiple of it is no multiple of the ledger's tokens: no safe pace.
