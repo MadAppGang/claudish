@@ -490,13 +490,33 @@ export const allowanceReportSchema = z.object({
      * throughput). Reported whenever `status` is `ok`, also while `long` is null
      * (the ledger is shorter than its half-life); null under
      * `insufficient-evidence`, or while the forecast runs in account fractions
-     * (no measured account size): its demand is then no rate in tokens.
+     * (no measured account size): its demand is then no rate in tokens. Always null for Claude,
+     * whose safe pace is `pool.safe`: the tokens are one machine's, the allowance every device's.
      */
     sustainable: nonNegative.nullable(),
     /**
-     * Claude only: the accounts' sizes are measured, so the forecast ran in tokens. False: it ran in
-     * account fractions, whose rates, gaps and switch times do not follow the ledger's tokens.
-     * Absent for Codex and from an older claudish.
+     * Claude only: the pool's pace as the accounts' percentages report it, every device's use in
+     * it. Each figure is a share of all enabled accounts' weekly allowance per 7 days (1: all of
+     * them emptied each week), an account counted at its plan's measured size. `week` and `day`:
+     * the last 7 days and 24 hours, null while too few of their hours are covered. `safe`: the
+     * highest pace with no weekly gap before the horizon; `week` is over it exactly when the
+     * forecast has one. `hiddenUpTo`: the most the week may have used besides, after the last
+     * reading of windows that have refilled since. Absent for Codex, with no reading, and from an
+     * older claudish.
+     */
+    pool: z
+      .object({
+        week: nonNegative.nullable(),
+        day: nonNegative.nullable(),
+        safe: nonNegative.nullable(),
+        hiddenUpTo: nonNegative.nullable(),
+      })
+      .optional(),
+    /** With `pool`: when an account's weekly percentage was last read; null: none was. */
+    reportedTo: iso.nullable().optional(),
+    /**
+     * Claude only: the accounts' sizes in tokens are measured. An older claudish forecast in tokens
+     * only then. Absent for Codex and from an older claudish.
      */
     sized: z.boolean().optional(),
     /**

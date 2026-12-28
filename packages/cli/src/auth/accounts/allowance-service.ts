@@ -81,7 +81,13 @@ import {
 import { contributions } from "./allowance/contributions.js";
 import { forecastKey } from "./allowance/digest.js";
 import { forecastSliced } from "./allowance/forecast.js";
-import { countsPercent, poolPace, shareViews } from "./allowance/pool-pace.js";
+import {
+  type PoolPace,
+  countsPercent,
+  percentagesReadAt,
+  poolPace,
+  shareViews,
+} from "./allowance/pool-pace.js";
 import { rateSpans } from "./allowance/profile.js";
 import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
 import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
@@ -2081,6 +2087,7 @@ async function runSliced<T>(gen: Generator<void, T>): Promise<T> {
 }
 
 const iso = (at: number): string => new Date(at).toISOString();
+const isoOrNull = (at: number | null): string | null => (at === null ? null : iso(at));
 
 /**
  * `x` to `digits` significant digits, 0 kept as 0. The report rounds the
@@ -2128,6 +2135,19 @@ export function poolRemaining(
     if (Number.isFinite(least)) capacity += least;
   }
   return { remainingNow: now.value, capacity, unit: now.unit };
+}
+
+/** The report's `burn.pool`: rates per hour in the largest plan's weekly allowances → shares per week. */
+function poolBurnView(pace: PoolPace, safe: number | undefined) {
+  const perWeek = (rate: number | null | undefined) =>
+    rate === null || rate === undefined || !(pace.total > 0) ? null : (rate * 168) / pace.total;
+  const { week, day, hiddenUpTo, weekHours } = pace.rates;
+  return {
+    week: perWeek(week),
+    day: perWeek(day),
+    safe: perWeek(safe),
+    hiddenUpTo: weekHours > 0 ? perWeek(hiddenUpTo / weekHours) : null,
+  };
 }
 
 /** What `buildReport` reads of the last alert evaluation. */
@@ -2517,10 +2537,14 @@ export function buildReport(input: ReportInput): AllowanceReport {
       // (`safeRate`), in tokens only. In account fractions the demand comes from the windows' use
       // since their refill, so a multiple of it is no multiple of the ledger's tokens: no safe pace.
       sustainable: traj.safeRate ?? null,
-      ...(input.provider === "native-anthropic" ? { sized: strongBetas(views) } : {}),
-      ...(input.usageReadTo !== undefined
-        ? { readTo: input.usageReadTo === null ? null : iso(input.usageReadTo) }
+      ...(percent && !none
+        ? {
+            pool: poolBurnView(percent, traj.pace?.safe),
+            reportedTo: isoOrNull(percentagesReadAt(s, now)),
+          }
         : {}),
+      ...(input.provider === "native-anthropic" ? { sized: strongBetas(views) } : {}),
+      ...(input.usageReadTo !== undefined ? { readTo: isoOrNull(input.usageReadTo) } : {}),
       unit: "tok/h",
     },
     alerts: none
