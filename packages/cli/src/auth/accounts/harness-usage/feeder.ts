@@ -47,7 +47,7 @@
  * read on, yielding to the event loop every 4 MB; the next run resumes at the
  * cursors. The first read is always made. The listing is outside both limits and
  * outside the lock, which goes stale after a minute: it is asynchronous, with
- * {@link LIST_CONCURRENCY} calls at a time. A line over `HARNESS_LINE_MAX` is
+ * a few calls at a time (`transcript-files.ts`). A line over `HARNESS_LINE_MAX` is
  * skipped and counted.
  *
  * ## Dedup
@@ -59,11 +59,9 @@
  * proxy, which recorded them itself.
  */
 
-import { type Dirent, existsSync } from "node:fs";
-import { lstat, open, readFile, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
 import { log } from "../../../logger.js";
-import { fnvHex } from "../allowance/prng.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, type LockHandle, acquireFileLock } from "../file-lock.js";
 import { readLedger } from "../ledger/ledger-reader.js";
@@ -84,9 +82,21 @@ import {
   cursorText,
   parseCursor,
 } from "./cursor.js";
-import { HARNESS_LINE_MAX, type TranscriptUsage, transcriptUsageOf } from "./transcript-record.js";
+import {
+  type FileFacts,
+  type HarnessRoot,
+  type Transcript,
+  factsOf,
+  isGone,
+  listTranscripts,
+  mayHoldUsage,
+  readLines,
+  yieldTick,
+} from "./transcript-files.js";
+import { type TranscriptUsage, transcriptUsageOf } from "./transcript-record.js";
 
 export { HARNESS_LINE_MAX } from "./transcript-record.js";
+export type { HarnessRoot } from "./transcript-files.js";
 export { ATTRIBUTION_MAX_GAP_MS } from "./attribution.js";
 export { readIntervals } from "./cursor.js";
 
@@ -96,23 +106,10 @@ export const HARNESS_BACKFILL_MS = 172_800_000;
 
 const DAY_MS = 86_400_000;
 const YIELD_BYTES = 4 * 1024 * 1024;
-const CHUNK_BYTES = 4 * 1024 * 1024;
-/** Folders and transcripts looked at together; the rest of the process needs file reads too. */
-const LIST_CONCURRENCY = 16;
 const LOCK_WAIT_MS = 200;
 const LOCK_STALE_MS = 60_000;
 /** The writer's queue holds 1024 rows; the feeder flushes before it could overflow. */
 const FLUSH_EVERY_ROWS = 512;
-const NEWLINE = 0x0a;
-const MARK_ASSISTANT = '"type":"assistant"';
-const MARK_USAGE = '"usage":{';
-
-export interface HarnessRoot {
-  /** `<configDir>/projects`. */
-  dir: string;
-  /** The ledger key of the login item this directory's Claude Code uses (`itemKeyOf`). */
-  item: string;
-}
 
 export interface FeedResult {
   rows: number;
@@ -127,20 +124,6 @@ export interface FeedResult {
   budget?: true;
   /** Set when another process held the lock, which it does for one run at a time. */
   busy?: true;
-}
-
-/** What a transcript's cursor is compared with. */
-interface FileFacts {
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
-}
-
-interface Transcript extends FileFacts {
-  path: string;
-  key: string;
-  item: string;
 }
 
 /** The transcripts under a feed's roots, and what its runs found out about them. */
@@ -166,11 +149,6 @@ interface Pending {
   item: string;
 }
 
-/** The cursor key of a path: two FNV hashes, so the file holds no path text. */
-function cursorKey(path: string): string {
-  return `${fnvHex(path)}${fnvHex(`\u0000${path}`)}`;
-}
-
 async function readCursor(path: string): Promise<CursorFile> {
   try {
     return parseCursor(await readFile(path, "utf8"));
@@ -180,69 +158,9 @@ async function readCursor(path: string): Promise<CursorFile> {
   }
 }
 
-/** Is `err` a file or directory that is not there? It holds no record to read. */
-function isGone(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
-}
-
-function factsOf(stat: FileFacts): FileFacts {
-  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
-}
-
-/**
- * Every transcript under `roots`, `tool-results/` and symlinks left out. Never
- * throws: a folder or file that is there and cannot be read makes its item unreadable.
- */
-async function listTranscripts(roots: HarnessRoot[], at: number): Promise<Listing> {
-  const files: Transcript[] = [];
-  const unreadable = new Set<string>();
-  interface Entry {
-    path: string;
-    item: string;
-    /** Folders below the root; null for a transcript. */
-    depth: number | null;
-  }
-  const queue: Entry[] = roots.map(({ dir, item }) => ({ path: dir, item, depth: 0 }));
-  const visit = async ({ path, item, depth }: Entry): Promise<void> => {
-    try {
-      if (depth === null) {
-        const stat = await lstat(path);
-        if (stat.isFile()) files.push({ path, item, key: cursorKey(path), ...factsOf(stat) });
-        return;
-      }
-      const entries: Dirent[] = await readdir(path, { withFileTypes: true });
-      for (const entry of entries) {
-        const child = join(path, entry.name);
-        if (entry.isDirectory()) {
-          if (entry.name !== "tool-results" && depth < 8) {
-            queue.push({ path: child, item, depth: depth + 1 });
-          }
-        } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-          queue.push({ path: child, item, depth: null });
-        }
-      }
-    } catch (err) {
-      if (!isGone(err)) unreadable.add(item);
-    }
-  };
-  await new Promise<void>((resolve) => {
-    let active = 0;
-    const next = () => {
-      while (active < LIST_CONCURRENCY) {
-        const entry = queue.pop();
-        if (!entry) break;
-        active++;
-        void visit(entry).then(() => {
-          active--;
-          next();
-        });
-      }
-      if (active === 0) resolve();
-    };
-    next();
-  });
-  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+/** What a feed starting at `at` has to read. */
+async function listingOf(roots: HarnessRoot[], at: number): Promise<Listing> {
+  const { files, unreadable } = await listTranscripts(roots);
   const keys = new Set(files.map((file) => file.key));
   return { at, files, keys, unreadable, waiting: new Map(), pruned: false };
 }
@@ -283,8 +201,6 @@ function nextInterval(o: {
   return { from: Math.max(from, o.skippedTo ?? from), to };
 }
 
-const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
 interface FeedOptions {
   roots: HarnessRoot[];
   env: { home: string; accountsDir?: string };
@@ -308,7 +224,7 @@ export function feedHarnessUsage(o: FeedOptions & { now: number }): Promise<Feed
 export function harnessFeed(o: FeedOptions): (now: number) => Promise<FeedResult> {
   let listing: Listing | undefined;
   return async (now) => {
-    listing ??= await listTranscripts(o.roots, now);
+    listing ??= await listingOf(o.roots, now);
     return feedOnce(o, now, listing);
   };
 }
@@ -490,7 +406,7 @@ async function runFeed(
         }
       },
       onLine: (line) => {
-        if (!line.includes(MARK_ASSISTANT) || !line.includes(MARK_USAGE)) return "next";
+        if (!mayHoldUsage(line)) return "next";
         const record = transcriptUsageOf(line);
         if (record === null) return "next";
         if (written.has(`h:${record.requestId}`) || proxied(record)) return "next";
@@ -578,81 +494,4 @@ async function runFeed(
   listing.pruned = true;
   result.done = !stopped;
   if (stopped) result.budget = true;
-}
-
-/**
- * Read `path` from `start` towards `size`, complete lines only, handing each to
- * `onLine`; `"stop"` leaves the offset before that line. A line longer than
- * `HARNESS_LINE_MAX` bytes is counted with `overLong` and skipped to its
- * newline. A last line with no newline yet is left for the next run. No read
- * asks for more than the budget left; a line the budget cuts is left whole for
- * the next run, which starts at that line. Returns
- * where the next run starts, and whether a budget stopped the read or the file
- * could not be read.
- */
-async function readLines(
-  path: string,
-  start: number,
-  size: number,
-  h: {
-    /** Bytes the run may still read; a read never asks for more. */
-    budgetLeft: () => number;
-    onBytes: (n: number) => Promise<void>;
-    onLine: (line: string) => "next" | "stop";
-    overLong: () => void;
-    overBudget: () => boolean;
-  }
-): Promise<{ offset: number; budget: boolean; failed: boolean }> {
-  let fd: Awaited<ReturnType<typeof open>> | undefined;
-  let offset = start;
-  let skipping = false;
-  try {
-    fd = await open(path, "r");
-    while (offset < size) {
-      if (h.overBudget()) return { offset, budget: true, failed: false };
-      const unbounded = Math.min(CHUNK_BYTES, size - offset);
-      const want = Math.min(unbounded, h.budgetLeft());
-      /** The budget, not the chunk size or the file's end, cut this read short. */
-      const cut = want < unbounded;
-      const buf = Buffer.alloc(want);
-      const { bytesRead } = await fd.read(buf, 0, want, offset);
-      if (bytesRead <= 0) return { offset, budget: false, failed: true };
-      await h.onBytes(bytesRead);
-      const chunk = buf.subarray(0, bytesRead);
-      let pos = 0;
-      for (let nl = chunk.indexOf(NEWLINE, pos); nl >= 0; nl = chunk.indexOf(NEWLINE, pos)) {
-        if (skipping) skipping = false;
-        else if (nl - pos > HARNESS_LINE_MAX) h.overLong();
-        else if (h.onLine(chunk.toString("utf8", pos, nl)) === "stop") {
-          return { offset: offset + pos, budget: false, failed: false };
-        }
-        pos = nl + 1;
-      }
-      const rest = bytesRead - pos;
-      if (rest === 0) {
-        offset += pos;
-        continue;
-      }
-      if (cut && !skipping && rest <= HARNESS_LINE_MAX) {
-        // A line the budget cut: the next run reads it whole from its start.
-        return { offset: offset + pos, budget: true, failed: false };
-      }
-      if (skipping || rest > HARNESS_LINE_MAX) {
-        // An over-long line: its bytes so far are dropped, the rest up to its newline next.
-        if (!skipping) h.overLong();
-        skipping = true;
-        offset += bytesRead;
-        continue;
-      }
-      offset += pos;
-      // The file's last line, still being written: read it whole on a later run.
-      if (offset + rest >= size) break;
-    }
-  } catch (err) {
-    // Keep what was consumed. A transcript that is gone holds nothing left to read.
-    return { offset, budget: false, failed: !isGone(err) };
-  } finally {
-    await fd?.close().catch(() => {});
-  }
-  return { offset, budget: false, failed: false };
 }
