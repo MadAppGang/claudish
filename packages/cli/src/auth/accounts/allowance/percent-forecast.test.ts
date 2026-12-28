@@ -56,6 +56,22 @@ describe("the unit and the level", () => {
     expect(pace.level).toBeGreaterThan(0);
   });
 
+  test("under a day of readings the window rate counts each account at its size", () => {
+    const s = pool(
+      {
+        big: { perDay: 0.3, resetH: 460, group: "max", tokensPerWeek: 2e9 },
+        small: { perDay: 0.3, resetH: 460, group: "pro", tokensPerWeek: 1e9 },
+      },
+      0.9,
+      now
+    );
+    const pace = poolPace(s, now, cfg);
+    expect(pace.rates.week).toBeNull();
+    expect(pace.sizes.small).toBeCloseTo(0.5, 6);
+    // Both use 0.3 of their own week a day, so the pool uses 0.3 of its own.
+    expect((pace.level * 24) / pace.total).toBeCloseTo(0.3, 6);
+  });
+
   test("the forecast's key moves with the reported level", () => {
     const more = pool(
       { a: { perDay: 0.12, resetH: 40 }, b: { perDay: 0.05, resetH: 100 } },

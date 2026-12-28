@@ -587,7 +587,8 @@ export function typicalCapacity(views: readonly AccountView[]): number | null {
  * The window rates of §1.7 (`window-only` evidence), from each account's
  * governing window: the pool's used share `Σ u_g` over the longest elapsed
  * span, elapsed = now − (R_g − L_g) in hours (at least 15 min). `frac` in W/h
- * with no β; `cu` in cu/h only when every β is at least coarse, else null.
+ * with no β, an account counted in shares at its share; `cu` in cu/h only when
+ * every β is at least coarse, else null.
  */
 export function windowRates(
   views: readonly AccountView[],
@@ -607,7 +608,7 @@ export function windowRates(
     if (!g || g.remaining === null || g.resetAt === null || L === null) continue;
     const elapsedH = Math.max(0.25, (now - (g.resetAt - L)) / HOUR_MS);
     const used = 1 - g.remaining;
-    usedFrac += used;
+    usedFrac += used * (v.share ?? 1);
     if (usedCu !== null) usedCu += used / (v.beta[g.key]?.value ?? 1);
     spanH = Math.max(spanH, elapsedH);
   }

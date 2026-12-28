@@ -1021,7 +1021,8 @@ use on average.
   2 minutes, with 2 or 3 pauses of 6 to 51 hours per account while others were read. The panel says
   "Up to N% more may have been used that claudish did not see" from 5 % on.
 - **Rates** (`reportedRates`). The last 168 and 24 hours over the hours covered since the first
-  reading; null under 24 and 6 covered hours. A disabled account's use counts, as it was used.
+  reading; null under 24 and 6 covered hours. Until then the pace is the open windows' own rate
+  (`windowRates`), each account at its size, as in the pool's total. A disabled account's use counts, as it was used.
 - **Sizes** (`relativeSizes`). A smaller plan's weekly allowance is a part of a larger one's: 0.58 was
   measured between two plans here, where their names suggest 0.25. The figure is measured on each
   install, the median of each plan's own sizes, and is 1 until two plans are measured. Neither
