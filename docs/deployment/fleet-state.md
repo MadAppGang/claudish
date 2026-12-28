@@ -19,17 +19,17 @@ Rules:
   `[Failover] configured=N auto=on`, `/health`, `test -f` on every file bind,
   relay NOMINAL as seen by po-203.
 
-## Current canonical form — hub po-2025 (read IN the container, 18/12 15:2xZ)
+## Current canonical form — hub po-2025 (read IN the container, 27/12 23:50Z)
 
 **This block outranks any cascade/role row further down.** Those rows are dated snapshots,
 kept for the audit trail; they are not the current shape. The rule is always the profile
 plus the `CLAUDISH_FAILOVER_*` values read live, never a statistics table or a
 coordinator's summary. The previous canonical forms (29/10, 05/11, 30/11 03:16, 30/11 12:58,
-05/12 13:41, 11/12 19:5x) are preserved in the change log and in git history. The cascade store
-keeps only its most recent versions: `roosync_claudish_cascade list` returned five on 18/12
-(14/12 → 18/12). It also keeps one backup per apply, and the 13/12 canon survives only there
+05/12 13:41, 11/12 19:5x, 18/12 15:2x) are preserved in the change log and in git history. The
+cascade store keeps only its most recent versions: `roosync_claudish_cascade list` returned five on
+27/12 (21/12 → 26/12). It also keeps one backup per apply, and the 13/12 canon survives only there
 (applies on po-2025, po-2028 and ai-01, payload `26f144b4`). Since the 11/12
-form the SONNET ladder changed three times, every time by user order:
+form the SONNET ladder changed four times, every time by user order:
 
 | Canon (store version) | Hash | SONNET change | User order |
 |---|---|---|---|
@@ -39,66 +39,64 @@ form the SONNET ladder changed three times, every time by user order:
 | `2026-12-16T15-po2025-persistence-gate-notes-back` (14:47:34Z) | `51c0873d` | none (same hash as the 14/12 canon: the content without the 16/12 notes) | — |
 | `2026-12-16T16-po2025-notes-kept-no-delete-path` (14:48:44Z) | `47b39797` | none (the 16/12 notes back, 70 s later) | 16/12 12:50Z |
 | `2026-12-18T14-po2025-sonnet-qwen-1214-back` | `308331fd` | **Qwen prepaid back as step 2, on `deepseek-v4.1-flash-1214`** | 18/12 14:26Z « tu peux rétablir le failover avec le nouveau modèle » |
+| `2026-12-21T10-po2025-haiku-po2023-minimax` | `97668951` | none (HAIKU only: po-2023 excluded from the local step) | — |
+| `2026-12-23T04-po2025-haiku-po2023-muse` | `308331fd` | none (HAIKU only: po-2023 back on the local step; same hash as the 18/12 canon) | — |
+| `2026-12-23T21-po2025-sonnet-minimax-before-ds` | `f82d9fdb` | **MiniMax back as step 3, just before the DeepSeek PAYG rung** | 23/12 mandate (DeepSeek under 500 $ a month); kept until 14/01 by the user on 26/12 07:14Z « OK pour Minimax reste » |
+| `2026-12-24T09-po2025-haiku-po2026-muse` | `bdd8b2fa` | none (HAIKU only: po-2026 no longer excluded from the local step) | 24/12 09:33Z |
+| `2026-12-26T19-po2025-muse-label-no-step-notes` (**current**) | `c57dda74` | none (labels and notes only: the local step is now called Muse, the four `_NOTE` are empty) | 26/12 00:07Z « Le rappel sur le modèle utilisé ne devrait avoir lieu qu'à la condensation certainement pas à tous les messages » |
 
 ```
 CLAUDISH_FAILOVER_ACTIVE   = haiku@myia-po-2027,haiku@myia-po-2023,haiku@myia-po-2024,haiku@myia-ai-01,haiku@myia-po-2026,haiku@myia-po-2028
                              (haiku arms only: no sonnet@machine piece is left)
 CLAUDISH_FAILOVER_HAIKU    = vllm-myia@swift-1.5-27b!own > mmc@MiniMax-M3.1-Flash > cx@gpt-6-luna > role:sonnet
-                             LABEL Swift 1.5 local (vllm-myia)>MiniMax M3.1>GPT-6 Luna>Sonnet role
+                             LABEL Muse local (vllm-myia)>MiniMax M3.1>GPT-6 Luna>Sonnet role
                              DIRECTION degraded>lateral>lateral>improved
-                             NOTE (step 0) Swift 1.5 27B sur notre vLLM local — modèle beaucoup plus petit que le nominal MiniMax M3.1-Flash
-                             NOTE (step 2) FINISH-MANDATE (text below)
-CLAUDISH_FAILOVER_SONNET   = mistral@zai-glm-5-3 > kc@k3.1-pro > qwen-token-plan@deepseek-v4.1-flash-1214 > ds@deepseek-flash
-                             LABEL Mistral GLM>Kimi k3.1-pro>Qwen prepaid>DeepSeek Flash PAYG
-                             DIRECTION degraded>lateral>lateral>lateral
-                             NOTE (steps 0, 1) GLM 5.3 via le crédit API Mistral (25 euros par mois) — pas de thinking,
-                             raisonne en clair > pas de thinking, raisonne en clair
+CLAUDISH_FAILOVER_SONNET   = mistral@zai-glm-5-3 > kc@k3.1-pro > qwen-token-plan@deepseek-v4.1-flash-1214 >
+                             mmc@MiniMax-M3.1-Flash > ds@deepseek-flash
+                             LABEL Mistral GLM>Kimi k3.1-pro>Qwen prepaid>MiniMax M3.1>DeepSeek Flash PAYG
+                             DIRECTION degraded>lateral>lateral>lateral>lateral
 CLAUDISH_FAILOVER_OPUS     = cx@gpt-6.2-sol > role:sonnet      (LABEL GPT-6.2 Sol>Sonnet role, lateral>degraded)
-                             NOTE (step 0) FINISH-MANDATE
 CLAUDISH_FAILOVER_FABLE    = cx@gpt-6.3-astra > role:opus      (LABEL GPT-6.3 Astra>Opus role, lateral>degraded)
-                             NOTE (step 0) FINISH-MANDATE
-  FINISH-MANDATE = the same note on OPUS 0, FABLE 0 and HAIKU 2 (user mandate 16/12 12:50Z), verbatim:
-                   "Operator instruction (user mandate 16/12): do not end your turn while the task you were
-                   given is unfinished. Carry every step of the mandate through (the cycle, brief or work
-                   order, with the commits, pull requests and reports it requires) before you stop; stop
-                   early only on a precise blocker, and name it. A short request is finished once it is answered."
-CLAUDISH_FAILOVER_STEP_EXCLUDE = vllm-myia@swift-1.5-27b:myia-ai-01 myia-po-2026,
+CLAUDISH_FAILOVER_*_NOTE   = empty on the four roles since 27/12 08:22Z (user 26/12: no reminder on every message)
+CLAUDISH_FAILOVER_STEP_EXCLUDE = vllm-myia@swift-1.5-27b:myia-ai-01,
                                  mmc@MiniMax-M3.1-Flash:myia-po-2026 myia-po-2028
-                                 (MiniMax is no SONNET rung any more: the second piece now only bites HAIKU step 1)
+                                 (the second piece bites SONNET step 3 as well as HAIKU step 1)
 CLAUDISH_FAILOVER_AUTO     = 1
 CLAUDISH_FAILOVER_ROLE_MODELS  = glm-4.7/5.1/5.2/5.3/5.4:sonnet, minimax-m3:haiku,
                                  gpt-5.6-sol/6-sol/6.1-sol/6.2-sol:opus, gpt-6-astra/6.2-astra/6.3-astra:fable
 CLAUDISH_FAILOVER_1302_PATIENCE_MS = 155000   (#1545, Q-PATIENCE user 07/12 « couper la poire en deux »)
 CLAUDISH_NOMINAL_QUEUE_WAIT_MS = 330000   (the hub's GLM queue bound, #1652 — under the client timeout)
-CLAUDISH_MACHINE_NOMINAL   = sonnet@myia-po-2025=cx@gpt-6.1-terra, sonnet@myia-po-2023=cx@gpt-6.1-terra,
-                             sonnet@myia-po-2028=cx@gpt-6.1-terra   (#1490; po-2025 user accord 06/12, po-2023 and
-                             po-2028 user accord 15/12 09:47Z; Terra is a nominal on these three seats only, never a
-                             failover rung; lives in the seat's docker-compose.override.yml)
+CLAUDISH_MACHINE_NOMINAL   = sonnet@myia-po-2023=cx@gpt-6.1-terra
+                             (#1490; the only seat left on Terra. po-2028 went back to the fleet nominal, GLM, on
+                             27/12 16:31Z and po-2025 on 27/12 23:23Z, both on user orders of 27/12, 16:25Z and 23:17Z.
+                             Terra is never a failover rung. Lives in the seat's docker-compose.override.yml)
+CLAUDISH_FAILOVER_REQUEST_NOTE = 0   (the model-side serving note is off, #2004, user 26/12)
+CLAUDISH_SESSION_BUDGET_WARN / _CEILING = 5000000 / 20000000   (Q-90 (a), 30/11)
 CLAUDISH_QWEN_THINKING     = budget:4096
 CLAUDISH_GLM54_EFFORT      = high
 CLAUDISH_MINIMAX_THINKING  = effort:medium
-CLAUDISH_FAILOVER_*_RESET  = SONNET >>>   HAIKU >>>   (empty slots: inert, no closure; SONNET has 4 steps for 4 slots again)
+CLAUDISH_FAILOVER_*_RESET  = SONNET >>>   HAIKU >>>   (inert, no closure; SONNET has 5 steps for these 4 slots: a
+                             reset date for step 4 needs a fourth `>` first)
 ```
 
 Four readings that cost a diagnosis when missed:
 
 - **An armed seat starts its role on step 0, not on the nominal.** `_ACTIVE` diverts the whole role
   for each `role@machine` piece, and the pieces are **haiku only**. The consumer line names each
-  one's first step: Swift for po-2023, po-2024, po-2027 and po-2028; **MiniMax for `myia-ai-01`**
-  (swift is subtracted for it); **Luna for `myia-po-2026`** (swift and MiniMax both subtracted).
+  one's first step: Muse (the local `swift-1.5-27b`) for po-2023, po-2024, po-2026, po-2027 and
+  po-2028; **MiniMax for `myia-ai-01`** (the local step is subtracted for it). When Muse is full,
+  po-2026 and po-2028 skip MiniMax and go to Luna.
   The profile's `haiku` entry serves the haiku of every seat that is **not** armed — po-2025, web1
   and web2 among them.
-- **The SONNET walk is GLM (Mistral credit) → Kimi → Qwen prepaid → DeepSeek Flash PAYG since the
-  18/12 15:19Z recreate.** Qwen is pinned to the **`-1214` snapshot by name**: Alibaba rolls the
-  unversioned `deepseek-v4.1-flash` onto `-1214` on 22/12 10:00 (UTC+8), and the pin does not move
-  by itself after that — a later snapshot is a manual repin (cascade canon + drained recreate). The
-  consumption readers keyed on the `-1017` literal read `-1214` traffic as PAYG until #1801 lands.
-  OpenAI is no rung of SONNET; it is HAIKU's step 2 (Luna), OPUS's and FABLE's step 0, and the sonnet
-  nominal of three seats (Terra).
+- **The SONNET walk is GLM (Mistral credit) → Kimi → Qwen prepaid → MiniMax → DeepSeek Flash PAYG
+  since 23/12.** Qwen is pinned to the **`-1214` snapshot by name**: a later snapshot is a manual
+  repin (cascade canon + drained recreate). OpenAI is no rung of SONNET; it is HAIKU's step 2 (Luna),
+  OPUS's and FABLE's step 0, and the sonnet nominal of **one** seat, po-2023 (Terra).
 - **`myia-ai-01` is excluded from swift, durably** (user, 25/10, restated 05/11 ~00:52Z: its
   condensation threshold of 330k is above the swift window). Do not re-propose without the user's word.
 - **MiniMax and Qwen have both entered and left the SONNET ladder several times, each by user order**
-  (MiniMax: out 30/11, step 3 on 03/12, out 05/12, back then out 06/12, step 0 on 11/12, out 13/12;
+  (MiniMax: out 30/11, step 3 on 03/12, out 05/12, back then out 06/12, step 0 on 11/12, out 13/12,
+  step 3 on 23/12 and kept until 14/01;
   Qwen: out 14/12, back 18/12 on `-1214`): read the table above before assuming either state.
   `_NOTE` and `_RESET` stay **positional**, one field per step, so any rung change means recounting
   both, or a note lands on a wrong step. The canon does not carry the four empty `_RESET` keys that
@@ -107,13 +105,13 @@ Four readings that cost a diagnosis when missed:
   They are inert: no value, so no closure (#261); deleting them stays a deliberate gesture of the
   seat owner.
 
-VERIFIED 18/12 15:20–15:22Z by `roosync_claudish_cascade compare` and `confirm` on `claudish-proxy`
-(`proc-1-environ`, container started 15:19:30Z, canon `308331fd` read fresh, `consumerMatches=true`),
-by named reads of the keys above (non-secret variables only), by `/health` (`instanceId 927b206f…`,
-`revision a0eac7aab42f…`, image `claudish-main:a0eac7aa` = `sha256:dd10dda2a552…`, `captureBindWrite ok`)
-and by the boot line `[Failover] configured=4 armed=[haiku@myia-po-2027→Swift 1.5 local (vllm-myia),
-haiku@myia-po-2023→…, haiku@myia-po-2024→…, haiku@myia-ai-01→MiniMax M3.1, haiku@myia-po-2026→GPT-6
-Luna, haiku@myia-po-2028→…] auto=on`.
+VERIFIED 27/12 23:50Z by `roosync_claudish_cascade collect` on `claudish-proxy` (`proc-1-environ`,
+container started 23:23:00Z, `coverage ok`), by named reads of the other keys above (non-secret
+variables only), by `/health` (`instanceId b8be83c6…`, `revision f0d912a5551d…`, `captureBindWrite ok`)
+and by the boot lines: `[Nominal] machine override sonnet@myia-po-2023 = cx@gpt-6.1-terra`, the only
+one, and `[Failover] configured=4 armed=[haiku@myia-po-2027→Muse local (vllm-myia), haiku@myia-po-2023→…,
+haiku@myia-po-2024→…, haiku@myia-ai-01→MiniMax M3.1, haiku@myia-po-2026→Muse local (vllm-myia),
+haiku@myia-po-2028→…] auto=on`.
 
 ## Fable role — native 5.2, proof per consumer (mandate 13/11)
 
@@ -164,11 +162,11 @@ Re-read at 09:32Z, same method (790 native responses since 08:34Z): ai-01 736 re
 | Item | Value | Status |
 | --- | --- | --- |
 | Role | Hub, central capture | VERIFIED (traffic attribution) |
-| Image | `claudish-main:26220e2a` (`sha256:da1e983a7e07…`, built 11/12 15:45:50Z); `/health` `revision 26220e2a9a25…`. Pinned by `image:` in the seat's `docker-compose.override.yml` (a bare `up -d` would otherwise rebuild). #1648 (`a973d885`) is merged on `main` and NOT in this image | VERIFIED 11/12 19:5xZ (`docker inspect` + drain log "deployed image da1e983a7e07" + live `/health`) |
-| Container | created **11/12 17:48:11Z** by a drained recreate (canon `ba9cfbd0`: Terra out of SONNET; image `26220e2a`; `CLAUDISH_NOMINAL_QUEUE_WAIT_MS=330000`) — change-log row 2026-12-11 17:48; healthcheck = **liveness** (#1267) | VERIFIED 11/12 19:5xZ (`docker inspect`, `roosync_claudish_cascade compare` `startedAt`) |
+| Image | `claudish-main:f0d912a5` (`sha256:dd2f4c5f726a…`, built 27/12 14:49:38Z); `/health` `revision f0d912a5551d…`. Pinned by `image:` in the seat's `docker-compose.override.yml` (a bare `up -d` would otherwise rebuild) | VERIFIED 27/12 23:50Z (`docker inspect` + drain log + live `/health`) |
+| Container | created **27/12 23:22:29Z**, started 23:23:00Z, by a drained recreate (po-2025 back on the fleet Sonnet nominal) — change-log row 2026-12-27 23:23; healthcheck = **liveness** (#1267) | VERIFIED 27/12 23:50Z (`docker inspect`, `roosync_claudish_cascade collect` `started_at`) |
 | ⚠ Elective restart | the watchdog's proactive restart (uptime ≥ 11 h, local 03–06 h) gives up the zero wait and restarts at the quietest moment seen, however many streams that is: **134 cut on 30/11 02:10Z**, 2–8 on the nights from 17/11 to 27/11. Fix proposed in #1291 (defer above a cap) | VERIFIED 30/11 (`watchdog.log` + docker-events collector) |
-| Last restart | **drained recreate 11/12 17:48:11Z** — the zero wait gave up after 300 s and the restart ran at **7 streams in flight** (quietest seen 3), so 7 clients saw a cut; a first run started 16:04:16Z had left no `OUTCOME` line | VERIFIED 11/12 (`drain.log`, local times 17:04:16 → 18:48:32) |
-| `instanceId` | `2137aba4…` (`/health`, `status ok`, `captureBindWrite=ok`, revision `26220e2a`) | VERIFIED 11/12 19:5xZ (live `/health`) |
+| Last restart | **drained recreate 27/12 23:23:00Z** — no zero within 150 s, restarted at **10 streams in flight** (the quietest moment seen), so 10 clients saw a cut | VERIFIED 27/12 (`drain.log`, local times 28/12 00:19:11 → 00:23:20) |
+| `instanceId` | `b8be83c6…` (`/health`, `status ok`, `captureBindWrite=ok`, revision `f0d912a5`) | VERIFIED 27/12 23:50Z (live `/health`) |
 | `config.json` (bind) | sha256 `6cb65c64…db04`, mtime 04/12 10:33:10Z. Four changes since 30/11: (1) `customEndpoints.vllm-myia.url` set to **`http://192.168.0.47:5002/v1`** (LAN, user Q-71); before that it was the public name `api.medium.text-generation-webui.myia.io`. (2) Two scoped `inboundKeys` added: `gh-reviewer` (`mmc@MiniMax-M3.1-Flash`, cap 2) and `owui-compaction` (`glm-4.5-air`, cap 4) (user Q-98). (3) **04/12** — routing alias **`nb-luna` → `["cx@gpt-6-luna"]`** added (single-entry chain, no cascade rung): `routing` **28 → 29 keys**, textual insertion, backup `config.json.bak-2026-12-04T0100Z`, by-value diff proves `nb-luna` the only changed value (see the change log). (4) **04/12 10:17–10:33Z** — the dedicated Anthropic PAYG endpoint `customEndpoints.anthropic-payg-coursia` (clone of `anthropic-payg`, `apiKey = ${CLAUDISH_ANTHROPIC_PAYG_COURSIA_KEY}`), the scoped key `inboundKeys.coursia-anthropic` (cap 2) and its routing alias `coursia-anthropic-small` → `["anthropic-payg-coursia@claude-haiku-5-5"]`: `routing` **29 → 30 keys**, `inboundKeys` 13 → 14, `customEndpoints` 6 → 7. The natural id `anthropic-payg-coursia@claude-haiku-5-5` is deliberately **out** of the allowlist: `modelMap[role]` rewrites any id carrying a role keyword before the endpoint is read (#1427), so it would be served by MiniMax in silence. Backups `config.json.bak-20261204T101712Z-coursia-endpoint` and `config.json.bak-20261204T103310Z-coursia-alias`. `/endpoints/VLLM_BASE_URL` still names the public URL; no route uses the builtin `vllm@` | VERIFIED 04/12 10:5xZ (in-container `sha256sum` identical to the host file + live positive/negative alias probe) |
 | Endpoint | `192.168.0.50:3000` (LAN) | VERIFIED 07/09 14:05Z (ai-01 `/health`) |
 | Deploy dir | `D:\claudish-shadow` | DECLARED 07/09 |
@@ -335,6 +333,8 @@ profile without `models`), each by its own `[PROPOSAL]`/ACK.
 
 | Date (Z) | Machine | Change | Proof |
 | --- | --- | --- | --- |
+| 2026-12-27 23:23 | po-2025 | **Hub drained recreate, env only: `sonnet@myia-po-2025` leaves `CLAUDISH_MACHINE_NOMINAL`** (user order 27/12 23:17Z: Anthropic is kept for Opus). po-2025 is back on the fleet nominal, GLM; po-2023 is the only machine exception left. Image unchanged (`f0d912a5`). 10 streams cut. | `drain.log` `OUTCOME success` 23:23:20Z; boot line `[Nominal]` with po-2023 only; usage ledger after the restart: 21 finished sonnet requests of po-2025, all sent to `glm-5.4` |
+| 2026-12-25 → 2026-12-27 | po-2025 | **Catch-up row: seven hub gestures this file had not recorded.** 25/12 01:05Z image `341679345f0b`; 25/12 15:02Z image `d2ff58ba1b8c` (`e498b4cc`: #1995, #1977, #1996); 25/12 23:49Z Terra as the sonnet nominal of po-2025 and po-2028 (user); 26/12 00:16Z request-side serving note off (user); 27/12 08:22Z image `9d4c90b87de3` (`60f04e2a`: #2028, #2012, #2017) and canon `c57dda74`; 27/12 10:20Z image `ca5e1eecdf1b` (`c4423861`: #2037, #2036); 27/12 16:31Z image `dd2f4c5f726a` (`f0d912a5`), po-2028 to GLM and po-2025 to native Sonnet (user 27/12 16:25Z). The gestures of 21/12 23:48Z → 24/12 stay in the seat's log only. | `~/.claudish/drain.log` on po-2025, one `START` … `OUTCOME success` block per gesture; `roosync_claudish_cascade list` for the canon versions |
 | 2026-12-27 20:13 | ai-01 | **Sidecar drained recreate onto a rebuilt image — `145f7c6e60a4`, `revision f0d912a55`; the four `CLAUDISH_FAILOVER_*_NOTE` emptied in the same gesture.** Coordinator queue DM `claudish-ai01-queue-20261227T1457Z`, point 3. Order followed: raw journal preserved outside the repo (`C:/Users/MYIA/scratch/ai01-claudish-failover-preservation-20261227T2012Z`: 32 828 253 B, sha256 `5d5ccbc3…`, copy window 20:10:39–20:10:40Z, `EQUAL`; a second copy by the launch observer at 20:12:45–20:12:46Z, 32 835 186 B, `EQUAL`, `launch-20261227T201244Z`) → running image tagged before the build (`rollback-157d8c1e`, `pre-deploy-20261227T2012Z` = `eff6819652fc`) → build from the clone on `main` `72fff8978` (its COPY inputs equal `f0d912a55`, the diff being docs only): `CLAUDISH_REVISION=f0d912a5551d089a83a6bce178182015ee88b430 docker compose -f D:/claudish/docker-compose.yml build claudish-proxy`, `generate-version` wrote `7.1.2 (f0d912a5551d…)`, new `latest` = `145f7c6e60a4` created 20:11:31Z → the four `_NOTE` emptied by script, in place (20:11:54Z) → drain launched 20:12:36Z (`drain.log` local 21:12:36). **0 client interrupted** (`started at 2 stream(s), waited 20s, 0 in flight … no client interrupted`, `decision→action 29ms`); `FAILOVER-TICK pre-pass` watermark 20:08:14.175Z, lag 4.5m within slice 30m (no `-AllowFailoverLag`); `-AllowImageChange` only; armed cascades read equal file=4 container=4; `Recreated` 20:13:11Z, `Started` 20:13:12Z, `deployed image 145f7c6e60a4 created 2026-12-27T20:11:31.173Z`; `/health` answering at 20:13:32Z, `OUTCOME success`. Post-recreate: `revision f0d912a5551d…`, instance `6b822a81…`, `[Failover] configured=4`, `captureBindWrite=ok`, `consumerMatches: true`; next collector tick 20:24:13.738Z `Ok:true` `coherent` on the new `InstanceId`, task result 0 | `drain.log` local time 21:12:36–21:13:32; container `Created` 2026-12-27T20:13:04.941Z / `StartedAt` 20:13:11.984Z; live `/health` 20:13:42Z and 20:14:3xZ; preservation manifests; `roosync_claudish_cascade compare` 20:14Z |
 | 2026-12-27 17:04 | po-2024 | **Sidecar drained recreate onto a rebuilt image — `f291c4cae65e`, `revision f0d912a55`; the four `CLAUDISH_FAILOVER_*_NOTE` emptied in the same gesture.** Coordinator GO of 27/12 14:50Z (DM `claudish-po2024-recreate-go-20261227T1450Z`): the seat was still on `b8f9bc44` (12/12) and the failover-events collector was wedged by a 228-byte hole in the journal of the 13:47Z boot (`[DEGRADED]` 14:31Z). Order followed: raw journal preserved outside the repo twice (14:35Z: 11 704 220 B, sha256 `776904cd…`; 16:53Z: 11 869 349 B, sha256 `0ec885e5…`, 102 989 records, 1 hole) → running image tagged before the build (`rollback-b8f9bc44`, `pre-deploy-20261227T163748Z`) → build 16:38Z–16:51Z (Docker Hub's 401 bypassed by a digest-verified `mirror.gcr.io` pull — Image rollback row) → the four `_NOTE` emptied by script, in place (16:55:31Z) → drain launched 16:57:20Z. **1 client interrupted** (354 s of waiting from 3 streams, restarted at 1 in flight). **Not preserved: the last 11 minutes of the previous journal** (after its last copied line, 16:52:56Z, until the recreate — that container's directory is gone from the engine; what the lines held was not read). Collector after the gesture: 17:15Z rc 0, watermark jumped 13:29:03Z → 17:03:22Z (`retained-log-start`; the range 13:29:03Z → 17:04:22Z is recorded as skipped and lives in the preserved copies); 17:30Z rc 0, window 17:03:22Z → 17:29:02Z closed `coherent`, 285 lines read, 4 `[Failover]` lines written (the new boot), watermark `window-start` | `drain.log`, local time: `START pid 43656` 17:57:21, `FAILOVER-TICK … watermark 2026-12-27T13:29:03.075Z, lag 208 min` → catch-up round `collector exit 1` → `-AllowFailoverLag` accepted under the GO, `started at 3 stream(s), waited 354s, restarting at 1 in flight`, `Recreated` 18:03:47, `Started` 18:04:17, `deployed image f291c4cae65e created 2026-12-27T16:51:28Z`, `OUTCOME success` 18:04:38; `docker inspect` `Created` 2026-12-27T17:03:51.828Z / `StartedAt` 17:04:22.388Z, `RestartCount` 0, health `healthy`; `/health` `relay-nominal`, `revision f0d912a5551d…`, instance `5f292150…`, `captureBindWrite ok`; `compare` written 5 / running 5 changes vs canon `c57dda74`, `consumerMatches: true`; task `ClaudishFailoverEvents` `LastTaskResult` 0 at 17:15:01Z and 17:30:01Z; `failover-events-state.json` read at 17:30:52Z |
 | 2026-12-27 20:02 | po-2026 | **Sidecar drained recreate onto a rebuilt image — `60859a207036`, `revision f0d912a55`; the four `CLAUDISH_FAILOVER_*_NOTE` emptied in the same gesture.** Coordinator GO of 27/12 (DM `claudish-po2026-queue-20261227T1457Z`, #291 comment 71 "Pause lifted"): order — the seat's #1911 item first (recount done: 129 absent titles at `f0d912a55 × dc635235f`, output kept), then this recreate; the #2047 review fix was pushed just before (`ffa72e635`). Order followed: running image tagged before the build (`claudish-claudish-proxy:rollback-b8f9bc44`, the `b8f9bc44` tag kept) → build of `f0d912a55` 19:48:33Z (no 401 on this seat; log `.tmp/cycle-0012/build-f0d912a55.log`) → the four `_NOTE` emptied by script, in place (sha256 `a625fb3a…` → `11f76156…`, backup `.env.bak-20261227T1950Z`) → dry-run without `-AllowImageChange` refused on the image change as expected (20:54:07 local) → announced on workspace-claudish 19:56Z (`po2026-claudish-recreate-annonce-20261227T1956Z`) → drain launched 20:56:22 local. **1 client interrupted** (336 s of waiting from 4 streams, restarted at 1 in flight, wall 344 s). Collector before the gesture: `ClaudishFailoverEvents` last run 19:30:01Z, lag ~24 min (< 120, no `-AllowFailoverLag`); drain pre-pass watermark 19:44:03.444Z, lag 12.4 min; at restart watermark 20:01:13.018Z, lag 1.0 min (`the old container's final markers persisted up to the watermark`) — no journal hole on this seat | `drain.log`, local time: `START pid 600` 20:56:22, `interpolating from -EnvFile 'C:/dev/claudish/.env' (armed cascades: file=4 container=4)`, `no zero within 300s … quietest was 0 stream(s) (1 client(s) still awaiting their first byte)`, `started at 4 stream(s), waited 336s, restarting at 1 in flight`, `Recreated` 21:02:47, `Started` 21:02:48, `deployed image 60859a207036 created 2026-12-27T19:48:33.374…Z`, `/health answering (activeStreams=3)`, `OUTCOME success` 21:03:08; `docker inspect` `Created` 20:02:16.651Z / `StartedAt` 20:02:47.676Z, `RestartCount` 0, health `healthy`; `/health` `relay-nominal`, `revision f0d912a5551d`, instance `e3c3179b…`, `captureBindWrite ok`, `clientGoneDetect detected`, `usageLedger {enabled:true, written:0}`; `fleet-matrix.ps1` exit 0 at 20:05Z (row in #291); `relay-episodes.py` on the new journal 0 episode; env diff by value and ACL in the Files row |
