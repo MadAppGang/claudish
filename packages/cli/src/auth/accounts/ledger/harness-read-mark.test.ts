@@ -1,8 +1,10 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { harnessCursorPath, usageHourlyPath, usageRawPath } from "../paths.js";
+import { harnessCursorPath, usageHourlyPath, usageRawPath, usageStorePath } from "../paths.js";
+import { _closeUsageStoresForTests, usageStore } from "../usage-store/usage-store.js";
 import { hourlyMark } from "./hourly-mark.js";
 import { modelEventOf, parseLedgerRow, toEvent } from "./ledger-row.js";
 import { compactUsageLedger, compactUsageLedgerAsync } from "./ledger-writer.js";
@@ -27,7 +29,10 @@ beforeEach(() => {
   mkdirSync(join(root, "accounts", "usage", "raw"), { recursive: true });
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  _closeUsageStoresForTests();
+  rmSync(root, { recursive: true, force: true });
+});
 
 const dateOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 
@@ -118,6 +123,47 @@ describe("compaction marks a day whose transcripts were all read", () => {
       expect(compactUsageLedger({ now: NOW, env }).rolledUp).toEqual([day]);
       expect(markOf(day)).toMatchObject({ complete: true });
     });
+  });
+
+  describe("while another process holds the usage database", () => {
+    /** A day whose mark waits for the store's word on an item last read long ago. */
+    const compactLocked = async (opened: boolean) => {
+      const day = rawDay(FORCED);
+      cursor(
+        {
+          [ITEM]: { from: FORCED, to: NOW },
+          [OTHER]: { from: FORCED - 32 * DAY_MS, to: FORCED - 30 * DAY_MS },
+        },
+        [ITEM, OTHER]
+      );
+      usageStore(env, { now: NOW });
+      if (!opened) _closeUsageStoresForTests();
+      // A row the store has not taken yet, so a sync has something to write.
+      rawDay(NOW - (NOW % DAY_MS), [ITEM]);
+      const other = new Database(usageStorePath(env));
+      other.run("BEGIN IMMEDIATE");
+      try {
+        const started = performance.now();
+        const result = await compactUsageLedgerAsync({ now: NOW, env });
+        const waited = performance.now() - started;
+        expect(result.rolledUp).toEqual([day]);
+        return { waited, complete: markOf(day)?.complete };
+      } finally {
+        other.run("ROLLBACK");
+        other.close();
+      }
+    };
+
+    test("compaction does not wait for it, and leaves the day without the mark", async () => {
+      for (const opened of [true, false]) {
+        const { waited, complete } = await compactLocked(opened);
+        expect(waited).toBeLessThan(2_000);
+        expect(complete).toBe(false);
+        rmSync(usageHourlyPath(dateOf(FORCED), env));
+      }
+      // The store waits for a writer again when anything else asks it.
+      expect(usageStore(env, { now: NOW })?.itemLogins(0)).toHaveLength(2);
+    }, 30_000);
   });
 
   test("no mark when the day is compacted unread after the wait", () => {

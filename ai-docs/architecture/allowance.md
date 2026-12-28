@@ -312,7 +312,10 @@ in full is asked of fewer items than the wait above. An item counts for a day wh
 end and its last login row is at most `READ_WAIT_DAYS` before the day's start. When every item the
 cursor names counted, a config folder used in one feed and never again made all days since then
 unknown, for good. Now it makes unknown at most the days up to 7 days after its last reading, and a folder
-with no transcripts only the days its logins name. Where no item counts, one read interval over the
+with no transcripts only the days its logins name. A compaction asks the usage store for that last login
+row and does not wait for another process that writes to it (SQLite's wait held the event loop for 5 s):
+every item the cursor names then counts, and a day left without the mark for that is known by the read
+intervals or read again. Where no item counts, one read interval over the
 whole day says it was read, also when the cursor names no transcript; without one the day is unknown.
 The same rule decides the unknown hours, the mark below and which days can be read again.
 

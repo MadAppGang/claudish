@@ -381,15 +381,18 @@ export class UsageStore {
     readonly path: string
   ) {}
 
-  /** Open (creating and migrating) the file at `path`. Throws on corruption or a newer schema. */
-  static openAt(path: string, env: NodeJS.ProcessEnv): UsageStore {
+  /**
+   * Open (creating and migrating) the file at `path`, waiting up to `busyMs` for another writer.
+   * Throws on corruption or a newer schema.
+   */
+  static openAt(path: string, env: NodeJS.ProcessEnv, busyMs = BUSY_TIMEOUT_MS): UsageStore {
     if (!existsSync(path)) {
       mkdirSync(usageDir(env), { recursive: true, mode: 0o700 });
       closeSync(openSync(path, "a", 0o600));
     }
     const db = new Database(path, { create: true, readwrite: true });
     try {
-      db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+      db.run(`PRAGMA busy_timeout = ${busyMs}`);
       // Changing the journal mode and the first migration can answer SQLITE_BUSY at once while
       // another process opens the same new file: SQLite skips the busy handler there.
       whileBusy(() => {
@@ -400,7 +403,7 @@ export class UsageStore {
         if (mode?.journal_mode !== "wal") db.run("PRAGMA journal_mode = WAL");
         db.run("PRAGMA synchronous = NORMAL");
         migrate(db);
-      });
+      }, busyMs);
       for (const suffix of ["-wal", "-shm"]) {
         try {
           chmodSync(`${path}${suffix}`, 0o600);
@@ -421,6 +424,11 @@ export class UsageStore {
     } catch {
       /* already closed */
     }
+  }
+
+  /** How long a write of this connection waits for another writer. */
+  setBusyTimeout(ms: number): void {
+    this.db.run(`PRAGMA busy_timeout = ${ms}`);
   }
 
   /** The schema version recorded in the file. */
@@ -781,9 +789,9 @@ function isBusy(err: unknown): boolean {
   );
 }
 
-/** Run `work` again while SQLite answers busy, up to the busy timeout. */
-function whileBusy(work: () => void): void {
-  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+/** Run `work` again while SQLite answers busy, for up to `busyMs`. */
+function whileBusy(work: () => void, busyMs: number): void {
+  const deadline = Date.now() + busyMs;
   for (;;) {
     try {
       work();
@@ -857,22 +865,26 @@ function moveAside(path: string): void {
  * This process's store for `env`, opened once and synced on each call. Null
  * when no store can be used now (a newer schema, the rebuild lock held by
  * another process, a disk error): the caller reads the ledger instead. A
- * corrupt file is moved aside and rebuilt from the ledger. Never throws.
+ * corrupt file is moved aside and rebuilt from the ledger. With `wait: false` another process that is
+ * writing is not waited for either: null at once. Never throws.
  */
 export function usageStore(
   env: NodeJS.ProcessEnv = process.env,
-  o: { now?: number; maxBytes?: number } = {}
+  o: { now?: number; maxBytes?: number; wait?: boolean } = {}
 ): UsageStore | null {
   if (realStoreInTest(env)) return null;
+  const busyMs = o.wait === false ? 0 : BUSY_TIMEOUT_MS;
   const path = usageStorePath(env);
   let store = open.get(path) ?? null;
   try {
     if (store === null) {
-      store = openOrRecover(path, env);
+      store = openOrRecover(path, env, busyMs);
       if (store === null) return null;
       open.set(path, store);
     }
+    store.setBusyTimeout(busyMs);
     syncFully(store, o);
+    store.setBusyTimeout(BUSY_TIMEOUT_MS);
     return store;
   } catch (err) {
     store?.close();
@@ -894,9 +906,9 @@ export function usageStore(
   }
 }
 
-function openOrRecover(path: string, env: NodeJS.ProcessEnv): UsageStore | null {
+function openOrRecover(path: string, env: NodeJS.ProcessEnv, busyMs: number): UsageStore | null {
   try {
-    return UsageStore.openAt(path, env);
+    return UsageStore.openAt(path, env, busyMs);
   } catch (err) {
     if (err instanceof NewerUsageStoreError) {
       log(`[usage-store] not used: ${err.message}`);

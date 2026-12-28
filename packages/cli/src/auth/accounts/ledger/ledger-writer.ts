@@ -573,10 +573,13 @@ function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
   const cursor = parseCursor(readTextSync(path) ?? "");
   const named = cursorItems(cursor);
   let logins: FeederFacts["observations"] | null = null;
-  /** The items seen from `at` on; every item the cursor names when no store can say. */
+  /**
+   * The items seen from `at` on; every item the cursor names when no store can say at once, which
+   * may leave a read day without its mark. SQLite's wait would hold the event loop.
+   */
   const seenSince = (at: number): Iterable<string> => {
     try {
-      logins ??= usageStore(env, { now })?.itemLogins(0) ?? null;
+      logins ??= usageStore(env, { now, wait: false })?.itemLogins(0) ?? null;
     } catch {
       /* no store */
     }
