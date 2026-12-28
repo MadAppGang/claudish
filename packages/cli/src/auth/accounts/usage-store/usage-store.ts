@@ -39,6 +39,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { log } from "../../../logger.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
@@ -498,9 +499,8 @@ export class UsageStore {
     this.db
       .transaction(() => {
         if (this.fileOf("raw", day)) return;
-        const read = readRange(usageHourlyPath(day, this.env), 0, Number.MAX_SAFE_INTEGER);
+        const read = this.newHourly(day);
         if (read === null) return;
-        if (this.fileOf("hourly", day)?.size === read.size) return;
         this.resetDay(day, "hourly");
         const batch = emptyBatch();
         parseInto(batch, read.bytes.toString("utf8"), "hourly");
@@ -522,8 +522,8 @@ export class UsageStore {
     this.db
       .transaction(() => {
         if (!this.fileOf("raw", day)) return;
-        const read = readRange(usageHourlyPath(day, this.env), 0, Number.MAX_SAFE_INTEGER);
-        if (read === null || this.fileOf("hourly", day)?.size === read.size) return;
+        const read = this.newHourly(day);
+        if (read === null) return;
         const batch = emptyBatch();
         parseInto(batch, read.bytes.toString("utf8"), "hourly");
         for (const [key, bucket] of batch.buckets) {
@@ -534,6 +534,22 @@ export class UsageStore {
         this.setFile("hourly", day, read.size, read.size);
       })
       .immediate();
+  }
+
+  /**
+   * A day's hourly file; null when it is gone, or was counted at this size already. Asked for every
+   * such day at each sync, so an unchanged file is not read.
+   */
+  private newHourly(day: string): { size: number; bytes: Buffer } | null {
+    const path = usageHourlyPath(day, this.env);
+    let size: number;
+    try {
+      ({ size } = statSync(path));
+    } catch {
+      return null;
+    }
+    if (this.fileOf("hourly", day)?.size === size) return null;
+    return readRange(path, 0, Number.MAX_SAFE_INTEGER);
   }
 
   /** What was consumed of one day's file; null when nothing was. */

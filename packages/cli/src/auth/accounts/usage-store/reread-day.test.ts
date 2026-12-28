@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +160,25 @@ describe("a day whose transcripts were read again", () => {
     putHourly(first);
     figures();
     putHourly(reread);
+    expect(figures()).toEqual(full);
+  });
+
+  test("an unchanged summary is counted once and not read again", () => {
+    const readBySync = () => {
+      const spy = spyOn(fs, "readSync");
+      try {
+        open();
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    putHourly(reread);
+    expect(readBySync()).toBeGreaterThan(0);
+    expect(readBySync()).toBe(0);
+    writeFileSync(usageRawPath(DAY, env), text([response, harness("a", 10)]));
+    expect(readBySync()).toBeGreaterThan(0);
+    expect(readBySync()).toBe(0);
     expect(figures()).toEqual(full);
   });
 
