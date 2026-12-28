@@ -313,7 +313,12 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
   transcripts among the roots; a folder, or a transcript written since the day began, cannot be read
   or is gone since the listing; Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
   by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; or,
-  with no raw segment, there would be fewer requests than before or no login was observed that day.
+  with no raw segment, there would be fewer requests than before, no login was observed that day, or
+  the summary has a `native-anthropic` rollup without a session. Such a rollup is requests claudish
+  proxied that nothing left on disk names, so their transcripts would be counted a second time.
+- **In slices.** Rows are parsed and serialized `COMPACT_SLICE_ROWS` at a time with a yield between
+  them. On 13 real days (23.7 GB of transcripts) one unsliced day blocked the event loop for 434 ms;
+  on a synthetic day the longest block went from 692 to 71 ms, with the same bytes written.
 
 **A reread day is read from its hourly file.** Its raw segment, kept 30 days, still holds the partial
 figures. So the model's load takes the harness use of a day with `reread` from the hourly file, also
@@ -912,11 +917,76 @@ percentile (49.1G), and every account emptied within days.
 row that no longer exists; it doubled the trajectory's cost and nothing read it. Current reports
 do not carry it; the schema keeps it optional for older ones.
 
-### No forecast while the usage is unread or the sizes are not measured
+### The Claude pool's forecast: the reported percentages
+
+The accounts of a Claude pool are also signed in on other machines and phones. One machine's ledger
+holds a part of their use, while every account reports the share of its weekly window that is used,
+whoever used it. Four ways to predict the next 3 days, replayed at 61 points of the owner's ledger
+(December 2026, mean use 1.59 accounts in 3 days):
+
+| Level taken from | Mean error, accounts | Bias |
+|---|---|---|
+| the reported percentages of the last 7 days | 0.435 | +0.01 |
+| this machine's tokens over a fixed account size | 0.79 to 1.09 | −0.73 to −1.09 |
+
+Three mixtures of the two (tokens since the last reading added; a 3-day trend; tokens only raising the
+level) lowered the error in one half of the points and not in the other. So **tokens never change the
+level**: they give the forecast its shape over the hours of the week and its spread, nothing else.
+
+- **Use** (`reportedUse`, `allowance/reported-use.ts`). Within one weekly window only a rise above the
+  highest value so far is use; a lower later reading is an old answer. A rise is spread over the time
+  since the highest value was last read. What was used after the last reading of a window that has
+  refilled is not known: it is never added, and `hiddenUpTo` says the most it can be. A reading with no
+  reset time belongs to the window open then.
+- **Rates** (`reportedRates`). The last 168 and 24 hours over the hours covered since the first
+  reading; null under 24 and 6 covered hours. A disabled account's use counts, as it was used.
+- **Sizes** (`relativeSizes`). A smaller plan's weekly allowance is a part of a larger one's: 0.58 was
+  measured between two plans here, where their names suggest 0.25. The figure is measured on each
+  install, the median of each plan's own sizes, and is 1 until two plans are measured. Neither
+  number is in the code.
+- **Unit.** Everything is counted in weekly allowances of the pool's largest plan
+  (`AccountView.share`). A 5-hour window is its κ of its account's week, κ measured from the
+  percentages. The readings hold every device's use, so no drift is added to them.
+- **Time.** The forecast is measured and simulated from the last input (`lastInputAt`: the newest
+  reading, or a refill since), never from `now`. Time passing without an input changes no figure.
+- **One prediction.** One run at the reported pace is the drawn path, and its gaps, takeovers and
+  hours are what the panel shows. The random paths give only the bands and likelihoods. The safe pace
+  is searched with the same run (`safePaceFrom`): the level's own run decides which side of it the
+  level is on, so the pace is above the safe pace exactly when the drawn path has a weekly gap within
+  the horizon. A 5-hour gap does not count. The accounts to add come from that run too.
+- **Not under `lookahead`'s switch gate.** The opt-in strategy plans in shares while a request's cost
+  is in tokens, so its gate does not pass and it stays sticky, as it did in account fractions.
+
+**The report.** `burn.pool` has `week`, `day`, `safe` and `hiddenUpTo`, each a share of all enabled
+accounts' weekly allowance per 7 days (1: all emptied each week), and `burn.reportedTo` the time of the
+newest weekly reading. `burn.sustainable` is null, so an older reader draws the tokens and gives no
+verdict on them. `burn.short`, `long`, `week` and `weekHours` stay this machine's tokens.
+`trajectory.hourly` stays in them as well: the drawn path's shares times this machine's tokens per
+share over the last 7 days. With no such figure the shares go out in `hourlyFraction`.
+
+**Token sources.** Every reader of tokens takes them from `tokenSources` (`allowance/token-sources.ts`),
+added up. Its one entry is this machine's ledger. The one exception is `spendingNow`, which asks which
+account this machine is on.
+
+**The screen.** SPEED's rows are the last day and the last 7 days in percent against the safe pace, and
+the verdicts, the accounts tag and every gauge (`gaugePace`, `row.ts`) read the same figures. This Mac's
+tokens over the last 2 hours are a dim row with no bar and no verdict. Tokens elsewhere say once
+that they are this Mac's: the chart's axis, the `THIS MAC/WK` column, the history's heading. Where the
+hours ahead come as shares, the chart scales the past and the future each on its own peak.
+Codex, and a report without `burn.pool`, are drawn in tokens as before.
+
+### No forecast while its inputs are unread
 
 A pace or a switch time computed from use still to be read, or with no account size, is wrong and
-looks right. Two fields of the Claude report say so, and `allowance-panel/usage-read.ts`
-(`forecastHeld`, `drawnView`) is the one place the panel and the row decide what is still drawn:
+looks right. `allowance-panel/usage-read.ts` (`forecastHeld`, `drawnView`) is the one place the panel and
+the row decide what is still drawn.
+
+With `burn.pool` the forecast comes from the percentages, so only they hold it back: `burn.reportedTo`
+null or over `USAGE_READ_FRESH_MS` (10 min) old. A pool being used is read every 1 to 5 minutes. This
+Mac's own rate stays, if it was read. Unread transcripts then hold nothing back: this Mac's rates
+are not drawn, and the hours since the read stopped are hours with no data in the chart.
+
+Without `burn.pool` (an older report) two other fields of the Claude report decide:
 
 - `burn.readTo`: the earliest `to` of the login items the pool uses, null when one has none. The usage
   is unread when it is null or over `USAGE_READ_FRESH_MS` (10 min) old. Nothing predicted is drawn then,
@@ -929,8 +999,8 @@ One notice shows at a time, the unread one first. The account table, its percent
 `blockedNow` and the refused-switch banner always stay: they are readings, not a forecast. An absent
 field (Codex, an older claudish) holds nothing back.
 
-**The safe pace exists in tokens only.** `burn.sustainable` is the trajectory's `safeRate`, or null.
-In account fractions the demand comes from the windows' use since their refill, so a multiple of it is
+**A safe pace in tokens needs a forecast in tokens.** `burn.sustainable` is the trajectory's `safeRate`,
+or null. In account fractions the demand comes from the windows' use since their refill, so a multiple of it is
 no multiple of the ledger's tokens. Multiplying it by the week's rate gave, for one and the same week
 of 10M tok/h, a safe pace of 639M tok/h with the windows at 0 % used, 5.5M at 1 % and 0 at 30 %.
 
@@ -950,6 +1020,9 @@ rows disagreed with the plain spans the panel labelled them as. The window pace 
 only the fallback with no ledger, and it adds the windows' use over ONE span (the longest elapsed):
 summing each window's own average added a window opened two hours ago at its burst rate on top of
 the others (477M tok/h against 167M on a measured pool).
+
+For the Claude pool these rates are this machine's part of the use: its forecast, card and SPEED
+verdicts read the reported percentages instead ("The Claude pool's forecast").
 
 Unknown hours ("The Claude pool's rows") are in neither the tokens nor the hours, so `burn.weekHours`
 is the known hours, and a span with too few of them has a null rate, never 0. The alerts then
@@ -1024,6 +1097,7 @@ burn.long` holds exactly, and both are published contracts (the user, 2026-10-29
 | `auth/accounts/allowance/sim/` | vendor emulator, `adversarial.ts`, `oracle.ts`, `tournament.ts`, `cli.ts` |
 | `auth/accounts/ledger/` | row guards, writer, compaction, reader |
 | `auth/accounts/harness-usage/` | the transcript feeder: attribution, cursor and read intervals |
+| `allowance/reported-use.ts`, `allowance/pool-pace.ts` | the Claude pool's use, sizes and pace from the reported percentages |
 | `allowance-panel/usage-read.ts` | when the panel holds the forecast back, and what it still draws |
 | `auth/accounts/forecast-history.ts` | the forecast history: material-change thresholds, outcome rows, the stats events (positions, never ids) |
 | `auth/accounts/usage-store/` | the SQLite store derived from the ledger: migrations, incremental sync, rebuild, recovery |
