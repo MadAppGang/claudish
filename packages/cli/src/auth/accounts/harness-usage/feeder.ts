@@ -382,8 +382,14 @@ async function runFeed(
     try {
       facts = factsOf(await lstat(file.path));
     } catch (err) {
-      if (isGone(err)) delete nextFiles[file.key];
-      else unreadable.add(file.item);
+      const rootGone = o.roots.some(({ dir, item }) => item === file.item && !existsSync(dir));
+      if (isGone(err) && !rootGone) {
+        delete nextFiles[file.key];
+      } else {
+        // The whole folder went away after the listing: what it holds was not read, and it stays known.
+        if (rootGone) nextFiles[file.key] = prior ?? entryAt(facts, offset);
+        unreadable.add(file.item);
+      }
       progress = true;
       continue;
     }

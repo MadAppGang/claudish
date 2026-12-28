@@ -263,8 +263,9 @@ every record of the item's transcripts was read. Only a run that read everything
 holds later records only, and the next feed reads them), held just before the oldest record that
 still waits for its next observation, and held where it was while a transcript or its folder cannot
 be read; it never moves back. A config folder that is gone counts as one that cannot be read while the
-cursor names transcripts of it (a disk not mounted, a folder moved); one no transcript was ever seen
-in is an empty folder. Neither lets a day the item counts for be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
+cursor names transcripts of it (a disk not mounted, a folder moved), also when it goes away between the
+listing and the reading; one no transcript was ever seen in is an empty folder, and a single transcript
+deleted from a folder that is there holds nothing left to read. Neither lets a day the item counts for be marked as read again in full. `from` stays while the old `to` is at most 48 h back, else it is the
 listing's time less 48 h (what the backfill reads). An interval never ends before it starts: where that
 start would lie after a held `to`, the interval stays as it was. A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is

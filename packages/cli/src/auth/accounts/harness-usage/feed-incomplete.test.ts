@@ -26,7 +26,7 @@ import { buildItemLoginRow } from "../ledger/ledger-row.js";
 import { RAW_DAY_MAX_BYTES, compactUsageLedgerAsync } from "../ledger/ledger-writer.js";
 import { harnessCursorPath, harnessFeedLockPath, usageRawDir, usageRawPath } from "../paths.js";
 import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
-import { feedHarnessUsage, readIntervals } from "./feeder.js";
+import { feedHarnessUsage, harnessFeed, readIntervals } from "./feeder.js";
 
 const ITEM = "0a1b2c3d";
 const H = 3_600_000;
@@ -58,6 +58,8 @@ const feed = (now = NOW, budgetBytes?: number) =>
     ...(budgetBytes === undefined ? {} : { budgetBytes }),
   });
 const interval = () => readIntervals(env)[ITEM];
+const cursorKeys = () =>
+  Object.keys(JSON.parse(readFileSync(harnessCursorPath(env), "utf8")).files).sort();
 const rawText = (at: number) => readFileSync(usageRawPath(dateOf(at), env), "utf8");
 const dateOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 
@@ -102,6 +104,46 @@ describe("a transcript folder that is gone", () => {
     renameSync(`${projects}-away`, projects);
     await feed(NOW + 3 * H);
     expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW + 3 * H });
+  });
+
+  describe("while a feed is part way through its transcripts", () => {
+    /** One feed over the folder's listing; its first run stops before the older transcript. */
+    const partWay = async () => {
+      loggedIn(TODAY);
+      transcript("a.jsonl", [], NOW - H);
+      await feed();
+      const newer = transcript("newer.jsonl", [TODAY + 5.5 * H], NOW + 2);
+      const older = transcript("older.jsonl", [TODAY + 6.5 * H], NOW + 1);
+      const run = harnessFeed({
+        roots: [{ dir: projects, item: ITEM }],
+        env: { home: scratch, accountsDir: join(scratch, "accounts") },
+        budgetBytes: statSync(newer).size,
+      });
+      expect(await run(NOW + H)).toMatchObject({ rows: 1, budget: true });
+      return { run, older };
+    };
+
+    test("is not read, and its transcripts stay known", async () => {
+      const { run } = await partWay();
+      renameSync(projects, `${projects}-away`);
+      const known = cursorKeys();
+      await run(NOW + H);
+      expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW });
+      expect(cursorKeys()).toEqual(known);
+      // Back again, the transcript that was not read is.
+      renameSync(`${projects}-away`, projects);
+      expect(await feed(NOW + 2 * H)).toMatchObject({ rows: 1 });
+      expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW + 2 * H });
+    });
+
+    test("is read when only one transcript of it was deleted", async () => {
+      const { run, older } = await partWay();
+      rmSync(older);
+      const known = cursorKeys();
+      await run(NOW + H);
+      expect(interval()).toEqual({ from: NOW - 2 * DAY, to: NOW + H });
+      expect(cursorKeys()).toHaveLength(known.length - 1);
+    });
   });
 
   test("is an empty folder when no transcript of it was ever seen", async () => {
