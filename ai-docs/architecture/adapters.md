@@ -647,8 +647,8 @@ at finalization. That function scrapes tool calls out of assistant PROSE, for lo
 that cannot emit structured `tool_calls` at all. It is the only production caller, so this
 path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen, OpenRouter, LiteLLM.
 
-Three properties are not obvious from the source and each one shipped as a defect
-(v7.68.0, `ai-docs/reports/grok-tool-name-mangling-20260827.md`):
+Four properties are not obvious from the source and each one shipped as a defect
+(1 to 3 in v7.68.0, `ai-docs/reports/grok-tool-name-mangling-20260827.md`):
 
 1. **It must not run when the model already emitted a structured call.** Recovery can only
    ADD calls, never repair one. Ungated, a turn holding one real call plus prose mentioning
@@ -663,6 +663,13 @@ Three properties are not obvious from the source and each one shipped as a defec
    became the tool name. `TOOL_NAME_SHAPE` (`adapters/tool-name-utils.ts`) is the one
    definition; `hasExtractableFunctionTag` exists so the parser's text hold-back test cannot
    drift from what the extractor accepts. Drift there withheld text that nothing later emitted.
+4. **One place in the text is one call, however many patterns match it.** The patterns overlap:
+   JSON in `<tool_call>` or in a code block is also a bare JSON call, so it was sent, and run,
+   twice. `keepOneCallPerPlace` compares the SPANS of the readings and never name and arguments,
+   because a model may write the same call twice on purpose. Of two readings of one place the
+   more exact stays: JSON or a tag before a sentence, one with arguments before one without, then
+   the outer one. It runs after the allowlist, so an unadvertised reading cannot hide a real call.
+   A new pattern must record its span (`placeOf`).
 
 `TokenTracker.recordToolUse` re-checks the shape and buckets a failure under `malformed`.
 The map is written to `stats/*.json` and printed in the session summary, neither of which is

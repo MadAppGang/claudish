@@ -73,6 +73,71 @@ export function hasExtractableFunctionTag(text: string): boolean {
   return FUNCTION_TAG_PRESENT.test(text);
 }
 
+/** A call one pattern read, and the span of the text it read it from. */
+interface PlacedToolCall extends ExtractedToolCall {
+  start: number;
+  end: number;
+}
+
+/** The whole match as the place of a call. */
+function placeOf(match: RegExpExecArray): { start: number; end: number } {
+  return { start: match.index, end: match.index + match[0].length };
+}
+
+/**
+ * How much of the text behind a `<function=NAME>` tag belongs to its call.
+ *
+ * Pattern 0 matches up to the next function tag or the end of the text, so its
+ * match also covers a separate call that follows. The block ends where its last
+ * parameter value ends: at a closing tag, or, for a value that was never closed,
+ * at a `<tool_call>` tag or the end of the text, as in `parseFunctionTagEnvelope`.
+ * A tag with no parameter reaches to its `</function>`, else to whatever stands
+ * directly behind it.
+ */
+function functionBlockLength(afterTag: string): number {
+  const block =
+    /^[\s\S]*<parameter=[^>]+>(?:[\s\S]*?<\/(?:parameter|function)>|[\s\S]*?(?=<\/?tool_call>|$))/i.exec(
+      afterTag
+    ) ?? /^[\s\S]*?<\/function>|^\s*\S?/i.exec(afterTag);
+  return block?.[0].length ?? 0;
+}
+
+/**
+ * Keep one reading of each place in the text, in the order of the text.
+ *
+ * The patterns overlap by design: JSON inside `<tool_call>` or a code block is
+ * also a bare JSON call. Two readings are the same call when their spans overlap,
+ * never because name and arguments are equal: a model may write the same call
+ * twice. The more exact reading stays:
+ *
+ *  1. a JSON or tag reading before a sentence, which only runs into the call;
+ *  2. a reading that found arguments before one that found none;
+ *  3. the one that starts first. It is the outer one, so what the other read is
+ *     a part of its arguments.
+ */
+function keepOneCallPerPlace(calls: PlacedToolCall[]): ExtractedToolCall[] {
+  const looseness = (call: PlacedToolCall) =>
+    call.source === "inferred" ? 2 : Object.keys(call.arguments).length === 0 ? 1 : 0;
+  const isSamePlace = (a: PlacedToolCall, b: PlacedToolCall) =>
+    // A sentence match runs on over the next sentence call of its line, so two of
+    // them are the same call only when they start at the same word.
+    a.source === "inferred" && b.source === "inferred"
+      ? a.start === b.start
+      : a.start < b.end && b.start < a.end;
+
+  const kept: PlacedToolCall[] = [];
+  for (const call of [...calls].sort((a, b) => looseness(a) - looseness(b) || a.start - b.start)) {
+    if (kept.some((other) => isSamePlace(other, call))) {
+      log(`[ToolRecovery] Dropped a second reading of the same text: ${call.name}`);
+      continue;
+    }
+    kept.push(call);
+  }
+  return kept
+    .sort((a, b) => a.start - b.start)
+    .map(({ start: _start, end: _end, ...call }) => call);
+}
+
 /**
  * Drop extracted calls that are not real tools.
  *
@@ -90,12 +155,12 @@ export function hasExtractableFunctionTag(text: string): boolean {
  *     this is how a hallucinated tool is caught. The allowlist is the request's
  *     own tool list, so it is exact rather than a hardcoded tool list.
  */
-function keepOnlyRealTools(
-  extracted: ExtractedToolCall[],
+function keepOnlyRealTools<T extends ExtractedToolCall>(
+  extracted: T[],
   knownToolNames?: string[],
   decodeToolName?: (name: string) => string
-): ExtractedToolCall[] {
-  const kept: ExtractedToolCall[] = [];
+): T[] {
+  const kept: T[] = [];
   for (const call of extracted) {
     if (!TOOL_NAME_SHAPE.test(call.name)) {
       log(
@@ -321,7 +386,7 @@ export function extractToolCallsFromText(
     );
   }
 
-  const extracted: ExtractedToolCall[] = [];
+  const extracted: PlacedToolCall[] = [];
 
   // Pattern 0: Qwen-style function calls <function=NAME><parameter=PARAM>VALUE
   // Example: <function=SlashCommand><parameter=command>/ls -la
@@ -349,6 +414,8 @@ export function extractToolCallsFromText(
         name: funcName,
         arguments: args,
         source: "xml_text",
+        start: match.index,
+        end: qwenPattern.lastIndex - paramsText.length + functionBlockLength(paramsText),
       });
       log(`[ToolRecovery] Extracted Qwen-style tool call: ${funcName}`);
     }
@@ -365,6 +432,7 @@ export function extractToolCallsFromText(
           name: parsed.name,
           arguments: parsed.arguments || parsed.input || parsed.parameters || {},
           source: "xml_text",
+          ...placeOf(match),
         });
       }
     } catch (e) {
@@ -383,6 +451,7 @@ export function extractToolCallsFromText(
         name: match[1],
         arguments: args,
         source: "json_text",
+        ...placeOf(match),
       });
     } catch (e) {
       // Continue
@@ -401,6 +470,7 @@ export function extractToolCallsFromText(
         name: match[1],
         arguments: args,
         source: "json_text",
+        ...placeOf(match),
       });
       log(`[ToolRecovery] Extracted tool/tool_input format: ${match[1]}`);
     } catch (e) {
@@ -419,6 +489,7 @@ export function extractToolCallsFromText(
         name: match[1],
         arguments: args,
         source: "json_text",
+        ...placeOf(match),
       });
     } catch (e) {
       // Continue
@@ -437,6 +508,7 @@ export function extractToolCallsFromText(
         name: match[1],
         arguments: args,
         source: "json_text",
+        ...placeOf(match),
       });
       log(`[ToolRecovery] Extracted OpenAI tool_call format: ${match[1]}`);
     } catch (e) {
@@ -457,6 +529,7 @@ export function extractToolCallsFromText(
           name: parsed.name,
           arguments: parsed.arguments || parsed.input || parsed.parameters,
           source: "json_text",
+          ...placeOf(match),
         });
       }
     } catch (e) {
@@ -531,6 +604,9 @@ export function extractToolCallsFromText(
           name: normalizedToolName,
           arguments: args,
           source: "inferred",
+          ...placeOf(match),
+          // Both patterns read a sentence from its "use" on.
+          start: match.index + match[0].search(/use\s/i),
         });
         log(
           `[ToolRecovery] Extracted natural language tool intent: ${normalizedToolName} with args: ${JSON.stringify(args)}`
@@ -539,7 +615,8 @@ export function extractToolCallsFromText(
     }
   }
 
-  return keepOnlyRealTools(extracted, knownToolNames, decodeToolName);
+  // Real tools first: a call to a tool nobody advertised must not hide a real one.
+  return keepOneCallPerPlace(keepOnlyRealTools(extracted, knownToolNames, decodeToolName));
 }
 
 /**

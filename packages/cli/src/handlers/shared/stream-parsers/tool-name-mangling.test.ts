@@ -89,7 +89,7 @@ async function parseFrames(frames: string[]) {
   );
   const wire = await response.text();
 
-  return { observed, toolUses: toolUseStarts(wire) };
+  return { observed, toolUses: toolUseStarts(wire), argumentJson: inputJson(wire) };
 }
 
 describe("openai-sse tool-name recovery", () => {
@@ -154,6 +154,36 @@ describe("openai-sse tool-name recovery", () => {
     expect(unadvertised.toolUses).toEqual([]);
     expect(unadvertised.observed).toEqual([]);
   });
+
+  const readCall = (path: string) => `{"name":"Read","arguments":{"file_path":"${path}"}}`;
+  const tagged = (path: string) => `<tool_call>${readCall(path)}</tool_call>`;
+  const textCalls: [form: string, chunks: string[], paths: string[]][] = [
+    ["plain JSON", [readCall("/a")], ["/a"]],
+    ["JSON in <tool_call>", ["<tool_call>", readCall("/a"), "</tool_call>"], ["/a"]],
+    ["JSON in <tool_call> after a sentence", ["I will look. ", tagged("/a")], ["/a"]],
+    ["JSON in a code block", ["Run this:\n```json\n", readCall("/a"), "\n```"], ["/a"]],
+    [
+      "the function envelope",
+      ["<function=Read><parameter=file_path>/a</parameter></function>"],
+      ["/a"],
+    ],
+    ["two different calls", [tagged("/a"), "\n", tagged("/b")], ["/a", "/b"]],
+    ["two equal calls", [tagged("/a"), "\n", tagged("/a")], ["/a", "/a"]],
+  ];
+  for (const [form, chunks, paths] of textCalls) {
+    it(`sends one tool_use block for each call written as text: ${form}`, async () => {
+      const result = await parseFrames([
+        ...chunks.map(textFrame),
+        finishFrame("stop"),
+        "data: [DONE]\n\n",
+      ]);
+
+      expect(result.observed).toEqual(paths.map(() => "Read"));
+      expect(result.argumentJson).toBe(
+        paths.map((path) => JSON.stringify({ file_path: path })).join("")
+      );
+    });
+  }
 });
 
 // ─── Item 7: decoding the encoded name back ─────────────────────────────────

@@ -179,12 +179,150 @@ describe("parseFunctionTagEnvelope with a <tool_call> wrapper", () => {
   it("leaves the JSON-payload <tool_call> shape to the legacy pattern that owns it", () => {
     const json = '<tool_call>{"name": "Read", "arguments": {"file_path": "/a"}}</tool_call>';
     expect(parseFunctionTagEnvelope(json)).toBeNull();
-    // Patterns 1 and 2 both match this shape, so the legacy path returns it
-    // twice — pre-existing, and unchanged by the unwrap.
-    expect(extractToolCallsFromText(json, ["Read"])).toContainEqual({
-      name: "Read",
-      arguments: { file_path: "/a" },
-      source: "xml_text",
+    expect(extractToolCallsFromText(json, ["Read"])).toEqual([
+      { name: "Read", arguments: { file_path: "/a" }, source: "xml_text" },
+    ]);
+  });
+});
+
+/**
+ * One place in the text is one call, however many patterns match it. Each case
+ * holds text that at least two patterns match, except where it says otherwise.
+ */
+describe("extractToolCallsFromText: one place gives one call", () => {
+  type Call = [name: string, args: Record<string, unknown>];
+  const TOOLS = ["Bash", "Read", "Write", "Agent"];
+  const calls = (text: string): Call[] =>
+    extractToolCallsFromText(text, TOOLS).map((c) => [c.name, c.arguments]);
+
+  const ls: Call = ["Bash", { command: "ls" }];
+  const read: Call = ["Read", { file_path: "/a" }];
+  const LS = '{"name":"Bash","arguments":{"command":"ls"}}';
+  const READ = '{"name":"Read","arguments":{"file_path":"/a"}}';
+  const LS_TOOL_INPUT = '{"tool":"Bash","tool_input":{"command":"ls"}}';
+  const LS_TOOL_USE = '{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}';
+  const LS_TOOL_CALL = `{"type":"tool_call","id":"t1","tool_call":${LS}}`;
+  const tag = (json: string) => `<tool_call>${json}</tool_call>`;
+  const fence = (json: string) => `\`\`\`json\n${json}\n\`\`\``;
+
+  const once: [form: string, text: string][] = [
+    ["plain JSON (one pattern)", LS],
+    ["tool/tool_input JSON (one pattern)", LS_TOOL_INPUT],
+    ["a tool_use block (one pattern)", LS_TOOL_USE],
+    ["JSON in <tool_call>", tag(LS)],
+    ["JSON in <tool_call> after a sentence", `I will look. ${tag(LS)}`],
+    ["JSON in a code block", fence(LS)],
+    ["a code block in <tool_call>", tag(`\n${fence(LS)}\n`)],
+    ["<tool_call> in a code block", fence(tag(LS))],
+    ["a tool_use block in <tool_call>", tag(LS_TOOL_USE)],
+    ["a tool_use block in a code block", fence(LS_TOOL_USE)],
+    ["tool/tool_input JSON in a code block", fence(LS_TOOL_INPUT)],
+    ["a tool_call object", `[${LS_TOOL_CALL}]`],
+    ["a tool_call object in <tool_call>", tag(LS_TOOL_CALL)],
+    ["a tool_call object in a code block", fence(LS_TOOL_CALL)],
+    ["a sentence both sentence patterns match", "I'll use the Bash tool with command=ls"],
+  ];
+  for (const [form, text] of once) {
+    it(`gives one call for ${form}`, () => {
+      expect(calls(text)).toEqual([ls]);
     });
+  }
+
+  it("keeps two equal calls the model wrote one after the other", () => {
+    expect(calls(`${LS}\n${LS}`)).toEqual([ls, ls]);
+    expect(calls(`${LS}${LS}`)).toEqual([ls, ls]);
+    expect(calls(`${tag(LS)}${tag(LS)}`)).toEqual([ls, ls]);
+    expect(calls(`${fence(LS)}\n${fence(LS)}`)).toEqual([ls, ls]);
+    expect(calls(fence(`${LS}\n${LS}`))).toEqual([ls, ls]);
+    expect(calls("I'll use the Bash tool with command=ls.\n".repeat(2))).toEqual([ls, ls]);
+  });
+
+  it("returns the calls in the order of the text, whatever pattern reads each", () => {
+    expect(calls(`${tag(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
+    expect(calls(`${fence(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
+    expect(calls(`${LS_TOOL_USE}\n${READ}\n${LS_TOOL_INPUT}`)).toEqual([ls, read, ls]);
+    expect(calls(`I'll use the Bash tool with command=ls.\n${tag(READ)}`)).toEqual([ls, read]);
+  });
+
+  it("keeps two sentence calls that stand on one line", () => {
+    const names = calls("use the Bash tool to a=1 and I'll use the Read tool with file_path=/a");
+    expect(names.map(([name]) => name)).toEqual(["Bash", "Read"]);
+  });
+
+  /** The whole object is the call; an object inside its arguments is a value. */
+  it("keeps the whole JSON object over a call-shaped object in its arguments", () => {
+    for (const inner of [LS, LS_TOOL_INPUT, LS_TOOL_USE, LS_TOOL_CALL]) {
+      const json = `{"type":"function","name":"Agent","arguments":{"step":${inner}}}`;
+      const agent: Call = ["Agent", { step: JSON.parse(inner) }];
+      expect(calls(tag(json))).toEqual([agent]);
+      expect(calls(fence(json))).toEqual([agent]);
+    }
+  });
+
+  /** A JSON string is a value too, also when it holds another form of a call. */
+  it("keeps the JSON call over a tag or a sentence inside one of its strings", () => {
+    for (const content of [
+      "<function=Bash><parameter=command>ls</parameter></function>",
+      "<function=Bash><parameter=command>ls",
+      "I'll use the Bash tool with command=ls",
+    ]) {
+      const args = JSON.stringify({ content });
+      const write: Call = ["Write", { content }];
+      for (const json of [
+        `{"name":"Write","arguments":${args}}`,
+        `{"tool":"Write","tool_input":${args}}`,
+        `{"type":"tool_use","id":"t1","name":"Write","input":${args}}`,
+        `{"type":"tool_call","id":"t1","tool_call":{"name":"Write","arguments":${args}}}`,
+      ]) {
+        expect(calls(`${json}\n${READ}`)).toEqual([write, read]);
+      }
+      const json = `{"name":"Write","arguments":${args}}`;
+      expect(calls(tag(json))).toEqual([write]);
+      expect(calls(fence(json))).toEqual([write]);
+    }
+  });
+
+  it("keeps the function tag over a call inside a parameter value", () => {
+    for (const value of [
+      LS,
+      LS_TOOL_INPUT,
+      LS_TOOL_USE,
+      LS_TOOL_CALL,
+      tag(LS),
+      fence(LS),
+      "I'll use the Bash tool with command=ls",
+    ]) {
+      const text = `Saving. <function=Write><parameter=file_path>/a</parameter><parameter=content>${value}</parameter></function>`;
+      expect(calls(text).map(([name]) => name)).toEqual(["Write"]);
+    }
+  });
+
+  it("keeps a call that follows a closed function tag", () => {
+    const block = "<function=Bash><parameter=command>ls</parameter></function>";
+    for (const text of [
+      `${block}\n${READ}`,
+      `<tool_call>${block}</tool_call>\n${tag(READ)}`,
+      `<tool_call><function=Bash><parameter=command>ls</tool_call>\n${tag(READ)}`,
+      `<function=Bash></function>\n${READ}`,
+    ]) {
+      expect(calls(text).map(([name]) => name)).toEqual(["Bash", "Read"]);
+    }
+  });
+
+  it("keeps the JSON call over a function tag that has no parameter around it", () => {
+    expect(calls(`<function=Bash>${LS}</function>`)).toEqual([ls]);
+    expect(calls(`<function=Bash>\n${LS}`)).toEqual([ls]);
+  });
+
+  it("keeps a tag or a JSON call over the sentence that runs into it", () => {
+    expect(calls(`I'll use the Bash tool to run x=1 ${tag(LS)}`)).toEqual([ls]);
+    expect(
+      calls("I'll use the Bash tool <function=Bash><parameter=command>ls").map(([, args]) => args)
+    ).toEqual([{ command: "ls" }]);
+  });
+
+  it("does not let a call to an unadvertised tool hide the advertised one it covers", () => {
+    expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([ls]);
+    expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([ls]);
   });
 });
