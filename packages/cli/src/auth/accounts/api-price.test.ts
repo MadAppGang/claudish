@@ -205,6 +205,16 @@ describe("what the last week's and month's Claude use would cost on the Claude A
     expect(r.lastWeek.usd).toBeCloseTo(12, 6);
   });
 
+  test("a request the ledger holds twice counts once, its first row", () => {
+    const first = harness(NOW - D, "claude-opus-5-5", { input: 1e6 });
+    const again = harness(NOW - D, "claude-opus-5-5", { input: 3e6 });
+    const rows = [first, harness(NOW - 2 * D, "claude-opus-5-5", { input: 1e6 }), again];
+    const prices = claudeApiPricesOf(PRICED);
+    const all = { usd: 8, tokens: 2e6, unpricedTokens: 0 };
+    expect(apiPriceOfRows(rows, prices, NOW)).toEqual({ lastWeek: all, lastMonth: all });
+    expect(apiPriceByAccount(rows, prices, NOW)?.get(A)).toEqual(all);
+  });
+
   test("tokens of a model with no price are counted as unpriced, never guessed", () => {
     const rows = [
       harness(NOW - D, "claude-opus-5-5", { input: 1e6 }),

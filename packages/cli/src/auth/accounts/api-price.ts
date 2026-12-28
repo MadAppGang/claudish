@@ -194,15 +194,24 @@ function spanOf(s: SpanSum): ApiPriceSpan {
   return { usd: s.priced ? s.usd : null, tokens: s.tokens, unpricedTokens: s.unpriced };
 }
 
-/** Each Claude pool usage row at or before `now`, with its time, its account and its priced tokens. */
+/**
+ * Each Claude pool usage row at or before `now`, with its time, its account and its priced tokens. A
+ * request a raw segment holds twice (two feeds wrote it) counts once, its first row, as it does in
+ * the model, the usage store and a day's summary.
+ */
 function* pricedRows(
   rows: readonly LedgerRow[],
   prices: ReadonlyMap<string, ClaudeApiPrice>,
   now: number
 ): Generator<{ at: number; accountId: string | null; cost: ReturnType<typeof priceRow> }> {
+  const counted = new Set<string>();
   for (const row of rows) {
     const use = usageOf(row);
     if (use === null) continue;
+    if (row.kind === "harness-usage") {
+      if (counted.has(row.id)) continue;
+      counted.add(row.id);
+    }
     const at = ledgerRowTime(row);
     if (!(at <= now)) continue;
     yield {

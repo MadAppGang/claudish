@@ -514,7 +514,7 @@ days would cost on the metered Claude API, `api-price.ts`, read by `AllowanceSer
 and each account's `apiPriceWeek` (the same rows' last 7 days grouped by the account that served
 them, `apiPriceByAccount`, read by `apiPriceByAccountNow` from the same read) need each row's MODEL, and `usage_hourly` keys by provider, account, hour and source only. It
 reads the ledger instead (`readLedger`, 30 days: hourly files for compacted days, raw segments for
-the rest), at most once per 10 minutes. Adding a model column means a new migration AND a
+the rest), at most once per 10 minutes. A request a raw segment holds twice counts once, its first row. Adding a model column means a new migration AND a
 re-derivation of every day already consumed (offsets have moved past those lines), which the
 append-only `MIGRATIONS` cannot do without resetting the raw-only tables. Prices come from the
 cloud models catalog's `anthropic/direct-api` connections per model; a tiered connection at its
