@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Pins for the three usage readers that used to select fields their own way
-(#607, the #600 follow-up; the #328 G10 defect).
+"""Pins for the four usage readers that used to select fields their own way
+(#607, the #600 follow-up, the #328 G10 defect; live-consumption.py joins
+with #1841).
 
 A usage block is ONE snapshot. Since #444/#518 `message_start` carries a seed
 whose `input_tokens` is the session's PRIOR turn, while the terminal
@@ -21,6 +22,11 @@ Pinned here, per site:
   * `scripts/traffic-mxws.py` — the scan runs at import time (no `__main__`
     guard), so this site is pinned by a SOURCE guard: it must call the shared
     reader and must not carry the per-field maxima back.
+  * `scripts/live-consumption.py :: extract_usage` (#1841) — real call pin:
+    this site kept the MAX-per-counter reader the longest, so both paths of
+    the script now read ONE rule. Measured on reqN 3566 (27/12): the MAX read
+    249 387 + 110 080 = 359 467 prompt tokens for a request that carried
+    111 197.
 
 Mutation proof expected: restoring a per-field max (or "largest input total")
 in any site turns the corresponding pin red.
@@ -48,6 +54,7 @@ ur = _load("usage_reader", "lib", "usage_reader.py")
 him = _load("harness_injection_measure", "harness-injection-measure.py")
 ct = _load("compaction_trend", "compaction-trend.py")
 tc = _load("traffic_consumption", "traffic-consumption.py")
+lc = _load("live_consumption", "live-consumption.py")
 
 FAILS = []
 
@@ -126,6 +133,28 @@ check("sums the coherent prompt", "_UR.prompt_of(u)" in mxws_src,
 check("per-field maxima are gone",
       "max(ins)" not in mxws_src and "max(outs)" not in mxws_src,
       "(restoring max(ins)/max(outs) re-introduces the G10 defect)")
+
+print("live-consumption.extract_usage — the seed never wins (#1841)")
+l = lc.extract_usage(WORST)
+check("(in, out, cr, cc) coherent",
+      l == {"input_tokens": 67, "output_tokens": 123,
+            "cache_read_input_tokens": 117249, "cache_creation_input_tokens": 0},
+      f"(got {l!r})")
+check("old per-field max would have differed",
+      (l["input_tokens"], l["output_tokens"], l["cache_read_input_tokens"],
+       l["cache_creation_input_tokens"]) != WORST_PER_FIELD, f"(got {l!r})")
+check("no usage block -> the zero dict, never a raise",
+      lc.extract_usage("") == {"input_tokens": 0, "output_tokens": 0,
+                               "cache_read_input_tokens": 0,
+                               "cache_creation_input_tokens": 0},
+      f"(got {lc.extract_usage('')!r})")
+with open(os.path.join(_SCRIPTS, "live-consumption.py"), encoding="utf-8") as fh:
+    lc_src = fh.read()
+check("delegates to the shared reader", "_UR.usage_triplet(text)" in lc_src,
+      "(call to usage_triplet(text) missing)")
+check("per-field maxima are gone",
+      "USAGE_RX" not in lc_src and "FIELD_RX" not in lc_src,
+      "(restoring the block regexes re-introduces the G10 defect)")
 
 print()
 if FAILS:
