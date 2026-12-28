@@ -296,6 +296,56 @@ export function readClientResponseFormat(openai: {
 }
 
 /**
+ * #2069 — the `max_tokens` this ingress writes when a `/v1/chat/completions`
+ * request sends no cap (`max_tokens`, `max_completion_tokens`).
+ *
+ * On the OpenAI wire an absent cap means "answer up to the model's limit". The
+ * Anthropic shape requires the field, and until #2069 the placeholder that
+ * filled it was 4096 — which became the cut: the issue reads 113 of 3 217
+ * answers of one bot (3.5 %) ending on `stop_reason: max_tokens` in the hub
+ * ledger, 24/12 → 28/12 12:20Z (the issue's measure, not this module's).
+ *
+ * 16 384 is a CEILING, not a purchase: a model stops at its own answer. A cap
+ * the client sent is never touched — the two branches that read it come first.
+ * The issue named 32 000 as the order of magnitude (Claude Code's default);
+ * 16 384 is the value the Hermes bot's side answered "suits when the model has
+ * no known limit" (relayed by the coordinator, 28/12 15:51Z) — 4× the 4096 it
+ * replaces, and the knob below puts any other number back.
+ *
+ * What bounds it downstream, and what does not:
+ *  - `ComposedHandler` (step 4) clamps `max_tokens` on every wire it serves,
+ *    before the body reaches the wire adapter: to the endpoint's declared `maxOutputTokens`
+ *    (#431), and to the room a declared `contextLimit` leaves after the prompt
+ *    (#441 — vLLM counts prompt + output and refuses rather than trims).
+ *  - The native Anthropic lane does not pass through that clamp: the value
+ *    written here is the value api.anthropic.com receives.
+ *  - No per-model output limit is read on the serving path — the slim catalog
+ *    carries `contextWindow` only (`SlimModelEntry`) — so there is no table
+ *    here to consult. The limit the proxy KNOWS is the one its operator
+ *    declared on the endpoint.
+ */
+export const OPENAI_INGRESS_DEFAULT_MAX_TOKENS = 16_384;
+
+/**
+ * #2069 — the ingress default for THIS request: the knob when it names a
+ * positive whole number, else {@link OPENAI_INGRESS_DEFAULT_MAX_TOKENS}.
+ * Unset, blank, or any other spelling (a word, `0`, a fraction) is the
+ * constant — never a thrown error, never a NaN on a wire.
+ *
+ * Read PER REQUEST, so `CLAUDISH_OPENAI_INGRESS_MAX_TOKENS=4096` gives back
+ * the number that left before #2069 without a restart (a compose-deployed
+ * container still needs a recreate to see a new value, #310).
+ */
+export function openAIIngressDefaultMaxTokens(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const raw = (env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS ?? "").trim();
+  if (!raw) return OPENAI_INGRESS_DEFAULT_MAX_TOKENS;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 1 ? n : OPENAI_INGRESS_DEFAULT_MAX_TOKENS;
+}
+
+/**
  * Convert an OpenAI `/v1/chat/completions` request body to the Anthropic
  * `/v1/messages` request shape. Returns a fresh object; the input is untouched.
  */
@@ -408,7 +458,10 @@ export function convertOpenAIRequestToAnthropic(openai: any): any {
     // o1+/reasoning models use max_completion_tokens.
     out.max_tokens = src.max_completion_tokens;
   } else {
-    out.max_tokens = 4096; // Anthropic requires max_tokens; OpenAI doesn't send it.
+    // Anthropic requires max_tokens; OpenAI doesn't send it — and absent there
+    // means "up to the model's limit". The placeholder is a ceiling, not a
+    // cut (#2069): 4096 here truncated 3.5 % of one bot's answers.
+    out.max_tokens = openAIIngressDefaultMaxTokens();
     maxTokensDefaulted = true;
   }
   if (typeof src.temperature === "number") out.temperature = src.temperature;
@@ -436,8 +489,9 @@ export function convertOpenAIRequestToAnthropic(openai: any): any {
   //    the round trip is stable).
   //  - The enabled block always carries a budget ≥ 1024 and < max_tokens: the
   //    native Anthropic lane requires budget_tokens ≥ 1024, Qwen requires
-  //    budget < max_tokens, and the ingress defaults max_tokens to 4096. When
-  //    there is no room for a legal block (tiny max_tokens), the mapping is
+  //    budget < max_tokens, and the ingress default is 16384 (#2069) unless
+  //    the operator names another number. When there is no room for a legal
+  //    block (tiny max_tokens), the mapping is
   //    skipped entirely — a logged-none no-op beats an invalid body or silently
   //    inverting the client's ask.
   const enableThinking =
@@ -462,9 +516,14 @@ export function convertOpenAIRequestToAnthropic(openai: any): any {
     } else {
       let budget = fromEffort ?? 2_048;
       if (maxTokensDefaulted) {
-        // The 4096 ceiling is OUR placeholder, not the client's — clamping an
+        // The ceiling is OUR placeholder, not the client's — clamping an
         // explicit "high" (32000) to 4095 would invert the ask downstream
         // (o1/o3 remap 4095 back to "minimal"). Raise the placeholder to fit.
+        // At the #2069 default (16384) "minimal" (2000) and "low" (8000) fit
+        // under the ceiling untouched; "medium" (24000) and "high" (32000)
+        // raise it, to 24001 / 32001. At a smaller knob every rung whose
+        // budget is ≥ the knob raises it (at 4096: low/medium/high →
+        // 8001/24001/32001; minimal, 2000, stays).
         if (budget >= out.max_tokens) out.max_tokens = budget + 1;
       } else {
         // A CLIENT-sent max_tokens is their ceiling: clamp into it (Qwen

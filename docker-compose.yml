@@ -594,6 +594,10 @@ services:
       # DeepSeek reasons by default and PAYG bills on output tokens.
       # passthrough (default) | disabled. Re-read per request.
       - CLAUDISH_DEEPSEEK_THINKING=${CLAUDISH_DEEPSEEK_THINKING:-}
+      # #2069 — the max_tokens the ingress writes for a /v1/chat/completions
+      # request that sends no cap: unset = 16384; 4096 = the number before
+      # #2069. Re-read per request (a new value still enters at a recreate).
+      - CLAUDISH_OPENAI_INGRESS_MAX_TOKENS=${CLAUDISH_OPENAI_INGRESS_MAX_TOKENS:-}
       # PAYG key vault (user mandate 06/11): the raw PAYG keys live ONLY in the
       # operator's shadow .env — never in config.json, never in the repo. The
       # config's customEndpoints (anthropic-payg@, oai-payg@) expand them via

@@ -42,7 +42,7 @@ describe("#1872 — the client's chat_template_kwargs.reasoning_effort is read, 
     const out = convertOpenAIRequestToAnthropic(body);
     expect(readClientChatTemplateReasoningEffort(body)).toBe("high");
     expect(out.thinking).toBeUndefined();
-    expect(out.max_tokens).toBe(4096); // untouched placeholder, no budget raising
+    expect(out.max_tokens).toBe(16_384); // untouched placeholder (#2069), no budget raising
     expect(out.reasoning_effort).toBeUndefined();
     expect(out.chat_template_kwargs).toBeUndefined();
     // The converted body must stay byte-identical to today's: the carriage is

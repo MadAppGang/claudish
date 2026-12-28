@@ -1,8 +1,10 @@
-import { describe, test, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   CLIENT_OPENAI_TOOLS,
+  OPENAI_INGRESS_DEFAULT_MAX_TOKENS,
   clientToolStrict,
   convertOpenAIRequestToAnthropic,
+  openAIIngressDefaultMaxTokens,
   readClientTools,
 } from "./openai-request-to-anthropic.js";
 
@@ -14,7 +16,7 @@ describe("convertOpenAIRequestToAnthropic", () => {
     });
     expect(out.model).toBe("glm-5.2");
     expect(out.stream).toBeUndefined();
-    expect(out.max_tokens).toBe(4096); // Anthropic requires it; OpenAI doesn't send it
+    expect(out.max_tokens).toBe(16_384); // Anthropic requires it; OpenAI doesn't send it (#2069)
   });
 
   test("preserves stream:true", () => {
@@ -282,7 +284,119 @@ describe("convertOpenAIRequestToAnthropic", () => {
     expect(() => convertOpenAIRequestToAnthropic(undefined)).not.toThrow();
     const out = convertOpenAIRequestToAnthropic({});
     expect(out.messages).toEqual([]);
-    expect(out.max_tokens).toBe(4096);
+    expect(out.max_tokens).toBe(16_384);
+  });
+});
+
+describe("#2069 — a request that sends no cap: the ceiling is 16384; a client cap is never touched", () => {
+  const base = { model: "glm-5.3", messages: [{ role: "user", content: "hi" }] };
+
+  test("no cap sent → 16384 — the 4096 that cut 3.5 % of a bot's answers is gone", () => {
+    expect(OPENAI_INGRESS_DEFAULT_MAX_TOKENS).toBe(16_384);
+    expect(convertOpenAIRequestToAnthropic(base).max_tokens).toBe(16_384);
+  });
+
+  test("a client cap is the client's: verbatim below, at, or above the default, under either spelling", () => {
+    for (const cap of [1, 1500, 4096, 16_384, 32_000, 64_000, 1_000_000]) {
+      expect(convertOpenAIRequestToAnthropic({ ...base, max_tokens: cap }).max_tokens).toBe(cap);
+      expect(
+        convertOpenAIRequestToAnthropic({ ...base, max_completion_tokens: cap }).max_tokens
+      ).toBe(cap);
+    }
+    // `max_tokens` wins when a client sends both.
+    expect(
+      convertOpenAIRequestToAnthropic({ ...base, max_tokens: 1500, max_completion_tokens: 9000 })
+        .max_tokens
+    ).toBe(1500);
+  });
+
+  test("a cap that is not a number is no cap: the default applies, never a NaN or a string on the wire", () => {
+    for (const bad of [null, undefined, "4096", true, {}, []]) {
+      expect(
+        convertOpenAIRequestToAnthropic({ ...base, max_tokens: bad, max_completion_tokens: bad })
+          .max_tokens
+      ).toBe(16_384);
+    }
+  });
+
+  test("the knob: a positive whole number replaces the default; blank, absent or any other spelling is the constant", () => {
+    const knob = (value: string | undefined) =>
+      openAIIngressDefaultMaxTokens({ CLAUDISH_OPENAI_INGRESS_MAX_TOKENS: value });
+    expect(knob(undefined)).toBe(16_384);
+    expect(knob("")).toBe(16_384);
+    expect(knob("   ")).toBe(16_384);
+    expect(knob("4096")).toBe(4096);
+    expect(knob(" 8192 ")).toBe(8192);
+    expect(knob("1")).toBe(1);
+    for (const bad of ["abc", "0", "-5", "1.5", "4_096", "Infinity", "4096 tokens"]) {
+      expect(knob(bad)).toBe(16_384);
+    }
+  });
+
+  test("read per request off the environment: 4096 gives back the earlier numbers, whole", () => {
+    const saved = process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS;
+    try {
+      // biome-ignore lint/performance/noDelete: UNSET is the state under test — an assignment would store a string
+      delete process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS;
+      expect(convertOpenAIRequestToAnthropic(base).max_tokens).toBe(16_384);
+
+      process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS = "4096";
+      expect(convertOpenAIRequestToAnthropic(base).max_tokens).toBe(4096);
+      // The pre-#2069 ladder, unchanged: a budget at or above the placeholder
+      // raised it to budget + 1; a smaller one left it alone.
+      for (const [effort, cap] of [
+        ["minimal", 4096],
+        ["low", 8001],
+        ["medium", 24001],
+        ["high", 32001],
+      ] as const) {
+        expect(
+          convertOpenAIRequestToAnthropic({ ...base, reasoning_effort: effort }).max_tokens
+        ).toBe(cap);
+      }
+      // The stream:false caller (/compact) reads the same number.
+      expect(convertOpenAIRequestToAnthropic({ ...base, stream: false }).max_tokens).toBe(4096);
+
+      // biome-ignore lint/performance/noDelete: UNSET is the state under test — an assignment would store a string
+      delete process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS;
+      expect(convertOpenAIRequestToAnthropic(base).max_tokens).toBe(16_384);
+    } finally {
+      // biome-ignore lint/performance/noDelete: a variable that was UNSET returns to UNSET
+      if (saved === undefined) delete process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS;
+      else process.env.CLAUDISH_OPENAI_INGRESS_MAX_TOKENS = saved;
+    }
+  });
+
+  test("the #435 mapping beside the new number: budgets under 16384 leave the cap, 'medium' and 'high' raise it by one", () => {
+    const on = convertOpenAIRequestToAnthropic({ ...base, enable_thinking: true });
+    expect(on.thinking).toEqual({ type: "enabled", budget_tokens: 2048 });
+    expect(on.max_tokens).toBe(16_384);
+
+    for (const [effort, budget] of [
+      ["minimal", 2000],
+      ["low", 8000],
+    ] as const) {
+      const out = convertOpenAIRequestToAnthropic({ ...base, reasoning_effort: effort });
+      expect(out.thinking).toEqual({ type: "enabled", budget_tokens: budget });
+      expect(out.max_tokens).toBe(16_384);
+    }
+
+    for (const [effort, budget] of [
+      ["medium", 24000],
+      ["high", 32000],
+    ] as const) {
+      const out = convertOpenAIRequestToAnthropic({ ...base, reasoning_effort: effort });
+      expect(out.thinking).toEqual({ type: "enabled", budget_tokens: budget });
+      expect(out.max_tokens).toBe(budget + 1);
+    }
+  });
+
+  test("the input is never written: a no-cap request leaves the client's body as it came", () => {
+    const input = { ...base };
+    const snapshot = JSON.stringify(input);
+    convertOpenAIRequestToAnthropic(input);
+    expect(JSON.stringify(input)).toBe(snapshot);
+    expect(Object.hasOwn(input, "max_tokens")).toBe(false);
   });
 });
 
@@ -320,13 +434,14 @@ describe("#435 — request-side thinking controls reach the Anthropic `thinking`
     }
   });
 
-  test("a defaulted max_tokens rises to fit the effort budget — our 4096 placeholder must not invert 'high' into 'minimal'", () => {
+  test("a defaulted max_tokens rises to fit the effort budget — our placeholder must not invert 'high' into 'minimal'", () => {
     const out = convertOpenAIRequestToAnthropic({ ...base, reasoning_effort: "high" });
     expect(out.thinking).toEqual({ type: "enabled", budget_tokens: 32000 });
     expect(out.max_tokens).toBe(32001); // budget < max_tokens holds on every wire
-    // A small effort still inside the placeholder leaves it untouched.
+    // A small effort still inside the placeholder leaves it untouched (16384
+    // since #2069; at a 4096 knob it rises to budget + 1 — pinned there).
     const small = convertOpenAIRequestToAnthropic({ ...base, reasoning_effort: "minimal" });
-    expect(small.max_tokens).toBe(4096);
+    expect(small.max_tokens).toBe(16_384);
   });
 
   test("enable_thinking:true + reasoning_effort — the effort sizes the budget", () => {

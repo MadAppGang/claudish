@@ -24,7 +24,7 @@ changing `base_url` alone.
 | `tool_choice` | mapped |
 | `enable_thinking` / `chat_template_kwargs.enable_thinking` / `reasoning_effort` | `thinking` object — see #435 below |
 | `response_format` | *(no Anthropic field)* — carried to a custom OpenAI-wire endpoint, see #1993 below |
-| *(absent)* `max_tokens` | defaulted — Anthropic requires it, OpenAI does not |
+| *(absent)* `max_tokens` | defaulted to 16 384 (#2069) — Anthropic requires it, OpenAI does not; see #2069 below |
 
 ## Request-side thinking controls (#435)
 
@@ -48,8 +48,9 @@ map onto the house `thinking` object — the seam every dialect already consults
   o1/o3 round trip (`reasoning_effort` in, budget back out) is stable.
 - **Budget legality**: an enabled block always carries `budget_tokens ≥ 1024` (native Anthropic
   floor) and `< max_tokens` (Qwen requirement). Against a **client-sent** `max_tokens` the budget
-  clamps into it; against **our 4096 placeholder** it instead *raises* the placeholder to
-  `budget + 1` — clamping "high" (32000) to 4095 would invert the ask to "minimal" downstream.
+  clamps into it; against **our placeholder** (16 384 since #2069, see below) it instead *raises*
+  the placeholder to `budget + 1` when the budget is at or above it — clamping "high" (32000) to
+  4095 would invert the ask to "minimal" downstream.
   No room for a legal block (tiny `max_tokens`) → the mapping is skipped; dialect policy decides.
 
 **Downstream fates** (dialect `prepareRequest`): GLM openai wire forwards `{type:"disabled"}`
@@ -305,6 +306,50 @@ value is therefore sent as is, whatever the thinking setting.
 
 Pins: `proxy-server-openai-ingress-response-format.test.ts` (route level: verbatim write, shape,
 each excluded lane, native lane included, cascade walk, relay forward).
+
+## An absent `max_tokens` is a ceiling, not a cut (#2069)
+
+On the OpenAI wire an absent cap means "answer up to the model's limit". The Anthropic shape
+requires the field, and the converter filled it with **4096** — which became the cut: the issue
+reads **113 of 3 217 answers (3.5 %) of one bot ending on `stop_reason: max_tokens`** in the hub
+ledger, 24/12 → 28/12 12:20Z (the issue's measure). Since #2069 the placeholder is **16 384** —
+4× the 4 096 it replaces; the issue named 32 000 as the order of magnitude, and 16 384 is the
+value the Hermes bot's side answered "suits when the model has no known limit" (relayed by the
+coordinator, 28/12 15:51Z). It is read per request: `CLAUDISH_OPENAI_INGRESS_MAX_TOKENS=4096`
+gives back the earlier number and `=32000` the issue's example (any spelling that is not a positive
+whole number is the constant; a compose-deployed container reads a new value at its next recreate,
+#310).
+
+| Request / endpoint | The number that leaves |
+|---|---|
+| client sent `max_tokens` (or `max_completion_tokens`) | the client's, verbatim — below, at or above 16 384 |
+| no cap sent, endpoint declares no bound | 16 384 |
+| no cap sent, endpoint declares `maxOutputTokens` (#431) | the endpoint's number (e.g. 8192) |
+| no cap sent, endpoint declares `contextLimit` (#441) with a long prompt | the room left after the prompt — `contextLimit − est − max(2048, est/64)` (measured in the pin: 8 353 against 262 144, prompt of 999 400 chars) |
+| no cap sent, `CLAUDISH_OPENAI_INGRESS_MAX_TOKENS` set | the knob's number |
+
+- **The bounds are the ones that already existed, downstream and per request.** `ComposedHandler`
+  (step 4) clamps `max_tokens` on every wire it serves, before the body reaches the wire adapter:
+  `maxOutputTokens`
+  (#431, static) and `contextLimit` (#441, the remainder after the prompt estimate — vLLM counts
+  prompt + output and refuses rather than trims). The native Anthropic lane does **not** pass
+  through that clamp: there the converted number is what api.anthropic.com receives.
+- **No per-model output limit is read**: the slim catalog carries `contextWindow` only, so there
+  is no table to consult at conversion; "a limit the proxy knows" means a limit its operator
+  declared on the endpoint. A per-model limit (a native Claude 3.x at 4096/8192, a provider's own
+  ceiling) is not in this change — an upstream that validates `max_tokens` against its own limit
+  may refuse 16 384 where 4 096 passed. The knob is the retreat (4096, or any other number);
+  watch `max_tokens` 400s after the hub recreate.
+- **The #435 thinking mapping was read before the number moved**: with a defaulted cap the effort
+  budget at or above it still raises the cap by one (`medium` 24 000 → 24 001, `high` 32 000 →
+  32 001); `minimal`/`low` (2 000/8 000) now leave 16 384 untouched, where 4 096 let `low` and
+  `medium` raise the placeholder to `budget + 1` (`minimal` already fitted).
+
+Pins: `proxy-server-openai-ingress-max-tokens-2069.test.ts` (route level: the number read in the
+outbound body for each row, native lane included; mutants m1/m2/m3 — 4096 back, no #431 clamp,
+no #441 clamp — in its header) and the `#2069` describe of
+`openai-request-to-anthropic.test.ts` (unit: default, client caps, verbatim, knob, per-request
+env read, effort ladder).
 
 ## Response translators
 
