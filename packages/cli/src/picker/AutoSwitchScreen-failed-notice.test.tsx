@@ -8,7 +8,7 @@ setKeychainTestDeps({ run: noSecurity, runAsync: noSecurity, spawnAsync: noSecur
 
 const { afterAll, expect, test } = await import("bun:test");
 const { testRender } = await import("@opentui/react/test-utils");
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { tokens } = await import("../tui/viz/tokens.js");
 
 afterAll(() => setKeychainTestDeps(null));
@@ -58,6 +58,7 @@ async function mount({
   pending,
   waitMs,
   history,
+  noticeMs = NOTICE_MS,
 }: {
   width?: number;
   height?: number;
@@ -67,11 +68,15 @@ async function mount({
   pending?: PendingSwitch;
   waitMs?: number;
   history?: () => Promise<HistoryView>;
+  noticeMs?: number;
 } = {}) {
   const live = { intervalMs: 60_000, refresh: async () => refresh, history };
   let mounted: Awaited<ReturnType<typeof testRender>> | undefined;
-  await act(async () => {
-    mounted = await testRender(
+  let setShownFor = (_ms: number) => {};
+  function Host() {
+    const [shownFor, setMs] = useState(noticeMs);
+    setShownFor = setMs;
+    return (
       <AutoSwitchScreen
         title="switch claude"
         live={live}
@@ -82,13 +87,15 @@ async function mount({
         {...(pending === undefined ? {} : { pending })}
         {...(waitMs === undefined ? {} : { waitMs })}
         pollMs={5}
-        noticeMs={NOTICE_MS}
+        noticeMs={shownFor}
         copy={() => true}
         now={() => GOLDEN_NOW}
         onDone={() => {}}
-      />,
-      { width, height }
+      />
     );
+  }
+  await act(async () => {
+    mounted = await testRender(<Host />, { width, height });
   });
   if (!mounted) throw new Error("could not mount AutoSwitchScreen");
   const ui = mounted;
@@ -106,6 +113,7 @@ async function mount({
   };
   return {
     render,
+    showNoticeFor: (ms: number) => render(() => setShownFor(ms)),
     down: () => render(() => ui.mockInput.pressArrow("down")),
     copy: () => render(() => ui.mockInput.pressKey("c")),
     key: (key: string) => render(() => ui.mockInput.pressKey(key)),
@@ -174,10 +182,12 @@ test.each([
 );
 
 test("copy is the next key: the failed notice does not return after the copy notice", async () => {
-  const ui = await mount();
+  // The copy notice stays until the test ends it, however long a draw takes.
+  const ui = await mount({ noticeMs: 60_000 });
   try {
     expect(await ui.render()).toContain(PREFIX);
     expect(await ui.copy()).toContain("copied ");
+    await ui.showNoticeFor(NOTICE_MS);
     const afterCopy = await ui.render(undefined, NOTICE_MS * 3);
     expect(afterCopy).not.toContain("copied ");
     expect(afterCopy).not.toContain(PREFIX);
