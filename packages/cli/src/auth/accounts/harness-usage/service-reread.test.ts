@@ -72,7 +72,8 @@ const BODY = `
     utimesSync(file, (start + 20 * H) / 1000, (start + 20 * H) / 1000);
   }
   writeFileSync(paths.harnessCursorPath(env), JSON.stringify({
-    version: 1, files: {}, read: { [item]: { from: now - 36 * H, to: now } },
+    version: 1, read: { [item]: { from: now - 36 * H, to: now } },
+    files: { "0011223344556677": { dev: 1, ino: 1, size: 1, offset: 1, item } },
   }));
 
   const own = new AllowanceService(env, () => now);

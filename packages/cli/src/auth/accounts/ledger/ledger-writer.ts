@@ -29,9 +29,9 @@
  *
  * A compacted day takes no more transcript rows, so where the transcript feeder
  * has a cursor a day waits until every login item is read past its end, at most
- * {@link READ_WAIT_DAYS} days ({@link dayReads}). A day inside every known item's
- * read interval ends with a `harness-read` row, which outlasts the interval; a day
- * compacted without a full read has none.
+ * {@link READ_WAIT_DAYS} days ({@link dayReads}). A day read in full, for every item
+ * that counts for it (`countedItems`), ends with a `harness-read` row, which
+ * outlasts the interval; a day compacted without a full read has none.
  *
  * ## The hourly file
  *
@@ -52,7 +52,12 @@ import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
 import { parseCursor } from "../harness-usage/cursor.js";
-import { cursorItems, readThrough } from "../harness-usage/day-read.js";
+import {
+  READ_WAIT_DAYS,
+  countedItems,
+  cursorItems,
+  readThrough,
+} from "../harness-usage/day-read.js";
 import {
   harnessCursorPath,
   usageCompactLockPath,
@@ -61,6 +66,7 @@ import {
   usageRawDir,
   usageRawPath,
 } from "../paths.js";
+import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
 import {
   type HarnessReadRow,
   type HarnessRollupRow,
@@ -86,8 +92,6 @@ export const RAW_DAY_MAX_BYTES = 64 * 1024 * 1024;
 /** Owner decision: 30 days of raw rows. */
 export const RAW_RETENTION_DAYS = 30;
 export const ROLLUP_RETENTION_DAYS = 180;
-/** A closed day whose transcripts are not read is compacted this many days after its end all the same. */
-export const READ_WAIT_DAYS = 7;
 /** A compaction lock older than this belongs to a dead holder. */
 const COMPACT_LOCK_STALE_MS = 10 * 60_000;
 /** The drain only ARMS compaction; it runs this long after, on an unref'd timer. */
@@ -549,16 +553,26 @@ interface DayReads {
 }
 
 /**
- * How far the transcripts are read, for the login items the feeder's cursor names and those in
- * `dayItems`. With no cursor there is nothing to wait for, and nothing says a day was read.
- * With one, an item, or a cursor, with no read interval is not read. {@link READ_WAIT_DAYS}
- * after its end a day is no longer waited for.
+ * How far the transcripts are read. A day waits (`past`) for every login item the feeder's cursor
+ * names and those in `dayItems`, at most {@link READ_WAIT_DAYS} after its end; whether all of it
+ * was read (`whole`) is asked only of the items that count for it. With no cursor there is nothing
+ * to wait for, and nothing says a day was read. With one, an item with no read interval is not read.
  */
 function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
   const path = harnessCursorPath(env);
   if (!exists(path)) return { past: () => true, whole: () => false };
   const cursor = parseCursor(readTextSync(path) ?? "");
   const named = cursorItems(cursor);
+  let logins: FeederFacts["observations"] | null = null;
+  /** The items seen from `at` on; every item the cursor names when no store can say. */
+  const seenSince = (at: number): Iterable<string> => {
+    try {
+      logins ??= usageStore(env, { now })?.itemLogins(0) ?? null;
+    } catch {
+      /* no store */
+    }
+    return logins?.flatMap((l) => (l.at >= at ? [l.item] : [])) ?? named;
+  };
   const readTo = (item: string) => cursor.read[item]?.to ?? Number.NEGATIVE_INFINITY;
   return {
     past: (day, dayItems = []) => {
@@ -568,7 +582,8 @@ function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
     },
     whole: (day, dayItems) => {
       const start = dayStart(day);
-      return readThrough(cursor.read, [...named, ...dayItems], start, start + DAY_MS);
+      const items = countedItems(cursor, { on: () => dayItems, since: seenSince })(start);
+      return readThrough(cursor.read, items, start, start + DAY_MS);
     },
   };
 }

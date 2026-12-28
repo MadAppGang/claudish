@@ -51,8 +51,21 @@ function hourly(date: string, marked: boolean): void {
   writeFileSync(usageHourlyPath(date, env), rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
 }
 
-const cursor = (read: Record<string, { from: number; to: number }>) =>
-  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files: {}, read }));
+const cursor = (
+  read: Record<string, { from: number; to: number }>,
+  transcriptsOf: string[] = [ITEM]
+) => {
+  const files = Object.fromEntries(
+    transcriptsOf.map((item) => [`${item}${item}`, { dev: 1, ino: 1, size: 1, offset: 1, item }])
+  );
+  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files, read }));
+};
+
+function login(at: number, item: string): void {
+  const row = { v: 1, kind: "item-login", at, provider, item, accountId: "aaaaaaaaaaaa" };
+  const date = new Date(at).toISOString().slice(0, 10);
+  writeFileSync(usageRawPath(date, env), `${JSON.stringify({ ...row, cause: "read" })}\n`);
+}
 
 const history = (days: 7 | 14 = 7) => readSwitchHistory(env, { now: NOW, days, weights: null })!;
 
@@ -69,23 +82,18 @@ describe("the switch history names the hours whose use is not known", () => {
 
   test("an item only the day's logins name counts for that day", () => {
     hourly("2026-12-23", true);
-    const at = midnight("2026-12-25") + 5 * H;
-    writeFileSync(
-      usageRawPath("2026-12-25", env),
-      `${JSON.stringify({
-        v: 1,
-        kind: "item-login",
-        at,
-        provider,
-        item: "eeff0011",
-        accountId: "aaaaaaaaaaaa",
-        cause: "read",
-      })}\n`
-    );
+    login(midnight("2026-12-25") + 5 * H, "eeff0011");
     cursor({ [ITEM]: { from: midnight("2026-12-24"), to: NOW } });
     expect(history().unknown).toEqual([
       { from: midnight("2026-12-25"), to: midnight("2026-12-26") },
     ]);
+  });
+
+  test("an unread item with transcripts counts up to seven days after its last login", () => {
+    for (const date of ["2026-12-19", "2026-12-20", "2026-12-21"]) hourly(date, false);
+    login(midnight("2026-12-13") + 5 * H, "eeff0011");
+    cursor({ [ITEM]: { from: midnight("2026-12-13"), to: NOW } }, [ITEM, "eeff0011"]);
+    expect(history().unknown).toEqual([{ from: historyStart(NOW, 7), to: midnight("2026-12-21") }]);
   });
 
   test("spans are cut to the history's own and to now", () => {

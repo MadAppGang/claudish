@@ -83,7 +83,8 @@ function runService(o: {
         });
         if (o.readFrom !== null) {
           writeFileSync(harnessCursorPath(env), JSON.stringify({
-            version: 1, files: {}, read: { ${ITEM}: { from: o.readFrom, to: now } },
+            version: 1, read: { ${ITEM}: { from: o.readFrom, to: now } },
+            files: { "0011223344556677": { dev: 1, ino: 1, size: 1, offset: 1, item: "${ITEM}" } },
           }));
         }
         const service = new AllowanceService(env, () => now);

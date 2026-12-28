@@ -20,7 +20,7 @@ import { cuOf } from "./allowance/constants.js";
 import type { TokenWeights } from "./allowance/types.js";
 import type { FollowRefusalKind } from "./follow-refusal-kinds.js";
 import { readCursorFile } from "./harness-usage/cursor.js";
-import { unknownSpans } from "./harness-usage/day-read.js";
+import { READ_WAIT_DAYS, unknownSpans } from "./harness-usage/day-read.js";
 import { hourlyMark } from "./ledger/hourly-mark.js";
 import type { LedgerRow, SwitchWhy } from "./ledger/ledger-row.js";
 import { type FeederFacts, type HourlyUsage, usageStore } from "./usage-store/usage-store.js";
@@ -182,7 +182,9 @@ export function readSwitchHistory(
     const store = usageStore(env, { now: o.now });
     if (store === null) return null;
     const start = historyStart(o.now, o.days);
-    const logins = store.itemLogins(start - DAY_MS);
+    // Which items a day waits for depends on the logins of the days before it.
+    const seen = store.itemLogins(start - (1 + READ_WAIT_DAYS) * DAY_MS);
+    const logins = seen.filter((l) => l.at >= start - DAY_MS);
     const first = store.firstHour("native-anthropic");
     return switchHistoryOf({
       now: o.now,
@@ -196,7 +198,7 @@ export function readSwitchHistory(
         now: o.now,
         firstAt: first === null ? null : Math.max(first, start - DAY_MS),
         cursor: readCursorFile(env),
-        itemsOf: (from, to) => logins.flatMap((l) => (l.at >= from && l.at < to ? [l.item] : [])),
+        itemsOf: (from, to) => seen.flatMap((l) => (l.at >= from && l.at < to ? [l.item] : [])),
         marked: (day) => hourlyMark(day, env)?.complete === true,
       }),
     });

@@ -14,12 +14,18 @@ const OTHER = "eeff0011";
 
 type Input = Parameters<typeof unknownSpans>[0];
 
+/** One transcript of each item, as the cursor names it. */
+const transcriptsOf = (...items: string[]) =>
+  Object.fromEntries(
+    items.map((item) => [`${item}${item}`, { dev: 1, ino: 1, size: 1, offset: 1, item }])
+  );
+
 function spans(o: Partial<Input> & { read: Record<string, { from: number; to: number }> | null }) {
   const { read, ...rest } = o;
   return unknownSpans({
     now: NOW,
     firstAt: D22 + 5 * H,
-    cursor: read === null ? null : { files: {}, read },
+    cursor: read === null ? null : { files: transcriptsOf(ITEM), read },
     itemsOf: () => [],
     marked: () => false,
     ...rest,
@@ -62,10 +68,50 @@ describe("the hours whose use is not known", () => {
   test("a cursor that names no item, or an item with no interval, has read nothing", () => {
     const all = [{ from: D22, to: D26 + 13 * H }];
     expect(spans({ read: {} })).toEqual(all);
-    const files = { "0011223344556677": { dev: 1, ino: 1, size: 1, offset: 1, item: OTHER } };
-    expect(
-      spans({ read: null, cursor: { files, read: { [ITEM]: { from: D22, to: NOW } } } })
-    ).toEqual(all);
+    const itemsOf = () => [OTHER];
+    expect(spans({ itemsOf, read: { [ITEM]: { from: D22, to: NOW } } })).toEqual(all);
+  });
+});
+
+describe("the login items a day waits for", () => {
+  const read = { [ITEM]: { from: D22 - 30 * DAY, to: NOW } };
+  const long = { from: D22 - 32 * DAY, to: D22 - 30 * DAY };
+
+  test("a config folder with no transcripts counts only on the days its logins name", () => {
+    const itemsOf = (from: number, to: number) => (from <= D22 && to > D22 ? [OTHER] : []);
+    expect(spans({ read: { ...read, [OTHER]: long } })).toEqual([]);
+    expect(spans({ itemsOf, read: { ...read, [OTHER]: long } })).toEqual([{ from: D22, to: D23 }]);
+  });
+
+  test("one with transcripts counts up to seven days after its last reading", () => {
+    const files = transcriptsOf(ITEM, OTHER);
+    const readTo = (to: number) => ({ files, read: { ...read, [OTHER]: { from: long.from, to } } });
+    expect(spans({ read: null, cursor: readTo(D22 - 30 * DAY) })).toEqual([]);
+    expect(spans({ read: null, cursor: readTo(D24 - 7 * DAY) })).toEqual([
+      { from: D22, to: D24 + DAY },
+    ]);
+    expect(spans({ read: null, cursor: readTo(D24 - 7 * DAY - 1) })).toEqual([
+      { from: D22, to: D24 },
+    ]);
+  });
+
+  test("one with transcripts counts up to seven days after its last login", () => {
+    const seen = D23 - 7 * DAY;
+    const itemsOf = (from: number, to: number) => (seen >= from && seen < to ? [OTHER] : []);
+    const cursor = { files: transcriptsOf(ITEM, OTHER), read };
+    expect(spans({ read: null, itemsOf, cursor })).toEqual([{ from: D22, to: D24 }]);
+  });
+
+  test("one interval over a day makes it known, with no transcripts and no login row", () => {
+    expect(spans({ read: null, cursor: { files: {}, read } })).toEqual([]);
+  });
+
+  test("a day no login item counts for and no interval covers is unknown", () => {
+    const cursor = { files: {}, read: { [ITEM]: { from: D23, to: D26 + 9 * H } } };
+    expect(spans({ read: null, cursor })).toEqual([
+      { from: D22, to: D23 },
+      { from: D26 + 9 * H, to: D26 + 13 * H },
+    ]);
   });
 });
 

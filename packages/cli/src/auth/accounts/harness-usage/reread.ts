@@ -5,10 +5,10 @@
  * ## Which days
  *
  * The compacted days of the last {@link REREAD_DAYS} that have no mark (`hourlyMark`) and are not
- * inside the read interval of every known login item. A day is left as it is, and tried again
- * after an hour, when something of it may be out of reach:
+ * inside the read interval of every login item that counts for them (`countedItems`). A day is
+ * left as it is, and tried again after an hour, when something of it may be out of reach:
  *
- * - it names a login item whose transcripts are not among the roots;
+ * - no login item counts for it, or one does whose transcripts are not among the roots;
  * - a folder, or a transcript written since the day began, cannot be read or is gone;
  * - Claude Code keeps its transcripts for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
@@ -51,7 +51,7 @@ import { usageHourlyPath, usageRawPath } from "../paths.js";
 import { usageStore } from "../usage-store/usage-store.js";
 import { type ItemObservation, attributeAt, dropIsPoolUse } from "./attribution.js";
 import { readCursorFile } from "./cursor.js";
-import { cursorItems, readThrough } from "./day-read.js";
+import { READ_WAIT_DAYS, countedItems, cursorItems, readThrough } from "./day-read.js";
 import {
   HARNESS_BUDGET_BYTES,
   HARNESS_BUDGET_MS,
@@ -200,6 +200,8 @@ class Reread {
   /** The requests the raw segments name: when, and whether a transcript has them. */
   private readonly written = new Map<string, { at: number; seen: boolean }>();
   private readonly observed: ItemObservation[] = [];
+  /** The usage store gave the item logins up to now; the raw segments read have only some. */
+  private hasStoredLogins = false;
   private logins: Logins | null = null;
 
   private constructor(
@@ -254,9 +256,12 @@ class Reread {
 
   /** The item logins the usage store has, from before the oldest day on. */
   private readStoredLogins(): void {
-    const from = Math.min(...[...this.days.values()].map((d) => d.start)) - 3 * DAY_MS;
+    const oldest = Math.min(...[...this.days.values()].map((d) => d.start));
     try {
-      this.observed.push(...(usageStore(this.env, { now: this.now })?.itemLogins(from) ?? []));
+      const store = usageStore(this.env, { now: this.now });
+      if (store === null) return;
+      this.observed.push(...store.itemLogins(oldest - READ_WAIT_DAYS * DAY_MS));
+      this.hasStoredLogins = true;
     } catch {
       /* the raw segments have them */
     }
@@ -266,20 +271,30 @@ class Reread {
   private dropUnfit(): void {
     const cursor = readCursorFile(this.env);
     const roots = new Map(this.o.roots.map(({ item, dir }) => [item, dir]));
-    const named = cursor ? cursorItems(cursor) : new Set<string>();
     const logins = this.logins ?? new Logins(this.observed);
+    const itemsOn =
+      cursor &&
+      countedItems(cursor, {
+        on: (start) => logins.itemsIn(start, start + DAY_MS),
+        since: (at) =>
+          this.hasStoredLogins ? logins.itemsIn(at, Number.POSITIVE_INFINITY) : cursorItems(cursor),
+      });
     const keptDays = Math.min(
       ...[...roots.values()].map((dir) => claudeCodeTranscriptDays(dirname(dir)))
     );
     for (const day of [...this.days.values()]) {
       // Another process may have read it meanwhile, or with no cursor nothing says it was not read.
-      if (cursor === null || hourlyMark(day.day, this.env)?.complete !== false) {
+      if (
+        cursor === null ||
+        itemsOn === null ||
+        hourlyMark(day.day, this.env)?.complete !== false
+      ) {
         this.days.delete(day.day);
         continue;
       }
-      const items = new Set([...named, ...logins.itemsIn(day.start, day.end)]);
+      const items = itemsOn(day.start);
       if (readThrough(cursor.read, items, day.start, day.end)) this.days.delete(day.day);
-      else if ([...items].some((item) => !roots.has(item))) this.fail(day);
+      else if (items.size === 0 || [...items].some((item) => !roots.has(item))) this.fail(day);
       else if (this.now - day.start > keptDays * DAY_MS) this.fail(day);
     }
   }

@@ -151,8 +151,15 @@ function partlyRead(o: { raw?: object[] } = {}): void {
   cursor({ [ITEM]: { from: START + DAY_MS, to: NOW } });
 }
 
-const cursor = (read: Record<string, { from: number; to: number }>) =>
-  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files: {}, read }));
+const cursor = (
+  read: Record<string, { from: number; to: number }>,
+  transcriptsOf: string[] = [ITEM]
+) => {
+  const files = Object.fromEntries(
+    transcriptsOf.map((item) => [`${item}${item}`, { dev: 1, ino: 1, size: 1, offset: 1, item }])
+  );
+  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files, read }));
+};
 
 const reread = (o: { budgetMs?: number; budgetBytes?: number } = {}) =>
   harnessReread({
@@ -278,6 +285,19 @@ describe("a compacted day that was not fully read is read again", () => {
     expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
     expect(figures()).toEqual(WHOLE);
   });
+});
+
+test("a login item last read over seven days before the day keeps no day from being read", async () => {
+  partlyRead();
+  wholeDay();
+  const read = { [ITEM]: { from: START + DAY_MS, to: NOW } };
+  const lastRead = (to: number) =>
+    cursor({ ...read, [OTHER]: { from: to - DAY_MS, to } }, [ITEM, OTHER]);
+  lastRead(START - 7 * DAY_MS);
+  expect(await reread()(NOW)).toMatchObject({ days: [] });
+  _forgetFailedRereadsForTests();
+  lastRead(START - 7 * DAY_MS - 1);
+  expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
 });
 
 describe("over several runs", () => {

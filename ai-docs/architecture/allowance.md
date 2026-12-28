@@ -285,18 +285,27 @@ store for 43. The attribution reads only the last 48 h + 2 h; the model's load r
 days it takes from hourly files (`missingItemLogins`), since without them no span of a compacted day
 is covered and every restart would lose the sizes measured there.
 
-**A day is compacted only once it is read** (`compactionPlan`, `readPast` in `ledger-writer.ts`). A
+**A day is compacted only once it is read** (`compactionPlan`, `dayReads` in `ledger-writer.ts`). A
 record of a compacted day can never be written, so with a feeder cursor present a closed day waits
 until every known login item's `read.to` is at or past the day's end. Known items are those the cursor
 names (`read`, or a transcript's entry) and those the day's own `item-login` rows name; the rows are
 parsed only for a day that passes the cursor's check. No interval counts as not read. After
-`READ_WAIT_DAYS` (7) the day is compacted anyway, so an item no longer used holds each day back by at
-most that. Without a cursor file nothing is waited for.
+`READ_WAIT_DAYS` (7) the day is compacted anyway. An item the cursor still names and no feed reads any
+more therefore delays every later day, each by those 7 days. Without a cursor file nothing is waited for.
 
-**The mark of a full read.** A compaction that found the day inside every known item's interval ends
-the hourly file with a `harness-read` row; one forced by `READ_WAIT_DAYS` does not. A closed day is
-complete when it lies inside every known item's interval or its file has the mark
-(`harness-usage/day-read.ts`, `ledger/hourly-mark.ts`). The mark is in the day's file and not in the
+**Which login items a day needs** (`countedItems`, `harness-usage/day-read.ts`). Whether a day was read
+in full is asked of fewer items than the wait above. An item counts for a day when the day's own
+`item-login` rows name it, or when the cursor names a transcript of it and the later of its interval's
+end and its last login row is at most `READ_WAIT_DAYS` before the day's start. When every item the
+cursor names counted, a config folder used in one feed and never again made all days since then
+unknown, for good. Now it makes unknown at most the days up to 7 days after its last reading, and a folder
+with no transcripts only the days its logins name. Where no item counts, one read interval over the
+whole day says it was read, also when the cursor names no transcript; without one the day is unknown.
+The same rule decides the unknown hours, the mark below and which days can be read again.
+
+**The mark of a full read.** A compaction that found the day read by that rule ends the hourly file with a
+`harness-read` row; one forced by `READ_WAIT_DAYS` before that does not. A closed day is complete when
+it is read by that rule or its file has the mark (`ledger/hourly-mark.ts`). The mark is in the day's file and not in the
 cursor because the interval starts anew after 48 h without a run, and an older claudish rewrites
 the cursor without the keys it does not know. The reader takes the file's last line only, so asking
 14 days costs 14 reads of at most 4 KB, cached by inode, size and time. An older claudish skips the row as an
@@ -318,8 +327,8 @@ stayed low for good: one summary held 48M weighted tokens where the transcripts 
 - **Publishing.** Under `compact.lock`, the file's `harness-rollup` rows are replaced as a whole, every
   other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
   one atomic rename. The same transcripts give the same bytes.
-- **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): a known item has no
-  transcripts among the roots; a folder, or a transcript written since the day began, cannot be read
+- **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): no item counts for the
+  day, or one does whose transcripts are not among the roots; a folder, or a transcript written since the day began, cannot be read
   or is gone since the listing; Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
   by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; or,
   with no raw segment, there would be fewer requests than before, no login was observed that day, or
@@ -339,7 +348,7 @@ day in progress from where the reading stopped once that is over `USAGE_READ_FRE
 (`unknownSpans`). The service sets them as `AllowanceState.unknown`; the pure model leaves them out of
 the tokens and of the hours in every rate, and out of the demand profile, level and variance, as it
 leaves out a censored hour (`allowance/unknown.ts`). Before the first recorded hour nothing is
-unknown. Only the Claude pool has them. An item the cursor or the day names and this process has no
+unknown. Only the Claude pool has them. An item that counts for a day and that this process has no
 transcripts of keeps the day unknown: its use may be missing.
 
 ## The forecast history and its outcomes

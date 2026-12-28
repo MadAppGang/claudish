@@ -1,6 +1,6 @@
 /**
  * What the last line of an hourly file says about the day's transcripts: a `harness-read` row
- * there means every record of the day in the known login items' transcripts was read. It lives
+ * there means every record of the day in its login items' transcripts was read. It lives
  * with the day's figures because the read interval beside them does not last: it starts again
  * after two days without a read, and an older claudish rewrites the cursor file without it.
  */

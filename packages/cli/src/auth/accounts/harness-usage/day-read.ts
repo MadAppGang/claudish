@@ -1,12 +1,14 @@
 /**
- * Whether every record of one UTC day in the known login items' transcripts was read, and the
- * hours whose use is not known because they were not.
+ * Whether every record of one UTC day in the login items' transcripts was read, and the hours
+ * whose use is not known because they were not.
  *
- * The known items are those the feeder's cursor names and those the day's own `item-login`
- * rows name: a day can name an item whose transcripts were never visited. An item with no
- * read interval was not read.
+ * A day waits for the login items that count for it ({@link countedItems}): those its own
+ * `item-login` rows name, whose transcripts may never have been visited, and those the feeder's
+ * cursor names a transcript of, until {@link READ_WAIT_DAYS} after the item was last seen. A
+ * config folder used once would else keep every later day unknown. An item with no read interval
+ * was not read. Where no item counts, one interval over the day says it was read.
  *
- * A closed day is known as a whole or not at all: inside every known item's read interval, or
+ * A closed day is known as a whole or not at all: read for every item that counts for it, or
  * marked as read in full in its hourly file, which outlasts the interval.
  */
 
@@ -16,6 +18,11 @@ import { USAGE_READ_FRESH_MS } from "./read-fresh.js";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+/**
+ * A closed day whose transcripts are not read is compacted this many days after its end all the
+ * same, and a login item not seen for as long before a day does not count for it.
+ */
+export const READ_WAIT_DAYS = 7;
 
 export type ReadCursor = Pick<CursorFile, "files" | "read">;
 type Intervals = Readonly<Record<string, ReadInterval>>;
@@ -27,20 +34,54 @@ export function cursorItems(cursor: ReadCursor): Set<string> {
   return items;
 }
 
-/** Is the time from `from` to `to` inside the read interval of every one of `items`? Never with none. */
+/** The login items that `item-login` rows name. */
+export interface SeenItems {
+  /** On the UTC day that starts at `start`. */
+  on: (start: number) => Iterable<string>;
+  /** At `at` or later. Asked only for an item whose read interval ended before. */
+  since: (at: number) => Iterable<string>;
+}
+
+/**
+ * The login items a UTC day waits for, by its start: those seen on it, and those the cursor
+ * names a transcript of, when the later of the item's interval's end and its last login row is
+ * no earlier than {@link READ_WAIT_DAYS} before the day.
+ */
+export function countedItems(cursor: ReadCursor, seen: SeenItems): (start: number) => Set<string> {
+  const withTranscripts = new Set(
+    Object.values(cursor.files).flatMap(({ item }) => (item === undefined ? [] : [item]))
+  );
+  return (start) => {
+    const items = new Set(seen.on(start));
+    const since = start - READ_WAIT_DAYS * DAY_MS;
+    let later: Set<string> | null = null;
+    for (const item of withTranscripts) {
+      if (items.has(item)) continue;
+      if ((cursor.read[item]?.to ?? Number.NEGATIVE_INFINITY) < since) {
+        later ??= new Set(seen.since(since));
+        if (!later.has(item)) continue;
+      }
+      items.add(item);
+    }
+    return items;
+  };
+}
+
+/**
+ * Was the time from `from` to `to` read: is it inside the read interval of every one of `items`,
+ * or with none of them, inside that of any login item?
+ */
 export function readThrough(
   read: Intervals,
   items: Iterable<string>,
   from: number,
   to: number
 ): boolean {
-  let any = false;
-  for (const item of items) {
-    const interval = read[item];
-    if (!interval || interval.from > from || interval.to < to) return false;
-    any = true;
-  }
-  return any;
+  const covers = (interval: ReadInterval | undefined) =>
+    interval !== undefined && interval.from <= from && interval.to >= to;
+  const waitedFor = [...items];
+  if (waitedFor.length === 0) return Object.values(read).some(covers);
+  return waitedFor.every((item) => covers(read[item]));
 }
 
 /**
@@ -62,7 +103,10 @@ export function unknownSpans(o: {
 }): ReadInterval[] {
   const { now, firstAt, cursor } = o;
   if (cursor === null || firstAt === null) return [];
-  const named = cursorItems(cursor);
+  const itemsOn = countedItems(cursor, {
+    on: (start) => o.itemsOf(start, start + DAY_MS),
+    since: (at) => o.itemsOf(at, Number.POSITIVE_INFINITY),
+  });
   // Read a moment ago is read up to now.
   const read: Record<string, ReadInterval> = {};
   for (const [item, { from, to }] of Object.entries(cursor.read)) {
@@ -77,16 +121,20 @@ export function unknownSpans(o: {
   const today = dayStart(utcDay(now));
   for (let start = dayStart(utcDay(firstAt)); start <= today; start += DAY_MS) {
     const end = start + DAY_MS;
-    const items = new Set([...named, ...o.itemsOf(start, end)]);
+    const items = itemsOn(start);
     if (readThrough(read, items, start, Math.min(end, now))) continue;
     if (start < today) {
       if (!o.marked(utcDay(start))) add(start, end);
       continue;
     }
-    const readFrom = readThrough(read, items, start, start);
-    const stopped = readFrom
-      ? Math.min(...[...items].map((item) => read[item]?.to ?? start))
-      : start;
+    let stopped = start;
+    if (readThrough(read, items, start, start)) {
+      // With no item to wait for, the interval that reaches furthest says how far it was read.
+      const tos = Object.entries(read).flatMap(([item, { from, to }]) =>
+        items.has(item) || (items.size === 0 && from <= start) ? [to] : []
+      );
+      stopped = items.size === 0 ? Math.max(...tos) : Math.min(...tos);
+    }
     add(Math.floor(stopped / HOUR_MS) * HOUR_MS, (Math.floor(now / HOUR_MS) + 1) * HOUR_MS);
   }
   return out;

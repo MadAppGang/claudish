@@ -48,8 +48,14 @@ function rawDay(start: number, items = [ITEM]): string {
   return dateOf(start);
 }
 
-function cursor(read: Record<string, { from: number; to: number }>): void {
-  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files: {}, read }));
+function cursor(
+  read: Record<string, { from: number; to: number }>,
+  transcriptsOf: string[] = []
+): void {
+  const files = Object.fromEntries(
+    transcriptsOf.map((item) => [`${item}${item}`, { dev: 1, ino: 1, size: 1, offset: 1, item }])
+  );
+  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files, read }));
 }
 
 const markOf = (day: string) => hourlyMark(day, env);
@@ -82,6 +88,36 @@ describe("compaction marks a day whose transcripts were all read", () => {
     });
     expect(compactUsageLedger({ now: NOW, env }).rolledUp).toEqual([day]);
     expect(markOf(day)).toMatchObject({ complete: false });
+  });
+
+  describe("beside a login item last read long ago", () => {
+    const read = {
+      [ITEM]: { from: FORCED, to: NOW },
+      [OTHER]: { from: FORCED - 32 * DAY_MS, to: FORCED - 30 * DAY_MS },
+    };
+
+    test("the mark, when nothing was seen of that item since", () => {
+      const day = rawDay(FORCED);
+      cursor(read, [ITEM, OTHER]);
+      expect(compactUsageLedger({ now: NOW, env }).rolledUp).toEqual([day]);
+      expect(markOf(day)).toMatchObject({ complete: true });
+    });
+
+    test("no mark, when that item has transcripts and a login of the days after", () => {
+      const day = rawDay(FORCED);
+      rawDay(NOW - (NOW % DAY_MS), [OTHER]);
+      cursor(read, [ITEM, OTHER]);
+      expect(compactUsageLedger({ now: NOW, env }).rolledUp).toEqual([day]);
+      expect(markOf(day)).toMatchObject({ complete: false });
+    });
+
+    test("the mark, when that item has a later login and no transcripts", () => {
+      const day = rawDay(FORCED);
+      rawDay(NOW - (NOW % DAY_MS), [OTHER]);
+      cursor(read, [ITEM]);
+      expect(compactUsageLedger({ now: NOW, env }).rolledUp).toEqual([day]);
+      expect(markOf(day)).toMatchObject({ complete: true });
+    });
   });
 
   test("no mark when the day is compacted unread after the wait", () => {
