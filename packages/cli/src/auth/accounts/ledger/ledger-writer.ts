@@ -874,7 +874,7 @@ function* rollupDaySteps(
 
 /**
  * The day's `harness-usage` rows as one `harness-rollup` per (hour, account,
- * session, model), tokens summed. The fold reads a rollup at its hour's
+ * session, model), tokens summed, a request the day holds twice once. The fold reads a rollup at its hour's
  * middle, as it reads a `rollup`.
  */
 function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, string[]> {
@@ -882,9 +882,11 @@ function* harnessRollupLines(day: string, rows: LedgerRow[]): Generator<void, st
     string,
     { head: HarnessUsageRow; hour: number; rows: HarnessUsageRow[] }
   >();
+  const counted = new Set<string>();
   let n = 0;
   for (const row of rows) {
-    if (row.kind !== "harness-usage") continue;
+    if (row.kind !== "harness-usage" || counted.has(row.id)) continue;
+    counted.add(row.id);
     if (++n % COMPACT_SLICE_ROWS === 0) yield;
     const hour = Math.floor(row.at / HOUR_MS) * HOUR_MS;
     const key = [hour, row.accountId ?? "-", row.session ?? "-", row.model].join("\u0000");

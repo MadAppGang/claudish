@@ -240,6 +240,21 @@ describe("the usage store", () => {
     expect(totals(open())[0]?.requests).toBe(2);
   });
 
+  test("a request the ledger holds twice counts once, in one sync, in two and in the summary", () => {
+    const line = harness({ at: T1, id: "h:req_twice" });
+    const once = { requests: 1, input: 1, cacheRead: 2, cacheWrite: 3, output: 4 };
+    appendRaw(DAY1, line, line);
+    expect(totals(open())).toMatchObject([once]);
+    appendRaw(DAY1, line);
+    expect(totals(open())).toMatchObject([once]);
+    expect(rebuildUsageStore(env, { now: NOW })!.hourly({ sinceMs: 0 })).toMatchObject([once]);
+    const row = parseLedgerRow(line)!;
+    expect(JSON.parse(rollupDay(DAY1, [row, row]))).toMatchObject({
+      n: 1,
+      tokens: { input: 1, cacheRead: 2, cacheWrite: 3, output: 4 },
+    });
+  });
+
   test("an invalid line is skipped and counted, the rest of the segment still read", () => {
     appendRaw(DAY1, "{not json", JSON.stringify({ v: 1, kind: "response", at: T1 }));
     appendRaw(DAY1, response({ at: T1, input: 4 }));

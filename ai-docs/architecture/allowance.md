@@ -455,7 +455,8 @@ its schema.
 it answers. A sync takes `BEGIN IMMEDIATE` per day, re-reads the day's offset inside the
 transaction, consumes the complete lines after it and moves the offset in the same transaction, so
 the proxy, the screen, the background switcher and every team pane may sync at once and each line
-counts once (`usage-store.test.ts` runs three writer processes). A partial trailing line waits for
+counts once (`usage-store.test.ts` runs three writer processes). A request the ledger holds twice (two
+feeds wrote it, one after losing the lock) counts once by its id, as in the model and in a day's summary. A partial trailing line waits for
 the next sync; a segment that shrank is counted again from byte 0. One sync consumes at most
 `SYNC_MAX_BYTES` (32 MiB), and `usageStore` runs up to eight, so a first build completes in one call.
 

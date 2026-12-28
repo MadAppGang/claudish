@@ -226,20 +226,23 @@ interface Batch {
   forecasts: Array<{ at: number; row: string }>;
   outcomes: Array<{ at: number; row: string }>;
   refusals: Array<{ at: number; row: string }>;
-  written: Array<{ id: string; at: number }>;
+  written: Map<string, number>;
+  /** Has an earlier sync counted this request already? */
+  isWritten: (id: string) => boolean;
   logins: Array<{ at: number; item: string; account: string | null; cause: string }>;
   proxied: Array<{ session: string; at: number }>;
   lines: number;
   skipped: number;
 }
 
-function emptyBatch(): Batch {
+function emptyBatch(isWritten: Batch["isWritten"] = () => false): Batch {
   return {
     buckets: new Map(),
     forecasts: [],
     outcomes: [],
     refusals: [],
-    written: [],
+    written: new Map(),
+    isWritten,
     logins: [],
     proxied: [],
     lines: 0,
@@ -293,13 +296,15 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
       });
       if (row.provider === "native-anthropic") {
         if (row.upstreamRequestId) {
-          batch.written.push({ id: `h:${row.upstreamRequestId}`, at: row.at });
+          batch.written.set(`h:${row.upstreamRequestId}`, row.at);
         }
         if (row.session) batch.proxied.push({ session: row.session, at: row.at });
       }
       return;
     case "harness-usage":
       if (origin !== "raw") return;
+      // A run that lost the feed's lock may have written a request another run wrote too.
+      if (batch.written.has(row.id) || batch.isWritten(row.id)) return;
       addUsage(batch, {
         provider: row.provider,
         accountId: row.accountId,
@@ -312,7 +317,7 @@ function addRow(batch: Batch, row: LedgerRow, origin: "raw" | "hourly"): void {
         cacheWrite1h: row.tokens.cacheWrite1h ?? 0,
         output: row.tokens.output,
       });
-      batch.written.push({ id: row.id, at: row.at });
+      batch.written.set(row.id, row.at);
       return;
     case "rollup":
     case "harness-rollup":
@@ -481,7 +486,8 @@ export class UsageStore {
           if (rec === null) this.setFile("raw", day, offset, read.size);
           return;
         }
-        const batch = emptyBatch();
+        const known = this.db.query("SELECT 1 FROM written_ids WHERE id = ?");
+        const batch = emptyBatch((id) => known.get(id) !== null);
         parseInto(batch, read.bytes.subarray(0, nl + 1).toString("utf8"), "raw");
         if (this.fileOf("hourly", day)) dropHarness(batch);
         this.write(day, "raw", batch);
@@ -622,7 +628,7 @@ export class UsageStore {
     const refusal = this.db.query("INSERT INTO switch_refusals (day, at, row) VALUES (?, ?, ?)");
     for (const f of batch.refusals) refusal.run(day, f.at, f.row);
     const id = this.db.query("INSERT OR IGNORE INTO written_ids (day, id, at) VALUES (?, ?, ?)");
-    for (const w of batch.written) id.run(day, w.id, w.at);
+    for (const [written, at] of batch.written) id.run(day, written, at);
     const login = this.db.query(
       "INSERT INTO item_logins (day, at, item, account, cause) VALUES (?, ?, ?, ?, ?)"
     );
