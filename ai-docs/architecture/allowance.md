@@ -121,7 +121,16 @@ four separate causes. Each rule below is pinned by `allowance/calibration-sizing
    (`startsEpoch`) and the plan digest step (`viewsDigest`) now use 0.01 for Claude, and no test
    moved.
 
-Before and after on the same ledger copy (2026-12-06), weekly tokens of the 7d window:
+**A thinned run still has a value at every time in it** (`readAt`, `calibrate.ts`). Rule 1 drops the
+readings inside a run of unchanged ones, and κ, the 5-hour share one weekly share takes, pairs the two
+windows by reading time (`coObserved`). While the 5-hour value rose and the weekly one stood still, the
+weekly reading of that time was gone and the pair was skipped: 1.74 of 3.11 of 5-hour rise on a real
+account, whose κ came out at 3.0. A window's value between two kept readings that read the same (the
+state's own test, `unchanged`) is that value; between two that differ it is not known and the pair is
+skipped. On a copy of that account's ledger (2026-12-28) κ is now 6.1, over the 512 5-hour readings kept, against 6.8 over
+every reading written. Codex reads κ the same way, and the lost rise made its κ too small as well.
+
+Before and after rules 1 to 4 on the same ledger copy (2026-12-06), weekly tokens of the 7d window:
 
 | Account | Before | After | Evidence after |
 |---|---|---|---|

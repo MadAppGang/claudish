@@ -391,7 +391,7 @@ function quantumOf(r: WindowReading, cfg: Pick<AllowanceConfig, "provider" | "QU
  * Do `a` and `b` read the same: one used fraction, one rejected flag and a
  * reset within EPOCH_TOL_MS (a vendor reset jitters by a second or two)?
  */
-function unchanged(
+export function unchanged(
   a: ReadingPoint | undefined,
   b: ReadingPoint | undefined,
   cfg: Pick<AllowanceConfig, "EPOCH_TOL_MS">
