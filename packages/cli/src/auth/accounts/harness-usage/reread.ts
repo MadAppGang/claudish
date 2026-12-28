@@ -406,7 +406,7 @@ class Reread {
   }
 
   /** Read on, up to one budget. */
-  async run(result: RereadResult): Promise<void> {
+  async run(result: RereadResult, holdsLock: () => boolean): Promise<void> {
     const budgetBytes = Math.max(1, this.o.budgetBytes ?? HARNESS_BUDGET_BYTES);
     const budgetMs = this.o.budgetMs ?? HARNESS_BUDGET_MS;
     const started = performance.now();
@@ -466,7 +466,7 @@ class Reread {
       if (end.failed) this.failSince(source.mtimeMs);
       this.sources.shift();
     }
-    await this.finish(result);
+    await this.finish(result, holdsLock);
   }
 
   /** The observations, each once: the usage store and the raw segments have the same ones. */
@@ -478,7 +478,7 @@ class Reread {
   }
 
   /** Everything is read: publish each day that nothing is missing from. */
-  private async finish(result: RereadResult): Promise<void> {
+  private async finish(result: RereadResult, holdsLock: () => boolean): Promise<void> {
     // The raw segments may have named items the store did not.
     this.logins ??= new Logins(this.uniqueLogins());
     this.dropUnfit();
@@ -492,7 +492,12 @@ class Reread {
       }
       rows.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
       try {
-        const replaced = await replaceHarnessDay(day.day, rows, this.env);
+        const replaced = await replaceHarnessDay(day.day, rows, this.env, holdsLock);
+        if (replaced === "lost") {
+          // A run paused for longer than its lock lasts: another process reads now.
+          result.more = true;
+          return;
+        }
         if (replaced === "locked") {
           result.more = true;
           continue;
@@ -566,7 +571,7 @@ export function harnessReread(o: RereadOptions): (now: number) => Promise<Reread
       if (handle === "busy") result.more = true;
       if (handle === "busy" || handle === null) return result;
       try {
-        await work.run(result);
+        await work.run(result, () => handle.holdsLock());
       } finally {
         releaseFeedLock(handle);
       }

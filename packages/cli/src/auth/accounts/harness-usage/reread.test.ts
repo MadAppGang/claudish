@@ -421,6 +421,23 @@ describe("the day stays as it was", () => {
     await unchanged();
   });
 
+  test("when another process took the feed lock over before it is written", async () => {
+    partlyRead();
+    wholeDay();
+    const run = reread();
+    const lock = harnessFeedLockPath(env);
+    const takeOver = () => {
+      if (!existsSync(lock)) return void setImmediate(takeOver);
+      const holder = JSON.parse(readFileSync(lock, "utf8"));
+      writeFileSync(lock, JSON.stringify({ ...holder, nonce: "another-process" }));
+    };
+    takeOver();
+    expect(await run(NOW)).toMatchObject({ days: [], more: true });
+    expect(summary()).toBe(OLD);
+    rmSync(lock);
+    expect(await run(NOW)).toMatchObject({ days: [DAY], more: false });
+  });
+
   test("when it names a login item whose transcripts are not among these", async () => {
     partlyRead({ raw: [login(START + H, A, "read", OTHER)] });
     wholeDay();

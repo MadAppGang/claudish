@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -20,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildItemLoginRow } from "../ledger/ledger-row.js";
 import { RAW_DAY_MAX_BYTES } from "../ledger/ledger-writer.js";
-import { usageRawDir, usageRawPath } from "../paths.js";
+import { harnessCursorPath, harnessFeedLockPath, usageRawDir, usageRawPath } from "../paths.js";
 import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
 import { feedHarnessUsage, readIntervals } from "./feeder.js";
 
@@ -149,4 +151,27 @@ describe("a day whose raw file is full", () => {
     await feed(TODAY + DAY + H);
     expect(interval()).toEqual({ from: TODAY + DAY, to: TODAY + DAY + H });
   }, 20_000);
+});
+
+test("a feed whose lock another process took over writes no row and no cursor", async () => {
+  loggedIn(TODAY);
+  transcript("a.jsonl", [TODAY + 5.5 * H]);
+  const before = rawText(TODAY);
+  const lock = harnessFeedLockPath(env);
+  let taken = false;
+  const takeOver = () => {
+    if (!existsSync(lock)) return void setImmediate(takeOver);
+    const holder = JSON.parse(readFileSync(lock, "utf8"));
+    writeFileSync(lock, JSON.stringify({ ...holder, nonce: "another-process" }));
+    taken = true;
+  };
+  takeOver();
+  expect(await feed()).toMatchObject({ done: false, busy: true, rows: 0 });
+  expect(taken).toBe(true);
+  expect(rawText(TODAY)).toBe(before);
+  expect(existsSync(harnessCursorPath(env))).toBe(false);
+  expect(readdirSync(usageRawDir(env))).toEqual([`${dateOf(TODAY)}.jsonl`]);
+
+  rmSync(lock);
+  expect(await feed()).toMatchObject({ done: true, rows: 1 });
 });

@@ -249,6 +249,10 @@ the same 9.2 GB in 36 runs and 20 s, and a pass with nothing new takes 0.7 s.
   every run's budget, and one that cannot be read would keep the loop going.
 - Before a transcript is read it is looked at again, because another process may have read past the
   listed size. A cursor past that size is never moved back for a transcript that only grew.
+- The lock is taken over after 60 s. A run paused for longer (the Mac slept) asks before each batch of
+  rows and before the cursor whether the lock is still its own, and writes nothing more when it is
+  not: another process reads the same records, and both copies would count. A repeated read asks before
+  it replaces a day. Both are run again.
 - A run that finds the lock held (`busy`) is followed by another one; the first run of a report is
   not, since the process that holds the lock is reading.
 

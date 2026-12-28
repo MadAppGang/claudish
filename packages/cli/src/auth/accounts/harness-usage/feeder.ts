@@ -248,7 +248,7 @@ async function feedOnce(o: FeedOptions, now: number, listing: Listing): Promise<
   if (handle === "busy") result.busy = true;
   if (handle === "busy" || handle === null) return result;
   try {
-    await runFeed(o, now, listing, env, result);
+    await runFeed(o, now, listing, env, result, () => handle.holdsLock());
   } catch {
     result.done = false;
     log("[harness-usage] the feed stopped on an error");
@@ -311,7 +311,9 @@ async function runFeed(
   now: number,
   listing: Listing,
   env: NodeJS.ProcessEnv,
-  result: FeedResult
+  result: FeedResult,
+  /** Is the feed's lock still this run's? */
+  holdsLock: () => boolean
 ): Promise<void> {
   const budgetBytes = Math.max(1, o.budgetBytes ?? HARNESS_BUDGET_BYTES);
   const budgetMs = o.budgetMs ?? HARNESS_BUDGET_MS;
@@ -439,6 +441,15 @@ async function runFeed(
     }
   }
 
+  // A run paused for longer than the lock lasts: another process has read the same records by now,
+  // or reads them. The next run looks at them again.
+  const lost = () => {
+    if (holdsLock()) return false;
+    result.busy = true;
+    log("[harness-usage] another process took the feed over; nothing more is written");
+    return true;
+  };
+  if (lost()) return;
   const skipped = { ...cursor.skipped };
   const skipDay = (item: string, day: string) => {
     skipped[item] = Math.max(skipped[item] ?? 0, dayStart(day) + DAY_MS);
@@ -467,7 +478,10 @@ async function runFeed(
     appendUsageRow(row, env);
     handed.add(`${item} ${day}`);
     result.rows++;
-    if (++enqueued % FLUSH_EVERY_ROWS === 0) await flushUsageLedger();
+    if (++enqueued % FLUSH_EVERY_ROWS === 0) {
+      await flushUsageLedger();
+      if (lost()) return;
+    }
   }
   await flushUsageLedger();
   for (const key of handed) {
@@ -491,6 +505,7 @@ async function runFeed(
     }
   }
   if (unreadable.size > 0) log("[harness-usage] a transcript or its folder could not be read");
+  if (lost()) return;
   // Rows first, then the cursor: a crash between the two rereads, and the id dedup absorbs it.
   atomicWriteFileSync(cursorPath, cursorText({ version: 1, files: nextFiles, read, skipped }));
   listing.files = unsettled;

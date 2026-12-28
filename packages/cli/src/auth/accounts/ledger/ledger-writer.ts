@@ -455,14 +455,16 @@ function publishHourly(day: string, text: string, env: NodeJS.ProcessEnv): void 
  * of its use in the transcripts, read again. Every other line stays byte for byte, the file ends
  * with the mark of a full read, and one atomic rename publishes it. Under `compact.lock`:
  * `locked` when another process holds it. `skipped`: the day has no summary, or is marked already.
+ * `lost`: `mayWrite`, asked just before the file is written, said no.
  * Throws when the file cannot be written; the old one then stays. Works in slices, as the
  * compaction does.
  */
 export async function replaceHarnessDay(
   day: string,
   rows: HarnessUsageRow[],
-  env: NodeJS.ProcessEnv = process.env
-): Promise<"done" | "locked" | "skipped"> {
+  env: NodeJS.ProcessEnv = process.env,
+  mayWrite: () => boolean = () => true
+): Promise<"done" | "locked" | "skipped" | "lost"> {
   const lock = tryCompactLock(env);
   if (lock === null) return "locked";
   try {
@@ -471,6 +473,7 @@ export async function replaceHarnessDay(
     const kept = await runStepsAsync(linesBesideHarnessUse(text));
     if (kept === null) return "skipped";
     const lines = kept.concat(await runStepsAsync(harnessRollupLines(day, rows)));
+    if (!mayWrite()) return "lost";
     publishHourly(day, lines.map((line) => `${line}\n`).join("") + markLine(day, true), env);
     return "done";
   } finally {
