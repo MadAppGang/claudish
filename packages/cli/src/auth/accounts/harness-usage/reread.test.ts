@@ -1,0 +1,387 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireFileLock } from "../file-lock.js";
+import { hourlyMark } from "../ledger/hourly-mark.js";
+import {
+  harnessCursorPath,
+  harnessFeedLockPath,
+  usageHourlyDir,
+  usageHourlyPath,
+  usageRawDir,
+  usageRawPath,
+} from "../paths.js";
+import { _closeUsageStoresForTests, usageStore } from "../usage-store/usage-store.js";
+import { type RereadResult, _forgetFailedRereadsForTests, harnessReread } from "./reread.js";
+
+const H = 3_600_000;
+const DAY_MS = 24 * H;
+const NOW = Date.UTC(2026, 11, 26, 12);
+const DAY = "2026-12-22";
+const START = Date.parse(`${DAY}T00:00:00Z`);
+const ITEM = "0a1b2c3d";
+const OTHER = "eeff0011";
+const A = "aaaaaaaaaaaa";
+const B = "bbbbbbbbbbbb";
+const provider = "native-anthropic";
+
+let scratch: string;
+let projects: string;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(() => {
+  scratch = mkdtempSync(join(tmpdir(), "claudish-reread-"));
+  projects = join(scratch, "claude", "projects");
+  env = { HOME: scratch, CLAUDISH_ACCOUNTS_DIR: join(scratch, "accounts") };
+  mkdirSync(join(projects, "p"), { recursive: true });
+  mkdirSync(usageRawDir(env), { recursive: true });
+  mkdirSync(usageHourlyDir(env), { recursive: true });
+  _forgetFailedRereadsForTests();
+});
+afterEach(() => {
+  _closeUsageStoresForTests();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const lines = (rows: object[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+const tokens = (input: number) => ({ input, cacheRead: 0, cacheWrite: 0, output: 1 });
+
+const login = (at: number, accountId: string | null, cause = "read", item = ITEM) => ({
+  v: 1,
+  kind: "item-login",
+  at,
+  provider,
+  item,
+  accountId,
+  cause,
+});
+const response = (at: number, session: string, upstreamRequestId?: string) => ({
+  v: 1,
+  kind: "response",
+  at,
+  id: `req-${at}:1:x`,
+  provider,
+  accountId: A,
+  label: null,
+  planClass: null,
+  session,
+  model: "m",
+  reason: null,
+  outcome: "ok",
+  inTok: 1,
+  cacheReadTok: 0,
+  cacheWriteTok: 0,
+  outTok: 0,
+  finalInTok: 1,
+  windows: null,
+  ...(upstreamRequestId ? { upstreamRequestId } : {}),
+});
+const filed = (id: string, at: number) => ({
+  v: 1,
+  kind: "harness-usage",
+  at,
+  provider,
+  id: `h:req_${id}`,
+  accountId: A,
+  item: ITEM,
+  session: "s",
+  model: "m",
+  tokens: tokens(1),
+});
+
+/** One response in a transcript. */
+const record = (id: string, at: number, input: number, sessionId = "s", output = 1) => ({
+  type: "assistant",
+  requestId: `req_${id}`,
+  timestamp: new Date(at).toISOString(),
+  sessionId,
+  message: { model: "m", usage: { input_tokens: input, output_tokens: output } },
+});
+
+function transcript(name: string, records: object[], mtime = START + 23 * H): string {
+  const path = join(projects, "p", name);
+  writeFileSync(path, lines(records));
+  utimesSync(path, mtime / 1000, mtime / 1000);
+  return path;
+}
+
+/** Every line of the summary that no reread may touch, one of a kind this build does not know. */
+const KEPT = [
+  `{"v":1,"kind":"rollup","id":"r","hour":${START + H},"provider":"${provider}","accountId":"${A}","session":"sess-old","model":"m","n":1,"tokens":{"input":1,"cacheRead":0,"cacheWrite":0,"output":0},"first":null,"last":null,"censoredMinutes":0}`,
+  `{"v":1,"kind":"from-a-newer-claudish","at":${START},  "x":1}`,
+  `{"v":1,"kind":"no-eligible","at":${START + 2 * H},"provider":"${provider}","until":${START + 3 * H}}`,
+];
+const oldRollup = {
+  v: 1,
+  kind: "harness-rollup",
+  id: "harness:old",
+  hour: START + 5 * H,
+  provider,
+  accountId: A,
+  session: "s",
+  model: "m",
+  n: 1,
+  tokens: tokens(1),
+};
+const OLD = `${KEPT[0]}\n${JSON.stringify(oldRollup)}\n${KEPT[1]}\n${KEPT[2]}\n`;
+
+/** A day read in part: one of its requests reached the ledger, and it was compacted unread. */
+function partlyRead(o: { raw?: object[] } = {}): void {
+  writeFileSync(usageHourlyPath(DAY, env), OLD);
+  const hourlyLogins = Array.from({ length: 25 }, (_, i) =>
+    login(START + i * H, i < 12 ? A : B, i === 12 ? "switch" : "read")
+  );
+  writeFileSync(
+    usageRawPath(DAY, env),
+    lines([...hourlyLogins.slice(0, 24), filed("one", START + 5 * H), ...(o.raw ?? [])])
+  );
+  writeFileSync(usageRawPath("2026-12-23", env), lines([hourlyLogins[24] as object]));
+  cursor({ [ITEM]: { from: START + DAY_MS, to: NOW } });
+}
+
+const cursor = (read: Record<string, { from: number; to: number }>) =>
+  writeFileSync(harnessCursorPath(env), JSON.stringify({ version: 1, files: {}, read }));
+
+const reread = (o: { budgetMs?: number; budgetBytes?: number } = {}) =>
+  harnessReread({
+    roots: [{ dir: projects, item: ITEM }],
+    env: { home: scratch, accountsDir: join(scratch, "accounts") },
+    ...o,
+  });
+
+const summary = () => readFileSync(usageHourlyPath(DAY, env), "utf8");
+const complete = () => hourlyMark(DAY, env)?.complete;
+const figures = () =>
+  summary()
+    .trimEnd()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .filter((r) => r.kind === "harness-rollup")
+    .map((r) => [(r.hour - START) / H, r.accountId, r.n, r.tokens.input]);
+
+/** The whole day's transcripts: the request already in the ledger, and four that are not. */
+function wholeDay(): void {
+  transcript("a.jsonl", [
+    record("one", START + 5 * H, 10),
+    record("two", START + 5 * H + 60_000, 20),
+    // One response as two records: the one with the most output counts.
+    record("three", START + 13 * H, 1, "s", 1),
+    record("three", START + 13 * H, 30, "s", 9),
+  ]);
+  transcript("b.jsonl", [
+    record("four", START + 14 * H, 40, "s2"),
+    record("next-day", START + DAY_MS + H, 1_000),
+  ]);
+}
+
+const WHOLE = [
+  [5, A, 2, 30],
+  [13, B, 1, 30],
+  [14, B, 1, 40],
+];
+
+describe("a compacted day that was not fully read is read again", () => {
+  test("its harness rows are replaced as a whole, every other line kept byte for byte", async () => {
+    partlyRead();
+    wholeDay();
+    const result = await reread()(NOW);
+    expect(result).toMatchObject({ days: [DAY], more: false });
+    expect(figures()).toEqual(WHOLE);
+    const kept = summary()
+      .split("\n")
+      .filter((l) => l && !/"kind":"harness-/.test(l));
+    expect(kept).toEqual(KEPT);
+    expect(hourlyMark(DAY, env)).toMatchObject({ complete: true, reread: true });
+  });
+
+  test("the usage store then holds the new figures of the day, not the old ones too", async () => {
+    partlyRead();
+    wholeDay();
+    const of = () =>
+      usageStore(env, { now: NOW })!
+        .hourly({ provider, sinceMs: START, untilMs: START + DAY_MS })
+        .filter((u) => u.source === "harness")
+        .map((u) => [(u.hour - START) / H, u.accountId, u.requests, u.input]);
+    expect(of()).toEqual([[5, A, 1, 1]]);
+    await reread()(NOW);
+    expect(of()).toEqual(WHOLE);
+  });
+
+  test("a second time gives the same file", async () => {
+    partlyRead();
+    wholeDay();
+    await reread()(NOW);
+    const once = summary();
+    expect(await reread()(NOW)).toMatchObject({ days: [], bytesRead: 0, more: false });
+    expect(summary()).toBe(once);
+    // Even with the mark lost, the same transcripts give the same lines.
+    writeFileSync(
+      usageHourlyPath(DAY, env),
+      `${once.trimEnd().split("\n").slice(0, -1).join("\n")}\n`
+    );
+    await reread()(NOW);
+    expect(summary()).toBe(once);
+  });
+
+  test("a request claudish proxied is not counted, by its id or its session", async () => {
+    partlyRead({
+      raw: [response(START + 14 * H, "s2"), response(START + 5 * H + 60_000, "x", "req_two")],
+    });
+    wholeDay();
+    await reread()(NOW);
+    expect(figures()).toEqual([
+      [5, A, 1, 10],
+      [13, B, 1, 30],
+    ]);
+  });
+
+  test("a session only the summary knows as proxied is not counted either", async () => {
+    partlyRead();
+    transcript("a.jsonl", [
+      record("one", START + 5 * H, 10),
+      record("two", START + 6 * H, 20, "sess-old"),
+    ]);
+    await reread()(NOW);
+    expect(figures()).toEqual([[5, A, 1, 10]]);
+  });
+
+  test("use between two observations that disagree is the pool's, of no known account", async () => {
+    partlyRead({ raw: [login(START + 3 * H + 60_000, B), login(START + 4 * H - 60_000, B)] });
+    transcript("a.jsonl", [
+      record("one", START + 5 * H, 10),
+      record("lost", START + 3 * H + 30_000, 7),
+    ]);
+    await reread()(NOW);
+    expect(figures()).toEqual([
+      [3, null, 1, 7],
+      [5, A, 1, 10],
+    ]);
+  });
+
+  test("with the raw segment gone, the usage store's item logins serve", async () => {
+    partlyRead();
+    wholeDay();
+    usageStore(env, { now: NOW });
+    unlinkSync(usageRawPath(DAY, env));
+    expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
+    expect(figures()).toEqual(WHOLE);
+  });
+});
+
+describe("over several runs", () => {
+  test("a run stops at its budget and the next reads on", async () => {
+    partlyRead();
+    wholeDay();
+    const run = reread({ budgetMs: 0 });
+    const results: RereadResult[] = [];
+    do results.push(await run(NOW));
+    while (results.at(-1)?.more && results.length < 20);
+    expect(results.length).toBeGreaterThan(2);
+    expect(results.slice(0, -1).every((r) => r.days.length === 0 && r.bytesRead > 0)).toBe(true);
+    expect(results.at(-1)).toMatchObject({ days: [DAY], more: false });
+    expect(figures()).toEqual(WHOLE);
+  });
+
+  test("a run that finds the feed lock held reads nothing and is tried again", async () => {
+    partlyRead();
+    wholeDay();
+    const held = await acquireFileLock(harnessFeedLockPath(env), {
+      timeoutMs: 1_000,
+      pollMs: 10,
+      staleMs: 60_000,
+      heartbeatMs: 0,
+    });
+    const run = reread();
+    expect(await run(NOW)).toEqual({ days: [], bytesRead: 0, more: true });
+    held.release();
+    expect(await run(NOW)).toMatchObject({ days: [DAY], more: false });
+  });
+});
+
+describe("the day stays as it was", () => {
+  const unchanged = async (now = NOW) => {
+    expect(await reread()(now)).toMatchObject({ days: [], more: false });
+    expect(summary()).toBe(OLD);
+    expect(complete()).toBe(false);
+  };
+
+  test("when a transcript that may hold records of it cannot be read", async () => {
+    partlyRead();
+    wholeDay();
+    chmodSync(transcript("locked.jsonl", []), 0);
+    await unchanged();
+  });
+
+  test("when a folder of transcripts cannot be read", async () => {
+    partlyRead();
+    wholeDay();
+    const folder = join(projects, "closed");
+    mkdirSync(folder);
+    chmodSync(folder, 0);
+    await unchanged();
+    chmodSync(folder, 0o700);
+  });
+
+  test("when it names a login item whose transcripts are not among these", async () => {
+    partlyRead({ raw: [login(START + H, A, "read", OTHER)] });
+    wholeDay();
+    await unchanged();
+  });
+
+  test("when Claude Code keeps its transcripts for less time than that", async () => {
+    partlyRead();
+    wholeDay();
+    writeFileSync(join(scratch, "claude", "settings.json"), '{"cleanupPeriodDays":3}');
+    await unchanged();
+  });
+
+  test("when a request the ledger has is in no transcript any more", async () => {
+    partlyRead();
+    transcript("b.jsonl", [record("four", START + 14 * H, 40)]);
+    await unchanged();
+  });
+
+  test("when, with no raw segment, it would hold fewer requests than before", async () => {
+    partlyRead();
+    transcript("a.jsonl", []);
+    usageStore(env, { now: NOW });
+    unlinkSync(usageRawPath(DAY, env));
+    await unchanged();
+  });
+
+  test("when it is over 14 days old", async () => {
+    partlyRead();
+    wholeDay();
+    const later = START + 15 * DAY_MS;
+    cursor({ [ITEM]: { from: START + DAY_MS, to: later } });
+    await unchanged(later);
+  });
+
+  test("when it lies inside the read interval of every login item: it is complete", async () => {
+    partlyRead();
+    wholeDay();
+    cursor({ [ITEM]: { from: START, to: NOW } });
+    await unchanged();
+  });
+
+  test("a day that failed is tried again after an hour, not at every report", async () => {
+    partlyRead();
+    wholeDay();
+    const locked = transcript("locked.jsonl", []);
+    chmodSync(locked, 0);
+    await unchanged();
+    chmodSync(locked, 0o600);
+    await unchanged(NOW + H / 2);
+    expect(await reread()(NOW + H + 1)).toMatchObject({ days: [DAY] });
+  });
+});

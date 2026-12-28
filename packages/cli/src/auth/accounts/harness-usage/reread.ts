@@ -1,0 +1,524 @@
+/**
+ * A compacted day whose transcripts were not all read is read again from them, and its use in the
+ * day's summary replaced as a whole (`replaceHarnessDay`), which marks the day as read in full.
+ *
+ * ## Which days
+ *
+ * The compacted days of the last {@link REREAD_DAYS} that have no mark (`hourlyMark`) and are not
+ * inside the read interval of every known login item. A day is left as it is, and tried again
+ * after an hour, when something of it may be out of reach:
+ *
+ * - it names a login item whose transcripts are not among the roots;
+ * - a folder, or a transcript written since the day began, cannot be read or is gone;
+ * - Claude Code keeps its transcripts for less time than that;
+ * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
+ *   fewer requests than its summary has, or no observation says which account was used.
+ *
+ * ## Whose use
+ *
+ * The feeder's rules (`attribution.ts`), over the item logins of that time, from the usage store or
+ * the raw segments. A request claudish proxied is left out, by its request id or by its session,
+ * as the feeder leaves it out. A request the raw segments name stays on the day they have it.
+ *
+ * ## Runs
+ *
+ * One listing, then runs like the feeder's: one hold of its lock and one budget each, reading on
+ * where the last one stopped. What was read is held in memory until the last run, so a process that
+ * ends before leaves no trace, and the next one starts over. Nothing of the cursor file changes.
+ */
+
+import { lstat, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { log } from "../../../logger.js";
+import { claudeCodeTranscriptDays } from "../../claude-code-facts.js";
+import { hourlyMark } from "../ledger/hourly-mark.js";
+import {
+  type HarnessUsageRow,
+  type LedgerRow,
+  buildHarnessUsageRow,
+  dayStart,
+  parseLedgerRow,
+  utcDay,
+} from "../ledger/ledger-row.js";
+import { COMPACT_FAILED_RETRY_MS, replaceHarnessDay } from "../ledger/ledger-writer.js";
+import { usageHourlyPath, usageRawPath } from "../paths.js";
+import { usageStore } from "../usage-store/usage-store.js";
+import { type ItemObservation, attributeAt, dropIsPoolUse } from "./attribution.js";
+import { readCursorFile } from "./cursor.js";
+import { cursorItems, readThrough } from "./day-read.js";
+import {
+  HARNESS_BUDGET_BYTES,
+  HARNESS_BUDGET_MS,
+  HARNESS_YIELD_BYTES,
+  releaseFeedLock,
+  takeFeedLock,
+} from "./feed-lock.js";
+import {
+  type HarnessRoot,
+  isGone,
+  listTranscripts,
+  mayHoldUsage,
+  readLines,
+  yieldTick,
+} from "./transcript-files.js";
+import { type TranscriptUsage, transcriptUsageOf } from "./transcript-record.js";
+
+/** A compacted day is read again up to this many days after it. */
+export const REREAD_DAYS = 14;
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+export interface RereadResult {
+  /** The days whose summary now holds all of their use. */
+  days: string[];
+  bytesRead: number;
+  /** Another run would go on: a budget ended this one, or a lock was held. */
+  more: boolean;
+}
+
+export interface RereadOptions {
+  roots: HarnessRoot[];
+  env: { home: string; accountsDir?: string };
+  budgetBytes?: number;
+  budgetMs?: number;
+}
+
+interface Day {
+  day: string;
+  start: number;
+  end: number;
+  /** Requests in the summary's `harness-rollup` rows. */
+  requests: number;
+  /** The raw segment is there: it names the requests the feeder wrote. */
+  raw: boolean;
+}
+
+/** A file to read, and how far it is read. */
+interface Source {
+  path: string;
+  offset: number;
+  /** The transcript's login item; null for a raw segment of the ledger. */
+  item: string | null;
+  mtimeMs: number;
+}
+
+interface Request {
+  record: TranscriptUsage;
+  item: string;
+  /** null: an account of the pool, not known which. */
+  account: string | null;
+}
+
+/** When each summary last could not be read again, by path. */
+const failedAt = new Map<string, number>();
+
+/** Tests: forget the days that failed. */
+export function _forgetFailedRereadsForTests(): void {
+  failedAt.clear();
+}
+
+/** The compacted days of the last {@link REREAD_DAYS} without the mark of a full read. */
+export function unmarkedDays(now: number, env: NodeJS.ProcessEnv): string[] {
+  const today = dayStart(utcDay(now));
+  return Array.from({ length: REREAD_DAYS }, (_, i) => utcDay(today - (i + 1) * DAY_MS)).filter(
+    (day) => hourlyMark(day, env)?.complete === false
+  );
+}
+
+/** Each login item's observations in time order, to find the two around a time. */
+class Logins {
+  private readonly byItem = new Map<string, ItemObservation[]>();
+
+  constructor(observations: readonly ItemObservation[]) {
+    for (const o of [...observations].sort((a, b) => a.at - b.at)) {
+      const own = this.byItem.get(o.item);
+      if (own) own.push(o);
+      else this.byItem.set(o.item, [o]);
+    }
+  }
+
+  /** The item's last observation at or before `at` and its first one after it. */
+  around(item: string, at: number): ItemObservation[] {
+    const own = this.byItem.get(item) ?? [];
+    let lo = 0;
+    let hi = own.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((own[mid] as ItemObservation).at <= at) lo = mid + 1;
+      else hi = mid;
+    }
+    return own.slice(Math.max(0, lo - 1), lo + 1);
+  }
+
+  /** The items observed in `[from, to)`. */
+  itemsIn(from: number, to: number): string[] {
+    return [...this.byItem].flatMap(([item, own]) =>
+      own.some((o) => o.at >= from && o.at < to) ? [item] : []
+    );
+  }
+}
+
+/** Is `a` the record that stands for its request, rather than `b`? The same answer in any order. */
+function outranks(a: Request, b: Request): boolean {
+  const byOutput = a.record.tokens.output - b.record.tokens.output;
+  if (byOutput !== 0) return byOutput > 0;
+  if (a.record.at !== b.record.at) return a.record.at < b.record.at;
+  return `${a.record.sessionId}:${a.item}` < `${b.record.sessionId}:${b.item}`;
+}
+
+/** The rows of a summary, unreadable lines left out; null when the file cannot be read. */
+async function summaryRows(day: string, env: NodeJS.ProcessEnv): Promise<LedgerRow[] | null> {
+  let text: string;
+  try {
+    text = await readFile(usageHourlyPath(day, env), "utf8");
+  } catch {
+    return null;
+  }
+  return text.split("\n").flatMap((line) => {
+    const row = line.length > 0 ? parseLedgerRow(line) : null;
+    return row ? [row] : [];
+  });
+}
+
+/** The work of one `harnessReread`: its days, the files to read, and what was read so far. */
+class Reread {
+  private readonly days = new Map<string, Day>();
+  private readonly sources: Source[] = [];
+  private readonly requests = new Map<string, Request>();
+  /** Ids of requests claudish proxied, and the times of its sessions. */
+  private readonly proxiedIds = new Set<string>();
+  private readonly proxiedSessions = new Map<string, number[]>();
+  /** The requests the raw segments name: when, and whether a transcript has them. */
+  private readonly written = new Map<string, { at: number; seen: boolean }>();
+  private readonly observed: ItemObservation[] = [];
+  private logins: Logins | null = null;
+
+  private constructor(
+    private readonly o: RereadOptions,
+    private readonly env: NodeJS.ProcessEnv,
+    private readonly now: number
+  ) {}
+
+  /** The work there is to do now; null with none. Lists the transcripts, so it is slow. */
+  static async plan(o: RereadOptions, env: NodeJS.ProcessEnv, now: number): Promise<Reread | null> {
+    const work = new Reread(o, env, now);
+    for (const day of unmarkedDays(now, env)) {
+      if (now - (failedAt.get(usageHourlyPath(day, env)) ?? 0) < COMPACT_FAILED_RETRY_MS) continue;
+      const start = dayStart(day);
+      work.days.set(day, { day, start, end: start + DAY_MS, requests: 0, raw: false });
+    }
+    if (work.days.size === 0) return null;
+    work.readStoredLogins();
+    work.dropUnfit();
+    if (work.days.size === 0) return null;
+    await work.readSummaries();
+    await work.listSources();
+    return work.days.size > 0 ? work : null;
+  }
+
+  get open(): boolean {
+    return this.days.size > 0;
+  }
+
+  private fail(day: Day): void {
+    failedAt.set(usageHourlyPath(day.day, this.env), this.now);
+    this.days.delete(day.day);
+    log("[harness-usage] a compacted day could not be read again in full; it stays as it is");
+  }
+
+  /** The days a file last written at `mtimeMs` may hold records of. */
+  private failSince(mtimeMs: number): void {
+    for (const day of [...this.days.values()]) if (mtimeMs >= day.start) this.fail(day);
+  }
+
+  /** The item logins the usage store has, from before the oldest day on. */
+  private readStoredLogins(): void {
+    const from = Math.min(...[...this.days.values()].map((d) => d.start)) - 3 * DAY_MS;
+    try {
+      this.observed.push(...(usageStore(this.env, { now: this.now })?.itemLogins(from) ?? []));
+    } catch {
+      /* the raw segments have them */
+    }
+  }
+
+  /** Leave out the days that are complete, and fail those with something out of reach. */
+  private dropUnfit(): void {
+    const cursor = readCursorFile(this.env);
+    const roots = new Map(this.o.roots.map(({ item, dir }) => [item, dir]));
+    const named = cursor ? cursorItems(cursor) : new Set<string>();
+    const logins = this.logins ?? new Logins(this.observed);
+    const keptDays = Math.min(
+      ...[...roots.values()].map((dir) => claudeCodeTranscriptDays(dirname(dir)))
+    );
+    for (const day of [...this.days.values()]) {
+      // Another process may have read it meanwhile, or with no cursor nothing says it was not read.
+      if (cursor === null || hourlyMark(day.day, this.env)?.complete !== false) {
+        this.days.delete(day.day);
+        continue;
+      }
+      const items = new Set([...named, ...logins.itemsIn(day.start, day.end)]);
+      if (readThrough(cursor.read, items, day.start, day.end)) this.days.delete(day.day);
+      else if ([...items].some((item) => !roots.has(item))) this.fail(day);
+      else if (this.now - day.start > keptDays * DAY_MS) this.fail(day);
+    }
+  }
+
+  /** The requests each day's summary has, and the proxied sessions of the days around it. */
+  private async readSummaries(): Promise<void> {
+    for (const day of this.daysAround()) {
+      const own = this.days.get(day);
+      for (const row of (await summaryRows(day, this.env)) ?? []) {
+        if (row.kind === "harness-rollup" && own) own.requests += row.n;
+        else if (row.kind === "item-login") this.observed.push({ ...row });
+        else if (row.kind === "rollup" && row.provider === "native-anthropic" && row.session) {
+          this.addProxied(row.session, row.hour);
+        }
+      }
+      await yieldTick();
+    }
+  }
+
+  /** The days to read and the day on either side of each: a request may span midnight. */
+  private daysAround(): string[] {
+    const days = new Set<string>();
+    for (const { start } of this.days.values()) {
+      for (const at of [start - DAY_MS, start, start + DAY_MS]) days.add(utcDay(at));
+    }
+    return [...days].sort();
+  }
+
+  private addProxied(session: string, at: number): void {
+    const times = this.proxiedSessions.get(session);
+    if (times) times.push(at);
+    else this.proxiedSessions.set(session, [at]);
+  }
+
+  /** The raw segments first: they say what the transcripts' records are. Then those, newest first. */
+  private async listSources(): Promise<void> {
+    for (const day of this.daysAround()) {
+      const path = usageRawPath(day, this.env);
+      const own = this.days.get(day);
+      try {
+        const { mtimeMs } = await lstat(path);
+        this.sources.push({ path, offset: 0, item: null, mtimeMs });
+        if (own) own.raw = true;
+      } catch (err) {
+        if (!isGone(err) && own) this.fail(own);
+      }
+    }
+    const { files, unreadable } = await listTranscripts(this.o.roots);
+    if (unreadable.size > 0) this.failSince(Number.POSITIVE_INFINITY);
+    for (const { path, item, mtimeMs } of files) {
+      this.sources.push({ path, offset: 0, item, mtimeMs });
+    }
+  }
+
+  /** One line of a raw segment. */
+  private readRawLine(line: string): void {
+    if (!line.includes('"native-anthropic"')) return;
+    const row = parseLedgerRow(line);
+    if (row?.kind === "item-login") {
+      this.observed.push({
+        at: row.at,
+        item: row.item,
+        accountId: row.accountId,
+        cause: row.cause,
+      });
+    } else if (row?.kind === "harness-usage") {
+      this.written.set(row.id, { at: row.at, seen: false });
+    } else if (row?.kind === "response" && row.provider === "native-anthropic") {
+      if (row.upstreamRequestId) this.proxiedIds.add(`h:${row.upstreamRequestId}`);
+      if (row.session) this.addProxied(row.session, row.at);
+    }
+  }
+
+  private proxied(id: string, r: TranscriptUsage): boolean {
+    if (this.proxiedIds.has(id)) return true;
+    const times = r.sessionId === null ? undefined : this.proxiedSessions.get(r.sessionId);
+    return times?.some((at) => Math.abs(at - r.at) <= DAY_MS) === true;
+  }
+
+  /** One line of a transcript of `item`. */
+  private readRecord(line: string, item: string, logins: Logins): void {
+    const record = mayHoldUsage(line) ? transcriptUsageOf(line) : null;
+    if (record === null) return;
+    const id = `h:${record.requestId}`;
+    const written = this.written.get(id);
+    if (written) written.seen = true;
+    const at = written?.at ?? record.at;
+    // The records of one response span midnight at most by its length.
+    if (![...this.days.values()].some((d) => at >= d.start - HOUR_MS && at < d.end + HOUR_MS)) {
+      return;
+    }
+    if (this.proxied(id, record)) return;
+    const around = logins.around(item, record.at);
+    const attributed = attributeAt(around, item, record.at, this.now);
+    const known = typeof attributed === "object";
+    if (!known && !dropIsPoolUse(around, item, record.at)) return;
+    const found: Request = { record, item, account: known ? attributed.account : null };
+    const kept = this.requests.get(id);
+    if (!kept) this.requests.set(id, found);
+    else if (outranks(found, kept)) {
+      this.requests.set(id, { ...found, account: found.account ?? kept.account });
+    } else kept.account ??= found.account;
+  }
+
+  /** Read on, up to one budget. */
+  async run(result: RereadResult): Promise<void> {
+    const budgetBytes = Math.max(1, this.o.budgetBytes ?? HARNESS_BUDGET_BYTES);
+    const budgetMs = this.o.budgetMs ?? HARNESS_BUDGET_MS;
+    const started = performance.now();
+    const overBudget = () =>
+      result.bytesRead > 0 &&
+      (result.bytesRead >= budgetBytes || performance.now() - started >= budgetMs);
+    let sinceYield = 0;
+    for (const day of [...this.days.values()]) {
+      if (hourlyMark(day.day, this.env)?.complete !== false) this.days.delete(day.day);
+    }
+    while (this.open) {
+      const source = this.sources[0];
+      if (!source) break;
+      const { item } = source;
+      const oldest = Math.min(...[...this.days.values()].map((d) => d.start));
+      if (item !== null && source.mtimeMs < oldest) {
+        this.sources.shift();
+        continue;
+      }
+      if (overBudget()) {
+        result.more = true;
+        return;
+      }
+      if (item !== null) this.logins ??= new Logins(this.uniqueLogins());
+      let size: number;
+      try {
+        ({ size } = await lstat(source.path));
+      } catch {
+        // It was there when the files were listed.
+        this.failSince(source.mtimeMs);
+        this.sources.shift();
+        continue;
+      }
+      const end = await readLines(source.path, source.offset, size, {
+        budgetLeft: () => budgetBytes - result.bytesRead,
+        onBytes: async (n) => {
+          result.bytesRead += n;
+          sinceYield += n;
+          if (sinceYield >= HARNESS_YIELD_BYTES) {
+            sinceYield = 0;
+            await yieldTick();
+          }
+        },
+        onLine: (line) => {
+          if (item === null) this.readRawLine(line);
+          else this.readRecord(line, item, this.logins as Logins);
+          return "next";
+        },
+        overLong: () => {},
+        overBudget,
+      });
+      if (end.budget) {
+        source.offset = end.offset;
+        result.more = true;
+        return;
+      }
+      if (end.failed) this.failSince(source.mtimeMs);
+      this.sources.shift();
+    }
+    this.finish(result);
+  }
+
+  /** The observations, each once: the usage store and the raw segments have the same ones. */
+  private uniqueLogins(): ItemObservation[] {
+    const byKey = new Map(
+      this.observed.map((o) => [`${o.at}:${o.item}:${o.accountId}:${o.cause}`, o])
+    );
+    return [...byKey.values()];
+  }
+
+  /** Everything is read: publish each day that nothing is missing from. */
+  private finish(result: RereadResult): void {
+    // The raw segments may have named items the store did not.
+    this.logins ??= new Logins(this.uniqueLogins());
+    this.dropUnfit();
+    for (const day of [...this.days.values()]) {
+      const rows = this.rowsOf(day);
+      if (rows === null) {
+        this.fail(day);
+        continue;
+      }
+      try {
+        const replaced = replaceHarnessDay(day.day, rows, this.env);
+        if (replaced === "locked") {
+          result.more = true;
+          continue;
+        }
+        if (replaced === "done") result.days.push(day.day);
+        this.days.delete(day.day);
+      } catch {
+        this.fail(day);
+      }
+    }
+  }
+
+  /** The day's use, one row per request, always in the same order; null when some is missing. */
+  private rowsOf(day: Day): HarnessUsageRow[] | null {
+    const inDay = (at: number) => at >= day.start && at < day.end;
+    for (const { at, seen } of this.written.values()) if (!seen && inDay(at)) return null;
+    const rows: HarnessUsageRow[] = [];
+    for (const [id, { record, item, account }] of this.requests) {
+      const at = this.written.get(id)?.at ?? record.at;
+      if (!inDay(at)) continue;
+      const row = buildHarnessUsageRow({
+        at,
+        requestId: record.requestId,
+        accountId: account,
+        item,
+        session: record.sessionId,
+        model: record.model,
+        tokens: record.tokens,
+      });
+      if (row) rows.push(row);
+    }
+    if (!day.raw) {
+      const observed = (this.logins?.itemsIn(day.start, day.end).length ?? 0) > 0;
+      if (!observed || rows.length < day.requests) return null;
+    }
+    return rows.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  }
+}
+
+/**
+ * Reads again the compacted days that were not fully read, as a function that makes one run at
+ * `now`: the first call lists the transcripts, and while a call answers `more`, the next one reads
+ * on. Calls must not overlap. Never throws.
+ */
+export function harnessReread(o: RereadOptions): (now: number) => Promise<RereadResult> {
+  const env: NodeJS.ProcessEnv = {
+    HOME: o.env.home,
+    ...(o.env.accountsDir ? { CLAUDISH_ACCOUNTS_DIR: o.env.accountsDir } : {}),
+  };
+  let work: Reread | null = null;
+  return async (now) => {
+    const result: RereadResult = { days: [], bytesRead: 0, more: false };
+    try {
+      work ??= await Reread.plan(o, env, now);
+      if (work === null) return result;
+      const handle = await takeFeedLock(env);
+      if (handle === "busy") result.more = true;
+      if (handle === "busy" || handle === null) return result;
+      try {
+        await work.run(result);
+      } finally {
+        releaseFeedLock(handle);
+      }
+    } catch {
+      result.more = false;
+      log("[harness-usage] reading a compacted day again stopped on an error");
+    }
+    if (result.days.length > 0) {
+      log(`[harness-usage] ${result.days.length} compacted day(s) read again in full`);
+    }
+    return result;
+  };
+}

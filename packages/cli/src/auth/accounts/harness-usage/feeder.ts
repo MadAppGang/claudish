@@ -63,11 +63,10 @@ import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
-import { FileLockUnavailableError, type LockHandle, acquireFileLock } from "../file-lock.js";
 import { readLedger } from "../ledger/ledger-reader.js";
 import { buildHarnessUsageRow, dayStart, utcDay } from "../ledger/ledger-row.js";
 import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
-import { harnessCursorPath, harnessFeedLockPath, usageHourlyPath } from "../paths.js";
+import { harnessCursorPath, usageHourlyPath } from "../paths.js";
 import { type FeederFacts, usageStore } from "../usage-store/usage-store.js";
 import {
   ATTRIBUTION_MAX_GAP_MS,
@@ -82,6 +81,13 @@ import {
   cursorText,
   parseCursor,
 } from "./cursor.js";
+import {
+  HARNESS_BUDGET_BYTES,
+  HARNESS_BUDGET_MS,
+  HARNESS_YIELD_BYTES,
+  releaseFeedLock,
+  takeFeedLock,
+} from "./feed-lock.js";
 import {
   type FileFacts,
   type HarnessRoot,
@@ -99,15 +105,11 @@ export { HARNESS_LINE_MAX } from "./transcript-record.js";
 export type { HarnessRoot } from "./transcript-files.js";
 export { ATTRIBUTION_MAX_GAP_MS } from "./attribution.js";
 export { readIntervals } from "./cursor.js";
+export { HARNESS_BUDGET_BYTES, HARNESS_BUDGET_MS } from "./feed-lock.js";
 
-export const HARNESS_BUDGET_BYTES = 268_435_456;
-export const HARNESS_BUDGET_MS = 2_000;
 export const HARNESS_BACKFILL_MS = 172_800_000;
 
 const DAY_MS = 86_400_000;
-const YIELD_BYTES = 4 * 1024 * 1024;
-const LOCK_WAIT_MS = 200;
-const LOCK_STALE_MS = 60_000;
 /** The writer's queue holds 1024 rows; the feeder flushes before it could overflow. */
 const FLUSH_EVERY_ROWS = 512;
 
@@ -236,33 +238,16 @@ async function feedOnce(o: FeedOptions, now: number, listing: Listing): Promise<
     ...(o.env.accountsDir ? { CLAUDISH_ACCOUNTS_DIR: o.env.accountsDir } : {}),
   };
   const result: FeedResult = { rows: 0, bytesRead: 0, skipped: 0, unattributed: 0, done: false };
-  let handle: LockHandle;
-  try {
-    handle = await acquireFileLock(harnessFeedLockPath(env), {
-      timeoutMs: LOCK_WAIT_MS,
-      pollMs: 25,
-      staleMs: LOCK_STALE_MS,
-      heartbeatMs: 0,
-    });
-  } catch (err) {
-    if (!(err instanceof FileLockUnavailableError)) {
-      log("[harness-usage] the feed lock could not be taken");
-    } else if (err.reason === "timeout") {
-      result.busy = true;
-    }
-    return result;
-  }
+  const handle = await takeFeedLock(env);
+  if (handle === "busy") result.busy = true;
+  if (handle === "busy" || handle === null) return result;
   try {
     await runFeed(o, now, listing, env, result);
   } catch {
     result.done = false;
     log("[harness-usage] the feed stopped on an error");
   } finally {
-    try {
-      handle.release();
-    } catch {
-      // A lock left behind goes stale and is taken over.
-    }
+    releaseFeedLock(handle);
   }
   log(
     `[harness-usage] rows=${result.rows} bytesRead=${result.bytesRead} skipped=${result.skipped} ` +
@@ -400,7 +385,7 @@ async function runFeed(
         progress = true;
         result.bytesRead += n;
         sinceYield += n;
-        if (sinceYield >= YIELD_BYTES) {
+        if (sinceYield >= HARNESS_YIELD_BYTES) {
           sinceYield = 0;
           await yieldTick();
         }

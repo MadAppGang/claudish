@@ -94,7 +94,7 @@ const COMPACT_LOCK_STALE_MS = 10 * 60_000;
 const COMPACT_DEFER_MS = 60_000;
 /** A compaction that found requests in flight, or a day it could not read, retries after this. */
 const COMPACT_RETRY_MS = 60_000;
-const COMPACT_FAILED_RETRY_MS = 60 * 60_000;
+export const COMPACT_FAILED_RETRY_MS = 60 * 60_000;
 /** Lines parsed (and rows grouped) per `setImmediate` slice of an async compaction. */
 const COMPACT_SLICE_ROWS = 2_000;
 
@@ -441,13 +441,46 @@ function publishHourly(day: string, text: string, env: NodeJS.ProcessEnv): void 
   atomicWriteFileSync(usageHourlyPath(day, env), text, { mode: 0o600, dirMode: 0o700 });
 }
 
+/**
+ * Replace the `harness-rollup` rows of a compacted day, as a whole, by the rollup of `rows`: all
+ * of its use in the transcripts, read again. Every other line stays byte for byte, the file ends
+ * with the mark of a full read, and one atomic rename publishes it. Under `compact.lock`:
+ * `locked` when another process holds it. `skipped`: the day has no summary, or is marked already.
+ * Throws when the file cannot be written; the old one then stays.
+ */
+export function replaceHarnessDay(
+  day: string,
+  rows: HarnessUsageRow[],
+  env: NodeJS.ProcessEnv = process.env
+): "done" | "locked" | "skipped" {
+  const lock = tryCompactLock(env);
+  if (lock === null) return "locked";
+  try {
+    const text = readTextSync(usageHourlyPath(day, env));
+    if (text === null) return "skipped";
+    const kept: string[] = [];
+    for (const line of text.split("\n")) {
+      if (line.length === 0) continue;
+      const kind = parseLedgerRow(line)?.kind;
+      if (kind === "harness-read") return "skipped";
+      if (kind !== "harness-rollup") kept.push(line);
+    }
+    kept.push(...runSteps(harnessRollupLines(day, rows)));
+    publishHourly(day, kept.map((line) => `${line}\n`).join("") + markLine(day, true), env);
+    return "done";
+  } finally {
+    lock.release();
+  }
+}
+
 /** The line that ends an hourly file whose day's transcripts were read in full. */
-function markLine(day: string): string {
+function markLine(day: string, reread = false): string {
   const row: HarnessReadRow = {
     v: LEDGER_ROW_VERSION,
     kind: "harness-read",
     at: dayStart(day),
     provider: "native-anthropic",
+    ...(reread ? { reread: true as const } : {}),
   };
   return `${JSON.stringify(row)}\n`;
 }
