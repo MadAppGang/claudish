@@ -12,7 +12,9 @@
  * - a folder, or a transcript written since the day began, cannot be read or is gone;
  * - Claude Code keeps its transcripts for less time than that;
  * - a request its raw segment names is in no transcript, or, with no raw segment, there would be
- *   fewer requests than its summary has, or no observation says which account was used.
+ *   fewer requests than its summary has, or no observation says which account was used;
+ * - it has no raw segment, and its summary has requests claudish proxied without their session:
+ *   nothing then says which of the transcripts' requests those are.
  *
  * ## Whose use
  *
@@ -96,6 +98,8 @@ interface Day {
   requests: number;
   /** The raw segment is there: it names the requests the feeder wrote. */
   raw: boolean;
+  /** The summary has requests claudish proxied without their session: only `raw` names them. */
+  unnamedProxied: boolean;
 }
 
 /** A file to read, and how far it is read. */
@@ -210,7 +214,14 @@ class Reread {
     for (const day of unmarkedDays(now, env)) {
       if (now - (failedAt.get(usageHourlyPath(day, env)) ?? 0) < COMPACT_FAILED_RETRY_MS) continue;
       const start = dayStart(day);
-      work.days.set(day, { day, start, end: start + DAY_MS, requests: 0, raw: false });
+      work.days.set(day, {
+        day,
+        start,
+        end: start + DAY_MS,
+        requests: 0,
+        raw: false,
+        unnamedProxied: false,
+      });
     }
     if (work.days.size === 0) return null;
     work.readStoredLogins();
@@ -280,8 +291,9 @@ class Reread {
       for (const row of (await summaryRows(day, this.env)) ?? []) {
         if (row.kind === "harness-rollup" && own) own.requests += row.n;
         else if (row.kind === "item-login") this.observed.push({ ...row });
-        else if (row.kind === "rollup" && row.provider === "native-anthropic" && row.session) {
-          this.addProxied(row.session, row.hour);
+        else if (row.kind === "rollup" && row.provider === "native-anthropic") {
+          if (row.session) this.addProxied(row.session, row.hour);
+          else if (own) own.unnamedProxied = true;
         }
       }
       await yieldTick();
@@ -313,7 +325,7 @@ class Reread {
         this.sources.push({ path, offset: 0, item: null, mtimeMs });
         if (own) own.raw = true;
       } catch (err) {
-        if (!isGone(err) && own) this.fail(own);
+        if (own && (!isGone(err) || own.unnamedProxied)) this.fail(own);
       }
     }
     const { files, unreadable } = await listTranscripts(this.o.roots);

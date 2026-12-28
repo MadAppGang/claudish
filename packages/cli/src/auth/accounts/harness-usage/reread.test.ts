@@ -403,6 +403,27 @@ describe("the day stays as it was", () => {
     await unchanged();
   });
 
+  test("when, with no raw segment, its summary has proxied requests of no known session", async () => {
+    const unnamed = `${KEPT[0]?.replace('"session":"sess-old"', '"session":null')}\n`;
+    partlyRead();
+    wholeDay();
+    writeFileSync(usageHourlyPath(DAY, env), OLD + unnamed);
+    usageStore(env, { now: NOW });
+    unlinkSync(usageRawPath(DAY, env));
+    expect(await reread()(NOW)).toMatchObject({ days: [], more: false });
+    expect(summary()).toBe(OLD + unnamed);
+    expect(complete()).toBe(false);
+  });
+
+  test("but not while the raw segment names those requests", async () => {
+    const unnamed = `${KEPT[0]?.replace('"session":"sess-old"', '"session":null')}\n`;
+    partlyRead({ raw: [{ ...response(START + 14 * H, "x", "req_four"), session: null }] });
+    wholeDay();
+    writeFileSync(usageHourlyPath(DAY, env), OLD + unnamed);
+    expect(await reread()(NOW)).toMatchObject({ days: [DAY] });
+    expect(figures()).toEqual(WHOLE.slice(0, 2));
+  });
+
   test("when it is over 14 days old", async () => {
     partlyRead();
     wholeDay();
