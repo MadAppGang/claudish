@@ -247,6 +247,32 @@ describe("proxy-auth middleware — relayed requests (#1445)", () => {
     expect((await post(app, { "x-claudish-consumer-key": "fleet-key" }, "or@glm-5.3")).status).toBe(401);
   });
 
+  it("a consumer list past the bound is refused, whatever else authenticates — a scoped key cannot hide in it", async () => {
+    const app = build();
+    const filler = Array.from({ length: 16 }, (_, i) => `x${i}`);
+    // The scoped key is the 17th item: a truncated read would lose it and serve
+    // the request on the fleet lane the cluster key opens.
+    const res = await post(
+      app,
+      { "x-proxy-key": "fleet-key", "x-claudish-consumer-key": [...filler, "scoped-secret"].join(",") },
+      "or@glm-5.3"
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { type: string; message: string } };
+    expect(body.error.type).toBe("permission_error");
+    expect(body.error.message).toContain("more than 16 items");
+    expect(body.error.message).not.toContain("scoped-secret");
+    expect(isQuotaExhaustion(res.status, body.error.message)).toBe(false);
+    // The same key as the 16th item is read, and its own scope decides.
+    const atBound = [...filler.slice(1), "scoped-secret"].join(",");
+    const headers = { "x-proxy-key": "fleet-key", "x-claudish-consumer-key": atBound };
+    expect((await post(app, headers, "or@glm-5.3")).status).toBe(403);
+    expect((await post(app, headers, "swift-1.5-27b")).status).toBe(200);
+    // Filler alone at the bound changes nothing for the fleet.
+    const fillerOnly = { "x-proxy-key": "fleet-key", "x-claudish-consumer-key": filler.join(",") };
+    expect((await post(app, fillerOnly, "or@glm-5.3")).status).toBe(200);
+  });
+
   it("with no scoped key presented, the cluster key keeps the fleet behaviour unchanged (regression)", async () => {
     const app = build();
     expect((await post(app, { "x-proxy-key": "fleet-key" }, "or@glm-5.3")).status).toBe(200);

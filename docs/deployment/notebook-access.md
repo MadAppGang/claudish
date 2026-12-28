@@ -24,7 +24,7 @@ The same key works on both wires.
 | OpenAI (Python `openai`, `AsyncOpenAI`) | `OPENAI_BASE_URL=https://models.myia.io/v1`, `OPENAI_API_KEY=<key>` | `Authorization: Bearer <key>` |
 | Anthropic (Python `anthropic`) | `ANTHROPIC_BASE_URL=https://models.myia.io`, `ANTHROPIC_API_KEY=<key>` | `x-api-key: <key>` |
 
-The hub reads a scoped key from `x-proxy-key`, `x-api-key`, `authorization` or `x-claudish-consumer-key`; present **one** scoped key per request (two different scoped keys together are refused with a 403).
+The hub reads a scoped key from `x-proxy-key`, `x-api-key`, `authorization` or `x-claudish-consumer-key`; present **one** scoped key per request (two different scoped keys together are refused with a 403, and so is an `x-claudish-consumer-key` list of more than 16 items).
 
 ## Getting a key
 

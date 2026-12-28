@@ -32,7 +32,12 @@ import { noteExemptKeyMismatch, noteProxyAuthRefusal } from "./proxy-auth-refusa
 import { logStderr } from "../../logger.js";
 import { parseModelSpec } from "../../providers/model-parser.js";
 import type { ClaudishProfileConfig } from "../../profile-config.js";
-import { CONSUMER_KEY_HEADER, parseConsumerKeys, readRequestBody } from "../server/relay.js";
+import {
+  CONSUMER_KEY_HEADER,
+  CONSUMER_KEY_MAX_ITEMS,
+  parseConsumerKeys,
+  readRequestBody,
+} from "../server/relay.js";
 
 /**
  * #410 — the bare model names that leave the native lane: routing-map keys
@@ -92,6 +97,20 @@ export function createProxyAuthMiddleware(
     // which the hop deletes or overwrites in its own headers (relay.ts
     // forwardToUpstream). An HTTP list once two values rode the hop.
     const consumerKeys = parseConsumerKeys(c.req.header(CONSUMER_KEY_HEADER));
+    // Over the bound: refused, never truncated (a dropped item could be the
+    // scoped key that narrows this request). Same wording doctrine as the
+    // refusals below: isQuotaExhaustion must never arm on it.
+    if (consumerKeys === null) {
+      logStderr(`[InboundKey] refused oversized ${CONSUMER_KEY_HEADER} list`);
+      return c.json(
+        wrapAnthropicError(
+          403,
+          `[InboundKey] ${CONSUMER_KEY_HEADER} carries more than ${CONSUMER_KEY_MAX_ITEMS} items — present one key per request`,
+          "permission_error"
+        ),
+        403
+      );
+    }
 
     const bearerToken = authHeader?.startsWith("Bearer ")
       ? authHeader.slice(7)

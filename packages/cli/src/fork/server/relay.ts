@@ -837,15 +837,28 @@ function splitList(value: string | undefined | null): string[] {
 }
 
 /**
+ * The most list items CONSUMER_KEY_HEADER may carry. The relay writes at most
+ * two values per hop and a key rarely holds a comma, so 16 leaves a wide margin.
+ * The runs below grow with the square of the item count and are built before
+ * any credential is checked: the list has to be bounded.
+ */
+export const CONSUMER_KEY_MAX_ITEMS = 16;
+
+/**
  * #1445 — the credentials carried in CONSUMER_KEY_HEADER, as the hub presents
  * them to the scope decision. A key value is an opaque string and may itself
  * contain a comma, so every contiguous run of list items is a candidate too:
  * a comma-bearing key still authenticates after the hop, and is never dropped
  * from the scope decision. (Only the relay writes a list here, joining with a
  * bare comma — the shape this recovers.)
+ *
+ * `null` past CONSUMER_KEY_MAX_ITEMS: the caller must REFUSE the request.
+ * Reading only the first items would drop a credential from the scope decision,
+ * and a client could then hide its own scoped key behind filler.
  */
-export function parseConsumerKeys(value: string | undefined | null): string[] {
+export function parseConsumerKeys(value: string | undefined | null): string[] | null {
   const items = splitList(value);
+  if (items.length > CONSUMER_KEY_MAX_ITEMS) return null;
   const candidates: string[] = [];
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j <= items.length; j++) {

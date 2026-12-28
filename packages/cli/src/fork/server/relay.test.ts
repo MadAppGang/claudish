@@ -6,6 +6,7 @@ import {
   readRequestBody,
   forwardToUpstream,
   CONSUMER_KEY_HEADER,
+  CONSUMER_KEY_MAX_ITEMS,
   parseConsumerKeys,
   deepProbe,
   heartbeat,
@@ -237,6 +238,17 @@ describe("parseConsumerKeys (#1445)", () => {
     expect(parseConsumerKeys("a, b ,c")).toEqual(["a", "a,b", "a,b,c", "b", "b,c", "c"]);
     // An empty item is dropped, not turned into an empty credential.
     expect(parseConsumerKeys("a,,b")).toEqual(["a", "a,b", "b"]);
+  });
+
+  it("a list at the bound is read whole; one item more is not read at all", () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `k${i}`).join(",");
+    // n items → n(n+1)/2 contiguous runs, none dropped.
+    const n = CONSUMER_KEY_MAX_ITEMS;
+    expect(parseConsumerKeys(list(n))).toHaveLength((n * (n + 1)) / 2);
+    // Past it the answer is "refuse", never a truncated list.
+    expect(parseConsumerKeys(list(n + 1))).toBeNull();
+    // The bound counts credentials: empty items do not reach it.
+    expect(parseConsumerKeys(`a${",".repeat(100)}b`)).toEqual(["a", "a,b", "b"]);
   });
 });
 
