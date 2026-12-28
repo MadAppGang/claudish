@@ -519,19 +519,17 @@ export function nextSwitch(view: AllowanceView, now: number): AllowanceSwitch | 
 }
 
 /**
- * What the card says without a next switch: that there is too little data to forecast (under a day
- * of ledger, or no forecast in the report), else that none is ahead this week, or within the
+ * What the card says without a next switch: that there is too little data to forecast (no forecast
+ * in the report, or in a pool counted in tokens under a day of ledger), else that none is ahead this week, or within the
  * shorter time the forecast reaches. null while a takeover is still ahead (an account taking over
  * again): a switch is coming then.
  */
 function noSwitchText(view: AllowanceView, now: number): string | null {
   if (sequenceAhead(view, now).length > 0) return null;
-  if (
-    view.evidence === "none" ||
-    view.evidence === "window-only" ||
-    view.switches === null ||
-    view.forecast.length === 0
-  )
+  // The ledger's evidence is of tokens; a pool counted in percentages is forecast without them.
+  const tooFewTokens =
+    view.paceShare === undefined && (view.evidence === "none" || view.evidence === "window-only");
+  if (tooFewTokens || view.switches === null || view.forecast.length === 0)
     return FORECAST_TEXT.noForecast;
   const hours = view.horizonHours;
   return hours === undefined || hours >= WEEK_HORIZON_HOURS

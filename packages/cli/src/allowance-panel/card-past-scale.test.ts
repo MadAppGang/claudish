@@ -236,16 +236,24 @@ describe("the card without a next switch", () => {
   type Change = {
     evidence?: AllowanceReport["evidence"];
     trajectory?: Partial<AllowanceReport["trajectory"]>;
+    /** Counted in percentages: the report's pace of the pool, and when it was read. */
+    percent?: boolean;
   };
 
   /** The golden report with no switch ahead, then `change`, drawn as one run of words. */
-  function said({ evidence = "full", trajectory }: Change, columns: number): string {
+  function said({ evidence = "full", trajectory, percent }: Change, columns: number): string {
     const golden = warnReport();
     const report: AllowanceReport = {
       ...golden,
       evidence,
       trajectory: { ...golden.trajectory, switches: [], ...trajectory },
     };
+    if (percent)
+      report.burn = {
+        ...golden.burn,
+        pool: { week: 0.4, day: 0.4, safe: 0.8, hiddenUpTo: 0 },
+        reportedTo: new Date(GOLDEN_NOW).toISOString(),
+      };
     const lines = switchCardLines(
       viewOfReport(report, { vendor: "Claude" }),
       GOLDEN_NOW,
@@ -272,6 +280,20 @@ describe("the card without a next switch", () => {
       const text = said({ evidence }, columns);
       expect(text).toContain(NO_SWITCH);
       expect(text).not.toContain(NO_DATA);
+    });
+
+    test.each(["none", "window-only"] as const)(
+      "a pool counted in percentages, tokens' evidence %s: no switch this week",
+      (evidence) => {
+        const text = said({ evidence, percent: true }, columns);
+        expect(text).toContain(NO_SWITCH);
+        expect(text).not.toContain(NO_DATA);
+      }
+    );
+
+    test("a pool counted in percentages with no forecast: too little data", () => {
+      for (const trajectory of [{ switches: undefined }, { forecast: [] }])
+        expect(said({ trajectory, percent: true }, columns)).toContain(NO_DATA);
     });
   });
 });
