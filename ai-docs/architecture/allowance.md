@@ -211,12 +211,10 @@ compacted after the load) are compaction-timing cases, MTL-325.
   counts), one row per request id (`h:<requestId>`), attributed to an account only when two
   `item-login` observations of its login item bracket it, at most 2 h apart (else "Rows without an
   account", below). The feeder is started only by a Claude report, never in a pane child, at most
-  256 MB or 2 s a run, lines over 64 KB skipped. When a run ends on that budget, the service starts
-  the next one in the background until everything is read, one loop at a time, one lock hold per
-  run; the report does not wait for them. A transcript restarts at byte 0 only when its inode changed
-  or it is shorter than its offset, never for a changed device number (a restart of the Mac changes it
-  for every file), and one that would start at 0 but was last modified over 48 h ago starts at its
-  end. A session a native `response` row
+  256 MB or 2 s of reading a run, lines over 64 KB skipped ("Many transcripts", below). A transcript
+  restarts at byte 0 only when its inode changed or it is shorter than its offset, never for a changed
+  device number (a restart of the Mac changes it for every file), and one that would start at 0 but
+  was last modified over 48 h ago starts at its end. A session a native `response` row
   names within a day is skipped: claudish proxied it and recorded it itself.
 - `item-login`: which account Claude Code's login item held, and when: `read` (the switch screen
   and the account selector, each read of the item), `switch` (a completed switch, its exact
@@ -225,13 +223,34 @@ compacted after the load) are compaction-timing cases, MTL-325.
   no spend: the model folds them only into coverage runs (`modelEventOf`), and the attribution and
   `readSwitchFacts` (`switch-rule.ts`, the MCP render's held account) read them.
 
+**Many transcripts.** When a run ends on its budget, the service starts the next one in the background
+until everything is read, one loop at a time, one lock hold per run; the report does not wait for
+them. These runs are one feed (`harnessFeed`) over one listing, made by its first run. The cost to
+avoid is the listing: with 9,396 transcripts in 10,168 folders and a load average of 45, a feed that
+listed them again for every run, synchronously, with its 2 s counted from before the listing, read
+nothing in most runs and blocked the event loop for 0.9 to 2.9 s in each. One shared listing reads
+the same 9.2 GB in 36 runs and 20 s, and a pass with nothing new takes 0.7 s.
+
+- The 2 s start at the first read, which is always made. So a run reads on or settles a transcript
+  whatever the time before it took.
+- The listing is asynchronous, 16 calls at a time (`LIST_CONCURRENCY`), and made before the lock is
+  taken: the lock has no heartbeat and goes stale after 60 s, so a hold covers the reading only.
+- A transcript is settled once it is read to its end, waits for an observation, is gone or cannot be
+  read, and no later run of the feed opens it again. Without this, transcripts that wait could spend
+  every run's budget, and one that cannot be read would keep the loop going.
+- Before a transcript is read it is looked at again, because another process may have read past the
+  listed size. A cursor past that size is never moved back for a transcript that only grew.
+- A run that finds the lock held (`busy`) is followed by another one; the first run of a report is
+  not, since the process that holds the lock is reading.
+
 **The read interval.** `usage/harness-cursor.json` keeps, beside each transcript's offset, one
 `read: {from, to}` per login item (`harness-usage/cursor.ts`, `readIntervals`): the time in which
 every record of the item's transcripts was read. Only a run that read everything there was moves it.
-`to` becomes the run's time, held just before the oldest record that still waits for its next
-observation, and held where it was while a transcript or its folder cannot be read; it never moves
-back. `from` stays while the old `to` is at most 48 h back, else it is the run's time less 48 h (what
-the backfill reads). A run a budget, the lock or an error ended changes no interval, and a run over
+`to` becomes the time the feed's listing began (a transcript that appeared or grew during the feed
+holds later records only, and the next feed reads them), held just before the oldest record that
+still waits for its next observation, and held where it was while a transcript or its folder cannot
+be read; it never moves back. `from` stays while the old `to` is at most 48 h back, else it is the
+listing's time less 48 h (what the backfill reads). A run a budget, the lock or an error ended changes no interval, and a run over
 some items keeps the other items' intervals and offsets. A record of a day already compacted is
 skipped, and `from` then moves to that day's end; an unfinished run remembers such a skip in the
 cursor's `skipped`, for the next finished one.
