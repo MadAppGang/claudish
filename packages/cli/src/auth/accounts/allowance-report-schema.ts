@@ -501,8 +501,8 @@ export const allowanceReportSchema = z.object({
      * the last 7 days and 24 hours, null while too few of their hours are covered. `safe`: the
      * highest pace with no weekly gap before the horizon; `week` is over it exactly when the
      * forecast has one. `hiddenUpTo`: the most the week may have used besides, unseen: after the last
-     * reading of windows that have refilled since, and since the last reading of an enabled account
-     * not read for longer than its shortest window lasts. Absent for Codex, with no reading, and from an
+     * reading of windows that have refilled since, and since the last reading of an enabled account,
+     * each only when it is longer than the account's shortest window lasts. Absent for Codex, with no reading, and from an
      * older claudish.
      */
     pool: z

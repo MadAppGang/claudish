@@ -1028,7 +1028,10 @@ use on average.
 - **Use** (`reportedUse`, `allowance/reported-use.ts`). Within one weekly window only a rise above the
   highest value so far is use; a lower later reading is an old answer. A rise is spread over the time
   since the highest value was last read. What was used after the last reading of a window that has
-  refilled is not known: it is never added, and `hiddenUpTo` says the most it can be. A reading with no
+  refilled is not known: it is never added, and `hiddenUpTo` says the most it can be. An end unseen for
+  no longer than the account's `freshFor` (below, for an account turned off too) hides nothing: every
+  weekly reset falls between two readings, and on 7 days of real readings ends unseen for 0.00 to 3.44
+  hours made up all of the 28.7 points the panel showed. A reading with no
   reset time belongs to the window open then.
 - **Not read lately.** An enabled account last read longer before the pool's last input than its shortest
   live window lasts (5 hours on a Claude plan; `freshFor`), and at least `USAGE_READ_FRESH_MS`, may

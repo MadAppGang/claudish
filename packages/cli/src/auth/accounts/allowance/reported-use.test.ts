@@ -282,6 +282,41 @@ describe("reportedRates", () => {
       });
     });
 
+    describe("read until shortly before its window ended", () => {
+      const reset = T0 + 5 * DAY;
+      /** `b` last read `minutes` before the reset, and again `now` in the window after it. */
+      const ended = (minutes: number, session?: number, disabled: string[] = []) => {
+        const at = reset - minutes * MINUTE;
+        const answer = (when: number, used: number, resetAt: number) => ({
+          account: "b",
+          at: when,
+          used,
+          resetAt,
+          ...(session ? { session } : {}),
+        });
+        const next = answer(now, 0.1, reset + WEEK);
+        return hidden(at - HOUR, reset, disabled, [answer(at, 0.4, reset), next]);
+      };
+
+      test("hides nothing of that window's end", () => {
+        expect(ended(1)).toBe(0);
+        expect(ended(10)).toBe(0);
+        expect(ended(200, 300)).toBe(0);
+        expect(ended(300, 300)).toBe(0);
+      });
+
+      test("hides it in full once it is longer than the account's shorter window", () => {
+        expect(ended(11)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(ended(301, 300)).toBeCloseTo(0.6 * 0.5, 9);
+      });
+
+      test("the same holds for an account turned off", () => {
+        expect(ended(1, undefined, ["b"])).toBe(0);
+        expect(ended(200, 300, ["b"])).toBe(0);
+        expect(ended(301, 300, ["b"])).toBeCloseTo(0.6 * 0.5, 9);
+      });
+    });
+
     test("turned off, it hides nothing", () => {
       expect(hidden(T0 + 4 * DAY, T0 + WEEK, ["b"])).toBe(0);
     });

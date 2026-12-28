@@ -79,6 +79,14 @@ function windowOf(
     : windows.findLast((w) => Math.abs(w.resetAt - resetAt) <= SAME_WINDOW_MS);
 }
 
+/** How long an account may go unread before that time counts as hidden use. */
+interface Fresh {
+  /** At the end of a window that is over. */
+  ended: Ms;
+  /** Since the last reading, up to now. */
+  open: Ms;
+}
+
 /**
  * How much of one account's weekly allowance was used in [from, to], from its weekly window's
  * `readings` (ascending), each window `lengthMs` long. A window starts at its reset time minus
@@ -91,8 +99,8 @@ function windowOf(
  *   start for its first reading), and only the part inside [from, to] counts.
  * - What was used after the last reading of a window that has ended is not known. It is never in
  *   `used`; `hiddenUpTo` is the most it can be: what was left at that reading, for the part of the
- *   unseen time inside [from, to].
- * - So it is with the time since the last reading once that is over `freshMs` ago (`freshFor`):
+ *   unseen time inside [from, to]. An end unseen for `fresh.ended` or less hides nothing.
+ * - So it is with the time since the last reading once that is over `fresh.open` ago (`freshFor`):
  *   what was left in the window open then, and a whole allowance for each window that may have
  *   opened since. A later reading of the open window says what was used, and nothing of it is
  *   hidden any more. A late answer for an earlier window is no reading of the open one.
@@ -103,7 +111,7 @@ export function reportedUse(
   from: Ms,
   to: Ms,
   now: Ms,
-  freshMs: Ms = Number.POSITIVE_INFINITY
+  fresh: Fresh = { ended: 0, open: Number.POSITIVE_INFINITY }
 ): ReportedUse {
   const windows: ReadWindow[] = [];
   let used = 0;
@@ -139,12 +147,12 @@ export function reportedUse(
   windows.sort((a, b) => a.resetAt - b.resetAt);
   windows.forEach((w, i) => {
     const end = Math.max(w.lastAt, Math.min(w.resetAt, windows[i + 1]?.start ?? w.resetAt));
-    if (end > now || end <= w.lastAt) return;
+    if (end > now || end - w.lastAt <= fresh.ended) return;
     hiddenUpTo += Math.max(0, 1 - w.high) * shareInside(w.lastAt, end, from, to);
   });
   const last = windows.at(-1);
   readAt ??= last?.lastAt ?? now;
-  if (now - readAt > freshMs) {
+  if (now - readAt > fresh.open) {
     if (last && last.resetAt > now)
       hiddenUpTo += Math.max(0, 1 - last.high) * shareInside(last.lastAt, now, from, to);
     let start = Math.max(readAt, last?.resetAt ?? readAt);
@@ -213,30 +221,31 @@ function weeklyReadings(s: AllowanceState, account: AccountId): readonly Reading
 
 /** Every account's weekly readings and size, and the time of the first reading (Infinity: none). */
 interface PoolReadings {
-  accounts: { size: number; freshMs: Ms; readings: readonly ReadingPoint[] }[];
+  accounts: { size: number; fresh: Fresh; readings: readonly ReadingPoint[] }[];
   first: Ms;
 }
 
 /**
- * How long ago an enabled account's last reading may be before its unseen use counts as hidden: the
- * length of its shortest live window under a week, which limits what a pause that short can hide, and
- * at least USAGE_READ_FRESH_MS. An account turned off is not read any more: its silence says nothing
- * about its use.
+ * How long an account may go unread before that time counts as hidden use: the length of its
+ * shortest live window under a week, which limits what a pause that short can hide, and at least
+ * USAGE_READ_FRESH_MS. An account turned off is not read any more: its silence since the last
+ * reading says nothing about its use.
  */
-function freshFor(track: AccountTrack | undefined): Ms {
-  if (!track?.enabled) return Number.POSITIVE_INFINITY;
-  const shorter = liveTracks(track).flatMap(({ lengthMinutes }) =>
+function freshFor(track: AccountTrack | undefined): Fresh {
+  const shorter = (track ? liveTracks(track) : []).flatMap(({ lengthMinutes }) =>
     lengthMinutes !== null && lengthMinutes < WEEK_MINUTES ? [lengthMinutes * MINUTE_MS] : []
   );
-  return shorter.length === 0
-    ? USAGE_READ_FRESH_MS
-    : Math.max(USAGE_READ_FRESH_MS, Math.min(...shorter));
+  const ended =
+    shorter.length === 0
+      ? USAGE_READ_FRESH_MS
+      : Math.max(USAGE_READ_FRESH_MS, Math.min(...shorter));
+  return { ended, open: track?.enabled ? ended : Number.POSITIVE_INFINITY };
 }
 
 function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, number>>): PoolReadings {
   const accounts = Object.keys(s.accounts).map((id) => ({
     size: sizes[id] ?? 1,
-    freshMs: freshFor(s.accounts[id]),
+    fresh: freshFor(s.accounts[id]),
     readings: weeklyReadings(s, id),
   }));
   let first = Number.POSITIVE_INFINITY;
@@ -248,8 +257,8 @@ function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, numbe
 function poolUse(pool: PoolReadings, from: Ms, to: Ms, now: Ms): ReportedUse {
   let used = 0;
   let hiddenUpTo = 0;
-  for (const { size, freshMs, readings } of pool.accounts) {
-    const u = reportedUse(readings, WEEK_MINUTES * MINUTE_MS, from, to, now, freshMs);
+  for (const { size, fresh, readings } of pool.accounts) {
+    const u = reportedUse(readings, WEEK_MINUTES * MINUTE_MS, from, to, now, fresh);
     used += size * u.used;
     hiddenUpTo += size * u.hiddenUpTo;
   }
