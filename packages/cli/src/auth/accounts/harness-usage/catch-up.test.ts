@@ -20,6 +20,7 @@ import { buildItemLoginRow } from "../ledger/ledger-row.js";
 import { appendUsageRow, flushUsageLedger } from "../ledger/ledger-writer.js";
 import { harnessFeedLockPath } from "../paths.js";
 import { type FeedResult, feedHarnessUsage, harnessFeed, readIntervals } from "./feeder.js";
+import { listTranscripts } from "./transcript-files.js";
 
 const ITEM = "0a1b2c3d";
 const H = 3_600_000;
@@ -78,29 +79,22 @@ describe("a run whose listing outlasts its time budget", () => {
 });
 
 test("the event loop keeps its turns while the folders are listed", async () => {
-  folders(projects, 2_000, 2_001);
-  /** The longest time without a turn during one feed, as a share of the feed. */
-  const longestShare = async () => {
-    let last = performance.now();
-    let longest = 0;
-    let ticking = true;
-    const tick = () => {
-      const at = performance.now();
-      longest = Math.max(longest, at - last);
-      last = at;
-      if (ticking) setImmediate(tick);
-    };
-    const started = performance.now();
-    tick();
-    await feedHarnessUsage({ roots: roots(), now: NOW, env });
-    tick();
-    ticking = false;
-    return longest / (performance.now() - started);
+  const count = 2_000;
+  folders(projects, count, count + 1);
+  let turns = 0;
+  let listing = true;
+  const turn = () => {
+    if (!listing) return;
+    turns++;
+    setImmediate(turn);
   };
-  // A busy machine can stop the process during any one feed; a listing that holds the event loop
-  // holds it during every one.
-  const shares = [await longestShare(), await longestShare(), await longestShare()];
-  expect(Math.min(...shares)).toBeLessThan(0.4);
+  setImmediate(turn);
+  const { files } = await listTranscripts(roots());
+  listing = false;
+  expect(files).toHaveLength(1);
+  // The listing waits for 16 folders at a time at most, and a wait lets the loop turn. One that
+  // holds the loop gives it no turn before it ends, on a machine of any speed.
+  expect(turns).toBeGreaterThan(count / 16);
 }, 20_000);
 
 describe("the runs of one feed", () => {
