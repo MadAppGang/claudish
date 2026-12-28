@@ -35,6 +35,8 @@
  *   of the pool and which one is not known: the pool's demand, no account's use.
  * - `item-login`: which account Claude Code's login item held at one moment.
  *   Not spend: `toEvent` gives none, `modelEventOf` its observation.
+ * - `harness-read`: ends an hourly file whose day's transcripts were read in
+ *   full (`hourly-mark.ts`). Not spend, and the model folds nothing for it.
  *
  * These schemas are strict: a row with any other key is not a row. An older
  * reader skips each such line and counts it. `claudish stats` ignores them.
@@ -401,6 +403,21 @@ export const switchRefusedRowSchema = z
   })
   .strict();
 
+/**
+ * The last line of an hourly file whose day's transcripts were read in full, for every known login
+ * item: no figure, only that the `harness-rollup` rows above it are all of them. `at` is the
+ * day's start; `reread` says that they were replaced by a second read of the transcripts.
+ */
+export const harnessReadRowSchema = z
+  .object({
+    v: z.literal(LEDGER_ROW_VERSION),
+    kind: z.literal("harness-read"),
+    at: finiteNonNegative,
+    provider: z.literal("native-anthropic"),
+    reread: z.literal(true).optional(),
+  })
+  .strict();
+
 export const ledgerRowSchema = z.discriminatedUnion("kind", [
   responseRowSchema,
   noEligibleRowSchema,
@@ -412,6 +429,7 @@ export const ledgerRowSchema = z.discriminatedUnion("kind", [
   forecastRowSchema,
   outcomeRowSchema,
   switchRefusedRowSchema,
+  harnessReadRowSchema,
 ]);
 
 export type ResponseRow = z.infer<typeof responseRowSchema>;
@@ -424,6 +442,7 @@ export type ItemLoginRow = z.infer<typeof itemLoginRowSchema>;
 export type ForecastLedgerRow = z.infer<typeof forecastRowSchema>;
 export type OutcomeLedgerRow = z.infer<typeof outcomeRowSchema>;
 export type SwitchRefusedRow = z.infer<typeof switchRefusedRowSchema>;
+export type HarnessReadRow = z.infer<typeof harnessReadRowSchema>;
 export type LedgerRow = z.infer<typeof ledgerRowSchema>;
 /** The rows of traffic claudish served: what `claudish stats` counts. */
 export type TrafficRow = ResponseRow | NoEligibleRow | RollupRow;
@@ -483,7 +502,7 @@ export interface ResponseRowInput {
 
 /** A row whose account id is not one of its provider's (see {@link accountIdFits}). */
 function accountMismatch(row: LedgerRow): boolean {
-  if (row.kind === "no-eligible") return false;
+  if (row.kind === "no-eligible" || row.kind === "harness-read") return false;
   // Forecast and outcome rows name accounts only through their pattern-checked fields.
   if (row.kind === "forecast" || row.kind === "outcome" || row.kind === "switch-refused")
     return false;
@@ -750,6 +769,7 @@ export function toEvent(row: LedgerRow): AllowanceEvent | null {
     case "forecast":
     case "outcome":
     case "switch-refused":
+    case "harness-read":
       return null;
     case "response":
       return {

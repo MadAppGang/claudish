@@ -29,7 +29,9 @@
  *
  * A compacted day takes no more transcript rows, so where the transcript feeder
  * has a cursor a day waits until every login item is read past its end, at most
- * {@link READ_WAIT_DAYS} days ({@link readPast}).
+ * {@link READ_WAIT_DAYS} days ({@link dayReads}). A day inside every known item's
+ * read interval ends with a `harness-read` row, which outlasts the interval; a day
+ * compacted without a full read has none.
  *
  * ## The hourly file
  *
@@ -50,6 +52,7 @@ import { log } from "../../../logger.js";
 import { atomicWriteFileSync } from "../atomic-write.js";
 import { FileLockUnavailableError, acquireFileLockSync } from "../file-lock.js";
 import { parseCursor } from "../harness-usage/cursor.js";
+import { cursorItems, readThrough } from "../harness-usage/day-read.js";
 import {
   harnessCursorPath,
   usageCompactLockPath,
@@ -59,6 +62,7 @@ import {
   usageRawPath,
 } from "../paths.js";
 import {
+  type HarnessReadRow,
   type HarnessRollupRow,
   type HarnessUsageRow,
   LEDGER_ROW_VERSION,
@@ -342,7 +346,7 @@ export function compactUsageLedger(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart, readFor } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, reads } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -355,13 +359,14 @@ export function compactUsageLedger(
         continue;
       }
       const rows = parseText(text);
-      if (!readFor(day, rows)) {
+      if (!reads.past(day, itemsIn(rows))) {
         carry = null;
         prev = day;
         continue;
       }
       const rolled = runSteps(rollupDaySteps(day, rows, openAtStart));
-      atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
+      const mark = reads.whole(day, itemsIn(rows)) ? markLine(day) : "";
+      publishHourly(day, rolled.text + mark, env);
       result.rolledUp.push(day);
       carry = rolled.openAtEnd;
       prev = day;
@@ -390,7 +395,7 @@ export async function compactUsageLedgerAsync(
   const lock = tryCompactLock(env);
   if (lock === null) return { ...result, status: "locked" };
   try {
-    const { closed, rawDays, todayStart, readFor } = compactionPlan(env, now);
+    const { closed, rawDays, todayStart, reads } = compactionPlan(env, now);
     let carry: Set<string> | null = null;
     let prev: string | null = null;
     for (const day of closed) {
@@ -412,13 +417,14 @@ export async function compactUsageLedgerAsync(
         continue;
       }
       const rows = await runStepsAsync(parseTextSteps(text));
-      if (!readFor(day, rows)) {
+      if (!reads.past(day, itemsIn(rows))) {
         carry = null;
         prev = day;
         continue;
       }
       const rolled = await runStepsAsync(rollupDaySteps(day, rows, openAtStart));
-      atomicWriteFileSync(usageHourlyPath(day, env), rolled.text, { mode: 0o600, dirMode: 0o700 });
+      const mark = reads.whole(day, itemsIn(rows)) ? markLine(day) : "";
+      publishHourly(day, rolled.text + mark, env);
       result.rolledUp.push(day);
       carry = rolled.openAtEnd;
       prev = day;
@@ -429,6 +435,21 @@ export async function compactUsageLedgerAsync(
   }
   logCompaction(result);
   return result;
+}
+
+function publishHourly(day: string, text: string, env: NodeJS.ProcessEnv): void {
+  atomicWriteFileSync(usageHourlyPath(day, env), text, { mode: 0o600, dirMode: 0o700 });
+}
+
+/** The line that ends an hourly file whose day's transcripts were read in full. */
+function markLine(day: string): string {
+  const row: HarnessReadRow = {
+    v: LEDGER_ROW_VERSION,
+    kind: "harness-read",
+    at: dayStart(day),
+    provider: "native-anthropic",
+  };
+  return `${JSON.stringify(row)}\n`;
 }
 
 function emptyResult(): CompactionResult {
@@ -450,8 +471,8 @@ function tryCompactLock(env: NodeJS.ProcessEnv): ReturnType<typeof acquireFileLo
 
 /**
  * Closed (older than yesterday) raw days without an hourly file whose transcripts are read for every
- * login item the feeder's cursor names, ascending. `readFor`, asked with such a day's rows, says
- * whether they are read for every item the day itself names too.
+ * login item the feeder's cursor names, ascending. `reads`, asked with the login items such a day's
+ * rows name, says whether they are read for those too.
  */
 function compactionPlan(
   env: NodeJS.ProcessEnv,
@@ -460,49 +481,53 @@ function compactionPlan(
   closed: string[];
   rawDays: string[];
   todayStart: number;
-  readFor: (day: string, rows: readonly LedgerRow[]) => boolean;
+  reads: DayReads;
 } {
   const todayStart = dayStart(utcDay(now));
   const closedBefore = todayStart - DAY_MS;
   const rawDays = listDays(usageRawDir(env));
-  const read = readPast(env, now);
+  const reads = dayReads(env, now);
   const closed = rawDays.filter(
-    (day) =>
-      dayStart(day) < closedBefore &&
-      !exists(usageHourlyPath(day, env)) &&
-      read(dayStart(day) + DAY_MS)
+    (day) => dayStart(day) < closedBefore && !exists(usageHourlyPath(day, env)) && reads.past(day)
   );
-  const readFor = (day: string, rows: readonly LedgerRow[]) =>
-    read(
-      dayStart(day) + DAY_MS,
-      rows.flatMap((r) => (r.kind === "item-login" ? [r.item] : []))
-    );
-  return { closed, rawDays, todayStart, readFor };
+  return { closed, rawDays, todayStart, reads };
+}
+
+/** The login items a day's rows name. */
+function itemsIn(rows: readonly LedgerRow[]): string[] {
+  return rows.flatMap((r) => (r.kind === "item-login" ? [r.item] : []));
+}
+
+interface DayReads {
+  /** The transcripts are read up to the day's end, or no longer waited for. */
+  past: (day: string, dayItems?: readonly string[]) => boolean;
+  /** Every record of the day is known to be read. */
+  whole: (day: string, dayItems: readonly string[]) => boolean;
 }
 
 /**
- * Whether the transcripts are read up to a day's end, or no longer waited for.
- * With no feeder cursor there is nothing to wait for. With one, every login item
- * it names must be read to that time, and every one in `dayItems`: a day's rows
- * can name an item whose transcripts were never visited. An item, or a cursor,
- * with no read interval is not read. {@link READ_WAIT_DAYS} after the end it is
- * always true.
+ * How far the transcripts are read, for the login items the feeder's cursor names and those in
+ * `dayItems`. With no cursor there is nothing to wait for, and nothing says a day was read.
+ * With one, an item, or a cursor, with no read interval is not read. {@link READ_WAIT_DAYS}
+ * after its end a day is no longer waited for.
  */
-function readPast(
-  env: NodeJS.ProcessEnv,
-  now: number
-): (dayEnd: number, dayItems?: readonly string[]) => boolean {
+function dayReads(env: NodeJS.ProcessEnv, now: number): DayReads {
   const path = harnessCursorPath(env);
-  if (!exists(path)) return () => true;
-  const { files, read } = parseCursor(readTextSync(path) ?? "");
-  const items = new Set(Object.keys(read));
-  for (const { item } of Object.values(files)) if (item !== undefined) items.add(item);
-  const readTo = (item: string) => read[item]?.to ?? Number.NEGATIVE_INFINITY;
-  const cursorTo =
-    items.size === 0 ? Number.NEGATIVE_INFINITY : Math.min(...[...items].map(readTo));
-  return (dayEnd, dayItems = []) =>
-    now >= dayEnd + READ_WAIT_DAYS * DAY_MS ||
-    (cursorTo >= dayEnd && dayItems.every((item) => readTo(item) >= dayEnd));
+  if (!exists(path)) return { past: () => true, whole: () => false };
+  const cursor = parseCursor(readTextSync(path) ?? "");
+  const named = cursorItems(cursor);
+  const readTo = (item: string) => cursor.read[item]?.to ?? Number.NEGATIVE_INFINITY;
+  return {
+    past: (day, dayItems = []) => {
+      const end = dayStart(day) + DAY_MS;
+      if (now >= end + READ_WAIT_DAYS * DAY_MS) return true;
+      return named.size > 0 && [...named, ...dayItems].every((item) => readTo(item) >= end);
+    },
+    whole: (day, dayItems) => {
+      const start = dayStart(day);
+      return readThrough(cursor.read, [...named, ...dayItems], start, start + DAY_MS);
+    },
+  };
 }
 
 /**
