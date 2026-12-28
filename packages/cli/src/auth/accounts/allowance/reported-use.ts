@@ -86,7 +86,8 @@ function windowOf(
  *   unseen time inside [from, to].
  * - So it is with the time since the last reading once that is over `freshMs` ago: what was left in
  *   the window open then, and a whole allowance for each window that may have opened since. A later
- *   reading of the open window says what was used, and nothing of it is hidden any more.
+ *   reading of the open window says what was used, and nothing of it is hidden any more. A late
+ *   answer for an earlier window is no reading of the open one.
  */
 export function reportedUse(
   readings: readonly ReadingPoint[],
@@ -98,17 +99,24 @@ export function reportedUse(
 ): ReportedUse {
   const windows: ReadWindow[] = [];
   let used = 0;
-  let readAt = now;
+  /** When the window open then was last read. */
+  let readAt: Ms | null = null;
   for (const r of readings) {
     if (r.at > now || !Number.isFinite(r.usedFraction)) continue;
-    readAt = r.at;
     let w = windowOf(windows, r);
     if (!w) {
-      if (r.resetAt === null) continue;
+      if (r.resetAt === null) {
+        readAt = r.at;
+        continue;
+      }
       const start = r.resetAt - lengthMs;
       w = { start, resetAt: r.resetAt, high: 0, highAt: start, lastAt: start };
       windows.push(w);
     }
+    // An answer for a window that had reset, or before the newest one known, says nothing of the
+    // window open then.
+    const newest = Math.max(...windows.map(({ resetAt }) => resetAt));
+    if (r.resetAt === null || (r.resetAt > r.at && w.resetAt === newest)) readAt = r.at;
     // An answer read just after the reset, or before the start, is of the window all the same.
     const at = Math.min(w.resetAt, Math.max(w.start, r.at));
     w.lastAt = Math.max(w.lastAt, at);
@@ -126,8 +134,9 @@ export function reportedUse(
     if (end > now || end <= w.lastAt) return;
     hiddenUpTo += Math.max(0, 1 - w.high) * shareInside(w.lastAt, end, from, to);
   });
+  const last = windows.at(-1);
+  readAt ??= last?.lastAt ?? now;
   if (now - readAt > freshMs) {
-    const last = windows.at(-1);
     if (last && last.resetAt > now)
       hiddenUpTo += Math.max(0, 1 - last.high) * shareInside(last.lastAt, now, from, to);
     let start = Math.max(readAt, last?.resetAt ?? readAt);

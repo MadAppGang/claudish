@@ -228,6 +228,24 @@ describe("reportedRates", () => {
       expect(hidden(T0 + 4 * DAY, T0 + 5 * DAY, [], [again])).toBeCloseTo(0.6 * 0.5, 9);
     });
 
+    describe("whose last answer is of an earlier window", () => {
+      const late = (at: number, resetAt: number) => ({ account: "b", at, used: 0.9, resetAt });
+
+      test("may have used what it had left in its open window", () => {
+        // Read 11 minutes ago; an answer of 2 minutes ago names the reset before.
+        const answers = [late(now - 2 * MINUTE, T0 + 5 * DAY)];
+        const open = T0 + 5 * DAY + WEEK;
+        expect(hidden(now - 11 * MINUTE, open, [], answers)).toBeCloseTo(0.6 * 0.5, 9);
+        expect(hidden(now - 10 * MINUTE, open, [], answers)).toBe(0);
+      });
+
+      test("may have used a whole allowance since that window reset", () => {
+        const reset = now - 11 * MINUTE;
+        const answers = [late(now - 2 * MINUTE, reset)];
+        expect(hidden(reset - MINUTE, reset, [], answers)).toBeCloseTo(0.5, 9);
+      });
+    });
+
     test("turned off, it hides nothing", () => {
       expect(hidden(T0 + 4 * DAY, T0 + WEEK, ["b"])).toBe(0);
     });

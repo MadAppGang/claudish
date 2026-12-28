@@ -1022,7 +1022,8 @@ use on average.
 - **Not read lately.** An enabled account last read over `USAGE_READ_FRESH_MS` before the pool's last
   input may have used, unseen, what was left at that reading and a whole allowance for each window that
   may have opened since, each for the part of its unseen time inside the week. That is in `hiddenUpTo`
-  too. Read again, the account's open window hides nothing. An idle account is read as often as the one
+  too. Read again, the account's open window hides nothing; a late answer that names an earlier window's
+reset is no reading of it (one 2 minutes old once hid 60 % of an allowance not read for 11). An idle account is read as often as the one
   in use: over 7 days and 8 accounts the median and the 90th percentile between two readings were
   2 minutes, with 2 or 3 pauses of 6 to 51 hours per account while others were read. The panel says
   "Up to N% more may have been used that claudish did not see" from 5 % on.
