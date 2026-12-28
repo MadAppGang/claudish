@@ -947,8 +947,8 @@ in a row have a mean factor of 1, and n whole days are forecast at n × 24 × th
 they start on. The gap alerts read the same factors. Codex, whose tokens are all of its use, keeps the
 hours of the week.
 
-The figures below are of the forecast itself, replayed on a copy of real use: 61 forecasts 6 h apart,
-each against the use the percentages reported afterwards, in weekly allowances of the largest plan (mean
+The figures below are of the forecast itself, replayed on a copy of real use: 61 forecasts 6 h apart
+(45 for the next 7 days: the later ones have no 7 days after them yet), each against the use the percentages reported afterwards, in weekly allowances of the largest plan (mean
 use in 3 days 1.63). The mean error is the mean absolute difference between the forecast's expected use of
 the span and the real one.
 
@@ -973,7 +973,7 @@ the median far below the mean. Neither variance reads tokens now:
   reported week covers, 1 to 7.
 - The sizes that turn percentages into allowances are still measured from tokens (`relativeSizes`).
 
-The same 61 forecasts. CRPS scores the whole spread of paths against the real use (0 is perfect, and it
+The same replay. CRPS scores the whole spread of paths against the real use (0 is perfect, and it
 is the mean error when there is no spread). The second figure is how far the median path is from the real
 use on average.
 
