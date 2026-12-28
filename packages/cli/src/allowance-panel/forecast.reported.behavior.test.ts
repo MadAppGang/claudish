@@ -31,7 +31,7 @@ const H = 3_600_000;
 const UNIT = "% of all accounts' weekly allowance, on every device";
 const VERDICT = /\b(?:slow|fine|a bit fast|too fast)\b/u;
 const TAG = "(this week's pace needs 2 more accounts)";
-const HIDDEN = /Up to (\d+)% more may have been used while claudish was not running\./u;
+const HIDDEN = /Up to (\d+)% more may have been used that claudish did not see\./u;
 
 type Pool = {
   day: number | null;
@@ -171,7 +171,7 @@ for (const [value, shown] of [
       // 0.05 × 100 = 5%; 0.09 × 100 = 9%.
       if (!line) throw new Error("Expected a hidden-use line");
       expect(lineText(line).trim()).toBe(
-        `Up to ${value === 0.05 ? 5 : 9}% more may have been used while claudish was not running.`
+        `Up to ${value === 0.05 ? 5 : 9}% more may have been used that claudish did not see.`
       );
       expect(line.some((part) => typeof part !== "string" && part.color === c.dim)).toBe(true);
     }

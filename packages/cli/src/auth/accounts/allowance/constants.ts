@@ -216,3 +216,9 @@ export function cuOf(
       : count(tokens.input);
   return input + count(tokens.output);
 }
+
+/**
+ * What was read up to a time further back than this is unread: a pool in use is read every few
+ * minutes, idle accounts too (measured: every 2 minutes, 90 % of the time).
+ */
+export const USAGE_READ_FRESH_MS = 10 * MINUTE_MS;

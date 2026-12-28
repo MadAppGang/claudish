@@ -11,6 +11,7 @@
  */
 
 import { governingKey } from "./calibrate.js";
+import { USAGE_READ_FRESH_MS } from "./constants.js";
 import type { AccountId, AccountView, AllowanceState, Ms, ReadingPoint } from "./types.js";
 import { weeklyAllowance } from "./weekly.js";
 
@@ -38,7 +39,7 @@ const DAYS_BEFORE = { min: 2, max: 7 };
 export interface ReportedUse {
   /** How much of the account's weekly allowance was used, in accounts: over 1 across a refill. */
   used: number;
-  /** The most that was used besides, after the last reading of a window that has ended. */
+  /** The most that was used besides, in time nobody saw. */
   hiddenUpTo: number;
 }
 
@@ -80,19 +81,25 @@ function windowOf(
  *   start for its first reading), and only the part inside [from, to] counts.
  * - What was used after the last reading of a window that has ended is not known. It is never in
  *   `used`; `hiddenUpTo` is the most it can be: what was left at that reading, for the part of the
- *   unseen time inside [from, to]. The current window adds nothing to it: its next reading will say.
+ *   unseen time inside [from, to].
+ * - So it is with the time since the last reading once that is over `freshMs` ago: what was left in
+ *   the window open then, and a whole allowance for each window that may have opened since. A later
+ *   reading of the open window says what was used, and nothing of it is hidden any more.
  */
 export function reportedUse(
   readings: readonly ReadingPoint[],
   lengthMs: Ms,
   from: Ms,
   to: Ms,
-  now: Ms
+  now: Ms,
+  freshMs: Ms = Number.POSITIVE_INFINITY
 ): ReportedUse {
   const windows: ReadWindow[] = [];
   let used = 0;
+  let readAt = now;
   for (const r of readings) {
     if (r.at > now || !Number.isFinite(r.usedFraction)) continue;
+    readAt = r.at;
     let w = windowOf(windows, r);
     if (!w) {
       if (r.resetAt === null) continue;
@@ -117,6 +124,14 @@ export function reportedUse(
     if (end > now || end <= w.lastAt) return;
     hiddenUpTo += Math.max(0, 1 - w.high) * shareInside(w.lastAt, end, from, to);
   });
+  if (now - readAt > freshMs) {
+    const last = windows.at(-1);
+    if (last && last.resetAt > now)
+      hiddenUpTo += Math.max(0, 1 - last.high) * shareInside(last.lastAt, now, from, to);
+    let start = Math.max(readAt, last?.resetAt ?? readAt);
+    for (; start < now; start += lengthMs)
+      hiddenUpTo += shareInside(start, Math.min(start + lengthMs, now), from, to);
+  }
   return { used, hiddenUpTo };
 }
 
@@ -185,13 +200,15 @@ function weeklyReadings(s: AllowanceState, account: AccountId): readonly Reading
 
 /** Every account's weekly readings and size, and the time of the first reading (Infinity: none). */
 interface PoolReadings {
-  accounts: { size: number; readings: readonly ReadingPoint[] }[];
+  accounts: { size: number; freshMs: Ms; readings: readonly ReadingPoint[] }[];
   first: Ms;
 }
 
 function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, number>>): PoolReadings {
   const accounts = Object.keys(s.accounts).map((id) => ({
     size: sizes[id] ?? 1,
+    // An account turned off is not read any more: its silence says nothing about its use.
+    freshMs: s.accounts[id]?.enabled ? USAGE_READ_FRESH_MS : Number.POSITIVE_INFINITY,
     readings: weeklyReadings(s, id),
   }));
   let first = Number.POSITIVE_INFINITY;
@@ -203,8 +220,8 @@ function poolReadings(s: AllowanceState, sizes: Readonly<Record<AccountId, numbe
 function poolUse(pool: PoolReadings, from: Ms, to: Ms, now: Ms): ReportedUse {
   let used = 0;
   let hiddenUpTo = 0;
-  for (const { size, readings } of pool.accounts) {
-    const u = reportedUse(readings, WEEK_MINUTES * 60_000, from, to, now);
+  for (const { size, freshMs, readings } of pool.accounts) {
+    const u = reportedUse(readings, WEEK_MINUTES * 60_000, from, to, now, freshMs);
     used += size * u.used;
     hiddenUpTo += size * u.hiddenUpTo;
   }

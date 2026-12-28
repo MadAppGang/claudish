@@ -106,8 +106,8 @@ describe("SPEED", () => {
     expect(none).toEqual(["SPEED", "this Mac       8.2M tok/h in the last 2 hours"]);
   });
 
-  test("what refilled windows may hide is said from 5 % on, dim", () => {
-    const said = "Up to 9% more may have been used while claudish was not running.";
+  test("what claudish did not see is said from 5 % on, dim", () => {
+    const said = "Up to 9% more may have been used that claudish did not see.";
     const lines = speedLines(view({ paceShare: share({ hiddenUpTo: 0.09 }) }), now, 160, c);
     expect(lines.at(-1)).toEqual([{ text: said, color: c.dim }]);
     expect(speed(view({ paceShare: share({ hiddenUpTo: 0.05 }) })).at(-1)).toStartWith("Up to 5%");

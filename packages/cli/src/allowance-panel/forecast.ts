@@ -1989,7 +1989,7 @@ function shareSpeed(
     thisMac: known(view.rate.short) ? view.rate.short : null,
     notes: [
       ...(hidden >= HIDDEN_USE_SAID
-        ? [`Up to ${shareValue(hidden)} more may have been used while claudish was not running.`]
+        ? [`Up to ${shareValue(hidden)} more may have been used that claudish did not see.`]
         : []),
       ...(missing === null ? [] : [missing]),
     ],

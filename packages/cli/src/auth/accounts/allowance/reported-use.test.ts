@@ -112,10 +112,9 @@ const WINDOW = (usedFraction: number, resetAt: number) => ({
 
 const cfg = { ...DEFAULT_ALLOWANCE_CONFIG, provider: "anthropic" as const };
 
-function stateOf(
-  readings: { account: string; at: number; used: number; resetAt: number }[],
-  disabled: string[] = []
-) {
+type Seen = { account: string; at: number; used: number; resetAt: number };
+
+function stateOf(readings: Seen[], disabled: string[] = []) {
   const ids = [...new Set(readings.map((r) => r.account))];
   const events: AllowanceEvent[] = [
     ...readings.map(
@@ -182,6 +181,56 @@ describe("reportedRates", () => {
     expect(at(6)).toEqual([false, true]);
     expect(at(23.9)).toEqual([false, true]);
     expect(at(24)).toEqual([true, true]);
+  });
+
+  describe("an account not read lately", () => {
+    const now = T0 + 6 * DAY;
+    const MINUTE = HOUR / 60;
+    /** `a` read at `now`; `b`, of half its size, last read at `at` in the window reset at `resetAt`. */
+    const hidden = (at: number, resetAt: number, disabled: string[] = [], later: Seen[] = []) =>
+      reportedRates(
+        stateOf(
+          [
+            { account: "a", at: T0, used: 0, resetAt: T0 + WEEK },
+            { account: "a", at: now, used: 0.5, resetAt: T0 + WEEK },
+            { account: "b", at, used: 0.4, resetAt },
+            ...later,
+          ],
+          disabled
+        ),
+        now,
+        { a: 1, b: 0.5 }
+      ).hiddenUpTo;
+
+    test("may have used what it had left at its last reading", () => {
+      expect(hidden(T0 + 4 * DAY, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
+    });
+
+    test("hides nothing while its last reading is up to 10 minutes old", () => {
+      expect(hidden(now - 10 * MINUTE, T0 + WEEK)).toBe(0);
+      expect(hidden(now - 11 * MINUTE, T0 + WEEK)).toBeCloseTo(0.6 * 0.5, 9);
+    });
+
+    test("may have used a whole allowance more once its window reset", () => {
+      expect(hidden(T0 + 4 * DAY, T0 + 5 * DAY)).toBeCloseTo((0.6 + 1) * 0.5, 9);
+    });
+
+    test("each unseen window counts for its part inside the week", () => {
+      // Last read 16 days ago; its windows then end at T0 - 9, T0 - 2 and T0 + 5 days.
+      const old = hidden(T0 - 10 * DAY, T0 - 9 * DAY);
+      // The week is the last 7 days, from T0 - 1: 6 of the 7 days of one window, then a day of the next.
+      expect(old).toBeCloseTo((6 / 7 + 1) * 0.5, 9);
+    });
+
+    test("read again, its open window hides nothing", () => {
+      const again = { account: "b", at: now, used: 0.1, resetAt: T0 + 12 * DAY };
+      // Only the end of the window before stays unseen.
+      expect(hidden(T0 + 4 * DAY, T0 + 5 * DAY, [], [again])).toBeCloseTo(0.6 * 0.5, 9);
+    });
+
+    test("turned off, it hides nothing", () => {
+      expect(hidden(T0 + 4 * DAY, T0 + WEEK, ["b"])).toBe(0);
+    });
   });
 
   test("hours without transcripts change nothing, and a disabled account's use counts", () => {
