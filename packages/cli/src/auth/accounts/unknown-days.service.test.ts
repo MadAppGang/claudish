@@ -30,6 +30,10 @@ function runService(o: {
   markLater?: string;
   /** Another process reads this day again after the first report, and finds twice its tokens. */
   rereadLater?: string;
+  /** With `rereadLater`: the first cursor file comes with that day, its interval from here on. */
+  cursorLater?: number;
+  /** Another process reads this day again while the second report decides which hours are unknown. */
+  rereadDuring?: string;
 }): {
   report: AllowanceReport;
   later?: AllowanceReport;
@@ -90,12 +94,17 @@ function runService(o: {
           writeFileSync(usageHourlyPath(date, env),
             rows.join("") + (k === 0 ? reading : "") + (marked ? mark(date) : ""));
         });
-        if (o.readFrom !== null) {
-          writeFileSync(harnessCursorPath(env), JSON.stringify({
-            version: 1, read: { ${ITEM}: { from: o.readFrom, to: now } },
-            files: { "0011223344556677": { dev: 1, ino: 1, size: 1, offset: 1, item: "${ITEM}" } },
-          }));
-        }
+        const cursor = (from) => writeFileSync(harnessCursorPath(env), JSON.stringify({
+          version: 1, read: { ${ITEM}: { from, to: now } },
+          files: { "0011223344556677": { dev: 1, ino: 1, size: 1, offset: 1, item: "${ITEM}" } },
+        }));
+        if (o.readFrom !== null) cursor(o.readFrom);
+        const rereadDay = (date) => {
+          const { tokensPerHour } = o.days.find((d) => d.date === date);
+          writeFileSync(usageHourlyPath(date, env),
+            Array.from({ length: 24 }, (_, i) => rollup(date, i, 2 * tokensPerHour)).join("") +
+            mark(date).replace("}", ',"reread":true}'));
+        };
         const service = new AllowanceService(env, () => now);
         const report = await service.report(provider, 7 * 24 * H);
         let later;
@@ -105,10 +114,8 @@ function runService(o: {
         }
         let busy, kept;
         if (o.rereadLater) {
-          const { tokensPerHour } = o.days.find((d) => d.date === o.rereadLater);
-          writeFileSync(usageHourlyPath(o.rereadLater, env),
-            Array.from({ length: 24 }, (_, i) => rollup(o.rereadLater, i, 2 * tokensPerHour)).join("") +
-            mark(o.rereadLater).replace("}", ',"reread":true}'));
+          rereadDay(o.rereadLater);
+          if (o.cursorLater !== undefined) cursor(o.cursorLater);
           const ended = service.requestStarted();
           busy = await service.report(provider, 7 * 24 * H);
           ended();
@@ -121,6 +128,21 @@ function runService(o: {
           look();
           later = await service.report(provider, 7 * 24 * H);
           watching = false;
+        }
+        if (o.rereadDuring) {
+          // The model's logins are asked for each day, before the mark of its file.
+          const { state } = service.models.get(provider);
+          const runs = state.itemRuns;
+          let done = false;
+          Object.defineProperty(state, "itemRuns", { get() {
+            if (!done) rereadDay(o.rereadDuring);
+            done = true;
+            return runs;
+          } });
+          const ended = service.requestStarted();
+          busy = await service.report(provider, 7 * 24 * H);
+          ended();
+          if (!done) throw new Error("the day was not read again");
         }
         console.log(JSON.stringify({ report, later, busy, kept }));
         process.exit(0);
@@ -199,6 +221,34 @@ describe("the service names the hours whose transcripts were not read", () => {
     expect(later!.usage!.unknown).toBeUndefined();
     expect(later!.burn.week).toBeCloseTo((96 * 10e6) / ((NOW - midnightOf("2026-12-21")) / H), -2);
   });
+
+  test("so does one read again before this process saw any cursor", () => {
+    const { report, busy, later } = runService({
+      days: [day("2026-12-21", true), day("2026-12-22"), day("2026-12-23", true)],
+      readFrom: null,
+      rereadLater: "2026-12-22",
+      cursorLater: midnightOf("2026-12-24"),
+    });
+    expect(report.usage!.unknown).toBeUndefined();
+    const start = Date.parse(report.usage!.start);
+    expect(busy!.usage!.unknown).toEqual([[(midnightOf("2026-12-22") - start) / H, 24]]);
+    // The day's 24 hours, and their old use, are in no rate.
+    const known = (NOW - midnightOf("2026-12-21") - DAY_MS) / H;
+    expect(busy!.burn.week).toBeCloseTo((48 * 10e6) / known, -2);
+    expect(later!.usage!.unknown).toBeUndefined();
+  });
+
+  for (const date of ["2026-12-21", "2026-12-22"]) {
+    test(`${date}, read again while the unknown hours are decided, stays unknown`, () => {
+      const { report, busy } = runService({
+        days: [day("2026-12-21"), day("2026-12-22"), day("2026-12-23", true)],
+        readFrom: midnightOf("2026-12-24"),
+        rereadDuring: date,
+      });
+      expect(report.usage!.unknown).toHaveLength(1);
+      expect(busy!.usage!.unknown).toEqual(report.usage!.unknown!);
+    });
+  }
 
   test("a mark that appears while the service runs makes its day known", () => {
     const { report, later } = runService({

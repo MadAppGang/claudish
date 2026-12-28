@@ -100,9 +100,10 @@ export function readThrough(
 
 /**
  * The hours up to `now` whose use is not known, as spans of whole UTC hours, ascending and
- * apart. Days before the first recorded hour are not among them, and with no cursor file there
- * are none: nothing says what was read. The day in progress can be known only up to now: it is
- * unknown from the hour the reading stopped in, once that is over {@link USAGE_READ_FRESH_MS} ago.
+ * apart. Days before the first recorded hour are not among them, and with no cursor file only
+ * the `outdated` ones are: nothing says what was read. The day in progress can be known only up to
+ * now: it is unknown from the hour the reading stopped in, once that is over
+ * {@link USAGE_READ_FRESH_MS} ago.
  */
 export function unknownSpans(o: {
   now: number;
@@ -118,14 +119,16 @@ export function unknownSpans(o: {
   outdated?: (day: string) => boolean;
 }): ReadInterval[] {
   const { now, firstAt, cursor } = o;
-  if (cursor === null || firstAt === null) return [];
-  const itemsOn = countedItems(cursor, {
-    on: (start) => o.itemsOf(start, start + DAY_MS),
-    since: (at) => o.itemsOf(at, Number.POSITIVE_INFINITY),
-  });
+  if (firstAt === null) return [];
+  const itemsOn =
+    cursor &&
+    countedItems(cursor, {
+      on: (start) => o.itemsOf(start, start + DAY_MS),
+      since: (at) => o.itemsOf(at, Number.POSITIVE_INFINITY),
+    });
   // Read a moment ago is read up to now.
   const read: Record<string, ReadInterval> = {};
-  for (const [item, { from, to }] of Object.entries(readIn(cursor))) {
+  for (const [item, { from, to }] of Object.entries(cursor ? readIn(cursor) : {})) {
     read[item] = { from, to: now - to <= USAGE_READ_FRESH_MS ? Math.max(to, now) : to };
   }
   const out: ReadInterval[] = [];
@@ -141,6 +144,7 @@ export function unknownSpans(o: {
       add(start, end);
       continue;
     }
+    if (itemsOn === null) continue;
     const items = itemsOn(start);
     if (readThrough(read, items, start, Math.min(end, now))) continue;
     if (start < today) {

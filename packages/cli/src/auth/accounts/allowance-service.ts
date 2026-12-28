@@ -139,7 +139,7 @@ import { unknownSpans } from "./harness-usage/day-read.js";
 import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
 import { type RereadOptions, harnessReread } from "./harness-usage/reread.js";
-import { hourlyMark } from "./ledger/hourly-mark.js";
+import { type HourlyMark, hourlyMark } from "./ledger/hourly-mark.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
   type ItemLoginRow,
@@ -1202,7 +1202,7 @@ export class AllowanceService {
     const days = new Set<string>();
     if (provider !== "native-anthropic") return days;
     const now = this.clock();
-    // All the days a load reads, not only those still read again: `markUnknown` asks for each.
+    // All the days a load reads, not only those still read again: `markUnknown` compares each.
     for (let i = 0; i <= LOAD_HISTORY_MS / DAY_MS; i++) {
       const day = utcDay(now - i * DAY_MS);
       if (hourlyMark(day, this.env)?.reread) days.add(day);
@@ -1250,7 +1250,16 @@ export class AllowanceService {
     if (!s || provider !== "native-anthropic") return;
     const now = this.clock();
     const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
-    const reread = this.rereadNow(provider);
+    // Each day's mark is read once, for both questions: the file may be replaced between two reads.
+    const marks = new Map<string, HourlyMark | null>();
+    const markOf = (day: string) => {
+      let mark = marks.get(day);
+      if (mark === undefined) {
+        mark = hourlyMark(day, this.env);
+        marks.set(day, mark);
+      }
+      return mark;
+    };
     const spans = unknownSpans({
       now,
       firstAt: first === null ? null : Math.max(first, now - LOAD_HISTORY_MS),
@@ -1259,9 +1268,9 @@ export class AllowanceService {
         Object.entries(s.itemRuns ?? {}).flatMap(([item, runs]) =>
           runs.some((run) => run.to >= from && run.from < to) ? [item] : []
         ),
-      marked: (day) => hourlyMark(day, this.env)?.complete === true,
+      marked: (day) => markOf(day)?.complete === true,
       // A day read again by any process has other figures than this model until it is loaded anew.
-      outdated: (day) => reread.has(day) && !m.reread.has(day),
+      outdated: (day) => markOf(day)?.reread === true && !m.reread.has(day),
     });
     if (spans.length > 0) s.unknown = spans;
     else s.unknown = undefined;
