@@ -28,7 +28,16 @@ function runService(o: {
   readFrom: number | null;
   /** This day's hourly file gets the mark after the first report. */
   markLater?: string;
-}): { report: AllowanceReport; later?: AllowanceReport } {
+  /** Another process reads this day again after the first report, and finds twice its tokens. */
+  rereadLater?: string;
+}): {
+  report: AllowanceReport;
+  later?: AllowanceReport;
+  /** While a request was in flight, which no ledger read may run beside. */
+  busy?: AllowanceReport;
+  /** The model was there at every turn of the event loop while the day's new rows were loaded. */
+  kept?: boolean;
+} {
   const home = mkdtempSync(join(tmpdir(), "claudish-unknown-days-"));
   const url = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
   try {
@@ -94,7 +103,26 @@ function runService(o: {
           appendFileSync(usageHourlyPath(o.markLater, env), mark(o.markLater));
           later = await service.report(provider, 7 * 24 * H);
         }
-        console.log(JSON.stringify({ report, later }));
+        let busy, kept;
+        if (o.rereadLater) {
+          const { tokensPerHour } = o.days.find((d) => d.date === o.rereadLater);
+          writeFileSync(usageHourlyPath(o.rereadLater, env),
+            Array.from({ length: 24 }, (_, i) => rollup(o.rereadLater, i, 2 * tokensPerHour)).join("") +
+            mark(o.rereadLater).replace("}", ',"reread":true}'));
+          const ended = service.requestStarted();
+          busy = await service.report(provider, 7 * 24 * H);
+          ended();
+          kept = true;
+          let watching = true;
+          const look = () => {
+            kept &&= service.models.get(provider).state !== null;
+            if (watching) setImmediate(look);
+          };
+          look();
+          later = await service.report(provider, 7 * 24 * H);
+          watching = false;
+        }
+        console.log(JSON.stringify({ report, later, busy, kept }));
         process.exit(0);
         `,
       ],
@@ -143,6 +171,20 @@ describe("the service names the hours whose transcripts were not read", () => {
   test("with no cursor file nothing is unknown", () => {
     const { report } = runService({ days: [day("2026-12-22")], readFrom: null });
     expect(report.usage!.unknown).toBeUndefined();
+  });
+
+  test("a day another process read again stays unknown until its new rows are loaded", () => {
+    const { report, busy, later, kept } = runService({
+      days: [day("2026-12-21", true), day("2026-12-22"), day("2026-12-23", true)],
+      readFrom: midnightOf("2026-12-24"),
+      rereadLater: "2026-12-22",
+    });
+    expect(busy!.usage!.unknown).toEqual(report.usage!.unknown!);
+    expect(busy!.burn.week).toBe(report.burn.week!);
+    expect(later!.usage!.unknown).toBeUndefined();
+    const known = (NOW - midnightOf("2026-12-21")) / H;
+    expect(later!.burn.week).toBeCloseTo((96 * 10e6) / known, -2);
+    expect(kept).toBe(true);
   });
 
   test("a mark that appears while the service runs makes its day known", () => {

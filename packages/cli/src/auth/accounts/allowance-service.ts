@@ -138,7 +138,7 @@ import { type CursorFile, readCursorFile } from "./harness-usage/cursor.js";
 import { unknownSpans } from "./harness-usage/day-read.js";
 import { type FeedResult, harnessFeed } from "./harness-usage/feeder.js";
 import { itemKeyOf } from "./harness-usage/item-login.js";
-import { REREAD_DAYS, type RereadOptions, harnessReread } from "./harness-usage/reread.js";
+import { type RereadOptions, harnessReread } from "./harness-usage/reread.js";
 import { hourlyMark } from "./ledger/hourly-mark.js";
 import { type LedgerTail, createLedgerTail, readLedger } from "./ledger/ledger-reader.js";
 import {
@@ -1202,7 +1202,8 @@ export class AllowanceService {
     const days = new Set<string>();
     if (provider !== "native-anthropic") return days;
     const now = this.clock();
-    for (let i = 0; i <= REREAD_DAYS; i++) {
+    // All the days a load reads, not only those still read again: `markUnknown` asks for each.
+    for (let i = 0; i <= LOAD_HISTORY_MS / DAY_MS; i++) {
       const day = utcDay(now - i * DAY_MS);
       if (hourlyMark(day, this.env)?.reread) days.add(day);
     }
@@ -1257,7 +1258,11 @@ export class AllowanceService {
         Object.entries(s.itemRuns ?? {}).flatMap(([item, runs]) =>
           runs.some((run) => run.to >= from && run.from < to) ? [item] : []
         ),
-      marked: (day) => hourlyMark(day, this.env)?.complete === true,
+      marked: (day) => {
+        const mark = hourlyMark(day, this.env);
+        // A day read again by any process has other figures than this model until it is loaded anew.
+        return mark?.complete === true && (!mark.reread || m.reread.has(day));
+      },
     });
     if (spans.length > 0) s.unknown = spans;
     else s.unknown = undefined;
@@ -1506,10 +1511,11 @@ export class AllowanceService {
   /**
    * The lazy load (§2.4). Idempotent; a failure leaves the state unloaded, is
    * logged once, and holds the next attempt off for LOAD_RETRY_MIN_MS, doubling
-   * per consecutive failure up to LOAD_RETRY_MAX_MS.
+   * per consecutive failure up to LOAD_RETRY_MAX_MS. With `anew` a loaded model is replaced, and
+   * answers until the new one is there; it stays when the load fails.
    */
-  private async load(provider: AccountProvider, m: ProviderModel): Promise<void> {
-    if (m.state || m.loading || !this.idle() || this.clock() < m.nextLoadAt) return;
+  private async load(provider: AccountProvider, m: ProviderModel, anew = false): Promise<void> {
+    if ((m.state && !anew) || m.loading || !this.idle() || this.clock() < m.nextLoadAt) return;
     m.loading = true;
     try {
       const now = this.clock();
@@ -1730,15 +1736,13 @@ export class AllowanceService {
    * at once when more transcript time was read. The state takes the new read
    * intervals only together with the rows of that time: a stretch trusted before
    * its rows are folded reads its use as a tiny size. A day whose transcripts were read again
-   * since the load has other figures than the ones folded, so the model is loaded anew.
+   * since the load has other figures than the ones folded, so the model is loaded anew; the day
+   * stays unknown until that is done, which a request in flight or a failed read puts off.
    */
   private async refresh(provider: AccountProvider, m: ProviderModel): Promise<void> {
     if (!m.state) return;
     if ([...this.rereadNow(provider)].some((day) => !m.reread.has(day))) {
-      const old = m.state;
-      m.state = null;
-      await this.load(provider, m);
-      m.state ??= old;
+      await this.load(provider, m, true);
     }
     const now = this.clock();
     const events = m.pending.splice(0);
