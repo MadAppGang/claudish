@@ -284,6 +284,50 @@ parsed only for a day that passes the cursor's check. No interval counts as not 
 `READ_WAIT_DAYS` (7) the day is compacted anyway, so an item no longer used holds each day back by at
 most that. Without a cursor file nothing is waited for.
 
+**The mark of a full read.** A compaction that found the day inside every known item's interval ends
+the hourly file with a `harness-read` row; one forced by `READ_WAIT_DAYS` does not. A closed day is
+complete when it lies inside every known item's interval or its file has the mark
+(`harness-usage/day-read.ts`, `ledger/hourly-mark.ts`). The mark is in the day's file and not in the
+cursor because the interval starts anew after 48 h without a run, and an older claudish rewrites
+the cursor without the keys it does not know. The reader takes the file's last line only, so asking
+14 days costs 14 reads of at most 4 KB, cached by inode, size and time. An older claudish skips the row as an
+unknown kind.
+
+**A compacted day that was not fully read is read again** (`harness-usage/reread.ts`,
+`replaceHarnessDay`). The feeder skips every record of a compacted day, so without this such a day
+stayed low for good: one summary held 48M weighted tokens where the transcripts on disk held 911M.
+
+- **Which.** The compacted days of the last `REREAD_DAYS` (14) with no mark and outside the
+  intervals. With no cursor file, none.
+- **When.** After a feed that read everything, in the background (`AllowanceService.rereadDays`), in
+  runs of the feeder's budget under the feeder's lock, none while the feeder reads. Never in a pane
+  child, and no report waits for it. What was read is in memory until the last run, so a process that ends
+  before leaves nothing behind and the next one starts over.
+- **Attribution** is the feeder's, over the item logins of that time from the usage store or the raw
+  segments. A proxied request is left out by its request id and by its session; the summary's own
+  `rollup` rows name the sessions once the raw segment is gone.
+- **Publishing.** Under `compact.lock`, the file's `harness-rollup` rows are replaced as a whole, every
+  other line is kept byte for byte, unknown kinds included, and the mark (`reread: true`) ends it, in
+  one atomic rename. The same transcripts give the same bytes.
+- **Left as it is**, and tried again after an hour (`COMPACT_FAILED_RETRY_MS`): a known item has no
+  transcripts among the roots; a folder, or a transcript written since the day began, cannot be read
+  or is gone since the listing; Claude Code keeps transcripts for less time (`cleanupPeriodDays`, 30 days
+  by default, `claudeCodeTranscriptDays`); a request the raw segment names is in no transcript; or,
+  with no raw segment, there would be fewer requests than before or no login was observed that day.
+
+**A reread day is read from its hourly file.** Its raw segment, kept 30 days, still holds the partial
+figures. So the model's load takes the harness use of a day with `reread` from the hourly file, also
+inside the last 48 h it otherwise reads raw, and a model loaded before the day was read again, by
+any process, is loaded anew at its next refresh.
+
+**Unknown hours.** Every hour of a day that is not complete is unknown, and so are the hours of the
+day in progress from where the reading stopped once that is over `USAGE_READ_FRESH_MS` ago
+(`unknownSpans`). The service sets them as `AllowanceState.unknown`; the pure model leaves them out of
+the tokens and of the hours in every rate, and out of the demand profile, level and variance, as it
+leaves out a censored hour (`allowance/unknown.ts`). Before the first recorded hour nothing is
+unknown. Only the Claude pool has them. An item the cursor or the day names and this process has no
+transcripts of keeps the day unknown: its use may be missing.
+
 ## The forecast history and its outcomes
 
 What the forecast predicted is kept beside what really happened, so the prediction can be measured.
@@ -376,7 +420,10 @@ the next sync; a segment that shrank is counted again from byte 0. One sync cons
 **One origin per day.** A day's usage comes from its raw segment whenever the store has seen that
 segment, and from its hourly rollups only when the raw segment was already gone at the first build.
 When retention unlinks a raw day later, the store keeps its raw-origin rows: the rollups are never
-added on top. Rows carry their file's day so a day resets as one unit.
+added on top. Rows carry their file's day so a day resets as one unit. The exception is a day whose
+transcripts were read again: its harness usage is dropped and taken from the hourly file
+(`syncRereadDay`), its proxied usage stays from the raw segment. No migration: `ledger_files` then has the
+day under both kinds.
 
 **Never fatal.** A file SQLite calls corrupt (`quick_check`, `SQLITE_CORRUPT`, `SQLITE_NOTADB`) is
 moved aside to `usage.db.corrupt` under `usage.db.lock` and rebuilt; a missing file is rebuilt; a
@@ -466,6 +513,10 @@ for an automatic row without one, `manual`. A move with no outcome row is `claud
 item-login row says claudish made it (cause `switch`), else `outside` (`?`, no claudish record:
 `/login` in Claude Code, or an older claudish that wrote no outcome rows). Outcome rows without an
 observed move and every `switch-refused` row are switches too.
+
+Hours whose use is not known come as time spans in `unknown` (absent when there is none), by the rule
+of the allowance report. Their cells have the dim `NO_DATA_MARK` (`╌`) in `active` and in every lane,
+the table prints `no data` for a local day with any of them, and the legend explains the mark.
 
 ## The `Strategy` interface
 
@@ -900,6 +951,13 @@ only the fallback with no ledger, and it adds the windows' use over ONE span (th
 summing each window's own average added a window opened two hours ago at its burst rate on top of
 the others (477M tok/h against 167M on a measured pool).
 
+Unknown hours ("The Claude pool's rows") are in neither the tokens nor the hours, so `burn.weekHours`
+is the known hours, and a span with too few of them has a null rate, never 0. The alerts then
+simulate the next longer span (`burnRates`). The week row keeps the label `last 7 days`: its span is
+the known hours plus the unknown ones. A dim line under the SPEED rows names the local days left out,
+up to three, else their count. One UTC day touches two local days in most time zones, so one missing
+day may name two.
+
 ### Where the forecast starts (`trajectory.startAccountId`)
 
 The paths start on the account the switching rule is sticky on (`stickyAccountOf`): `state.json`'s
@@ -932,6 +990,9 @@ on every report: `buildReport` builds `usage` unconditionally and MCP projects t
 - **No account.** Use no account is known to have served (rows with a null account) is in no
   account's cells: it goes out as sparse `[cell, tokens]` pairs in `noAccount`, only when there is any
   (`HourBucket.noAccountCu`). All cells of an hour then add up to the demand the rates are measured on.
+- **Unknown hours** go out as runs `[first cell, cells]` in `unknown`, only when there are any. The cells
+  still hold the part that was read; a reader must not take it for the hour's use. The chart gives
+  such a column the dim mark in place of a bar and leaves it out of its scale.
 - **Reader.** The NEXT SWITCH card's chart draws it, all accounts and `noAccount` summed, as the past beside
   `trajectory.hourly` when `evidence` is `partial` or `full`: both are then this machine's tokens per
   hour. The drops in `trajectory.historyByAccount` are not: on a measured pool they put 621.5M
