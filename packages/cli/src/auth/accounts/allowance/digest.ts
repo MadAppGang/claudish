@@ -17,6 +17,7 @@ import { accountViews, strongBetas, windowRates } from "./capacity.js";
 import { countsPercent, poolPace } from "./pool-pace.js";
 import { fnv1a32, fnvHex } from "./prng.js";
 import { evidenceOf, ledgerDays } from "./state.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountView,
   AllowanceConfig,
@@ -88,13 +89,16 @@ export function planKey(input: PlanInput): string {
  */
 export function closedHourDemandDigest(s: AllowanceState, now: Ms): string {
   const parts: string[] = [];
-  for (const b of s.demand) {
+  const use = tokenUse(s);
+  for (const b of use.demand) {
     if (b.hour + HOUR_MS > now) break;
     parts.push(`${b.hour}:${b.cu}:${b.censoredMinutes}`);
   }
   const openHour = Math.floor(now / HOUR_MS) * HOUR_MS;
-  if (s.censorOpenAt !== null && s.censorOpenAt < openHour) parts.push(`open:${s.censorOpenAt}`);
-  for (const span of s.unknown ?? []) parts.push(`unknown:${span.from}-${span.to}`);
+  if (use.censorOpenAt !== null && use.censorOpenAt < openHour) {
+    parts.push(`open:${use.censorOpenAt}`);
+  }
+  for (const span of use.unknown) parts.push(`unknown:${span.from}-${span.to}`);
   return fnvHex(parts.join(","));
 }
 

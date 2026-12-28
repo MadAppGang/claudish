@@ -12,6 +12,7 @@
  * Each answer is the one the direct scans gave, to float rounding.
  */
 
+import { tokenUse } from "./token-sources.js";
 import type { AccountId, AllowanceState, Ms, SessionKey } from "./types.js";
 
 const HOUR_MS = 3_600_000;
@@ -65,8 +66,7 @@ function firstCellFrom(cells: readonly Cell[], hour: Ms): number {
 
 export function servedIndexOf(s: AllowanceState): ServedIndex {
   const served = new Map<AccountId, Served>();
-  for (const [id, track] of Object.entries(s.accounts)) {
-    const list = track.served ?? [];
+  for (const [id, list] of Object.entries(tokenUse(s).served)) {
     const times: Ms[] = [];
     const cum: number[] = [0];
     for (const x of list) {

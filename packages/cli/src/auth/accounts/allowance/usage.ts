@@ -25,6 +25,7 @@
 
 import { USAGE_HOURS } from "./constants.js";
 import { hourOf } from "./state.js";
+import { tokenUse } from "./token-sources.js";
 import type { AllowanceState, Ms, UsageGrid } from "./types.js";
 
 const MINUTE_MS = 60_000;
@@ -36,9 +37,10 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
   const start = hourOf(now) - (cells - 1) * HOUR_MS;
   const end = start + cells * HOUR_MS;
   const cellOf = (at: Ms) => Math.floor((at - start) / HOUR_MS);
+  const use = tokenUse(s);
   const accounts = Object.values(s.accounts).map((a) => {
     const cu = new Array<number>(cells).fill(0);
-    for (const served of a.served) {
+    for (const served of use.served[a.id] ?? []) {
       if (served.at < start || served.at >= end) continue;
       const i = cellOf(served.at);
       cu[i] = (cu[i] ?? 0) + served.cu;
@@ -47,14 +49,14 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
   });
   const censoredMinutes = new Array<number>(cells).fill(0);
   const noAccountCu = new Array<number>(cells).fill(0);
-  for (const bucket of s.demand) {
+  for (const bucket of use.demand) {
     if (bucket.hour < start || bucket.hour >= end) continue;
     const i = cellOf(bucket.hour);
     noAccountCu[i] = (noAccountCu[i] ?? 0) + (bucket.noAccountCu ?? 0);
     if (bucket.censoredMinutes <= 0) continue;
     censoredMinutes[i] = Math.min(60, (censoredMinutes[i] ?? 0) + bucket.censoredMinutes);
   }
-  const open = s.censorOpenAt;
+  const open = use.censorOpenAt;
   if (open !== null) {
     const until = Math.min(now, end);
     for (let hour = Math.max(hourOf(open), start); hour < until; hour += HOUR_MS) {
@@ -64,8 +66,8 @@ export function usageByHour(s: AllowanceState, now: Ms, hours: number = USAGE_HO
       censoredMinutes[i] = Math.min(60, (censoredMinutes[i] ?? 0) + minutes);
     }
   }
-  const recorded = s.recordedFrom ?? s.demand[0]?.hour ?? null;
-  const unknown = (s.unknown ?? []).flatMap((span): [number, number][] => {
+  const recorded = use.recordedFrom ?? use.demand[0]?.hour ?? null;
+  const unknown = use.unknown.flatMap((span): [number, number][] => {
     const from = Math.max(span.from, start);
     const to = Math.min(span.to, end);
     return to > from ? [[cellOf(from), Math.ceil((to - from) / HOUR_MS)]] : [];

@@ -26,6 +26,7 @@
  */
 
 import { cuOf } from "./constants.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
   AccountTrack,
@@ -497,7 +498,7 @@ function prune(s: AllowanceState, cfg: AllowanceConfig): void {
 
 /** Days the ledger covers at `now`: from the first hour with demand, 0 with none. */
 export function ledgerDays(s: AllowanceState, now: Ms): number {
-  const first = s.demand[0];
+  const first = tokenUse(s).demand[0];
   return first ? Math.max(0, (now - first.hour) / DAY_MS) : 0;
 }
 

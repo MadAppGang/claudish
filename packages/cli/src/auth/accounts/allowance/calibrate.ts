@@ -32,6 +32,7 @@
  */
 
 import { classifySemantics, epochOf } from "./semantics.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
   AccountTrack,
@@ -144,10 +145,10 @@ function coverageGated(cfg: Pick<AllowanceConfig, "provider">): boolean {
 }
 
 /** cu served in (t0, t1], by prefix sums over the account's served list. */
-function cuCounter(track: AccountTrack): (t0: Ms, t1: Ms) => number {
-  const times = track.served.map((s) => s.at);
+function cuCounter(served: readonly { at: Ms; cu: number }[]): (t0: Ms, t1: Ms) => number {
+  const times = served.map((s) => s.at);
   const cum: number[] = [0];
-  for (const s of track.served) cum.push((cum[cum.length - 1] ?? 0) + s.cu);
+  for (const s of served) cum.push((cum[cum.length - 1] ?? 0) + s.cu);
   // Number of entries with at ≤ t.
   const upTo = (t: Ms) => {
     let lo = 0;
@@ -449,7 +450,7 @@ function ownCalibration(
   track: AccountTrack,
   cfg: AllowanceConfig
 ): OwnCalibration {
-  const cuBetween = cuCounter(track);
+  const cuBetween = cuCounter(tokenUse(state).served[track.id] ?? []);
   const covers = coverageOf(state, track.id, cfg);
   const refAt = state.lastAt ?? 0;
   const windows: Record<WindowKey, WindowCalibration> = {};

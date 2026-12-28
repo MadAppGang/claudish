@@ -26,6 +26,7 @@
  */
 
 import { evidenceOf, hourOf } from "./state.js";
+import { type TokenSource, tokenUse } from "./token-sources.js";
 import type {
   AllowanceConfig,
   AllowanceState,
@@ -110,7 +111,7 @@ function censorWeight(minutes: number): number {
 }
 
 /** Censored minutes of `[from, to)` inside a still-open interval. */
-function openCensorMinutes(s: AllowanceState, from: Ms, to: Ms): number {
+function openCensorMinutes(s: Pick<TokenSource, "censorOpenAt">, from: Ms, to: Ms): number {
   if (s.censorOpenAt === null) return 0;
   const start = Math.max(from, s.censorOpenAt);
   return to > start ? (to - start) / MINUTE_MS : 0;
@@ -118,19 +119,20 @@ function openCensorMinutes(s: AllowanceState, from: Ms, to: Ms): number {
 
 /** Every hour from the ledger's first to the one before `hourOf(now)`, zero-filled. */
 export function closedHours(s: AllowanceState, now: Ms, cal: Calendar): HourPoint[] {
-  const first = s.demand[0];
+  const use = tokenUse(s);
+  const first = use.demand[0];
   if (!first) return [];
   const local = localHourFn(cal);
   const end = hourOf(now);
-  const byHour = new Map(s.demand.map((b) => [b.hour, b]));
+  const byHour = new Map(use.demand.map((b) => [b.hour, b]));
   const out: HourPoint[] = [];
   for (let hour = first.hour; hour < end; hour += HOUR_MS) {
     const b = byHour.get(hour);
     const minutes = Math.min(
       60,
-      Math.max(b?.censoredMinutes ?? 0, openCensorMinutes(s, hour, hour + HOUR_MS))
+      Math.max(b?.censoredMinutes ?? 0, openCensorMinutes(use, hour, hour + HOUR_MS))
     );
-    const weight = isUnknownHour(s, hour) ? 0 : censorWeight(minutes);
+    const weight = isUnknownHour(use, hour) ? 0 : censorWeight(minutes);
     out.push({ hour, cu: b?.cu ?? 0, weight, ...local(hour) });
   }
   return out;
@@ -384,18 +386,19 @@ function spanRate(
   minH: number
 ): { rate: number; hours: number } | null {
   const from = now - spanH * HOUR_MS;
-  const first = s.recordedFrom ?? s.demand[0]?.hour ?? null;
+  const use = tokenUse(s);
+  const first = use.recordedFrom ?? use.demand[0]?.hour ?? null;
   if (first === null) return null;
   const begin = Math.max(first, from);
-  const covered = Math.min(spanH, (now - begin - unknownMs(s, begin, now)) / HOUR_MS);
+  const covered = Math.min(spanH, (now - begin - unknownMs(use, begin, now)) / HOUR_MS);
   if (!(covered >= minH)) return null;
   // The ledger keeps hours. An hour that began before the span counts for the part of it inside
   // the span, as if spread evenly over the hour; counted whole, the 2-hour rate would carry up
   // to a whole extra hour and fall by it in one step at the next hour. The current hour's tokens
   // all came before `now`, so it counts whole.
   let total = 0;
-  for (const b of s.demand) {
-    if (!(b.hour + HOUR_MS > from && b.hour < now) || isUnknownHour(s, b.hour)) continue;
+  for (const b of use.demand) {
+    if (!(b.hour + HOUR_MS > from && b.hour < now) || isUnknownHour(use, b.hour)) continue;
     total += b.hour < from ? b.cu * ((b.hour + HOUR_MS - from) / HOUR_MS) : b.cu;
   }
   return { rate: total / covered, hours: covered };
@@ -438,11 +441,12 @@ export function rateSpans(s: AllowanceState, now: Ms): RateSpans {
  * as the span's start moves through its oldest hour.
  */
 export function demandDigest(s: AllowanceState, now: Ms): { short: number; long: number } {
+  const use = tokenUse(s);
   const sum = (spanH: number) => {
     const from = now - spanH * HOUR_MS;
     let total = 0;
-    for (const b of s.demand) {
-      if (b.hour + HOUR_MS > from && b.hour < now && !isUnknownHour(s, b.hour)) total += b.cu;
+    for (const b of use.demand) {
+      if (b.hour + HOUR_MS > from && b.hour < now && !isUnknownHour(use, b.hour)) total += b.cu;
     }
     return total;
   };
@@ -467,7 +471,7 @@ export function burnRates(
   _cfg: AllowanceConfig
 ): BurnRates {
   const r = rateSpans(s, now);
-  if (!s.unknown?.length) return { long: r.long ?? 0, short: r.short ?? 0 };
+  if (tokenUse(s).unknown.length === 0) return { long: r.long ?? 0, short: r.short ?? 0 };
   const long = r.long ?? r.week ?? 0;
   return { long, short: r.short ?? long };
 }

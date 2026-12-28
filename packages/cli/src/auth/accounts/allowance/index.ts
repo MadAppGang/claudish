@@ -112,6 +112,7 @@ export {
   reportedUse,
 } from "./reported-use.js";
 export { classifySemantics, epochOf } from "./semantics.js";
+export { type TokenSource, mergeSources, tokenSources, tokenUse } from "./token-sources.js";
 export {
   gridBuckets,
   type SimDecision,

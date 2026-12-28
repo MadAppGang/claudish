@@ -22,9 +22,9 @@
 
 import { calibration, isStrong, liveTracks } from "./calibrate.js";
 import { classifySemantics } from "./semantics.js";
+import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
-  AccountTrack,
   AccountView,
   AllowanceConfig,
   AllowanceState,
@@ -79,7 +79,7 @@ function resetInferred(
  * hourly. Without β everything is spread uniformly.
  */
 function slidingWindow(
-  track: AccountTrack,
+  served: readonly { at: Ms; cu: number }[],
   base: Omit<ViewWindow, "remaining" | "resetAt" | "provenance" | "rejected" | "releases">,
   head: { at: Ms; usedFraction: number; rejected: boolean },
   beta: Estimate | undefined,
@@ -99,7 +99,7 @@ function slidingWindow(
   const releases: { at: Ms; amount: number }[] = [];
   let local = 0;
   if (beta) {
-    for (const s of track.served) {
+    for (const s of served) {
       if (s.at <= head.at - L || s.at > head.at) continue;
       const amount = beta.value * s.cu;
       local += amount;
@@ -151,7 +151,7 @@ export function accountView(
     };
     const beta = cal.beta[w.key];
     if (semantics === "sliding") {
-      windows.push(slidingWindow(track, base, head, beta, now));
+      windows.push(slidingWindow(tokenUse(state).served[account] ?? [], base, head, beta, now));
     } else if (head.resetAt !== null && head.resetAt <= now) {
       windows.push(resetInferred(base, head.resetAt, now, driftPerHour(beta, cal.externalPerHour)));
     } else {
