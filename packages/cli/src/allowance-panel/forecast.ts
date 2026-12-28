@@ -243,7 +243,7 @@ function activeLight(
     columns
   );
   if (head === null) return null;
-  const fast = pace !== null && safe !== null && safe > 0 && pace > safe;
+  const fast = pace !== null && safe !== null && pace > safe;
   const color = fast ? verdictColor(paceVerdict(pace, safe), c) : profileColor(account, c);
   return { account, head, color };
 }

@@ -32,15 +32,15 @@ export function isSpending(rate: number | null | undefined): rate is number {
 
 /**
  * How far the light moves per frame, in cells: STEP_AT_SAFE at the safe pace, in proportion to
- * the rate against it, within STEP_MIN..STEP_MAX. Without a safe pace a spending rate moves at
- * STEP_AT_SAFE. 0 while nothing is spent.
+ * the rate against it, within STEP_MIN..STEP_MAX: STEP_MAX for any use at a safe pace of 0.
+ * Without a safe pace a spending rate moves at STEP_AT_SAFE. 0 while nothing is spent.
  */
 export function spendStep(
   rate: number | null | undefined,
   safe: number | null | undefined
 ): number {
   if (!isSpending(rate)) return 0;
-  const pace = typeof safe === "number" && Number.isFinite(safe) && safe > 0 ? rate / safe : 1;
+  const pace = typeof safe === "number" && Number.isFinite(safe) && safe >= 0 ? rate / safe : 1;
   return Math.min(STEP_MAX, Math.max(STEP_MIN, STEP_AT_SAFE * pace));
 }
 
