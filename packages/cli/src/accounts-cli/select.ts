@@ -23,6 +23,7 @@ import type {
 } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
+import { loginsEndingNotice } from "./login-renewal.js";
 import {
   type CellStyle,
   LOG_IN_AGAIN,
@@ -321,6 +322,7 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           })
         : refreshed.rows.map(screenAccountOf);
       const event = refreshed.events[refreshed.events.length - 1];
+      const loginsEnding = loginsEndingNotice(refreshed.rows, Date.now());
       return {
         kind: "frame",
         frame: {
@@ -330,6 +332,7 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           ...(event === undefined ? {} : { event }),
           ...(refreshed.alert ? { alert: refreshed.alert } : {}),
           ...(panel?.kind === "failed" ? { panelFailure: panel.reason } : {}),
+          ...(loginsEnding === undefined ? {} : { loginsEnding }),
           ...(refreshed.early ? { early: true as const } : {}),
           ...(refreshed.forecastWanted ? { forecastWanted: true as const } : {}),
           ...(lastView && lastAt !== null ? { forecastAt: lastAt } : {}),
@@ -373,6 +376,7 @@ export async function openAutoSwitch(input: {
   const follow = input.live.followState
     ? await input.live.followState().catch(() => undefined)
     : undefined;
+  const loginsEnding = loginsEndingNotice(input.rows, Date.now());
   return runAutoSwitchScreen({
     title: autoSwitchTitle(input.entry.key),
     live: autoSwitchSourceFor(input.live),
@@ -383,6 +387,7 @@ export async function openAutoSwitch(input: {
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.pending === undefined ? {} : { pending: input.pending }),
     ...(input.add === true ? { add: true } : {}),
+    ...(loginsEnding === undefined ? {} : { loginsEnding }),
   });
 }
 

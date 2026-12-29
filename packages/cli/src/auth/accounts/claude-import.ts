@@ -887,6 +887,10 @@ export class ClaudeAccountImport {
             await this.state.commitOwnership(
               (doc) => {
                 const gone = adoptItem(doc, binding, r.id, gateSet, fingerprints.access, kept);
+                const ends = login.oauth.refreshTokenExpiresAt;
+                const adopted = claudeAccountNode(doc, r.id);
+                if (typeof ends === "number" && Number.isFinite(ends)) adopted.loginEndsAt = ends;
+                else delete adopted.loginEndsAt;
                 if (release) {
                   const node = claudeAccountNode(doc, release.id);
                   node.owner = "claudish";

@@ -23,6 +23,7 @@ import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./
 import { AccountCancelled, AccountCommandError } from "./errors.js";
 import type { AccountCommand } from "./grammar.js";
 import { accountHelp } from "./help.js";
+import { renewEndingLogins } from "./login-renewal.js";
 import { openAccountSelector } from "./selector-gate.js";
 import { LOG_IN_AGAIN } from "./views/account-table.js";
 
@@ -310,6 +311,7 @@ async function withProvider(
   }
 
   if (command.verb === "login" || command.verb === "add") {
+    if (command.ending) return ok(await renewEndingLogins(backend, { fromHarness: false }));
     if (command.fromClaudeCode) {
       return ok(
         await backend.signIn(command.account === undefined ? {} : { newLabel: command.account }, {
@@ -845,6 +847,20 @@ async function inScreen(
         }
         const fresh = current.find((r) => !before.some((b) => b.id === r.id));
         if (fresh) focusId = fresh.id;
+        continue;
+      }
+      if (choice.kind === "renew") {
+        // The logins run in their dialog with the screen closed, one after another.
+        const ran = await runChosen(command, () =>
+          renewEndingLogins(backend, inDialog(deps, "login", entry))
+        );
+        record(ran);
+        line = actionLine(ran);
+        try {
+          current = await backend.rows();
+        } catch {
+          /* the screen keeps the rows it had until its refresh reads them */
+        }
         continue;
       }
       if (choice.kind === "use") {

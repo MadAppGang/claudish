@@ -4,6 +4,7 @@
  * before a prompt, a browser, a lock or a store is touched.
  *
  *   login|add [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
+ *   login     claude --ending   (renew every login that ends soon, one after another)
  *   remove    [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
  *   switch    [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
  *   autoswitch [claude]   (the auto-switch screen; claude when no provider is named)
@@ -33,6 +34,8 @@ export interface AccountCommand {
   enable: boolean;
   rename?: string;
   fromClaudeCode: boolean;
+  /** `login claude --ending`: renew every login that ends soon. */
+  ending?: true;
   yes: boolean;
   disable: boolean;
   deleteFile: boolean;
@@ -73,7 +76,7 @@ const VALUE_FLAGS: Record<AccountVerb, readonly string[]> = {
 
 /** Flags that stand alone, per verb. */
 const SWITCH_FLAGS: Record<AccountVerb, readonly string[]> = {
-  login: ["--enable", "--from-claude-code"],
+  login: ["--enable", "--from-claude-code", "--ending"],
   add: ["--enable", "--from-claude-code"],
   remove: ["--yes", "--disable", "--delete-file"],
   switch: ["--yes", "--resume"],
@@ -205,6 +208,14 @@ export function parseAccountArgv(argv: readonly string[]): ParsedAccountArgv {
       const rename = values.get("--rename");
       if (rename !== undefined) command.rename = rename;
       command.fromClaudeCode = flags.has("--from-claude-code");
+      if (flags.has("--ending")) {
+        if (entry?.key !== "claude")
+          return refuse("--ending works with claude only: claudish login claude --ending");
+        if (named || command.enable || rename !== undefined || command.fromClaudeCode) {
+          return refuse("Use --ending on its own: claudish login claude --ending");
+        }
+        command.ending = true;
+      }
       if (entry?.accounts === "single" && (command.enable || rename !== undefined)) {
         return refuse(`${entry.key} keeps one login and takes no account name.`);
       }

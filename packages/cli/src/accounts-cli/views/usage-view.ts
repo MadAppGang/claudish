@@ -39,6 +39,9 @@ import {
   accountTable,
 } from "./account-table.js";
 
+/** Renews every login that ends soon, one after another. */
+const RENEW_LOGINS_COMMAND = "claudish login claude --ending";
+
 /** The selection strategy a pool has unless its config names another. */
 const DEFAULT_STRATEGY = "sticky";
 
@@ -197,12 +200,17 @@ export function tableRowOf(
 
 /**
  * The one thing the user must do about an account, as a command, or undefined
- * when nothing is needed: log in again, finish a switch, or repair the state file.
+ * when nothing is needed: log in again, finish a switch, repair the state file,
+ * or renew a login that ends soon.
  */
 export function problemOf(view: AccountView): string | undefined {
   if (view.status === "needs-login") return `Log in again: ${view.loginCommand}`;
   const command = view.ownership?.command;
-  if (!command) return undefined;
+  if (!command) {
+    return view.loginEnds
+      ? `${view.loginEnds.text}. Log in again: ${RENEW_LOGINS_COMMAND}`
+      : undefined;
+  }
   if (command.startsWith("claudish switch")) return `Finish the switch: ${command}`;
   if (command.startsWith("claudish add")) return `Add it from Claude Code: ${command}`;
   if (command.startsWith("claudish")) return `Log in again: ${command}`;
@@ -355,6 +363,10 @@ export function poolJson(
                 : {}),
               exhaustedUntil: row.state.exhaustedUntil ?? null,
               needsReauth: row.state.needsReauth ?? null,
+              // Known for a Claude account once its login was read.
+              ...(row.state.loginEndsAt !== undefined
+                ? { loginEndsAt: row.state.loginEndsAt }
+                : {}),
               blocker: row.blocker?.kind ?? null,
               // Claude accounts only: who may refresh it, and the item Claude Code holds it in.
               ...(row.holder ? { holder: row.holder } : {}),

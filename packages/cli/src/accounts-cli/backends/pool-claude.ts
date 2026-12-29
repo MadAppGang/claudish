@@ -578,7 +578,8 @@ async function confirmAfterChange(
 async function harnessLogin(
   deps: ClaudeBackendDeps,
   label: string | undefined,
-  runLogin?: LoginRunner
+  runLogin?: LoginRunner,
+  note?: string
 ) {
   const interactive =
     deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
@@ -597,9 +598,10 @@ async function harnessLogin(
     ...(runLogin ? { runLogin, askLabel: async (offered: string) => offered } : {}),
     ...deps.login,
   };
-  const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run(
-    label === undefined ? {} : { label }
-  );
+  const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run({
+    ...(label === undefined ? {} : { label }),
+    ...(note === undefined ? {} : { note }),
+  });
   const {
     askLabel: _askLabel,
     confirm: _confirm,
@@ -681,7 +683,18 @@ async function followItemLogin(
         fields.boundAccess === access
     );
     if (unchanged) {
-      observe(rows.some((row) => row.id === unchanged[0]) ? unchanged[0] : null);
+      const held = rows.find((row) => row.id === unchanged[0]);
+      observe(held ? held.id : null);
+      // Claude Code refreshes this login, so claudish learns when it ends only here.
+      const store = await stateOf(handoff);
+      const ref = {
+        provider: "native-anthropic" as const,
+        id: unchanged[0],
+        label: held?.label ?? "",
+      };
+      if (held && store.noteLoginEnds(ref, item?.oauth?.refreshTokenExpiresAt)) {
+        await store.flush();
+      }
       return [];
     }
     // The row held in this item before: a login for another account is one Claude Code got by
@@ -1596,7 +1609,8 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
       translated(async () => {
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
         // A named row or a new name alike: Claude Code's own login, then read.
-        return harnessLogin(deps, "ref" in target ? undefined : target.newLabel, o.runLogin);
+        const label = "ref" in target ? undefined : target.newLabel;
+        return harnessLogin(deps, label, o.runLogin, o.note);
       }),
     edit: (ref, change) =>
       translated(() =>

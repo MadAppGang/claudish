@@ -606,6 +606,7 @@ taken before the lock, under which one process's usage write erases another's ex
 | `usage` | newest `observedAt` wins |
 | `exhaustedUntil` | `max(existing, incoming)`; a clear removes only a mark it had seen; on a tie a reported reset beats an estimate. `exhaustedAt` records when the mark was decided (on a tie the later decision; absent on a mark an older claudish wrote) |
 | `loginAt` | `max(existing, incoming)`, epoch ms, written by a login in ONE write (`recordLogin`) that also clears the exhaustion mark the login saw before the browser opened. A `usage` snapshot, quota observation or exhaustion mark observed or decided at or before it is ignored when it arrives later, and removed when it reached the file first (`exhaustedAt` at or before `loginAt`), so another process's pre-login evidence never survives a login in either order. A mark with no `exhaustedAt` goes only through the clear of the mark the login saw |
+| `loginEndsAt` | `max(existing, incoming)`, epoch ms: when the stored login ends (the vendor's end of its refresh token). Noted by `TokenManager.getAccessToken` from the stored record on every read, refreshed or not, and by `followItemLogin` from Claude Code's item for the account it holds (`noteLoginEnds`; a known date writes nothing). An adoption's `commitOwnership` replaces it, or removes it when the adopted login names no end. A date, never a secret: the views read it here, so showing it never reads the Keychain |
 | `needsReauth` | set by the gate holder only; a generation-bounded clear keeps a newer failure; a self-heal clear removes only a mark about the material it saw replaced |
 | `owner`, `handoff` | compare-and-set on the previous value |
 | `follow`, `lastFollow`, `followSuspended` (Claude provider node) | compare-and-set through `commitFollow`, under the same lock and deadline as `commitOwnership`; a change decided on a claim that moved meanwhile throws `FollowConflictError` |
@@ -1958,7 +1959,7 @@ the mitigations.
 Every provider whose login claudish keeps answers the same six verbs (`accounts-cli/`):
 
 ```
-claudish login  [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
+claudish login  [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code] | --ending
 claudish add    [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
 claudish remove [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
 claudish switch [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
@@ -2010,6 +2011,18 @@ is added. `claude` with no row Claude Code holds adopts Claude Code's login (wha
 `remove --disable` keeps the row but skips it. The dispatcher (`accounts-cli/dispatch.ts`) resolves
 the name to a generated id against the rows before the management runs, so each management command
 receives an id.
+
+**Logins that end soon.** From `LOGIN_ENDS_SOON_MS` (3 days) before `loginEndsAt`, `accountView`
+sets `loginEnds` on an enabled account, and its row says ``Login ends Thu 20:00. Log in again:
+claudish login claude --ending`` (`Login ended` once past), the active account's too; a row that
+says `log in again` says only that. `login claude --ending` (`accounts-cli/login-renewal.ts`) signs
+in to each such account in turn: the first to end first, the active one last, because every sign-in
+makes its account active, and running sessions follow it. Before each browser sign-in it names the
+account to sign in to (`note`). It reads the rows again before each one, so an account renewed by a
+browser that was signed in to it is skipped, and the one it was meant for is reported as not
+renewed. A cancel or a failure stops the run and keeps the logins already renewed. At the end it
+switches back to the account that was active, when that is not the active one; never after an
+unknown outcome (exit 3). It needs a terminal, as every Claude login does.
 
 **No account named.** With a terminal on stdin and stdout the selector opens. Without one, the
 command is refused before any browser, lock or store, exit 2, with the accounts it could take:
@@ -2186,7 +2199,7 @@ the single logins, `usage` and every `--json` path are unchanged.
   and the screen reopens on it (on the account in use the screen offers no `⏎`; the dispatcher
   still says ``<name> is already active.`` if one arrives), `a` (offered when
   `loginDecidesAccount`) runs the selector's add (`signIn` in the `add <provider>` dialog) and
-  the screen reopens on the row it added, and
+  the screen reopens on the row it added, `l` (while logins end soon; the notice line says how many) runs the `--ending` renewal in the login dialog and the screen reopens, and
   Ctrl+C leaves the command. The screen is a switcher of kind `autoswitch` (§ One switcher):
   `inScreen` claims the lease when the screen opens and stops it in a `finally` (esc,
   Ctrl+C, an error). `f` off, once written, stops it too, so another session may take the
@@ -2810,6 +2823,7 @@ on. They are data facts, read by claudish from no binary: Claude Code is a black
 | Refresh trigger | on demand only, when `now + 300000 >= expiresAt` (5 min before expiry); no timer | Phase 4 |
 | Item cache | item reads are cached 30 s. A running session adopts a changed item at its next request once its 30 s item cache has expired; a 401 or the near-expiry check re-reads at once. An idle session adopts nothing until it sends a request While `.credentials.json` exists (MCP logins), that happens only after the file gets a new date (measured on 2.1.358, `keychain.md` § Claude Code's login item); `announceItemChange` gives it one after every item write. | Phase 4 |
 | Refresh result | stores `refreshTokenExpiresAt`; keeps the old refresh token when the response carries none | Phase 4 |
+| Login lifetime | 30 days from the browser login, fixed: `refreshTokenExpiresAt`. A refresh returns a new access token (`expires_in` 28800) and a new refresh token, and does NOT move the end: one real refresh on 2026-12-29 answered 200 with `refresh_token_expires_in` 180767, which is the stored end within 1 s. Measured on one account; whether the server refuses a refresh after that date was not tested. Both tokens are opaque strings, not JWTs | `refreshedHarness` keeps the earlier end; `loginEndsAt` in `state.json`; renewed only by a browser login (`login claude --ending`) |
 | Authorize | subscription `https://claude.com/cai/oauth/authorize`; console `https://platform.claude.com/oauth/authorize` | not used: claudish runs no login of its own (`add`/`login claude` run `claude auth login --claudeai`) |
 | Token | `https://platform.claude.com/v1/oauth/token` | Phase 3 |
 | Usage read (static, 2.1.331 to 2.1.333; no answer observed) | `GET https://api.anthropic.com/api/oauth/usage?skip_spend=1` (Claude Code's `windows` read; `fetchUtilization` sends it on its first-party client, default host `BASE_API_URL`, default auth), headers `Authorization: Bearer <access token>`, `anthropic-beta: oauth-2025-04-20` (the default auth of a claude.ai login), `Content-Type: application/json`, timeout 5000 ms. Answer: an object keyed by window (`five_hour`, `seven_day`, `seven_day_oauth_apps`, `seven_day_opus`, `seven_day_sonnet`, `extra_usage`, …); a window is `{utilization, resets_at}`, both nullable, `utilization` the percentage used 0 to 100 (its schema says "Percentage of the window used, 0-100."), `resets_at` ISO 8601 | `CLAUDE_OAUTH_USAGE_URL`, `CLAUDE_OAUTH_BETA`, `CLAUDE_USAGE_WINDOWS`, `fetchClaudeUsage` |
