@@ -959,3 +959,89 @@ describe("#1963 (review 25/12): the OpenAI ingress — a hub answer stays the hu
     });
   });
 });
+
+// ---- #2052: the ledger plane is the one the request was ADMITTED on ----------
+
+describe("#2052 — a request in flight across a relay mode change still writes its line", () => {
+  test("routed AUTONOMOUS, the hub recovers MID-STREAM (snapshot → nominal): one line, relay autonomous", async () => {
+    // The measured loss (ai-01, 27/12 16:31Z): a request admitted on the
+    // AUTONOMOUS seat and still streaming when the deep probe brings the hub
+    // back. The line was decided at the write time from the then-current mode,
+    // so the recovery swallowed it — the relay under-counted exactly the
+    // traffic it had served alone.
+    hopAnswer = healthySSE;
+    let release!: () => void;
+    hopGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const port = await spinRelay(false);
+    setRelayModeSnapshot({ mode: "autonomous", downTrigger: "forward-connect" });
+    const pending = ask(port, { stream: true });
+
+    // The hop has been asked (the local serve is in flight).
+    const deadline = Date.now() + 5000;
+    while (hopAuth.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(hopAuth).toHaveLength(1);
+    // The seat recovers while THIS request is in flight: the real flip — the
+    // liveness the route reads and the plane snapshot both say nominal again.
+    if (activeRelay) activeRelay.alive = true;
+    setRelayModeSnapshot({ mode: "nominal", downTrigger: "" });
+    release();
+    const answer = await pending;
+
+    expect(answer.status).toBe(200);
+    expect(answer.text).toContain("Hello from the local hop.");
+    const lines = await ledgerLines(1);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      relay: "autonomous",
+      status: "ok",
+      final: true,
+      model_req: MODEL,
+    });
+  });
+
+  test("a NOMINAL seat whose forward fell through writes its locally served line, relay local", async () => {
+    // Routed while alive: the forward IS attempted, dies on the dead port, and
+    // the request falls through to the local pipeline — served by THIS seat.
+    // Its plane is `local` (nominal seat, local answer), not the hub's.
+    hopAnswer = healthySSE;
+    const port = await spinRelay(true);
+    const answer = await ask(port);
+
+    expect(forwards.length).toBeGreaterThan(0);
+    expect(answer.status).toBe(200);
+    const lines = await ledgerLines(1);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ relay: "local", status: "ok", final: true, model_req: MODEL });
+  });
+
+  test("a NOMINAL forward the hub answers writes NO line on the seat — the hub captures, never a duplicate", async () => {
+    hubAnswer = () =>
+      new Response(
+        JSON.stringify({
+          type: "message",
+          id: "msg_hub",
+          role: "assistant",
+          model: MODEL,
+          content: [{ type: "text", text: "Hello from the hub." }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 5, output_tokens: 3 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    const port = await spinRelay(true);
+    const answer = await ask(port);
+
+    expect(forwards).toHaveLength(1);
+    expect(answer.status).toBe(200);
+    expect(answer.text).toContain("Hello from the hub.");
+    // Let any late write settle: the ledger stays empty on this seat.
+    await new Promise((r) => setTimeout(r, 200));
+    const until = Date.now() + 2000;
+    while (!__usageLedgerIdle() && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+    expect(readLedger()).toHaveLength(0);
+  });
+});

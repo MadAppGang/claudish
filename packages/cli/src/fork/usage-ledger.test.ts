@@ -51,6 +51,7 @@ import {
   deriveSession8,
   deriveSubagentFlag,
   endUpstreamAttempt,
+  noteRelayPlane,
   producedResponse,
   resolveUsageLedgerDir,
   retainIdentity,
@@ -930,6 +931,104 @@ describe("#1697 pin 5 — a NOMINAL relay seat writes nothing", () => {
     serve();
     await waitIdle();
     expect(readLines().map((l) => l.relay)).toEqual(["autonomous", "hub"]);
+  });
+});
+
+// ---- #2052 — the plane is stamped at ADMISSION, never read at the write ------------
+
+describe("#2052 — a request in flight across a relay mode change keeps its plane", () => {
+  test("admitted AUTONOMOUS, the seat recovers to NOMINAL before the write: the line is written, relay autonomous", async () => {
+    const id = identity();
+    retainIdentity(id);
+    noteRelayPlane(id.req_n, "autonomous");
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    // The recovery lands while the attempt is in flight — the write-time
+    // snapshot now says nominal (the pin-5 gate would have swallowed the line).
+    setRelayModeSnapshot({ mode: "nominal", downTrigger: "" });
+    endUpstreamAttempt(id.req_n, OK_END);
+    const res = jsonResponse(200);
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res);
+    await waitIdle();
+    const lines = readLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      req_n: id.req_n,
+      final: true,
+      relay: "autonomous",
+      status: "ok",
+    });
+  });
+
+  test("a handed stream that ends after the recovery writes its line at its end point, plane autonomous", async () => {
+    const id = identity();
+    retainIdentity(id);
+    noteRelayPlane(id.req_n, "autonomous");
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    const res = sseResponse();
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res); // handed: not ended yet
+    setRelayModeSnapshot({ mode: "nominal", downTrigger: "" });
+    endUpstreamAttempt(id.req_n, OK_END); // the stream's own end point
+    await waitIdle();
+    const lines = readLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ req_n: id.req_n, final: true, relay: "autonomous" });
+  });
+
+  test("served locally on a NOMINAL seat (forward fell through, loop-back): relay local — the two routing modes share the word", async () => {
+    for (const mode of ["forward-fell-through", "loop-back"] as const) {
+      const id = identity();
+      retainIdentity(id);
+      noteRelayPlane(id.req_n, mode);
+      beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+      endUpstreamAttempt(id.req_n, OK_END);
+      const res = jsonResponse(200);
+      producedResponse(id.req_n, res);
+      answeredRequest(id.req_n, res);
+    }
+    await waitIdle();
+    const lines = readLines();
+    expect(lines).toHaveLength(2);
+    expect(lines.map((l) => l.relay)).toEqual(["local", "local"]);
+  });
+
+  test("no relay upstream (null): hub — the stamp names the hub as the write-time word did", async () => {
+    const id = identity();
+    retainIdentity(id);
+    noteRelayPlane(id.req_n, null);
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    endUpstreamAttempt(id.req_n, OK_END);
+    const res = jsonResponse(200);
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res);
+    await waitIdle();
+    expect(readLines().map((l) => l.relay)).toEqual(["hub"]);
+  });
+
+  test("the FIRST stamp stands; an unknown request number and an undefined number are no-ops", async () => {
+    const id = identity();
+    retainIdentity(id);
+    noteRelayPlane(id.req_n, "autonomous");
+    noteRelayPlane(id.req_n, null); // a later, different decision cannot relabel it
+    expect(() => noteRelayPlane(id.req_n + 500_000, "loop-back")).not.toThrow();
+    expect(() => noteRelayPlane(undefined, "autonomous")).not.toThrow();
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    endUpstreamAttempt(id.req_n, OK_END);
+    const res = jsonResponse(200);
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res);
+    await waitIdle();
+    expect(readLines().map((l) => l.relay)).toEqual(["autonomous"]);
+  });
+
+  test("an unstamped line (no admitted request) keeps the write-time gate: nominal stays silent", async () => {
+    // Pin 5's contract from the other side: the gate now covers only lines
+    // nothing stamped at admission.
+    setRelayModeSnapshot({ mode: "nominal", downTrigger: "" });
+    endUpstreamAttempt(undefined, OK_END); // orphan: no request number at all
+    await waitIdle();
+    expect(ledgerFiles()).toEqual([]);
   });
 });
 

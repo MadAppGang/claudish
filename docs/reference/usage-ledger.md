@@ -119,11 +119,13 @@ The ledger joins on the request number **keyed to the request object** at ingest
 |---|---|
 | `hub` | no relay configured in this process — the hub, **and a plain local proxy** (`claudish serve` on a workstation), which the process alone cannot distinguish |
 | `autonomous` | the seat serves locally because the relay flipped |
-| `local` | reserved for a NOMINAL seat — **unreachable**: a nominal seat writes nothing (§9) |
+| `local` | a **NOMINAL** seat that answered locally — a forward that fell through, or a loop-back (#2052) |
+
+**The plane is stamped at ADMISSION, never read at the write (#2052).** The route reads the relay decision once, before its relay branch, and hands it to the ledger (`noteRelayPlane(reqN, relayLocalAnswerMode(c))`): `"autonomous"` → `autonomous`; `"forward-fell-through"` or `"loop-back"` → `local`; no local answer (the hub, a plain seat, or a NOMINAL forward) → `hub`. The first stamp stands. `enqueueLine` then uses the stamp for both the word and the gate: a request admitted on an AUTONOMOUS seat writes the line it earned even if the seat has recovered to NOMINAL by the time its stream ends, and a locally served fall-through on a NOMINAL seat writes `local` instead of being suppressed. Before #2052, both were read from the mailbox at WRITE time: measured on ai-01 (27/12), 9 of 73 request captures across an AUTONOMOUS episode had no ledger line. Only an **unstamped** line (an orphan attempt with no `req_n`, or a caller that never went through the route) still falls back to the write-time snapshot — the §9 gate below is that fallback.
 
 ## 9. What writes NO line
 
-- a **NOMINAL** relay seat (the hub captures; `createResponseCapture(..., enabled=false)` is a NOOP and the enqueue gate refuses as a second lock);
+- a **NOMINAL** relay **forward** (the hub captures; `createResponseCapture(..., enabled=false)` is a NOOP and an unstamped enqueue is refused as a second lock). A NOMINAL seat that is DRIVEN to answer locally — the forward fell through — does write, with `relay: "local"` (§8);
 - any process where neither directory variable resolves, or where `CLAUDISH_USAGE_LEDGER=0`;
 - a lane-budget refusal and a malformed-body `400` — both answer **before** ingestion, so there is no `req_n` to join;
 - `/v1/messages/count_tokens` (forwarded natively, no parser);
@@ -134,13 +136,14 @@ The ledger joins on the request number **keyed to the request object** at ingest
 
 The writer is a **single serialized async queue**: one drain loop, every append awaited before the next is issued, the leading same-file run batched into one `appendFile` (`MAX_QUEUE` 10000). Nothing is written synchronously on the hot path; every failure is counted (`dropped`/`lastError`) and swallowed. An unwritable directory never stops a stream and never throws into the pipeline.
 
-Tests (all three files green together; 70 tests):
+Tests (all three files green together; 88 tests):
 
 | file | what it pins |
 |---|---|
-| `packages/cli/src/fork/usage-ledger.test.ts` | pins 1, 4 (line shape), 5 (nominal writes nothing), 6 (kill switch), 7 (unwritable dir, sink rejection, full queue), 9 (200 concurrent `done()` → 200 valid lines, no interleaving), the usage rule, the key order, the join key, the derivations, the location rules; plus the **status table** (21 real close paths), the **two memory bounds** (the 65th held line, the 8193rd identity), and a **drain abandoned by a test reset** (the three epoch reads: loop, counter, `finally`) |
+| `packages/cli/src/fork/usage-ledger.test.ts` | pins 1, 4 (line shape), 5 (nominal writes nothing), 6 (kill switch), 7 (unwritable dir, sink rejection, full queue), 9 (200 concurrent `done()` → 200 valid lines, no interleaving), the usage rule, the key order, the join key, the derivations, the location rules; plus the **status table** (21 real close paths), the **two memory bounds** (the 65th held line, the 8193rd identity), and a **drain abandoned by a test reset** (the three epoch reads: loop, counter, `finally`); and the **admission stamp** (#2052: plane kept across a mid-flight flip, both end points; `local` for both local serving modes; first stamp stands; unstamped keeps the gate) |
 | `packages/cli/src/handlers/shared/stream-parsers/usage-ledger-parsers.test.ts` | pin 2 on every parser lane (`openai-sse`, `anthropic-sse` cached + zero-seed + no-usage-in-delta, `openai-responses-sse`, `gemini-sse`, `ollama-jsonl`, native passthrough), each line asserted against the **emitted wire**'s own coherent-triple oracle; the orphan/join-key rule |
 | `packages/cli/src/proxy-server-usage-ledger-route.test.ts` | pins 3, 4, 7 (stream half), 8 through the real route + cascade loop; the identity join through the real `logRequest`; `/health.usageLedger`; the live kill switch |
+| `packages/cli/src/proxy-server-relay-local-auth.test.ts` | #2052 at the real route: routed AUTONOMOUS, the mailbox flips to `nominal` mid-stream ⇒ one line, `relay: "autonomous"` (red on the parent commit: no line); a NOMINAL seat whose forward fell through ⇒ `relay: "local"` (red on the parent: `hub`); a NOMINAL forward the hub answers ⇒ zero line on the seat (no duplicate) |
 
 Mutations, **measured** by a driver (`python -I …`, bun 1.3.13, HEAD `55dc7da8`) that proves every replacement applied — exact anchor and expected count, `APPLIED` with the file hash, restore from a byte copy, sha256 equal before/after, `FILES ok` + `GITSTATUS ok` at the end — and prints, per mutant, the **names** of the pins that died. 40 mutants, every guard this change transports; **40 KILLED** (final pass; the passes that got there — seven driver errors repaired, one survivor reclassified — are the record below the table):
 

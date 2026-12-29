@@ -108,6 +108,7 @@ import { keyedRequestNumberFor } from "./fork/middleware/request-logger.js";
 import {
   answeredRequest,
   beginAttempt,
+  noteRelayPlane,
   producedResponse,
   usageLedgerHealth,
 } from "./fork/usage-ledger.js";
@@ -5269,6 +5270,10 @@ export async function createProxyServer(
       }
       logRequest(body, handler?.constructor.name ?? "cascade", c.req.raw, hostnameConfig.remoteAddrMap);
       ledgerReqN = keyedRequestNumberFor(c.req);
+      // #2052 — the ledger plane is stamped at ADMISSION, once: the routing mode the
+      // relay branch decided above (autonomous / fell through / loop-back, or none on a
+      // hub or plain seat). `answeredRequest` may run after the mailbox has flipped.
+      noteRelayPlane(ledgerReqN, relayLocalAnswerMode(c));
       stripBillingHeaderFromBody(body, handler instanceof NativeHandler);
 
       // Route through the budget-failover cascade (nominal → step0 → step1 …),
@@ -5590,6 +5595,8 @@ export async function createProxyServer(
       }
       logRequest(anthropicBody, handler?.constructor.name ?? "cascade", c.req.raw, hostnameConfig.remoteAddrMap);
       ledgerReqN = keyedRequestNumberFor(c.req);
+      // #2052 — same admission stamp as /v1/messages above.
+      noteRelayPlane(ledgerReqN, relayLocalAnswerMode(c));
       stripBillingHeaderFromBody(anthropicBody, handler instanceof NativeHandler);
 
       // Route through the cascade, then inject onset/recovery notices on the

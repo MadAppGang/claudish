@@ -48,17 +48,22 @@
  *
  * Kill switch: `CLAUDISH_USAGE_LEDGER=0` (re-read at each write). Directory:
  * `CLAUDISH_USAGE_LEDGER_DIR`, else `${CLAUDISH_CAPTURE_DIR}/usage-ledger/`;
- * neither set → every hook is a no-op. A NOMINAL relay seat writes nothing
+ * neither set → every hook is a no-op. A NOMINAL relay FORWARD writes nothing
  * (the hub captures): `createResponseCapture(..., enabled=false)` returns
- * NOOP, and the enqueue-time relay check is the second gate.
+ * NOOP, and the enqueue-time relay check is the second gate for a line with no
+ * admitted request. The plane itself is stamped at ADMISSION (`noteRelayPlane`,
+ * #2052): a request admitted on an AUTONOMOUS seat writes the line it earned
+ * even if the seat has recovered to NOMINAL by the time its stream ends.
  *
- * This module is a leaf: it imports only node builtins and two sibling leaf
- * modules. It must never import `request-logger.ts` or `response-capture.ts`
+ * This module is a leaf: it imports only node builtins and sibling leaf
+ * modules (the relay mailbox, the instance id, the relay-local mode's type).
+ * It must never import `request-logger.ts` or `response-capture.ts`
  * (they import it), nor anything from `fork/server/` (layering).
  */
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { RelayLocalMode } from "../handlers/shared/relay-local-answer.js";
 import { getRelayModeSnapshot } from "../handlers/shared/relay-mode-snapshot.js";
 import { getInstanceId } from "../instance-id.js";
 
@@ -210,6 +215,13 @@ interface ReqState {
   produced: ProducedEntry[];
   /** The response handed to the client is a stream still running. */
   handed: boolean;
+  /**
+   * #2052 — the plane this request was ADMITTED on, stamped once by the route
+   * right after ingestion (`noteRelayPlane`). `null` = never stamped (a direct
+   * caller of `retainIdentity`): the write-time snapshot still decides, as it
+   * did before #2052.
+   */
+  plane: UsageLedgerLine["relay"] | null;
 }
 
 const MAX_STATES = 8192;
@@ -307,12 +319,12 @@ export function usageLedgerConfigured(): boolean {
 }
 
 /**
- * The plane word published on the line. Same predicate as `/health`'s `role`
- * (`fork/server/relay.ts` `relayHealthFields`): no relay configured → "hub".
- * ⚠ A plain local proxy (`claudish serve` on a workstation) is indistinguishable
- * from the hub by the process alone and also writes "hub". "local" is
- * reserved for a NOMINAL seat, whose local pipeline never runs — its lines
- * are never written (the relay check below), so the value is unreachable.
+ * The plane word the CURRENT mode suggests. Same predicate as `/health`'s
+ * `role` (`fork/server/relay.ts` `relayHealthFields`): no relay configured →
+ * "hub". ⚠ A plain local proxy (`claudish serve` on a workstation) is
+ * indistinguishable from the hub by the process alone and also writes "hub".
+ * On a request this is only the fallback for a line nothing stamped at
+ * admission (an orphan): an admitted request carries `noteRelayPlane`'s word.
  */
 function relayWord(): "hub" | "autonomous" | "local" {
   const snap = getRelayModeSnapshot();
@@ -324,6 +336,23 @@ function relaySuppressesWrites(): boolean {
   return getRelayModeSnapshot()?.mode === "nominal";
 }
 
+/**
+ * #2052 — stamp the plane this request was ADMITTED on, from the routing
+ * decision the route already made before its relay branch
+ * (`relayLocalAnswerMode`: `null` = no relay upstream → "hub"; "autonomous" →
+ * "autonomous"; "forward-fell-through" | "loop-back" → "local" — a nominal
+ * seat serving locally anyway). Called ONCE per ingress right after
+ * `logRequest`; the write never reads the mode again: a request that
+ * outlives the seat's recovery writes the plane it was SERVED on (the 27/12
+ * episode lost 9 lines to the write-time read). The FIRST stamp stands.
+ */
+export function noteRelayPlane(reqN: number | undefined, mode: RelayLocalMode | null): void {
+  if (reqN === undefined) return;
+  const st = states.get(reqN);
+  if (!st || st.plane !== null) return;
+  st.plane = mode === null ? "hub" : mode === "autonomous" ? "autonomous" : "local";
+}
+
 /** UTC day file: `usage-YYYY-MM-DD.ndjson`. */
 export function usageLedgerFileName(now: Date): string {
   const y = now.getUTCFullYear();
@@ -332,13 +361,20 @@ export function usageLedgerFileName(now: Date): string {
   return `usage-${y}-${m}-${d}.ndjson`;
 }
 
-function enqueueLine(line: UsageLedgerLine): void {
+/**
+ * `plane` is the request's admission stamp, or `null` for a line with no
+ * admitted request (an orphan, or a state no route stamped). #2052: an
+ * ADMITTED line is written whatever the seat's mode is at the write — its
+ * `relay` word is the plane it was served on — and only a `null` plane falls
+ * under the #1697 pin-5 NOMINAL silence and the write-time word.
+ */
+function enqueueLine(line: UsageLedgerLine, plane: UsageLedgerLine["relay"] | null = null): void {
   if (!killSwitchOn()) return;
-  if (relaySuppressesWrites()) return;
+  if (plane === null && relaySuppressesWrites()) return;
   const dir = resolveUsageLedgerDir();
   if (!dir) return;
   const now = new Date();
-  const stamped: UsageLedgerLine = { ...line, ts: now.toISOString(), relay: relayWord() };
+  const stamped: UsageLedgerLine = { ...line, ts: now.toISOString(), relay: plane ?? relayWord() };
   let text: string;
   try {
     text = `${JSON.stringify(stamped)}\n`;
@@ -621,6 +657,7 @@ export function retainIdentity(identity: LedgerIdentity): void {
     lines: [],
     produced: [],
     handed: false,
+    plane: null,
   });
 }
 
@@ -678,7 +715,7 @@ function routingFields(line: UsageLedgerLine, st: ReqState | null): void {
 
 function flushHeld(st: ReqState, finalFor: number | null): void {
   for (const line of st.lines) {
-    enqueueLine({ ...line, final: line.attempt !== null && line.attempt === finalFor });
+    enqueueLine({ ...line, final: line.attempt !== null && line.attempt === finalFor }, st.plane);
   }
   st.lines = [];
 }
@@ -726,7 +763,7 @@ export function answeredRequest(reqN: number | undefined, response: Response | n
     entry?.kind === "gone" ? "client_cancel" : "refused_local",
     response ? response.status : null
   );
-  enqueueLine({ ...line, final: true });
+  enqueueLine({ ...line, final: true }, st.plane);
   states.delete(reqN);
 }
 
@@ -785,7 +822,7 @@ export function endUpstreamAttempt(reqN: number | undefined, end: AttemptEnd): v
   applyEnd(line, end);
   if (st.handed) {
     // The stream the client holds just ended: it IS the final attempt.
-    enqueueLine({ ...line, final: true });
+    enqueueLine({ ...line, final: true }, st.plane);
     states.delete(reqN);
     return;
   }
