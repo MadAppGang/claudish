@@ -138,7 +138,8 @@ function keepOneCallPerPlace(calls: PlacedToolCall[]): PlacedToolCall[] {
 
 /**
  * Keep the calls that stand apart from other words (`written-call-places.ts`), without their
- * places.
+ * places. The values of a function in tags come from there too: what an extractor below reads can
+ * go on behind the value.
  *
  * It runs last, on one reading of each place. Any earlier, the call that a function tag holds
  * could be dropped, and the reading of the bare tag, with no arguments, would run in its stead.
@@ -146,13 +147,16 @@ function keepOneCallPerPlace(calls: PlacedToolCall[]): PlacedToolCall[] {
 function keepCallsApart(
   text: string,
   calls: PlacedToolCall[],
-  isTool: (name: string) => boolean
+  isTool: (name: string) => boolean,
+  toolSchemas?: ToolSchema[]
 ): ExtractedToolCall[] {
   if (calls.length === 0) return [];
   const places = placesOfCalls(text, isTool);
   const kept: ExtractedToolCall[] = [];
   for (const { start: _start, end: _end, at, ...call } of calls) {
-    if (places.has(at)) kept.push(call);
+    const values = places.get(at);
+    if (values) kept.push(normalizeAgainstSchema({ ...call, arguments: values }, toolSchemas));
+    else if (places.has(at)) kept.push(call);
     else log(`[ToolRecovery] A call in the text stays text, it does not stand apart: ${call.name}`);
   }
   return kept;
@@ -429,9 +433,7 @@ export function extractToolCallsFromText(
   if (envelope) {
     const placed = placeEnvelopeCalls(text, envelope);
     const real = keepOnlyRealTools(placed, knownToolNames, decodeToolName);
-    return keepCallsApart(text, real, isTool).map((call) =>
-      normalizeAgainstSchema(call, toolSchemas)
-    );
+    return keepCallsApart(text, real, isTool, toolSchemas);
   }
 
   const extracted: PlacedToolCall[] = [];
@@ -588,7 +590,7 @@ export function extractToolCallsFromText(
 
   // Real tools first: a call to a tool nobody advertised must not hide a real one.
   const real = keepOnlyRealTools(extracted, knownToolNames, decodeToolName);
-  return keepCallsApart(text, keepOneCallPerPlace(real), isTool);
+  return keepCallsApart(text, keepOneCallPerPlace(real), isTool, toolSchemas);
 }
 
 /**

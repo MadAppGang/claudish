@@ -290,6 +290,72 @@ describe("tags can have words before them on their line, but none behind them", 
     expectText("Never write <function=Bash>"));
 });
 
+describe("the arguments of a function in tags are its values, whatever stands around it", () => {
+  const write = (path: string, content: string) =>
+    `<function=Write><parameter=file_path>${path}</parameter>\n<parameter=content>${content}</parameter></function>`;
+  const A_B: Call = ["Write", { file_path: "/a", content: "b" }];
+  const [first, last] = ["<function=Bash><parameter=command>", "</parameter></function>"];
+  const code = "if (a) {\n  b({ c: [1] });\n}\n\n`x` <b>";
+  eachRuns([
+    ["words on the line before", `I look.\n${X}`, [LS]],
+    ["words before it on its line", `I look. ${X}`, [LS]],
+    ["words on the line behind", `${X}\nDone.`, [LS]],
+    ["words around tool_call tags", `I look. ${inTag(X)}\nDone.`, [LS]],
+    ["words before a call with line ends", `I look.\n${inTag(`\n${X}\n`)}`, [LS]],
+    ["words before several parameters", `I write.\n${write("/a", "b")}`, [A_B]],
+    ["words before two calls", `I look.\n${X}\n${tags("pwd")}`, [LS, PWD]],
+    ["words before two calls on a line", `I look. ${X} ${inTag(tags("pwd"))}`, [LS, PWD]],
+    ["words between two calls", `${X}\nThen:\n${tags("pwd")}`, [LS, PWD]],
+    [
+      "a value over many lines",
+      `I write.\n${write("/a", code)}`,
+      [["Write", { file_path: "/a", content: code }]],
+    ],
+    ["spaces at the ends of a value", `Hi\n${tags("\n  ls \n\n")}`, [LS]],
+    ["a block", block(X), [LS]],
+    ["another call in JSON", `${X}\n${json("pwd")}`, [LS, PWD]],
+    ["no closing tag of the value", `Hi\n${first}ls</function>\nBye`, [LS]],
+    ["no closing tag of the function", `Hi\n${first}ls</parameter>`, [LS]],
+    [
+      "values without closing tags",
+      "Hi\n<function=Write><parameter=file_path>/a\n<parameter=content>b",
+      [A_B],
+    ],
+    ["a closing tag too many", `${X}</function>`, [LS]],
+    ["a call in a value", `Hi ${write("/a", J)}`, [["Write", { file_path: "/a", content: J }]]],
+    ["tags in a value", `Hi ${write("/a", T)}`, [["Write", { file_path: "/a", content: T }]]],
+    [
+      "a closing tag in a value",
+      `Hi ${tags("a </parameter> b")}`,
+      [["Bash", { command: "a </parameter> b" }]],
+    ],
+    [
+      "a closing tag in a value, no words",
+      tags("a </parameter> b"),
+      [["Bash", { command: "a </parameter> b" }]],
+    ],
+  ]);
+  eachIsText([
+    ["two closing tags of a value", `${first}ls</parameter>${last}`],
+    [
+      "a closing tag in a value, and no end of the function",
+      `${first}a </parameter> b</parameter>`,
+    ],
+    ["words behind the last closing tag of a value", `${first}a </parameter> b`],
+    ["a value that the end of its block ends", `${FENCE}\n${first}ls\n${FENCE}`],
+    ["a tag behind a value without a closing tag", `${first}ls ${T}`],
+    ["a parameter without a name", "Hi\n<function=Bash><parameter=>ls</parameter></function>"],
+  ]);
+  it("have the types of the schema, with words around it too", () => {
+    const schemas = [tool("Wait", { seconds: { type: "number" } })];
+    const call = "<function=Wait><parameter=seconds>5</parameter></function>";
+    for (const text of [call, `I wait.\n${call}`, `I wait. ${inTag(call)}\nBye`])
+      expect(extractToolCallsFromText(text, ["Wait"], schemas)).toMatchObject([
+        { name: "Wait", arguments: { seconds: 5 } },
+      ]);
+  });
+});
+
 describe("a code block holds nothing but calls, in JSON or in no named language", () => {
   eachIsText([
     ["js", `Example:\n${block(J, "js")}`],
