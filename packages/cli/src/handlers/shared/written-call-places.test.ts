@@ -7,7 +7,6 @@ import { describe, expect, it } from "bun:test";
 import { DefaultAPIFormat } from "../../adapters/base-api-format.js";
 import { createStreamingResponseHandler } from "./stream-parsers/openai-sse.js";
 import { extractToolCallsFromText, validateAndRepairToolCall } from "./tool-call-recovery.js";
-import { placesOfCalls } from "./written-call-places.js";
 
 const tool = (name: string, properties: object) => ({
   name,
@@ -100,8 +99,6 @@ describe("a call inside of something else is a part of it", () => {
     ["in a list in a list", `[[${J}]]`],
     ["in a plan in a tag", inTag(`{"plan":${J}}`)],
     ["in the arguments of an unknown tool", inTag(`{"name":"nope","arguments":{"step":${J}}}`)],
-    ["in the arguments of a call", `{"type":"function","name":"Agent","arguments":{"step":${J}}}`],
-    ["in arguments that stand first", `{"arguments":{"step":${J}},"name":"Bash"}`],
     ["in the block of an unknown function", `<function=other>${J}</function>`],
     ["in such a block over many lines", `<function=other>\n${J}\n</function>`],
     ["tags in the block of an unknown function", `<function=other>\n${X}\n</function>`],
@@ -163,6 +160,85 @@ describe("a call inside of something else is a part of it", () => {
     ["the function of one with an id", `{"id":"1","type":"function","function":${J}}`, [LS]],
     ["a tool_call object", `[{"type":"tool_call","id":"1","tool_call":${J}}]`, [LS]],
     ["the JSON in the tag of a known function", `<function=Bash>${J}</function>`, [LS]],
+  ]);
+});
+
+describe("a call in JSON is all of it, up to the bracket that closes it", () => {
+  const code = "if (a) {\n  b({ c: { d: [{}] } });\n}}\n```js\n}}\n```";
+  const args = { file_path: "/a", content: code };
+  const nested = { command: "ls", o: { a: { b: {} } }, l: [{ c: {} }] };
+  const step = { step: JSON.parse(J) };
+  for (const [form, wrap] of [
+    ["alone", (json: string) => json],
+    ["below words", (json: string) => `I write.\n${json}\nDone.`],
+    ["in tags", (json: string) => inTag(json)],
+    ["in tags behind words", (json: string) => `I write: ${inTag(`\n${json}\n`)}`],
+    ["in a block", (json: string) => block(json)],
+    ["in a list", (json: string) => `[${json}]`],
+  ] as const) {
+    describe(form, () => {
+      const id = '"id":"1"';
+      eachRuns([
+        [
+          "a nested object at the end",
+          wrap(JSON.stringify({ name: "Bash", arguments: nested })),
+          [["Bash", nested]],
+        ],
+        [
+          "brackets in a string",
+          wrap(JSON.stringify({ name: "Write", arguments: args })),
+          [["Write", args]],
+        ],
+        [
+          "over many lines",
+          wrap(JSON.stringify({ name: "Write", input: args }, null, 2)),
+          [["Write", args]],
+        ],
+        [
+          "tool and tool_input",
+          wrap(JSON.stringify({ tool: "Bash", tool_input: nested })),
+          [["Bash", nested]],
+        ],
+        [
+          "a tool_use object",
+          wrap(`{"type":"tool_use",${id},"name":"Bash","input":${JSON.stringify(nested)}}`),
+          [["Bash", nested]],
+        ],
+        [
+          "a tool_call object",
+          wrap(
+            `{"type":"tool_call",${id},"tool_call":${JSON.stringify({ name: "Bash", arguments: nested })}}`
+          ),
+          [["Bash", nested]],
+        ],
+        [
+          "a call as an argument",
+          wrap(`{"type":"function","name":"Agent","arguments":{"step":${J}}}`),
+          [["Agent", step]],
+        ],
+        [
+          "the arguments first",
+          wrap(`{"arguments":{"step":${J}},"name":"Agent"}`),
+          [["Agent", step]],
+        ],
+        [
+          "arguments as a string",
+          wrap(`{"name":"Bash","arguments":${JSON.stringify('{"command":"ls"}')}}`),
+          [LS],
+        ],
+      ]);
+      eachIsText([
+        ["arguments in a string that cannot be read", wrap('{"name":"Bash","arguments":"ls"}')],
+        ["a list as arguments", wrap('{"name":"Bash","arguments":["ls"]}')],
+      ]);
+    });
+  }
+  eachRuns([
+    [
+      "two calls",
+      `${JSON.stringify({ name: "Write", arguments: args })}\n${J}`,
+      [["Write", args], LS],
+    ],
   ]);
 });
 
@@ -238,7 +314,6 @@ describe("tags can have words before them on their line, but none behind them", 
       "closing tags behind a value that has none",
       "<function=Bash><parameter=command>ls</function>\nand </function>",
     ],
-    ["a function tag around a plan", `<function=Bash>{"plan":[${J}]}</function>`],
     [
       "a function tag around a call to an unknown tool",
       `<function=Bash>${J.replace("Bash", "nope")}</function>`,
@@ -359,6 +434,7 @@ describe("the arguments of a function in tags are its values, whatever stands ar
       ["two calls", `${around(LS_JSON)}\n${around('{"command":"pwd"}')}`, [LS, PWD]],
       ["a nested object", around(JSON.stringify(nested)), [["Bash", nested]]],
       ["an empty object", around("{}"), [["Bash", {}]]],
+      ["a call in a plan", around(`{"plan":[${J}]}`), [["Bash", { plan: [JSON.parse(J)] }]]],
       ["an id first", around('{"id":"5"}'), [["Bash", { id: "5" }]]],
       ["a name", around('{"name":"a","command":"ls"}'), [["Bash", { name: "a", command: "ls" }]]],
     ]);
@@ -550,6 +626,6 @@ it("costs no more for each character of a long text", () => {
   );
   const start = performance.now();
   for (const piece of pieces)
-    placesOfCalls(`${J}${piece.repeat(200_000 / piece.length)}`, () => true);
+    extractToolCallsFromText(`${J}${piece.repeat(200_000 / piece.length)}`);
   expect(performance.now() - start).toBeLessThan(5000);
 }, 60_000);

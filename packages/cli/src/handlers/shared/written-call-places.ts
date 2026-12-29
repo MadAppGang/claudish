@@ -12,20 +12,23 @@
  * - A code block counts when it is JSON or has no named language, and holds nothing but calls.
  * - Nothing in inline code is a call, and the definition of a tool is none.
  *
- * This module says where a call may begin, and reads the values of a function in tags, because the
- * end of its last value is the end of its place. The extractor reads the rest.
+ * Every form is read at its place, up to its own end: JSON to the bracket that closes it, a function
+ * in tags to the end of its last value.
  */
 
 type Fields = Record<string, unknown>;
 
-/** Where a call begins, at the "{" of its JSON or at its function tag, and its values in tags. */
-type Beginning = [at: number, values?: Fields];
+export interface WrittenCall {
+  name: string;
+  arguments: Fields;
+  form: "function" | "tool_call" | "json";
+}
 
 /** A part of the text that is nothing but calls. */
-interface Place {
+export interface Place {
   start: number;
   end: number;
-  calls: Beginning[];
+  calls: WrittenCall[];
   /** Tags say that it is a call, so words can stand before it. */
   hasTags: boolean;
   /**
@@ -72,18 +75,14 @@ function endOf(pattern: RegExp, text: string, at: number): number | undefined {
 }
 
 /**
- * The places where a call may begin, and at a function in tags the values of its parameters.
- * `isTool` takes a name as the model wrote it.
+ * The places of the calls that run, in their order. `toolOf` takes a name as the model wrote it and
+ * gives the name of the tool, or undefined when there is none.
  */
-export function placesOfCalls(
-  text: string,
-  isTool: (name: string) => boolean
-): Map<number, Fields | undefined> {
-  const places = new PlaceReader(text, isTool).readAll();
-  return new Map(
-    standingApart(text, places).flatMap(({ calls }) => calls.map(([at, values]) => [at, values]))
-  );
+export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
+  return standingApart(text, new PlaceReader(text, toolOf).readAll());
 }
+
+type ToolOf = (name: string) => string | undefined;
 
 /** The places that share their lines only with each other, but for words before a tag. */
 function standingApart(text: string, places: Place[]): Place[] {
@@ -124,7 +123,7 @@ class PlaceReader {
 
   constructor(
     private readonly text: string,
-    private readonly isTool: (name: string) => boolean
+    private readonly toolOf: ToolOf
   ) {}
 
   readAll(): Place[] {
@@ -227,7 +226,7 @@ class PlaceReader {
     const { text } = this;
     const body = endOf(TOOL_CALL, text, start) ?? start;
     if (text[body] === "<") return this.readFunction(start, body);
-    const calls: Beginning[] = [];
+    const calls: WrittenCall[] = [];
     let end = body;
     for (let at = body; text[at] === "{" || text[at] === "["; ) {
       const part = this.readJson(at, true);
@@ -256,11 +255,13 @@ class PlaceReader {
     }
     const tagEnd = FUNCTION.lastIndex;
     const body = endOf(SPACES, text, tagEnd) ?? tagEnd;
-    const isTool = this.isTool(name);
-    const place = isTool && this.readCall(start, tag, tagEnd, body);
+    const tool = this.toolOf(name);
+    const call: WrittenCall | undefined =
+      tool === undefined ? undefined : { name: tool, arguments: {}, form: "function" };
+    const place = call && this.readCall(start, call, tagEnd, body);
     if (place && (place.endsAt !== "tag" || this.isBeginning(start))) return place;
     if (ownEnd !== undefined) return ownEnd;
-    if (!isTool) return "<{[".includes(text[body] ?? " ") ? text.length : tagEnd;
+    if (!call) return "<{[".includes(text[body] ?? " ") ? text.length : tagEnd;
     // Behind the tags of an example its line goes on. Else a value goes on, to an unclear end.
     if (endOf(PARAMETER, text, body)) return place ? body + "<parameter=".length : text.length;
     // Without anything in it the tag can as well be a word, so it has its line to itself.
@@ -268,7 +269,7 @@ class PlaceReader {
       text[body] !== "{" &&
       isFirstOnLine(text, start) &&
       endOf(LINE_END, text, tagEnd) !== undefined;
-    return isAlone ? { start, end: tagEnd, calls: [[tag]], hasTags: false } : tagEnd;
+    return isAlone ? { start, end: tagEnd, calls: [call], hasTags: false } : tagEnd;
   }
 
   /** Whether nothing but other calls stands before this place on its line. */
@@ -280,12 +281,17 @@ class PlaceReader {
   }
 
   /** The call of a function whose end is clear. */
-  private readCall(start: number, tag: number, tagEnd: number, body: number): Place | undefined {
+  private readCall(
+    start: number,
+    call: WrittenCall,
+    tagEnd: number,
+    body: number
+  ): Place | undefined {
     const { text } = this;
-    const place: Place = { start, end: tagEnd, calls: [[tag]], hasTags: true };
+    const place: Place = { start, end: tagEnd, calls: [call], hasTags: true };
     const read = this.allTags?.readParameters(body);
     if (read) {
-      place.calls = [[tag, read.values]];
+      call.arguments = read.values;
       const end = endOf(FUNCTION_END, text, read.end) ?? read.end;
       if (read.isClosed) return { ...place, end, endsAt: "function" };
       const openValue = end === read.end ? body + "<parameter=".length : undefined;
@@ -297,7 +303,7 @@ class PlaceReader {
       end = typeof json === "number" ? json : json.end;
       const args = parseJson(text.slice(body, end));
       if (typeof json !== "number") place.calls = json.calls;
-      else if (isArguments(args)) place.calls = [[tag, args]];
+      else if (isArguments(args)) call.arguments = args;
       else return undefined;
     }
     const closed = endOf(FUNCTION_END, text, end);
@@ -308,28 +314,33 @@ class PlaceReader {
   private readJson(start: number, isTagged: boolean): Reading {
     const { text } = this;
     if (endOf(JSON_START, text, start) === undefined) return start + 1;
-    const { end, objects } = scanBrackets(text, start);
+    const end = endOfBrackets(text, start);
     const value = parseJson(text.slice(start, end));
-    const entries: unknown[] = Array.isArray(value) ? value : [value];
-    if (entries.length === 0 || !entries.every((entry) => this.isCall(entry, isTagged))) return end;
-    return { start, end, calls: placesOfEntries(entries, objects), hasTags: false };
+    const calls: WrittenCall[] = [];
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      const call = this.callOf(entry, isTagged);
+      if (!call) return end;
+      calls.push(call);
+    }
+    return calls.length > 0 ? { start, end, calls, hasTags: false } : end;
   }
 
-  private isCall(value: unknown, isTagged: boolean): boolean {
-    if (!isObject(value)) return false;
-    const inner = value[innerKeyOf(value) ?? ""] ?? value;
-    if (!isObject(inner)) return false;
+  private callOf(value: unknown, isTagged: boolean): WrittenCall | undefined {
+    if (!isObject(value)) return undefined;
+    const inner = innerOf(value);
     const keys = Object.keys({ ...value, ...inner });
     // A tag says that a call is meant, also when it has a key that is not known.
-    if (!isTagged && !keys.every((key) => CALL_KEYS.has(key))) return false;
-    if (!CALL_TYPES.includes(value.type) || !CALL_TYPES.includes(inner.type)) return false;
+    if (!isTagged && !keys.every((key) => CALL_KEYS.has(key))) return undefined;
+    if (!CALL_TYPES.includes(value.type) || !CALL_TYPES.includes(inner.type)) return undefined;
     // Only the definition of a tool has these.
-    if (keys.includes("description")) return false;
-    if (hasSchema(inner)) return false;
-    const args = inner.arguments ?? inner.input ?? inner.parameters ?? value.tool_input;
-    if (args === undefined ? !isTagged : !isObject(args) && typeof args !== "string") return false;
+    if (keys.includes("description") || hasSchema(inner)) return undefined;
+    const { arguments: first, input, parameters } = inner;
+    const given = first ?? input ?? parameters ?? value.tool_input ?? (isTagged ? {} : undefined);
+    const args = typeof given === "string" ? parseJson(given || "{}") : given;
     const name = inner.name ?? value.tool;
-    return typeof name === "string" && this.isTool(name);
+    const tool = typeof name === "string" ? this.toolOf(name) : undefined;
+    if (!tool || !isObject(args)) return undefined;
+    return { name: tool, arguments: args, form: isTagged ? "tool_call" : "json" };
   }
 }
 
@@ -349,28 +360,13 @@ function parseJson(json: string): unknown {
 /** Whether the JSON in the tag of a function can be its arguments: no other call, no definition. */
 function isArguments(value: unknown): value is Fields {
   if (!isObject(value) || isSchema(value) || hasSchema(value)) return false;
-  const all = { ...value, ...(value[innerKeyOf(value) ?? ""] as Fields | undefined) };
+  const all = { ...value, ...innerOf(value) };
   return !("name" in all || "tool" in all) || !ARGUMENT_KEYS.some((key) => key in all);
 }
 
-/** Where each entry of a JSON value begins, and the object in it that holds the call itself. */
-function placesOfEntries(entries: unknown[], objects: JsonObject[]): Beginning[] {
-  // The first object is the only entry, or the first one of a list.
-  const depth = objects[0]?.depth;
-  const calls: Beginning[] = [];
-  let innerKey: string | undefined;
-  let count = 0;
-  for (const object of objects) {
-    if (object.depth === depth) innerKey = innerKeyOf(entries[count++] as Fields);
-    else if (object.depth !== depth + 1 || object.key !== innerKey) continue;
-    calls.push([object.at]);
-  }
-  return calls;
-}
-
-/** The key that holds the call itself, when the object is only something around it. */
-function innerKeyOf(value: Fields): string | undefined {
-  return ["function", "tool_call"].find((key) => isObject(value[key]));
+/** The object that holds the call itself, when this one is only something around it. */
+function innerOf(value: Fields): Fields {
+  return [value.function, value.tool_call].find(isObject) ?? value;
 }
 
 function hasSchema({ parameters, input_schema, inputSchema }: Fields): boolean {
@@ -512,33 +508,16 @@ class Tags {
   }
 }
 
-/** An object in brackets: its place, how many brackets are around it, and the string before it. */
-interface JsonObject {
-  at: number;
-  depth: number;
-  key: string;
-}
-
 /** Behind the bracket that closes the one at this place, or the end of the text when none does. */
-function scanBrackets(text: string, start: number): { end: number; objects: JsonObject[] } {
-  const objects: JsonObject[] = [];
+function endOfBrackets(text: string, start: number): number {
   let depth = 0;
-  let key = "";
   for (let at = start; at < text.length; at++) {
     const letter = text[at];
-    if (letter === '"') {
-      const end = endOfString(text, at + 1);
-      if (depth <= 2) key = text.slice(at + 1, end);
-      at = end;
-    } else if (letter === "{" || letter === "[") {
-      if (letter === "{" && depth <= 2) objects.push({ at, depth, key });
-      depth++;
-    } else if (letter === "}" || letter === "]") {
-      depth--;
-      if (depth === 0) return { end: at + 1, objects };
-    }
+    if (letter === '"') at = endOfString(text, at + 1);
+    else if (letter === "{" || letter === "[") depth++;
+    else if ((letter === "}" || letter === "]") && --depth === 0) return at + 1;
   }
-  return { end: text.length, objects };
+  return text.length;
 }
 
 /** The place of the closing quote, or the end of the text. */

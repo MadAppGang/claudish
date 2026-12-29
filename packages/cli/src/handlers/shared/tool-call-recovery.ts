@@ -47,22 +47,21 @@ export interface ToolSchema {
 }
 
 /**
- * A tool name is an identifier, so the extractors must never accept anything else.
+ * A tool name is an identifier, so nothing else is ever accepted as one.
  *
- * Pattern 0 below used to capture `[^>]+`, which accepts every character except
+ * The extractor once captured `[^>]+`, which accepts every character except
  * `>`. A model that opened `<function=` in prose and closed it 80 characters
  * later had all 80 characters taken as the tool name — parameter names, type
  * fragments and ARGUMENT VALUES included. One such name reached a client:
  * `web_search_query_listOpposed["macos security add-generic-password …"]`.
  * See `ai-docs/reports/grok-tool-name-mangling-20260827.md`.
+ *
+ * Unanchored, no `g` flag, so it holds no `lastIndex` and is safe to share.
  */
-const FUNCTION_TAG_SOURCE = `<function=(${TOOL_NAME_SOURCE})>([\\s\\S]*?)(?=<function=|$)`;
-
-/** Unanchored, no `g` flag, so it holds no `lastIndex` and is safe to share. */
 const FUNCTION_TAG_PRESENT = new RegExp(`<function=${TOOL_NAME_SOURCE}>`);
 
 /**
- * Does this text hold a `<function=NAME>` tag Pattern 0 can actually extract?
+ * Does this text hold a `<function=NAME>` tag that can be a call?
  *
  * Exported so the openai-sse hold-back test uses the SAME shape the extractor
  * uses. When the two drifted, text matching the loose hold-back test but not the
@@ -74,117 +73,8 @@ export function hasExtractableFunctionTag(text: string): boolean {
   return FUNCTION_TAG_PRESENT.test(text);
 }
 
-/** A call one pattern read, and the span of the text it read it from. */
-interface PlacedToolCall extends ExtractedToolCall {
-  start: number;
-  end: number;
-  /** Where the call itself begins, behind the marks around its JSON. */
-  at: number;
-}
-
-/** The whole match as the place of a call. `json` is the call without the marks around it. */
-function placeOf(
-  match: RegExpExecArray,
-  json = match[0]
-): Pick<PlacedToolCall, "start" | "end" | "at"> {
-  const start = match.index;
-  return { start, end: start + match[0].length, at: start + match[0].indexOf(json) };
-}
-
 /**
- * How much of the text behind a `<function=NAME>` tag belongs to its call.
- *
- * Pattern 0 matches up to the next function tag or the end of the text, so its
- * match also covers a separate call that follows. The block ends where its last
- * parameter value ends: at a closing tag, or, for a value that was never closed,
- * at a `<tool_call>` tag or the end of the text, as in `parseFunctionTagEnvelope`.
- * A tag with no parameter reaches to its `</function>`, else to whatever stands
- * directly behind it.
- */
-function functionBlockLength(afterTag: string): number {
-  const block =
-    /^[\s\S]*<parameter=[^>]+>(?:[\s\S]*?<\/(?:parameter|function)>|[\s\S]*?(?=<\/?tool_call>|$))/i.exec(
-      afterTag
-    ) ?? /^[\s\S]*?<\/function>|^\s*\S?/i.exec(afterTag);
-  return block?.[0].length ?? 0;
-}
-
-/**
- * Keep one reading of each place in the text, in the order of the text.
- *
- * The patterns overlap by design: JSON inside `<tool_call>` or a code block is
- * also a bare JSON call. Two readings are the same call when their spans overlap,
- * never because name and arguments are equal: a model may write the same call
- * twice. The more exact reading stays:
- *
- *  1. a reading that found arguments before one that found none;
- *  2. the one that starts first. It is the outer one, so what the other read is
- *     a part of its arguments.
- */
-function keepOneCallPerPlace(calls: PlacedToolCall[]): PlacedToolCall[] {
-  const looseness = (call: PlacedToolCall) => (Object.keys(call.arguments).length === 0 ? 1 : 0);
-  const isSamePlace = (a: PlacedToolCall, b: PlacedToolCall) => a.start < b.end && b.start < a.end;
-
-  const kept: PlacedToolCall[] = [];
-  for (const call of [...calls].sort((a, b) => looseness(a) - looseness(b) || a.start - b.start)) {
-    if (kept.some((other) => isSamePlace(other, call))) {
-      log(`[ToolRecovery] Dropped a second reading of the same text: ${call.name}`);
-      continue;
-    }
-    kept.push(call);
-  }
-  return kept.sort((a, b) => a.start - b.start);
-}
-
-/**
- * Keep the calls that stand apart from other words (`written-call-places.ts`), without their
- * places. The values of a function in tags come from there too: what an extractor below reads can
- * go on behind the value.
- *
- * It runs last, on one reading of each place. Any earlier, the call that a function tag holds
- * could be dropped, and the reading of the bare tag, with no arguments, would run in its stead.
- */
-function keepCallsApart(
-  text: string,
-  calls: PlacedToolCall[],
-  isTool: (name: string) => boolean,
-  toolSchemas?: ToolSchema[]
-): ExtractedToolCall[] {
-  if (calls.length === 0) return [];
-  const places = placesOfCalls(text, isTool);
-  const kept: ExtractedToolCall[] = [];
-  for (const { start: _start, end: _end, at, ...call } of calls) {
-    const values = places.get(at);
-    if (values) kept.push(normalizeAgainstSchema({ ...call, arguments: values }, toolSchemas));
-    else if (places.has(at)) kept.push(call);
-    else log(`[ToolRecovery] A call in the text stays text, it does not stand apart: ${call.name}`);
-  }
-  return kept;
-}
-
-/** Tells by the name that a model wrote whether the client has the tool. */
-function toolNameTest(
-  knownToolNames: string[] = [],
-  decodeToolName: (name: string) => string = (name) => name
-): (name: string) => boolean {
-  const known = new Set(knownToolNames.map((name) => name.toLowerCase()));
-  return (name) =>
-    TOOL_NAME_SHAPE.test(name) &&
-    (known.size === 0 || known.has(decodeToolName(name).toLowerCase()));
-}
-
-/** Each function tag of an envelope is one call, in their order. */
-function placeEnvelopeCalls(text: string, calls: ExtractedToolCall[]): PlacedToolCall[] {
-  let end = 0;
-  return calls.map((call) => {
-    const start = text.indexOf("<function=", end);
-    end = start + 1;
-    return { ...call, start, end, at: start };
-  });
-}
-
-/**
- * Drop extracted calls that are not real tools.
+ * The client's name of the tool that a model wrote, or undefined when it is not a real tool.
  *
  * Three steps, and the ORDER is the design:
  *
@@ -200,180 +90,20 @@ function placeEnvelopeCalls(text: string, calls: ExtractedToolCall[]): PlacedToo
  *     this is how a hallucinated tool is caught. The allowlist is the request's
  *     own tool list, so it is exact rather than a hardcoded tool list.
  */
-function keepOnlyRealTools<T extends ExtractedToolCall>(
-  extracted: T[],
-  knownToolNames?: string[],
-  decodeToolName?: (name: string) => string
-): T[] {
-  const kept: T[] = [];
-  for (const call of extracted) {
-    if (!TOOL_NAME_SHAPE.test(call.name)) {
-      log(
-        `[ToolRecovery] Dropped extracted call: name is not an identifier: ${JSON.stringify(
-          call.name.slice(0, 120)
-        )}`
-      );
-      continue;
-    }
-    const decoded = decodeToolName ? decodeToolName(call.name) : call.name;
-    const named = decoded === call.name ? call : { ...call, name: decoded };
-    if (!knownToolNames || knownToolNames.length === 0) {
-      kept.push(named);
-      continue;
-    }
-    const canonical = knownToolNames.find((t) => t.toLowerCase() === named.name.toLowerCase());
-    if (!canonical) {
-      log(`[ToolRecovery] Dropped extracted call for unadvertised tool: ${named.name}`);
-      continue;
-    }
-    kept.push(canonical === named.name ? named : { ...named, name: canonical });
+function realToolName(
+  name: string,
+  knownToolNames: string[] = [],
+  decodeToolName: (name: string) => string = (name) => name
+): string | undefined {
+  if (!TOOL_NAME_SHAPE.test(name)) {
+    log(`[ToolRecovery] No call: name is not an identifier: ${JSON.stringify(name.slice(0, 120))}`);
+    return undefined;
   }
-  return kept;
-}
-
-/** `<function=NAME>` at exactly the cursor. Sticky, so it cannot skip ahead. */
-const FUNCTION_TAG_AT_CURSOR = new RegExp(`<function=(${TOOL_NAME_SOURCE})>`, "y");
-
-/** `<parameter=NAME>` at exactly the cursor, inside a function block. */
-const PARAMETER_TAG_AT_CURSOR = /<parameter=([^>\s]+)>/y;
-
-/** `<tool_call>` at exactly the cursor, with any whitespace after it. Sticky. */
-const TOOL_CALL_OPEN_AT_CURSOR = /<tool_call>\s*/y;
-const TOOL_CALL_CLOSE_TAG = "</tool_call>";
-
-/**
- * Unwrap the `<tool_call>` envelope Qwen- and Hermes-family models put around a
- * function-tag block, so the envelope parser below sees the shape it was written
- * for.
- *
- * This is an ENTRY condition, not a parser change. The wrapped form
- *
- *     <tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>
- *
- * failed `startsWith("<function=")`, fell through to the loose regex
- * patterns, and came out as `{"city":"Paris</parameter></function></tool_call>"}`
- * — the closing tags swallowed into the value, silently, and a tool then ran on
- * the corrupted argument. Measured live against the published 9.5.0 binary; the
- * same input without the wrapper produced `{"city":"Paris"}`.
- *
- * The wrapper is REMOVED here rather than tolerated inside the parser, which is
- * what keeps `</tool_call>` out of the last parameter's value: the parameter
- * value scanner stops at `</parameter>`, `</function>`, `<parameter=` and
- * `<function=`, and nothing it can see afterwards belongs to any value.
- *
- * Multiple wrapped calls in one response fall out of the same loop: each block
- * is unwrapped in turn and they are rejoined, so the existing "a block ends at
- * the next `<function=`" rule handles the boundary.
- *
- * Returns `null` — declining, so the caller keeps the original text — for
- * anything that is not exactly this shape: a leading `<tool_call>` that wraps
- * something other than a function tag (Pattern 1's JSON payload is precisely
- * that), or trailing content after the last `</tool_call>`. An UNTERMINATED
- * wrapper is accepted, because a truncated stream is a real capture and the
- * block inside it is still unambiguous.
- */
-function unwrapToolCallTags(body: string): string | null {
-  if (!body.startsWith("<tool_call>")) return null;
-
-  const blocks: string[] = [];
-  let cursor = 0;
-
-  while (cursor < body.length) {
-    TOOL_CALL_OPEN_AT_CURSOR.lastIndex = cursor;
-    if (!TOOL_CALL_OPEN_AT_CURSOR.exec(body)) return null;
-    cursor = TOOL_CALL_OPEN_AT_CURSOR.lastIndex;
-
-    const close = body.indexOf(TOOL_CALL_CLOSE_TAG, cursor);
-    const block = (close === -1 ? body.slice(cursor) : body.slice(cursor, close)).trim();
-    if (!block.startsWith("<function=")) return null;
-    blocks.push(block);
-    if (close === -1) break;
-
-    cursor = close + TOOL_CALL_CLOSE_TAG.length;
-    cursor += /^\s*/.exec(body.slice(cursor))?.[0].length ?? 0;
-  }
-
-  return blocks.length > 0 ? blocks.join("\n") : null;
-}
-
-/**
- * Parse a response that is ENTIRELY a `<function=NAME><parameter=P>V` envelope.
- *
- * Returns `null` the moment anything else appears, and that strictness is the
- * whole point: it is what makes running this BEFORE the loose regex
- * patterns safe. Prose that merely mentions a function tag — a model explaining
- * the format, or quoting a previous turn — does not match, so it cannot
- * short-circuit anything.
- *
- * The loose Pattern 0 that still runs afterwards has a different failure mode: it
- * scans anywhere in the text, so it takes the *last* value of a repeated
- * parameter and swallows a trailing `</function>` into the value. Parsed as an
- * envelope, both are handled — the block is delimited rather than guessed at.
- *
- * Nothing here relaxes the two gates. The name must be an identifier
- * (`TOOL_NAME_SOURCE`), and the caller's own advertised tool list still filters
- * the result through `keepOnlyRealTools`.
- *
- * NOT ADOPTED, deliberately: the upstream heuristic that reads a WebSearch call
- * out of ordinary prose. It dispatches a tool from a sentence that only
- * describes one.
- */
-export function parseFunctionTagEnvelope(text: string): ExtractedToolCall[] | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  // The `<tool_call>` wrapper is stripped BEFORE the strict test, never parsed
-  // through: see `unwrapToolCallTags`.
-  const body = unwrapToolCallTags(trimmed) ?? trimmed;
-  if (!body.startsWith("<function=")) return null;
-
-  const calls: ExtractedToolCall[] = [];
-  let cursor = 0;
-
-  while (cursor < body.length) {
-    FUNCTION_TAG_AT_CURSOR.lastIndex = cursor;
-    const open = FUNCTION_TAG_AT_CURSOR.exec(body);
-    if (!open) return null;
-    cursor = FUNCTION_TAG_AT_CURSOR.lastIndex;
-
-    const args: Record<string, any> = {};
-    // Parameters, until the block ends. A block ends at `</function>`, at the
-    // next `<function=`, or at the end of the text — models emit all three.
-    while (cursor < body.length) {
-      const rest = body.slice(cursor);
-      const closeLen = /^\s*<\/function>/.exec(rest)?.[0].length;
-      if (closeLen !== undefined) {
-        cursor += closeLen;
-        break;
-      }
-      if (/^\s*<function=/.test(rest)) break;
-
-      const lead = /^\s*/.exec(rest)?.[0].length ?? 0;
-      PARAMETER_TAG_AT_CURSOR.lastIndex = cursor + lead;
-      const param = PARAMETER_TAG_AT_CURSOR.exec(body);
-      // Anything that is not a parameter tag means this is not an envelope.
-      if (!param) return null;
-
-      let valueStart = PARAMETER_TAG_AT_CURSOR.lastIndex;
-      // A newline directly after the tag is formatting, not content.
-      if (body[valueStart] === "\n") valueStart += 1;
-
-      const tail = body.slice(valueStart);
-      const end = /<\/parameter>|<\/function>|<parameter=|<function=/.exec(tail);
-      const raw = end ? tail.slice(0, end.index) : tail;
-      args[param[1]] = raw.trim();
-
-      cursor = valueStart + raw.length;
-      const consumedClose = /^<\/parameter>/.exec(body.slice(cursor))?.[0].length;
-      if (consumedClose !== undefined) cursor += consumedClose;
-    }
-
-    calls.push({ name: open[1], arguments: args, source: "xml_text" });
-
-    const gap = /^\s*/.exec(body.slice(cursor))?.[0].length ?? 0;
-    cursor += gap;
-  }
-
-  return calls.length > 0 ? calls : null;
+  const decoded = decodeToolName(name);
+  if (knownToolNames.length === 0) return decoded;
+  const canonical = knownToolNames.find((t) => t.toLowerCase() === decoded.toLowerCase());
+  if (!canonical) log(`[ToolRecovery] No call: the client has no tool ${decoded}`);
+  return canonical;
 }
 
 /** Give one extracted call's arguments the shape its own schema declares. */
@@ -404,14 +134,14 @@ function normalizeAgainstSchema(
  * Many local models output tool calls as JSON in their text rather than using structured tool_calls
  *
  * `knownToolNames` is the tool list the client advertised on THIS request. Pass
- * it whenever it is in hand: every pattern below is then held to it.
+ * it whenever it is in hand: every name is then held to it.
  *
  * Only a tag or a JSON object is a call, and only when it stands apart from other
- * words. A sentence that names a tool, or holds a call, may as well warn against it,
- * so it stays text.
+ * words (`written-call-places.ts`). A sentence that names a tool, or holds a call, may
+ * as well warn against it, so it stays text.
  *
- * `toolSchemas`, when supplied, types the extracted values: the envelope format
- * carries no types, so every value arrives as a string.
+ * `toolSchemas`, when supplied, types the values of a function in tags: these carry
+ * no types, so every value arrives as a string.
  *
  * `decodeToolName`, when supplied, turns the name the MODEL wrote back into the
  * client's own. The model was given the encoded tool list, so on a renaming wire
@@ -424,173 +154,14 @@ export function extractToolCallsFromText(
   toolSchemas?: ToolSchema[],
   decodeToolName?: (name: string) => string
 ): ExtractedToolCall[] {
-  const isTool = toolNameTest(knownToolNames, decodeToolName);
-
-  // Tried FIRST, and short-circuits: a response that is nothing but function
-  // tags is unambiguous, and reading it as a delimited envelope beats
-  // regexes scanning for fragments of one.
-  const envelope = parseFunctionTagEnvelope(text);
-  if (envelope) {
-    const placed = placeEnvelopeCalls(text, envelope);
-    const real = keepOnlyRealTools(placed, knownToolNames, decodeToolName);
-    return keepCallsApart(text, real, isTool, toolSchemas);
-  }
-
-  const extracted: PlacedToolCall[] = [];
-
-  // Pattern 0: Qwen-style function calls <function=NAME><parameter=PARAM>VALUE
-  // Example: <function=SlashCommand><parameter=command>/ls -la
-  // Fresh instance per call: a `g` regex carries `lastIndex` across calls.
-  const qwenPattern = new RegExp(FUNCTION_TAG_SOURCE, "gi");
-  let match: RegExpExecArray | null;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = qwenPattern.exec(text)) !== null) {
-    const funcName = match[1];
-    const paramsText = match[2];
-    const args: Record<string, any> = {};
-
-    // Extract parameters: <parameter=name>value
-    const paramPattern = /<parameter=([^>]+)>\s*([\s\S]*?)(?=<parameter=|<function=|$)/gi;
-    let paramMatch: RegExpExecArray | null;
-    // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-    while ((paramMatch = paramPattern.exec(paramsText)) !== null) {
-      const paramName = paramMatch[1];
-      const paramValue = paramMatch[2].trim();
-      args[paramName] = paramValue;
-    }
-
-    if (funcName) {
-      extracted.push({
-        name: funcName,
-        arguments: args,
-        source: "xml_text",
-        start: match.index,
-        at: match.index,
-        end: qwenPattern.lastIndex - paramsText.length + functionBlockLength(paramsText),
-      });
-      log(`[ToolRecovery] Extracted Qwen-style tool call: ${funcName}`);
-    }
-  }
-
-  // Pattern 1: XML-style tool calls <tool_call>{"name": "...", "arguments": {...}}</tool_call>
-  const xmlPattern = /<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = xmlPattern.exec(text)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1]);
-      if (parsed.name) {
-        extracted.push({
-          name: parsed.name,
-          arguments: parsed.arguments || parsed.input || parsed.parameters || {},
-          source: "xml_text",
-          ...placeOf(match, match[1]),
-        });
-      }
-    } catch (e) {
-      // Continue trying other patterns
-    }
-  }
-
-  // Pattern 2: Function call format {"name": "tool_name", "arguments": {...}}
-  const funcCallPattern =
-    /\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*(\{[\s\S]*?\})\s*\}/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = funcCallPattern.exec(text)) !== null) {
-    try {
-      const args = JSON.parse(match[2]);
-      extracted.push({
-        name: match[1],
-        arguments: args,
-        source: "json_text",
-        ...placeOf(match),
-      });
-    } catch (e) {
-      // Continue
-    }
-  }
-
-  // Pattern 2b: Alternative format {"tool": "tool_name", "tool_input": {...}}
-  // Some models (like Qwen) output this format instead
-  const toolInputPattern =
-    /\{\s*"tool"\s*:\s*"([^"]+)"\s*,\s*"tool_input"\s*:\s*(\{[\s\S]*?\})\s*\}/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = toolInputPattern.exec(text)) !== null) {
-    try {
-      const args = JSON.parse(match[2]);
-      extracted.push({
-        name: match[1],
-        arguments: args,
-        source: "json_text",
-        ...placeOf(match),
-      });
-      log(`[ToolRecovery] Extracted tool/tool_input format: ${match[1]}`);
-    } catch (e) {
-      // Continue
-    }
-  }
-
-  // Pattern 3: Anthropic-style tool_use blocks in text
-  const anthropicPattern =
-    /\{\s*"type"\s*:\s*"tool_use"\s*,\s*"id"\s*:\s*"[^"]*"\s*,\s*"name"\s*:\s*"([^"]+)"\s*,\s*"input"\s*:\s*(\{[\s\S]*?\})\s*\}/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = anthropicPattern.exec(text)) !== null) {
-    try {
-      const args = JSON.parse(match[2]);
-      extracted.push({
-        name: match[1],
-        arguments: args,
-        source: "json_text",
-        ...placeOf(match),
-      });
-    } catch (e) {
-      // Continue
-    }
-  }
-
-  // Pattern 3b: OpenAI tool_call format in array
-  // [{"type":"tool_call","id":"...","tool_call":{"name":"...","arguments":{...}}}]
-  const openaiArrayPattern =
-    /\{\s*"type"\s*:\s*"tool_call"\s*,\s*"id"\s*:\s*"[^"]*"\s*,\s*"tool_call"\s*:\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}\s*\}/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = openaiArrayPattern.exec(text)) !== null) {
-    try {
-      const args = JSON.parse(match[2]);
-      extracted.push({
-        name: match[1],
-        arguments: args,
-        source: "json_text",
-        ...placeOf(match),
-      });
-      log(`[ToolRecovery] Extracted OpenAI tool_call format: ${match[1]}`);
-    } catch (e) {
-      // Continue
-    }
-  }
-
-  // Pattern 4: Simple JSON objects that look like tool calls (heuristic)
-  // Look for JSON with common tool parameter names
-  const jsonBlockPattern = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/gi;
-  // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-  while ((match = jsonBlockPattern.exec(text)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1]);
-      // Check if it looks like a tool call
-      if (parsed.name && (parsed.arguments || parsed.input || parsed.parameters)) {
-        extracted.push({
-          name: parsed.name,
-          arguments: parsed.arguments || parsed.input || parsed.parameters,
-          source: "json_text",
-          ...placeOf(match, match[1]),
-        });
-      }
-    } catch (e) {
-      // Continue
-    }
-  }
-
-  // Real tools first: a call to a tool nobody advertised must not hide a real one.
-  const real = keepOnlyRealTools(extracted, knownToolNames, decodeToolName);
-  return keepCallsApart(text, keepOneCallPerPlace(real), isTool, toolSchemas);
+  const toolOf = (name: string) => realToolName(name, knownToolNames, decodeToolName);
+  return placesOfCalls(text, toolOf).flatMap(({ calls }) =>
+    calls.map(({ form, ...call }) =>
+      form === "function"
+        ? normalizeAgainstSchema({ ...call, source: "xml_text" }, toolSchemas)
+        : { ...call, source: form === "json" ? "json_text" : "xml_text" }
+    )
+  );
 }
 
 /**
