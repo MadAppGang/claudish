@@ -4,6 +4,7 @@ import {
   extractToolCallsFromText,
   hasExtractableFunctionTag,
   parseFunctionTagEnvelope,
+  validateAndRepairToolCall,
 } from "./tool-call-recovery.js";
 
 describe("extractToolCallsFromText tool-name validation", () => {
@@ -62,7 +63,7 @@ describe("extractToolCallsFromText tool-name validation", () => {
 });
 
 /**
- * The envelope parser runs BEFORE the six loose regex patterns and
+ * The envelope parser runs BEFORE the loose regex patterns and
  * short-circuits on success, so its strictness is the only thing keeping that
  * safe. Every case below is about what it REFUSES.
  *
@@ -220,7 +221,6 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     ["a tool_call object", `[${LS_TOOL_CALL}]`],
     ["a tool_call object in <tool_call>", tag(LS_TOOL_CALL)],
     ["a tool_call object in a code block", fence(LS_TOOL_CALL)],
-    ["a sentence both sentence patterns match", "I'll use the Bash tool with command=ls"],
   ];
   for (const [form, text] of once) {
     it(`gives one call for ${form}`, () => {
@@ -234,19 +234,12 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     expect(calls(`${tag(LS)}${tag(LS)}`)).toEqual([ls, ls]);
     expect(calls(`${fence(LS)}\n${fence(LS)}`)).toEqual([ls, ls]);
     expect(calls(fence(`${LS}\n${LS}`))).toEqual([ls, ls]);
-    expect(calls("I'll use the Bash tool with command=ls.\n".repeat(2))).toEqual([ls, ls]);
   });
 
   it("returns the calls in the order of the text, whatever pattern reads each", () => {
     expect(calls(`${tag(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
     expect(calls(`${fence(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
     expect(calls(`${LS_TOOL_USE}\n${READ}\n${LS_TOOL_INPUT}`)).toEqual([ls, read, ls]);
-    expect(calls(`I'll use the Bash tool with command=ls.\n${tag(READ)}`)).toEqual([ls, read]);
-  });
-
-  it("keeps two sentence calls that stand on one line", () => {
-    const names = calls("use the Bash tool to a=1 and I'll use the Read tool with file_path=/a");
-    expect(names.map(([name]) => name)).toEqual(["Bash", "Read"]);
   });
 
   /** The whole object is the call; an object inside its arguments is a value. */
@@ -314,15 +307,67 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     expect(calls(`<function=Bash>\n${LS}`)).toEqual([ls]);
   });
 
-  it("keeps a tag or a JSON call over the sentence that runs into it", () => {
-    expect(calls(`I'll use the Bash tool to run x=1 ${tag(LS)}`)).toEqual([ls]);
-    expect(
-      calls("I'll use the Bash tool <function=Bash><parameter=command>ls").map(([, args]) => args)
-    ).toEqual([{ command: "ls" }]);
-  });
-
   it("does not let a call to an unadvertised tool hide the advertised one it covers", () => {
     expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([ls]);
     expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([ls]);
+  });
+});
+
+/** Text that names a tool describes it, or warns against it. Only a tag or JSON calls it. */
+describe("extractToolCallsFromText: a sentence is never a call", () => {
+  const TOOLS = ["Bash", "Read"];
+  const REBOOT = "Do not use the Bash tool with command=reboot because it is dangerous.";
+  const sentences = [
+    REBOOT,
+    "I'll use the Read tool with file_path=/a",
+    "Let me use the Bash tool to run command=ls",
+    "use the Bash tool to a=1 and I'll use the Read tool with file_path=/a",
+  ];
+  for (const sentence of sentences) {
+    it(`reads no call from: ${sentence}`, () => {
+      expect(extractToolCallsFromText(sentence, TOOLS)).toEqual([]);
+      expect(extractToolCallsFromText(sentence, [])).toEqual([]);
+      expect(extractToolCallsFromText(sentence)).toEqual([]);
+    });
+  }
+
+  const LS = '{"name":"Bash","arguments":{"command":"ls"}}';
+  const realCalls: [form: string, text: string][] = [
+    ["JSON", LS],
+    ["JSON in <tool_call>", `<tool_call>${LS}</tool_call>`],
+    ["JSON in a code block", `\`\`\`json\n${LS}\n\`\`\``],
+    ["a function tag", "<function=Bash><parameter=command>ls"],
+  ];
+  for (const [form, call] of realCalls) {
+    it(`reads only the real call after a sentence: ${form}`, () => {
+      for (const sentence of sentences) {
+        for (const gap of [" ", "\n"]) {
+          const found = extractToolCallsFromText(`${sentence}${gap}${call}`, TOOLS);
+          expect(found.map((c) => [c.name, c.arguments])).toEqual([["Bash", { command: "ls" }]]);
+        }
+      }
+    });
+  }
+
+  it("does not fill broken structured arguments from a sentence", () => {
+    const bash = {
+      name: "Bash",
+      input_schema: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    };
+    expect(validateAndRepairToolCall("Bash", '{"command":', [bash], REBOOT)).toEqual({
+      valid: false,
+      args: {},
+      repaired: false,
+      missingParams: ["command"],
+    });
+    // The same fallback still reads a call that stands in the text as JSON.
+    expect(validateAndRepairToolCall("Bash", '{"command":', [bash], LS)).toMatchObject({
+      valid: true,
+      args: { command: "ls" },
+    });
   });
 });

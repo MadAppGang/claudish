@@ -643,20 +643,19 @@ that to 3/3.
 ## Text-based tool recovery is a fallback, and it is load-bearing on the busiest wire
 
 `openai-sse.ts` calls `extractToolCallsFromText` (`handlers/shared/tool-call-recovery.ts`)
-at finalization. That function scrapes tool calls out of assistant PROSE, for local models
+at finalization. That function reads tags and JSON calls out of assistant TEXT, for local models
 that cannot emit structured `tool_calls` at all. It is the only production caller, so this
 path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen, OpenRouter, LiteLLM.
 
-Four properties are not obvious from the source and each one shipped as a defect
+Five properties are not obvious from the source and each one shipped as a defect
 (1 to 3 in v7.68.0, `ai-docs/reports/grok-tool-name-mangling-20260827.md`):
 
 1. **It must not run when the model already emitted a structured call.** Recovery can only
    ADD calls, never repair one. Ungated, a turn holding one real call plus prose mentioning
    a function tag dispatched TWO `tool_use` blocks. The gate is `state.tools.size > 0`.
-2. **Every pattern needs the allowlist, not just the last one.** The function stacks six
-   patterns; only Pattern 5 (natural language) had a `knownTools` guard, and its `continue`
-   reads like a function-wide filter. Patterns 0–4 had none. The allowlist is now the
-   request's own advertised tool list, applied to the return value of all six.
+2. **Every pattern needs the allowlist.** The function stacks several patterns, and the
+   allowlist is the request's own advertised tool list, applied once to what all of them read.
+   A guard inside one pattern reads like a function-wide filter and leaves the others open.
 3. **A tool name is an identifier, and nothing else may occupy that slot.** Pattern 0 matched
    `<function=([^>]+)>`, which accepts every character except `>`. A `<function=` opened in
    prose swallowed everything up to the next `>`, so parameter names and ARGUMENT VALUES
@@ -667,9 +666,13 @@ Four properties are not obvious from the source and each one shipped as a defect
    JSON in `<tool_call>` or in a code block is also a bare JSON call, so it was sent, and run,
    twice. `keepOneCallPerPlace` compares the SPANS of the readings and never name and arguments,
    because a model may write the same call twice on purpose. Of two readings of one place the
-   more exact stays: JSON or a tag before a sentence, one with arguments before one without, then
-   the outer one. It runs after the allowlist, so an unadvertised reading cannot hide a real call.
-   A new pattern must record its span (`placeOf`).
+   more exact stays: one with arguments before one without, then the outer one. It runs after the
+   allowlist, so an unadvertised reading cannot hide a real call. A new pattern must record its
+   span (`placeOf`).
+5. **A sentence that names a tool is never a call.** Only a tag or a JSON object is. A rule that
+   read "use the X tool with a=b" as a call ran `Bash {"command":"reboot"}` for "Do not use the
+   Bash tool with command=reboot because it is dangerous.": the words of a warning and of an
+   intent are the same. No narrower sentence rule separates them, so there is none.
 
 `TokenTracker.recordToolUse` re-checks the shape and buckets a failure under `malformed`.
 The map is written to `stats/*.json` and printed in the session summary, neither of which is

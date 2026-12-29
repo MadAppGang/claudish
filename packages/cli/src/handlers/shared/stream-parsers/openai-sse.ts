@@ -339,8 +339,7 @@ export function createStreamingResponseHandler(
             state.accumulatedText += text;
 
             // Check if text contains STRUCTURED tool call patterns that we should hold back
-            // Only hold back for patterns we can actually parse (XML, JSON), not natural language
-            // Natural language patterns are extracted at finalization, not held back
+            // Only hold back for patterns we can actually parse (XML, JSON)
             const hasStructuredToolPattern =
               // Qwen XML-style: <function=ToolName>. Same shape the
               // extractor accepts, so text held back here is always text
