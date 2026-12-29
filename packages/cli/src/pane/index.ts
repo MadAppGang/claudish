@@ -20,6 +20,7 @@ export {
   checkChildFlags,
   assertMagmuxAvailable,
   flagsRemoveRead,
+  modelAddressesInFlags,
   requestedAgentOf,
   MagmuxUnavailableError,
   MIN_MAGMUX_VERSION,

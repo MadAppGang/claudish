@@ -27,7 +27,7 @@ import { resolveCredentialProvenance } from "./api-key-provenance.js";
 import { bundledListLabel } from "./bundled-list-data.js";
 import { resolveExternalId } from "./catalog-client.js";
 import { explainRouteSettled } from "./explain-route-settled.js";
-import { isLocalProviderName, parseModelSpec } from "./model-parser.js";
+import { isUnpricedServer, parseModelSpec } from "./model-parser.js";
 import {
   NATIVE_NOT_PROBED,
   type NativeRoute,
@@ -36,6 +36,7 @@ import {
 } from "./native-route.js";
 import { type ProbeChainReason, type ProbeResult, describeProbeState } from "./probe-live.js";
 import { type ProbeTarget, probeTargets } from "./probe-runner.js";
+import { rawUrlSpecRefusal } from "./provider-registry.js";
 import type { NoRouteCause, RouteExplanation } from "./routing-rules.js";
 import { shadowedEndpointRefusal } from "./shadowed-endpoint.js";
 
@@ -158,7 +159,7 @@ export async function describeClaudeApi(native: NativeRoute): Promise<PreflightC
 
 /** How a provider bills: local, subscription (`isSubscriptionProvider`), else metered. */
 export function hopBilling(provider: string): HopBilling {
-  if (isLocalProviderName(provider)) return "local";
+  if (isUnpricedServer(provider)) return "local";
   return isSubscriptionProvider(provider) ? "subscription" : "metered";
 }
 
@@ -181,8 +182,12 @@ export async function preflightModel(
 ): Promise<PreflightModelResult> {
   // A `claude@` spec every launch refuses (a marker, `:N`) is refused here too,
   // before `nativeRouteFor` reads it as the native name inside.
-  // So is a spec on a custom endpoint name a Claude builtin took over.
-  const claudeRefusal = claudeSubscriptionSpecRefusal(model) ?? shadowedEndpointRefusal([model]);
+  // So is a spec on a custom endpoint name a Claude builtin took over, and a web
+  // address that names no model or carries a credential.
+  const claudeRefusal =
+    claudeSubscriptionSpecRefusal(model) ??
+    shadowedEndpointRefusal([model]) ??
+    rawUrlSpecRefusal([model]);
   if (claudeRefusal) return { kind: "route-error", model, message: claudeRefusal };
   const native = nativeRouteFor(model);
   if (native) {

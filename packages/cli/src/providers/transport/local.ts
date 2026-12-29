@@ -22,6 +22,7 @@ import {
   ensureLMStudioInstance,
   splitLMStudioDevice,
 } from "../../providers/lmstudio-devices.js";
+import { CUSTOM_URL_PROVIDER } from "../../providers/model-parser.js";
 import { getProviderByName } from "../../providers/provider-definitions.js";
 import type { LocalProvider as LocalProviderConfig } from "../../providers/provider-registry.js";
 import { type SigningLease, acquireSigningLease } from "../../redact.js";
@@ -51,7 +52,11 @@ const DISPLAY_NAMES: Record<string, string> = {
   vllm: "vLLM",
   mlx: "MLX",
   custom: "Custom",
+  [CUSTOM_URL_PROVIDER]: "Custom URL",
 };
+
+/** Names of endpoints whose backend is not known from the name, so it is probed. */
+const UNNAMED_BACKENDS: ReadonlySet<string> = new Set(["custom", CUSTOM_URL_PROVIDER]);
 
 /**
  * Whether an `/api/tags` response has Ollama's `{models: [...]}` shape. A
@@ -66,6 +71,42 @@ async function hasOllamaTagsShape(response: Response): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** How many redirects inside one server a request follows. */
+const MAX_REDIRECTS = 5;
+
+/**
+ * `fetch` for a model named by its web address: a redirect is followed inside the
+ * address's own origin only. One to another origin gets no request, because the user
+ * chose the first server and the body is the conversation; the answer names it.
+ */
+export async function fetchWithinOrigin(url: string, init: RequestInit): Promise<Response> {
+  const { origin } = new URL(url);
+  let current = url;
+  for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    if (response.status < 300 || response.status > 399) return response;
+    const location = response.headers.get("location") ?? "";
+    await response.body?.cancel();
+    const next = location && URL.canParse(location, current) ? new URL(location, current) : null;
+    if (next?.protocol !== "http:" && next?.protocol !== "https:") {
+      return redirectRefusal(
+        `${origin} redirects to an address claudish cannot follow, so nothing was sent there.`
+      );
+    }
+    if (next.origin !== origin) {
+      return redirectRefusal(
+        `${origin} redirects to ${next.origin}, another server, so nothing was sent there. If you trust it, name it in --model.`
+      );
+    }
+    current = next.href;
+  }
+  return redirectRefusal(`${origin} redirected more than ${MAX_REDIRECTS} times.`);
+}
+
+function redirectRefusal(message: string): Response {
+  return Response.json({ error: { message } }, { status: 400 });
 }
 
 /** How long a placement is trusted before LM Studio is asked again (one `lms ps` costs about 250 ms). */
@@ -113,8 +154,12 @@ export class LocalTransport implements ProviderTransport {
   /** Cached result of the Ollama-backend probe; undefined until first probed. */
   private _isOllamaBackend?: boolean;
 
+  /** The request client in place of `fetch`, for a raw URL only. */
+  readonly fetch?: ProviderTransport["fetch"];
+
   constructor(config: LocalProviderConfig, modelName: string, options?: { concurrency?: number }) {
     this.config = config;
+    if (config.name === CUSTOM_URL_PROVIDER) this.fetch = fetchWithinOrigin;
     if (config.name === "lmstudio") {
       const { model, device } = splitLMStudioDevice(modelName);
       this.modelName = model;
@@ -144,12 +189,27 @@ export class LocalTransport implements ProviderTransport {
     return `${this.config.baseUrl}${this.config.apiPath}`;
   }
 
+  private probe(url: string, init: RequestInit): Promise<Response> {
+    return this.fetch ? this.fetch(url, init) : fetch(url, init);
+  }
+
+  /** A server URL for a message or a log: a raw URL by its origin, since its path can carry a credential. */
+  private shown(url: string): string {
+    return this.config.name === CUSTOM_URL_PROVIDER ? new URL(url).origin : url;
+  }
+
+  /** The server's models list, beside its chat path. */
+  private modelsUrl(): string {
+    return `${this.config.baseUrl}${this.config.apiPath.replace(/\/chat\/completions$/, "/models")}`;
+  }
+
   async getHeaders(): Promise<Record<string, string>> {
     // Local providers default to no auth. When the deployment requires it
     // (LM Studio "Reachable on local network", vLLM --api-key, remote Ollama
     // behind a reverse proxy), the user sets <PROVIDER>_API_KEY. For the four
     // known local providers the bearer token resolves through the credential
-    // authority (env → config → op://) — the single source of truth. A "custom"
+    // authority (env → config → op://) — the single source of truth. For a model
+    // named by its web address the authority answers no headers, always. A "custom"
     // local endpoint (not registered in the authority) keeps its config.apiKey.
     if (this.config.name && this.config.name !== "custom") {
       const auth = await credentials.getRequestAuth(this.config.name, { model: "" });
@@ -187,11 +247,7 @@ export class LocalTransport implements ProviderTransport {
     if (this.config.name === "lmstudio") {
       return discoverViaLMStudio(this.config.baseUrl, await this.getHeaders(), cacheKey);
     }
-    return discoverViaOpenAIModels(
-      `${this.config.baseUrl}/v1/models`,
-      await this.getHeaders(),
-      cacheKey
-    );
+    return discoverViaOpenAIModels(this.modelsUrl(), await this.getHeaders(), cacheKey);
   }
 
   getRequestInit(): Record<string, any> {
@@ -287,7 +343,7 @@ export class LocalTransport implements ProviderTransport {
         new Error(this.getConnectionErrorMessage(), {
           cause: this.lastProbeError,
         }),
-        { claudishEndpoint: this.lastProbeUrl ?? this.config.baseUrl }
+        { claudishEndpoint: this.shown(this.lastProbeUrl ?? this.config.baseUrl) }
       );
     }
 
@@ -413,7 +469,7 @@ export class LocalTransport implements ProviderTransport {
    *
    * The literal "ollama" provider is authoritative and answers without a probe;
    * any other recognized local provider (LM Studio, vLLM, MLX) names its own
-   * backend and is never Ollama. Only a "custom"/unrecognized endpoint is probed
+   * backend and is never Ollama. Only an endpoint named by its address is probed
    * once against Ollama's /api/tags, whose {models:[...]} shape a generic
    * OpenAI-compatible server does not return. The result is cached, and a
    * network failure is treated as "not Ollama" rather than thrown.
@@ -423,11 +479,11 @@ export class LocalTransport implements ProviderTransport {
    */
   private async isOllamaBackend(): Promise<boolean> {
     if (this.config.name === "ollama") return true;
-    if (this.config.name !== "custom" && this.config.name in DISPLAY_NAMES) return false;
+    if (!UNNAMED_BACKENDS.has(this.config.name) && this.config.name in DISPLAY_NAMES) return false;
     if (this._isOllamaBackend !== undefined) return this._isOllamaBackend;
 
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/tags`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/tags`, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -437,7 +493,7 @@ export class LocalTransport implements ProviderTransport {
       this._isOllamaBackend = false;
     }
     log(
-      `[${this.displayName}] Ollama backend probe (${this.config.baseUrl}): ${this._isOllamaBackend}`
+      `[${this.displayName}] Ollama backend probe (${this.shown(this.config.baseUrl)}): ${this._isOllamaBackend}`
     );
     return this._isOllamaBackend;
   }
@@ -467,8 +523,8 @@ export class LocalTransport implements ProviderTransport {
     // Try Ollama-specific health check first
     const healthUrl = `${this.config.baseUrl}/api/tags`;
     try {
-      log(`[${this.displayName}] Trying health check: ${healthUrl}`);
-      const response = await fetch(healthUrl, {
+      log(`[${this.displayName}] Trying health check: ${this.shown(healthUrl)}`);
+      const response = await this.probe(healthUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -499,10 +555,10 @@ export class LocalTransport implements ProviderTransport {
     }
 
     // Try generic OpenAI-compatible health check
-    const modelsUrl = `${this.config.baseUrl}/v1/models`;
+    const modelsUrl = this.modelsUrl();
     try {
-      log(`[${this.displayName}] Trying health check: ${modelsUrl}`);
-      const response = await fetch(modelsUrl, {
+      log(`[${this.displayName}] Trying health check: ${this.shown(modelsUrl)}`);
+      const response = await this.probe(modelsUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -514,6 +570,14 @@ export class LocalTransport implements ProviderTransport {
         return true;
       }
       log(`[${this.displayName}] /v1/models returned ${response.status}`);
+      // Nothing is known about a server named by its address except that it speaks
+      // Chat Completions: it may list no models. It answered, so it is running, and
+      // the request itself reports anything else.
+      if (this.config.name === CUSTOM_URL_PROVIDER) {
+        this.isHealthy = true;
+        this.healthChecked = true;
+        return true;
+      }
     } catch (e: any) {
       // Tagged for the same reason as the /api/tags probe above.
       this.lastProbeError = markOwnTimeout(e);
@@ -565,7 +629,7 @@ export class LocalTransport implements ProviderTransport {
 
   private async fetchOllamaContextWindow(): Promise<void> {
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/show`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/show`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await this.probeHeaders()) },
         body: JSON.stringify({ name: this.modelName }),
@@ -605,7 +669,7 @@ export class LocalTransport implements ProviderTransport {
 
   private async fetchLMStudioContextWindow(): Promise<void> {
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/v0/models`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/v0/models`, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(3000),
@@ -654,7 +718,7 @@ export class LocalTransport implements ProviderTransport {
       case "vllm":
         return `Cannot connect to vLLM at ${this.config.baseUrl}. Make sure vLLM server is running.`;
       default:
-        return `Cannot connect to ${this.config.name} at ${this.config.baseUrl}. Make sure the server is running.`;
+        return `Cannot connect to ${this.displayName} at ${this.shown(this.config.baseUrl)}. Make sure the server is running.`;
     }
   }
 }

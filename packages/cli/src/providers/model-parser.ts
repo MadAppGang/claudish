@@ -89,6 +89,12 @@ import type { WireMode, WireSpeed } from "./wire-request.js";
 
 export const PROVIDER_SHORTCUTS: Record<string, string> = _getShortcuts();
 
+/** The raw-URL provider: `http(s)://…` or `custom-url@http(s)://…`. It has no definition. */
+export const CUSTOM_URL_PROVIDER = "custom-url";
+
+/** A model spec that is a web address, with or without its provider name. */
+const RAW_URL_SPEC = /^(?:custom-url@)?(https?:\/\/.*)$/i;
+
 const PROVIDER_PREFIX = /^[^@]+@/;
 
 /**
@@ -196,7 +202,7 @@ const MODE_MARKER_SEGMENT = /^(pro|standard)(#[a-z]+)?(:\d+)?$/i;
  */
 export function modelSpecNamesRawUrl(modelSpec: string): boolean {
   return parseModelChain(modelSpec).some(
-    (element) => parseModelSpec(element.trim()).provider === "custom-url"
+    (element) => parseModelSpec(element.trim()).provider === CUSTOM_URL_PROVIDER
   );
 }
 
@@ -240,19 +246,26 @@ export function parseModelSpec(modelSpec: string): ParsedModel {
 function parseModelSpecWithoutMarkers(modelSpec: string): ParsedModel {
   const original = modelSpec;
 
-  // Check for URL-style model (http:// or https://)
-  if (modelSpec.startsWith("http://") || modelSpec.startsWith("https://")) {
+  // Check for URL-style model (http:// or https://). Ahead of the @ syntax: an
+  // address is kept whole, so a `:N` at its end stays part of the model name.
+  const rawUrl = RAW_URL_SPEC.exec(modelSpec)?.[1];
+  if (rawUrl !== undefined) {
     // `custom-url` is a raw-URL provider: claudish connects to the host in the spec. The
     // credential authority has no notion of where a model spec came from, so it cannot
     // deny a repo-chosen host on its own. The guarantee that a spec reaching here was not
-    // chosen by an unreviewed checkout is enforced at the two places a checkout can name
-    // a model, both through `modelSpecNamesRawUrl`: the working directory's `.env`
-    // (`dotenv-allowlist.ts` refuses a `CLAUDISH_MODEL`/`CLAUDISH_MODEL_*` that resolves to
-    // `custom-url`) and a project `.claudish.json` profile (`project-models.ts` drops such
-    // a tier). A custom URL model must come from the shell, a flag or the user's own config.
+    // chosen by an unreviewed checkout is enforced where a checkout can name a model:
+    //   - `dotenv-allowlist.ts`: its `.env`, and every model variable of a claudish inside
+    //     Claude Code, which the `env` of its `.claude/settings.json` can set;
+    //   - `project-models.ts`: a profile in its `.claudish.json`;
+    //   - `routing-rules.ts`: a routing rule never routes here (the credential filter);
+    //   - `proxy-server.ts`: the model of a request, which Claude Code also takes from a
+    //     settings file, an agent, a command or a skill. Only an address the launch chose
+    //     is served (`rawUrlKey`).
+    // An address must come from the user's terminal, a flag, a `claudish serve` slot or the user's
+    // own config.
     return {
-      provider: "custom-url",
-      model: modelSpec,
+      provider: CUSTOM_URL_PROVIDER,
+      model: rawUrl,
       original,
       isLegacySyntax: false,
       isExplicitProvider: true,
@@ -377,6 +390,11 @@ export function isLocalProviderName(provider: string): boolean {
   return LOCAL_PROVIDERS.has(provider.toLowerCase());
 }
 
+/** A server the user runs or names by its address: requests to it have no price. */
+export function isUnpricedServer(provider: string): boolean {
+  return isLocalProviderName(provider) || provider === CUSTOM_URL_PROVIDER;
+}
+
 /**
  * Check if a provider supports direct API access
  */
@@ -450,20 +468,58 @@ export type ModelFlagsResult =
   | { ok: false; message: string };
 
 /**
- * A `--model` value as a refusal message may show it. A raw URL can carry a
- * credential in its userinfo, path or query, so each URL element of the value
- * is shown as "<a raw URL at ORIGIN>" and nothing past the host.
+ * A raw URL as a message may show it: "<a raw URL at ORIGIN>" and nothing past
+ * the host, because its userinfo, path or query can carry a credential.
  */
-function modelValueForMessage(value: string): string {
+export function rawUrlForMessage(rawUrl: string): string {
+  try {
+    return `<a raw URL at ${new URL(rawUrl).origin}>`;
+  } catch {
+    return "<a raw URL>";
+  }
+}
+
+/** A path segment that names an API version: `v1`, `v3`, `v1beta`. */
+const API_VERSION_SEGMENT = /^v\d+(?:(?:alpha|beta)\d*)?$/i;
+
+/** A web address split at its API version, path segments as written, or null for no address. */
+export function splitRawUrl(
+  modelSpec: string
+): { url: URL; prefix: string[]; version: string | undefined; model: string[] } | null {
+  const parsed = parseModelSpec(modelSpec);
+  if (parsed.provider !== CUSTOM_URL_PROVIDER) return null;
+  let url: URL;
+  try {
+    url = new URL(parsed.model);
+  } catch {
+    return null;
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  const versionAt = segments.findIndex((segment) => API_VERSION_SEGMENT.test(segment));
+  return {
+    url,
+    prefix: segments.slice(0, Math.max(versionAt, 0)),
+    version: segments[versionAt],
+    model: segments.slice(versionAt + 1),
+  };
+}
+
+/**
+ * A model spec as the terminal, a log and Claude Code are shown it. A web address is
+ * its origin and its model, `http://host:port/<model>`: a path before the model can
+ * carry a credential. Every other spec is unchanged.
+ */
+export function modelSpecForDisplay(modelSpec: string): string {
+  const parts = splitRawUrl(modelSpec);
+  return parts ? `${parts.url.origin}/${parts.model.join("/")}` : modelSpec;
+}
+
+/** A model spec as a message or a log line may show it: each URL element by its origin only. */
+export function modelSpecForMessage(value: string): string {
   return parseModelChain(value)
     .map((element) => {
       const parsed = parseModelSpec(element);
-      if (parsed.provider !== "custom-url") return element;
-      try {
-        return `<a raw URL at ${new URL(parsed.model).origin}>`;
-      } catch {
-        return "<a raw URL>";
-      }
+      return parsed.provider === CUSTOM_URL_PROVIDER ? rawUrlForMessage(parsed.model) : element;
     })
     .join("+");
 }
@@ -475,8 +531,8 @@ function modelValueForMessage(value: string): string {
  */
 function pinnedSpecRefusal(spec: string): string | null {
   const parsed = parseModelSpec(spec);
-  if (parsed.provider === "custom-url") {
-    return `--model ${modelValueForMessage(spec)}: a raw URL cannot be listed in /model. Declare the endpoint under customEndpoints and list it by name (--model <name>@).`;
+  if (parsed.provider === CUSTOM_URL_PROVIDER) {
+    return `--model ${modelSpecForMessage(spec)}: a raw URL cannot be listed in /model. Declare the endpoint under customEndpoints and list it by name (--model <name>@).`;
   }
   if (parsed.provider === "native-anthropic") {
     return `--model ${spec}: a Claude model cannot be listed beside the start model, because Claude Code lists Claude's own models in /model already. Drop it, or give it as the last --model to start on it.`;
@@ -538,7 +594,7 @@ export function parseModelFlags(values: readonly string[]): ModelFlagsResult {
     if ((fullSpecs[i] as string[]).length > 1) {
       return {
         ok: false,
-        message: `--model ${modelValueForMessage(raw[i] as string)}: a + routing chain cannot be combined with a listing entry. Give one model per --model.`,
+        message: `--model ${modelSpecForMessage(raw[i] as string)}: a + routing chain cannot be combined with a listing entry. Give one model per --model.`,
       };
     }
   }
