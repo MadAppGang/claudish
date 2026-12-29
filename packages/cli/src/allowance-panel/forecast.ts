@@ -156,8 +156,10 @@ export const FORECAST_TEXT = {
   usedWeek: "USED/WK",
   /** the same beside a pool pace every device adds to: these tokens are this machine's */
   usedWeekHere: "THIS MAC/WK",
-  /** what SPEED's tokens are, beside a pool other devices spend too */
-  speedHere: "This Mac's tokens. Safe leaves your other devices their usual share.",
+  /** beside an account whose login ends soon, before the time left: `ends in 2d` */
+  loginEndsIn: "ends in",
+  /** the same once it has ended */
+  loginEnded: "login ended",
   /** SPEED while this machine's transcripts are not read: it has no rate to show */
   speedUnread: "this Mac's use is not read yet",
   /** under SPEED: the pool ran over its safe pace in the last day and this machine did not */
@@ -2014,10 +2016,6 @@ type SpeedRow = readonly [label: string, rate: number, week: boolean];
 type Speed = {
   rows: SpeedRow[];
   safe: number | null;
-  /** what the values are, beside the heading where no scale is drawn there */
-  said: string;
-  /** `said` must be read somewhere: under the rows where it is not beside the heading */
-  explain: boolean;
   /** the last 2 hours, under rows they are not judged with */
   recent: number | null;
   notes: string[];
@@ -2051,8 +2049,6 @@ function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed 
       ...weekRow,
     ],
     safe: safePaceOf(view),
-    said: "per hour",
-    explain: false,
     recent: null,
     notes: missing === null ? [] : [missing],
   };
@@ -2094,8 +2090,6 @@ function sharedSpeed(
   return {
     rows: [...(known(long) ? [[SPEED_LABELS.long, long, false] as const] : []), ...weekRow],
     safe,
-    said: FORECAST_TEXT.speedHere,
-    explain: true,
     recent: known(short) ? short : null,
     notes,
   };
@@ -2119,11 +2113,11 @@ function recentLine(rate: number | null, c: AllowanceColors): PaneLine[] {
  * is blue, and in the warn colour since unused allowance is lost; `fine` from there to safe; `a bit
  * fast` over safe; `too fast` over TOO_FAST_OVER × safe), the week row ending with how many accounts
  * to add to keep the pace (weekPaceTag), when any. Under the rows, dim, each only when it applies:
- * whose tokens they are, whether the accounts emptied at another speed, how much the week may be
+ * whether the accounts emptied at another speed, how much the week may be
  * short of, and the days left out for want of data (noDataText). The bar is the graphic: it is SPEED_CELLS wide at most and keeps at least
  * SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then the unit
  * (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe pace, or with
- * no use at a safe pace of 0, the values alone, their unit beside the heading. [] with no rate at all.
+ * no use at a safe pace of 0, the values alone. [] with no rate at all.
  */
 export function speedLines(
   given: AllowanceView,
@@ -2163,13 +2157,10 @@ export function speedLines(
   const safe = known(s.safe) ? s.safe : null;
   // No use at a safe pace of 0 leaves nothing to judge.
   if (safe === null || !rows.some(([, rate]) => safe > 0 || rate > 0)) {
-    const head: PaneLine = [...padTo([heading("SPEED", c)], LABEL_CELLS), dim(s.said, c)];
-    const beside = rows.length > 0 && (!s.explain || cells(head) <= columns);
     return [
-      beside ? head : [heading("SPEED", c)],
+      [heading("SPEED", c)],
       ...rows.map(([label, rate]): PaneLine => [...rowLabel(label), ...value(rate, true)]),
       ...last,
-      ...(rows.length > 0 && !beside ? note(s.said) : []),
       ...notes,
     ];
   }
@@ -2219,7 +2210,7 @@ export function speedLines(
       tagged([...rowLabel(label), ...speedBar(rate, safe, bar, c), ...tailOf(rate, tail)], week)
     );
   }
-  return [...out, ...last, ...(s.explain ? note(s.said) : []), ...notes];
+  return [...out, ...last, ...notes];
 }
 
 /**
@@ -2448,6 +2439,34 @@ export type AccountColumn = {
   blank?: string;
 };
 
+/** The time left in its largest unit, rounded down: `2d`, `23h`, `59m`; never less than `1m`. */
+function largestUnit(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * What LEFT NOW says beside account `a`'s name: `active` or `next`, and when its login ends, while
+ * that is near (`active · ends in 2d`, `login ended`). A login to renew already says `log in again`.
+ */
+function accountState(
+  a: AllowanceViewAccount,
+  isNext: boolean,
+  now: number,
+  c: AllowanceColors
+): PaneLine {
+  const role = a.active === true ? heading("active", c) : isNext ? text("next", c) : null;
+  if (a.loginEndsAt === undefined || a.relogin === true) return role === null ? [] : [role];
+  const left = a.loginEndsAt - now;
+  const ends: PaneSegment =
+    left <= 0
+      ? { text: FORECAST_TEXT.loginEnded, color: c.bad }
+      : { text: `${FORECAST_TEXT.loginEndsIn} ${largestUnit(left)}`, color: c.warn };
+  return role === null ? [ends] : [role, dim(" · ", c), ends];
+}
+
 /** LEFT NOW's columns as one layout draws them: the rung and the account column's width. */
 type LeftGrid = { rung: (typeof LEFT_RUNGS)[number]; nameCells: number };
 
@@ -2463,7 +2482,9 @@ function leftNowWith(
   const switchAt = rung.switchAt && view.switchAt !== undefined;
   // The forecast's next takeover where there is one; else the switching rule's pick, which has no time.
   const next = nextSwitch(view, now)?.account ?? view.nextAccount;
-  const first = nameCells + (rung.state ? LEFT_STATE_CELLS : 0);
+  const states = view.accounts.map((a) => accountState(a, a.number === next, now, c));
+  const stateCells = Math.max(LEFT_STATE_CELLS, ...states.map((s) => cells(s) + 2));
+  const first = nameCells + (rung.state ? stateCells : 0);
   // Every column after the account is as wide as its widest cell, heading included, plus two.
   const columns: { head: PaneLine; cells: PaneLine[] }[] = [
     ...accountColumns
@@ -2549,10 +2570,8 @@ function leftNowWith(
     ...tail((col) => col.head),
   ];
   const rows = view.accounts.map((a, i): PaneLine => {
-    const state =
-      a.active === true ? heading("active", c) : a.number === next ? text("next", c) : "";
     const row: PaneLine = [...padTo(accountName(view, a.number, c, nameCells - 2), nameCells)];
-    if (rung.state) row.push(...padTo(state === "" ? [] : [state], LEFT_STATE_CELLS));
+    if (rung.state) row.push(...padTo(states[i]!, stateCells));
     row.push(...tail((col) => col.cells[i] ?? []));
     return row;
   });
@@ -2606,7 +2625,8 @@ function leftNowLayout(
 
 /**
  * LEFT NOW (design B7): per account, its number chip and name (accountName, the name cut to its
- * column), its state (`active` for the account in use, bold; `next` for nextSwitch's), then each of
+ * column), its state (`active` for the account in use, bold; `next` for nextSwitch's; `ends in 2d`
+ * beside either while its login ends soon, accountState), then each of
  * its 5-hour and week windows, headed `5H LEFT` and `7D LEFT` (the share left, never the share used,
  * which the account selector's 5H/7D show): an 8-cell meter of what is left (█ green from half, amber from a
  * quarter, red below; ░ dim, no background) and the share left, `12% left ↻ <dur>` (the active

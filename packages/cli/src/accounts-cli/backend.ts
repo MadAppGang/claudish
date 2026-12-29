@@ -106,8 +106,8 @@ export interface AutoSwitchFrame {
   alert?: SwitchAlert;
   /** Why the panel could not be drawn. */
   panelFailure?: string;
-  /** Logins end soon or ended: how many, and the `l` key that renews them. */
-  loginsEnding?: string;
+  /** Some login ends soon or has ended: the `l` key renews them. */
+  loginsEnding?: true;
   /** Built from the stored readings while the usage reads run; the full refresh follows at once. */
   early?: true;
   /**

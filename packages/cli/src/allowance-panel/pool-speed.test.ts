@@ -2,7 +2,39 @@
  * The Claude pool's pace on the panel: this machine's tokens per hour against a safe pace in the
  * same tokens, worked out from the percentages, which every device adds to.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+const scratch = mkdtempSync(join(tmpdir(), "claudish-login-ends-"));
+const keys = ["HOME", "CLAUDE_CONFIG_DIR", "CLAUDISH_ACCOUNTS_DIR"] as const;
+const previous = keys.map((key) => process.env[key]);
+for (const key of keys) {
+  const dir = join(scratch, key);
+  mkdirSync(dir);
+  process.env[key] = dir;
+}
+function forbidden(): never {
+  throw new Error("unexpected Keychain access");
+}
+setKeychainTestDeps({
+  platform: () => "darwin",
+  run: forbidden,
+  runAsync: forbidden,
+  spawnAsync: forbidden,
+});
+afterAll(() => {
+  setKeychainTestDeps(null);
+  for (const [index, key] of keys.entries()) {
+    const value = previous[index];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(scratch, { recursive: true, force: true });
+});
+
 import { ALLOWANCE_DARK as c } from "./colors.js";
 import {
   FORECAST_TEXT,
@@ -55,8 +87,8 @@ describe("SPEED", () => {
     expect(lines[1]).toMatch(/^last day {7}█+░+ {2}7\.0M tok\/h +safe 7\.5M tok\/h {2}fine$/u);
     expect(lines[2]).toMatch(/^last 7 days {4}█+░+ {2}6\.0M tok\/h +safe 7\.5M tok\/h {2}fine$/u);
     expect(lines[3]).toBe("last 2 hours   8.2M tok/h");
-    expect(lines[4]).toBe(LEGEND);
-    expect(lines).toHaveLength(5);
+    expect(lines.join("\n")).not.toContain(LEGEND);
+    expect(lines).toHaveLength(4);
     expect(lines.join("\n")).not.toContain("%");
   });
 
@@ -167,9 +199,9 @@ describe("SPEED", () => {
     expect(speed(view({ accountsNeeded })).join("\n")).not.toContain("pace needs");
   });
 
-  test("with no safe pace: the values alone, and the unit beside the heading", () => {
+  test("with no safe pace: the values alone under a bare heading", () => {
     expect(speed(view({ paceShare: share({ safe: null }) }))).toEqual([
-      `SPEED          ${LEGEND}`,
+      "SPEED",
       "last day       7.0M tok/h",
       "last 7 days    6.0M tok/h",
       "last 2 hours   8.2M tok/h",

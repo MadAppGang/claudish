@@ -2015,7 +2015,9 @@ receives an id.
 **Logins that end soon.** From `LOGIN_ENDS_SOON_MS` (3 days) before `loginEndsAt`, `accountView`
 sets `loginEnds` on an enabled account, and its row says ``Login ends Thu 20:00. Log in again:
 claudish login claude --ending`` (`Login ended` once past), the active account's too; a row that
-says `log in again` says only that. `login claude --ending` (`accounts-cli/login-renewal.ts`) signs
+says `log in again` says only that. The auto-switch screen says it in the account's own row, beside
+`active` and `next`: `ends in 2d`, then `23h`, then `59m`, then `login ended` (`accountState` in
+`allowance-panel/forecast.ts`, from `loginEndsAt`, which `withLogins` in `select.ts` sets). `login claude --ending` (`accounts-cli/login-renewal.ts`) signs
 in to each such account in turn: the first to end first, the active one last, because every sign-in
 makes its account active, and running sessions follow it. Before each browser sign-in it names the
 account to sign in to (`note`). It reads the rows again before each one, so an account renewed by a
@@ -2199,7 +2201,7 @@ the single logins, `usage` and every `--json` path are unchanged.
   and the screen reopens on it (on the account in use the screen offers no `⏎`; the dispatcher
   still says ``<name> is already active.`` if one arrives), `a` (offered when
   `loginDecidesAccount`) runs the selector's add (`signIn` in the `add <provider>` dialog) and
-  the screen reopens on the row it added, `l` (while logins end soon; the notice line says how many) runs the `--ending` renewal in the login dialog and the screen reopens, and
+  the screen reopens on the row it added, `l` (offered in the key hints while some login ends soon or has ended) runs the `--ending` renewal in the login dialog and the screen reopens, and
   Ctrl+C leaves the command. The screen is a switcher of kind `autoswitch` (§ One switcher):
   `inScreen` claims the lease when the screen opens and stops it in a `finally` (esc,
   Ctrl+C, an error). `f` off, once written, stops it too, so another session may take the

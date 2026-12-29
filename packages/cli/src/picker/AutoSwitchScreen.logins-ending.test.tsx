@@ -46,12 +46,12 @@ afterAll(() => {
 
 const { testRender } = await import("@opentui/react/test-utils");
 const { act } = await import("react");
-const { AutoSwitchScreen } = await import("./AutoSwitchScreen.js");
+const { AutoSwitchScreen, autoSwitchHints } = await import("./AutoSwitchScreen.js");
 const { GOLDEN_NOW, warnReport } = await import("../allowance-panel/test-views.js");
 const { autoSwitchViewOf } = await import("../accounts-cli/views/auto-switch-view.js");
 
-const WARNING = "Two logins end soon. Press l to renew.";
-const ACTION = "Account switch refused.";
+const RENEW_HINT = /(?:^| )l +log in again\b/mu;
+const BOTTOM_NOTICE = /\blogins? ends? soon\b|\blogins? ended\. Press l\b/iu;
 const report = warnReport();
 const accounts = report.accounts.map(({ id }, i) => ({ id, label: `account-${i}@example.com` }));
 const view = autoSwitchViewOf(report, {
@@ -59,7 +59,7 @@ const view = autoSwitchViewOf(report, {
   switchAt: { pool: {}, accounts: {} },
 });
 
-function frame(loginsEnding?: string, event?: string): AutoSwitchFrameResult {
+function frame(loginsEnding?: true, event?: string): AutoSwitchFrameResult {
   return {
     kind: "frame",
     frame: {
@@ -73,22 +73,25 @@ function frame(loginsEnding?: string, event?: string): AutoSwitchFrameResult {
 }
 
 async function mount(
-  props: Pick<AutoSwitchScreenProps, "loginsEnding" | "notice" | "noticeFailed"> = {},
+  props: Pick<AutoSwitchScreenProps, "loginsEnding"> = {},
   refresh: () => Promise<AutoSwitchFrameResult> = () => new Promise(() => {})
 ) {
   const chosen: AutoSwitchChoice[] = [];
-  const ui = await testRender(
-    <AutoSwitchScreen
-      title="switch claude"
-      live={{ intervalMs: 20, refresh, settle: async () => {}, switching: () => false }}
-      accounts={accounts}
-      follow="on"
-      now={() => GOLDEN_NOW}
-      onDone={(choice) => chosen.push(choice)}
-      {...props}
-    />,
-    { width: 160, height: 70 }
-  );
+  let ui!: Awaited<ReturnType<typeof testRender>>;
+  await act(async () => {
+    ui = await testRender(
+      <AutoSwitchScreen
+        title="switch claude"
+        live={{ intervalMs: 20, refresh, settle: async () => {}, switching: () => false }}
+        accounts={accounts}
+        follow="on"
+        now={() => GOLDEN_NOW}
+        onDone={(choice) => chosen.push(choice)}
+        {...props}
+      />,
+      { width: 160, height: 70 }
+    );
+  });
   const draw = async () => {
     await act(async () => {
       await Bun.sleep(10);
@@ -116,62 +119,65 @@ async function mount(
   };
 }
 
-test("F: an initial login warning appears and l answers renew", async () => {
-  const ui = await mount({ loginsEnding: WARNING });
-  try {
-    expect(await ui.until((text) => text.includes(WARNING))).toContain(WARNING);
-    await ui.press();
-    expect(ui.chosen).toEqual([{ kind: "renew" }]);
-  } finally {
-    await ui.destroy();
-  }
+test("the renewal hint follows the account arrows only when renewal is offered", () => {
+  const offered = autoSwitchHints("on", false, false, { loginsEnding: true });
+  const arrows = offered.findIndex((hint) => hint.key === "↑↓");
+  expect(arrows).toBeGreaterThanOrEqual(0);
+  expect(offered[arrows + 1]).toEqual({ key: "l", label: "log in again" });
+  expect(autoSwitchHints("on").map((hint) => hint.key)).not.toContain("l");
 });
 
-test("F: l does nothing when no login warning is offered", async () => {
-  let first = true;
-  const ui = await mount({}, () => {
-    if (!first) return new Promise(() => {});
-    first = false;
-    return Promise.resolve(frame());
-  });
+test.each(["prop", "frame"] as const)(
+  "the %s offers l to renew without a bottom notice",
+  async (source) => {
+    const initial = Promise.withResolvers<AutoSwitchFrameResult>();
+    const ui =
+      source === "prop"
+        ? await mount({ loginsEnding: true })
+        : await mount({}, () => initial.promise);
+    try {
+      if (source === "frame") await act(async () => initial.resolve(frame(true)));
+      const drawn = await ui.until((text) => RENEW_HINT.test(text));
+      expect(drawn).toMatch(RENEW_HINT);
+      expect(drawn).not.toMatch(BOTTOM_NOTICE);
+      await ui.press();
+      expect(ui.chosen).toEqual([{ kind: "renew" }]);
+    } finally {
+      await ui.destroy();
+    }
+  }
+);
+
+test("without an offer the hint is absent and l does nothing", async () => {
+  const initial = Promise.withResolvers<AutoSwitchFrameResult>();
+  const ui = await mount({ loginsEnding: false }, () => initial.promise);
   try {
-    expect(await ui.until((text) => text.includes("THIS WEEK"))).toContain("THIS WEEK");
-    expect(await ui.press()).not.toContain(WARNING);
+    await act(async () => initial.resolve(frame()));
+    const drawn = await ui.until((text) => text.includes("THIS WEEK"));
+    expect(drawn).toContain("THIS WEEK");
+    expect(drawn).not.toMatch(RENEW_HINT);
+    expect(drawn).not.toMatch(BOTTOM_NOTICE);
+    await ui.press();
     expect(ui.chosen).toEqual([]);
   } finally {
     await ui.destroy();
   }
 });
 
-test("F: a refresh can offer renewal and a later frame withdraws the offer", async () => {
+test("a later frame withdraws the initial renewal hint and key action", async () => {
   const later = Promise.withResolvers<AutoSwitchFrameResult>();
-  let refreshes = 0;
-  const ui = await mount({}, () => {
-    if (++refreshes === 1) return Promise.resolve(frame(WARNING));
-    if (refreshes === 2) return later.promise;
-    return new Promise(() => {});
-  });
+  const ui = await mount({ loginsEnding: true }, () => later.promise);
   try {
-    expect(await ui.until((text) => text.includes(WARNING))).toContain(WARNING);
+    expect(await ui.until((text) => RENEW_HINT.test(text))).toMatch(RENEW_HINT);
     await act(async () => later.resolve(frame(undefined, "Usage readings changed.")));
     const updated = await ui.until((text) => text.includes("Usage readings changed."));
     expect(updated).toContain("Usage readings changed.");
-    expect(updated).not.toContain(WARNING);
+    expect(updated).not.toMatch(RENEW_HINT);
+    expect(updated).not.toMatch(BOTTOM_NOTICE);
     await ui.press();
     expect(ui.chosen).toEqual([]);
   } finally {
     later.resolve(frame());
-    await ui.destroy();
-  }
-});
-
-test("F: the action's own notice takes precedence over the login warning", async () => {
-  const ui = await mount({ loginsEnding: WARNING, notice: ACTION, noticeFailed: true });
-  try {
-    const output = await ui.until((text) => text.includes(ACTION));
-    expect(output).toContain(ACTION);
-    expect(output).not.toContain(WARNING);
-  } finally {
     await ui.destroy();
   }
 });
