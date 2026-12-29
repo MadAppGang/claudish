@@ -752,7 +752,9 @@ the next tag of the function follows, so `</parameter>` in front of words is a p
 last value may end at `</function>` when nothing follows on that line. JSON in a function tag is its
 arguments, or a call when it has the form of one. JSON that cannot be read makes the call text, never
 a call with `{}`. When one more `<parameter=` follows `</function>`, the end is not clear, and it is
-text: a command that writes `</parameter></function>` into a file would be cut in half.
+text: a command that writes `</parameter></function>` into a file would be cut in half. The same holds
+when a code block is still open where the call ends and a fence follows behind it: the end was an
+example in that block.
 
 **The time is linear** for repeated marks, up to about 0.35 s for 400 KB. Only backticks in runs of
 always another length grow faster, 0.14 s for 400 KB. The partners of all brackets and all tags are
@@ -776,8 +778,8 @@ quadratic, and a model that repeats one half call reaches that.
 - An example in the last value of a function without closing tags runs, when it begins a line:
   `<function=Write><parameter=content>Doc⏎<tool_call>…` is a Write of "Doc" and a call.
 - Calls without closing tags that are text, though their arguments can be guessed: one behind an
-  unknown function (`<function=nope><parameter=x>y⏎<function=Read>…`), two whose values each have a
-  code block or an odd backtick, and one with the first value open and the last one closed.
+  unknown function (`<function=nope><parameter=x>y⏎<function=Read>…`), two whose values each have
+  an odd backtick, and one with the first value open and the last one closed.
 - `<tool_use>`, `<tool-call>`, `<tool>`, `<tool_request>` and `[TOOL_CALL]` enclose a call as any
   other tag does, so it is text.
 - A closing tag or bracket in front of JSON on its line is a word, so `</li>{"name":…}` is text.
