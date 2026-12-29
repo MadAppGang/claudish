@@ -40,6 +40,8 @@ export interface Place {
   endsAt?: "tag" | "function";
   /** Where a value begins that nothing closes before the next call. */
   openValue?: number;
+  /** What ends that value is the tag of a function that does not run. */
+  isBeforeOther?: boolean;
 }
 
 /** A complete call, complete JSON or a code block. Nothing in it is the partner of a mark outside. */
@@ -120,7 +122,8 @@ function standingApart(text: string, places: Place[]): Place[] {
     while (to < places.length && isTogether(places[to - 1], places[to])) to++;
     const group = places.slice(from, to);
     from = to;
-    if (endOf(LINE_END, text, places[to - 1].end) === undefined) continue;
+    const { end, isBeforeOther } = places[to - 1];
+    if (!isBeforeOther && endOf(LINE_END, text, end) === undefined) continue;
     if (isFirstOnLine(text, group[0].start)) apart.push(...group);
     else if (group.every(({ openValue }) => openValue === undefined)) {
       const first = group.findIndex(({ hasTags }) => hasTags);
@@ -199,8 +202,11 @@ class PlaceReader {
         marks.lastIndex = found;
         if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
         if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
-        if (endOf(/<function=/iy, text, start)) isInOther = true;
-        else if (!isInOther && endOf(PARAMETER, text, start)) strays.function = start;
+        if (endOf(/<function=/iy, text, start)) {
+          isInOther = true;
+          const last = places[places.length - 1];
+          if (last?.end === start) last.isBeforeOther = true;
+        } else if (!isInOther && endOf(PARAMETER, text, start)) strays.function = start;
         continue;
       }
       isInOther = false;

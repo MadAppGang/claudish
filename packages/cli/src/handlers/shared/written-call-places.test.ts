@@ -948,6 +948,19 @@ describe("a function that goes on behind its closing tags is not clear", () => {
   ]);
 });
 
+describe("a value that has no closing tag", () => {
+  const open = "<function=Write><parameter=file_path>/a.md\n<parameter=content>Doc";
+  const doc: Call = ["Write", { file_path: "/a.md", content: "Doc" }];
+  eachRuns([
+    ["ends at a tag that begins a line", `${open}\n${T}\nend`, [doc, LS]],
+    [
+      "ends at a function that is none of the client",
+      `${open}\n<function=nope><parameter=x>y`,
+      [doc],
+    ],
+  ]);
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));
