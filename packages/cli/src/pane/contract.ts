@@ -238,7 +238,26 @@ export interface SlotRow {
   /** [additive] the boot dialogs on claudish's closed safe list that claudish answered with their
    * default, oldest first; absent when none. */
   dialogs_driven?: DrivenDialog[];
+  /** [additive] the pane beside the caller that shows this session; present only when the caller
+   * asked for one with `visible`, and absent on rows built from disk. */
+  visible?: VisiblePane;
 }
+
+/** The terminal pane beside the caller that shows a session, for a caller that asked for one. */
+export type VisiblePane =
+  | {
+      status: "opened";
+      mux: "tmux" | "herdr";
+      pane_id: string;
+      owner_pane_id: string;
+      /** herdr only */
+      terminal_id?: string;
+      /** herdr only: the file that marks the pane as claudish's */
+      record_path?: string;
+    }
+  | { status: "closed"; mux: "tmux" | "herdr"; pane_id: string; owner_pane_id: string }
+  /** starts with "NOT VISIBLE: " and ends with "The session runs headless." */
+  | { status: "none"; reason: string };
 
 /** A boot dialog waiting for the caller's answer. */
 export interface SlotDialog {

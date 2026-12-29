@@ -3,9 +3,10 @@
 A claudish MCP server serves its sessions, team slots and replays to local clients other than its
 own Claude Code. Those clients are `claudish view <target>` (in a plain terminal, in a herdr pane,
 or in a hidden hc terminal under Herdr.app), the feed relay that lists them for the Herdr.app mod,
-and other claudish MCP servers. claudish opens nothing in herdr terminal: no tab, no pane. Sessions
-are shown beside Claude Code by the Claude Code mod, and a user may run `claudish view <target>` in
-any pane by hand.
+and other claudish MCP servers. claudish opens a pane in tmux or herdr terminal only for a session
+the caller asked to see (`visible: true`, § Visible panes), and never a tab. Otherwise sessions are
+shown beside Claude Code by the Claude Code mod, and a user may run `claudish view <target>` in any
+pane by hand.
 
 This file records why the transport is shaped the way it is and what was measured to get there.
 The code is `packages/cli/src/view/` (transport, viewer, replays shared across servers),
@@ -120,9 +121,12 @@ the control sockets.
 | `replay.open`, `replay.release` | viewer, peer | open or join a replay; drop this connection's hold |
 | `replay.scroll`, `replay.close` | peer only | relayed from another server's own Claude Code |
 | `replay.resize` | peer only | another server's Claude Code resizes a shared replay, which takes its view (below) |
+| `pane.attach` | viewer | `{target, token, cols, rows}`: the viewer this server started in a session's own pane proves itself, once (§ Visible panes) |
+| `pane.size` | that viewer's connection | `{cols, rows}`: its pane has a new size |
 
 There is no `claim`, `renew`, `release` or `resize` op: they answer `unknown_op`. A local viewer
-only watches (below).
+only watches (below). `pane.attach` with a wrong or used token or for another target, and
+`pane.size` on any other connection, answer `forbidden`.
 
 A peer waits `PEER_RESIZE_MS` (24 s) for the answer to `replay.resize`: the owner's resize worker
 at its slowest (`REPLAY_RESIZE_MAX_MS`, 22 s: a send in flight and then the caller's own, each a
@@ -202,7 +206,8 @@ A magmux pane has one grid. Two clients that both resize it undo each other, eac
 Code: this server's own MCP link, or another server relaying its own Claude Code. A local viewer
 (`claudish view <target>` run by hand in any terminal or herdr pane, and the same command the
 Herdr.app mod starts) only watches. It never claims, renews, releases or resizes, and selecting or
-focusing it changes nothing. It watches frames from the start and paints the session at the size
+focusing it changes nothing. The viewer in a session's own pane never claims either: the session
+follows its size only while nobody holds the view (§ Visible panes). It watches frames from the start and paints the session at the size
 Claude Code gave it: clipped to its own terminal when the pane is larger (the status row says
 `CLIPPED to <cols>x<rows>`), blank around it when the pane is smaller. Its only key is `q`.
 
@@ -298,10 +303,81 @@ gets `item.remove {reason:"replay_closed"}` and keeps the frozen last screen wit
 Where `flock` cannot be bound (no libc binding, or a filesystem answering `ENOLCK`/`ENOTSUP`),
 replays are per server, as before: no registry, no remote entry, no redirect.
 
+## Visible panes
+
+`visible: true` on `create_session`, or on `team` `run` and `run-and-judge`, opens one tmux or herdr
+pane per session beside the caller. The pane runs `claudish view <target>`; the session itself still
+runs in its headless magmux. The code is `packages/cli/src/visible/`. Without `visible` the server
+starts no multiplexer client, dials no socket and writes no file, and no row carries the field.
+
+**A session never depends on its pane.** `VisiblePanes.open` answers and does not reject. Every
+reason there is no pane ends as `{status: "none", reason: "NOT VISIBLE: … The session runs
+headless."}` in the answer and in the rows. `opened` turns `closed` when the pane is gone (asked
+once a second while a pane is open), and `none` when no viewer attached within 15 s; that pane is
+closed first.
+
+**The caller** comes from the MCP server's own environment: `TMUX` with `TMUX_PANE`, unless
+`TERM_PROGRAM` is `herdr`; else `herdrPaneEnv`. Herdr.app (`HC_TERMINAL_ID`) has no pane claudish can
+split, and the reason says so.
+
+**Where a pane goes.** Two columns of three to the right of the caller, placed by the panes of this
+server that are alive now:
+
+| Alive now | Split | Direction | New pane's share |
+|---|---|---|---|
+| 0 | the caller | right | 1/2 |
+| 1 | the last session pane | down | 1/2; 2/3 when a known group makes the column three, so all three end equal |
+| 2 | the last session pane | down | 1/2 |
+| 3, 4, 5 | session pane 1, 2, 3 | right | 1/2 |
+| 6 | none | | refused |
+
+Refused before the split: a zoomed window, and a split that would leave either side under 40x10.
+The splits of one server run one at a time, since each is placed by the ones before it.
+
+**Only the caller's pane and claudish's own panes are ever split, and only its own are ever closed.**
+Nothing moves, resizes, focuses or zooms a pane. What proves a pane is ours differs per multiplexer,
+and is read again right before the close:
+
+| | tmux | herdr |
+|---|---|---|
+| mark | pane options `@claudish_owner`, `@claudish_session` | `<root>/herdr-panes/<12 hex of sha256(socket path)>/<pane id>.json`, 0600 |
+| written | before the viewer starts | before the viewer starts |
+| closed only while | both options still hold what was written | `pane.get` answers the recorded `terminal_id` |
+| left by a dead server | goes with its pane | removed by the next server's start (`server_pid` is dead) |
+
+tmux opens the pane EMPTY (`split-window -d … ''`), then one client call sets the options and runs
+`respawn-pane` with the viewer. Given the command in the split, tmux starts it before any option can
+be set. Measured on tmux 3.8a on a private server: the respawned program reads its own mark, gets
+`-e` variables and `-c` folder, and its exit closes the pane (`remain-on-exit off` is set on this pane
+only). `-c` is a tmux format, so `#` is doubled, and a word ending in `;` is escaped.
+
+herdr's `pane.split` takes no command. The new pane has the user's shell, so the viewer starts as one
+typed line, `exec <command>`, sent once: after two reads of the screen in a row show the same text (5 s
+at most, since a prompt may be empty). `ratio` is the share the TARGET keeps. A split with no reply
+(`HerdrNoReply`) has an unknown outcome, so nothing is touched after it; a pane it did open stays a
+plain shell. A typed line with no reply is not sent again: the viewer's attach says whether it ran.
+
+**The token.** 32 random bytes for one session, in `<root>/pane-token-<server pid>-<16 hex>`, 0600. The
+file's path reaches the viewer in `CLAUDISH_VIEW_PANE_TOKEN_FILE` and the socket's in
+`CLAUDISH_VIEW_PANE_ENDPOINT`; the token itself is in no argv, environment, log, row or answer. The
+viewer reads it once, and the server deletes it at the attach, at a failed open, when the pane ends
+and at shutdown. A viewer whose connection was replaced cannot attach again: it goes on painting, and
+the session keeps its size.
+
+**The size.** The pane opens first, and the session starts at that pane's size less the viewer's
+status row. After the attach the session follows `pane.size` through `followPaneSize` and
+`followTeamPaneSize`, which take no claim. While Claude Code holds the view a new size is only
+remembered; the claim's end (`ViewClaims.notify`) applies it. The 40x24 floor holds, so a smaller pane
+shows part of the session: the bottom-left, where the prompt is.
+
+**The viewer in that pane** starts before its session is listed, so an empty snapshot is not an end.
+When the session ends, the last screen and the verdict stay 10 s, then the pane closes with the
+viewer. Any key keeps it, `q` closes. Nothing typed there reaches the session.
+
 ## herdr terminal
 
-claudish opens nothing in herdr terminal: no tab, no pane, and the MCP server never dials herdr.
-Sessions are shown beside Claude Code by the Claude Code mod. A user may run
+Outside § Visible panes claudish opens nothing in herdr terminal, and the MCP server does not dial
+herdr. Sessions are shown beside Claude Code by the Claude Code mod. A user may run
 `claudish view <target>` in any herdr pane by hand; that viewer reports for its pane (below) and
 never closes it.
 
@@ -462,6 +538,8 @@ Nothing in claudish reads these variables there.
 | `.view` bind failure | `magmux: view socket <path>: <err>`, exit 1, `pane_lost` |
 | a viewer is slow | magmux coalesces frames latest-wins per subscriber; the local transport drops it at 4 MiB queued; a reconnect gets a fresh snapshot |
 | relay SIGKILLed | noticed within 15 s while the panel is visible, else at the next show; items dropped, relay restarted |
+| a visible pane's server ends cleanly | its panes are closed after the mark check, its records and tokens removed, 5 s at most |
+| a visible pane's server is SIGKILLed | the viewer ends with "claudish server ended", which closes the pane; the next server's start removes the herdr records and token files of dead pids |
 | process table untrusted | nothing is judged dead: endpoints and the feed file stay. The replay locks never read the table |
 
 **Who removes what.** `.view` goes with the pane's other files, at the same three places as `.sock`:
@@ -500,6 +578,7 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 - add a `PaneSnapshot` field (classify it for `paneChangeKey`), a `ViewItem` field (add its
   notifier), or any timer to `view/`;
 - edit `view/view-claims.ts` or a capture or resize path's `caller`;
+- edit `visible/`, `pane.attach`, `pane.size`, or anything that splits or closes a tmux or herdr pane;
 - edit `view/kernel-lock.ts`, `view/replay-registry.ts`, `view/peer-link.ts`, the replay launcher's
   `exec 3>&-`, or `ReplayManager`'s holds and close;
 - edit `herdr/herdr-socket.ts` (one connection per request), `herdr/reporter.ts` or the fake herdr;
@@ -519,5 +598,7 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 | `view/kernel-lock.ts`, `view/replay-registry.ts`, `view/peer-link.ts`, `mcp-session/replay-manager.ts` | replays shared across servers |
 | `view/viewer.ts`, `view/magmux-view-client.ts`, `view/magmux-frame.ts`, `view/ansi-painter.ts` | `claudish view`; the frame decoder is a verbatim copy of magmux's `demo/rc/frame.ts` |
 | `herdr/front-end.ts`, `herdr/herdr-socket.ts`, `herdr/reporter.ts` | a `claudish view` in a herdr pane: front end detection and the agent report |
+| `visible/visible-panes.ts`, `visible/tmux-mux.ts`, `visible/herdr-mux.ts`, `visible/herdr-records.ts` | the panes of `visible`: placement, marks, closing |
+| `visible/visible-sessions.ts`, `visible/viewer-env.ts`, `visible/self-argv.ts` | their token, the session's size, and what the viewer is started with |
 | `herdr/app-mod/`, `herdr/hc-reporter.ts`, `herdr/osc7501.ts`, `view/feed-relay.ts`, `view/endpoint-watch.ts` | the Herdr.app front end |
 | `pane/test-helpers/fake-herdr.ts` | the fake herdr 0.9.5 socket, one request per connection |

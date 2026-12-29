@@ -3,8 +3,10 @@
  * owners through `ViewDirectory` and pushes rows from `ViewFeed`. It logs op names and target ids
  * only, because rows and screens are the user's.
  *
- * A viewer only watches: no op lets it hold the view or size a pane. The one claim on this socket
- * is a peer server's `replay.resize`, relaying its own Claude Code's resize of a shared replay.
+ * A viewer only watches: no op lets it hold the view. The one claim on this socket is a peer
+ * server's `replay.resize`, relaying its own Claude Code's resize of a shared replay. One viewer
+ * may report a size: the one this server started in a session's own terminal pane, which proves it
+ * with a one-use token (`pane.attach`); that session follows the pane while nobody holds its view.
  * Nothing here can reach a child's input: no op sends text, cancels, scrolls or starts anything.
  */
 
@@ -17,6 +19,7 @@ import {
   type ReplayTarget,
   type ScrollRequest,
 } from "../pane/index.js";
+import type { PaneSize } from "../pane/pane-size.js";
 import { readProcessTableAsync } from "../pane/process-identity.js";
 import {
   VIEW_PROTOCOL,
@@ -97,6 +100,13 @@ export interface ViewReplayOps {
   connectionGone(connId: string): void;
 }
 
+/** The terminal panes this server opened for its sessions: `VisibleSessions`. */
+export interface ViewPaneOps {
+  attach(connId: string, target: string, token: string, size: PaneSize): void;
+  size(connId: string, size: PaneSize): void;
+  connectionGone(connId: string): void;
+}
+
 /** What a viewer's `replay.open {session_id}` or `{run_id, slot, path}` opens. */
 export type ReplayTargetResolver = (
   of: { session_id: string } | { run_id: string; slot: string; path?: string }
@@ -105,6 +115,7 @@ export type ReplayTargetResolver = (
 export interface ViewServerOptions {
   root: string;
   replays?: ViewReplayOps;
+  panes?: ViewPaneOps;
   resolveReplayTarget?: ReplayTargetResolver;
   /** tests run two servers in one process: the endpoint name, and the peer gate's liveness */
   endpointName?: string;
@@ -149,6 +160,13 @@ function integerArg(args: Record<string, unknown>, name: string): number {
   if (typeof v !== "number" || !Number.isInteger(v))
     throw new ViewError("invalid_args", `'${name}' must be an integer`);
   return v;
+}
+
+function sizeArgs(args: Record<string, unknown>): PaneSize {
+  const size = { cols: integerArg(args, "cols"), rows: integerArg(args, "rows") };
+  if (size.cols < 1 || size.rows < 1)
+    throw new ViewError("invalid_args", "'cols' and 'rows' must be positive");
+  return size;
 }
 
 function optionalInteger(args: Record<string, unknown>, name: string): number | undefined {
@@ -262,6 +280,7 @@ export class ViewServer {
     conn.outboundBytes = 0;
     this.o.claims.releaseConnection(conn.id);
     this.o.replays?.connectionGone(conn.id);
+    this.o.panes?.connectionGone(conn.id);
     this.followFeed();
   }
 
@@ -349,6 +368,11 @@ export class ViewServer {
         return this.replayClose(conn, args);
       case "replay.resize":
         return this.replayResize(conn, args);
+      case "pane.attach":
+        return this.paneAttach(conn, args);
+      case "pane.size":
+        this.paneOps(conn).size(conn.id, sizeArgs(args));
+        return { result: {} };
       case "hello":
         return this.hello(conn, args);
       case "list":
@@ -449,6 +473,21 @@ export class ViewServer {
       connId: conn.id,
       role: conn.role === "peer" ? "peer" : "viewer",
     };
+  }
+
+  /* ───────────────────────────── the session's own pane ───────────────────────────── */
+
+  private paneOps(conn: Connection): ViewPaneOps {
+    if (!this.o.panes || conn.role !== "viewer")
+      throw new ViewError("forbidden", "only the viewer in a session's own pane may do this");
+    return this.o.panes;
+  }
+
+  private paneAttach(conn: Connection, args: Record<string, unknown>): Handled {
+    const ops = this.paneOps(conn);
+    const target = stringArg(args, "target");
+    ops.attach(conn.id, target, typeof args.token === "string" ? args.token : "", sizeArgs(args));
+    return { result: { target } };
   }
 
   /* ───────────────────────────── replays ───────────────────────────── */

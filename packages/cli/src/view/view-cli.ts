@@ -23,6 +23,7 @@ import {
   type ViewTranscriptAnswer,
 } from "../pane/view-contract.js";
 import { detectAndSetThemeModeSync } from "../theme/theme-mode.js";
+import { takePaneAttachment } from "../visible/viewer-env.js";
 import { endpointOwnerAlive, endpointPathOf, listEndpoints } from "./endpoints.js";
 import { checkFeed, defaultFeedPath, runFeedRelay } from "./feed-relay.js";
 import { readHistory } from "./history.js";
@@ -359,6 +360,7 @@ export function chooseFrontEnd(
 }
 
 async function viewTarget(parsed: ViewArgs): Promise<number> {
+  const pane = takePaneAttachment(process.env);
   if (!process.stdout.isTTY || !process.stdin.isTTY) {
     process.stderr.write("claudish view <target> needs a terminal on stdin and stdout\n");
     return 2;
@@ -376,6 +378,7 @@ async function viewTarget(parsed: ViewArgs): Promise<number> {
     target: parsed.target,
     fps: parsed.fps,
     io: processIo(),
+    ...(pane ? { pane } : {}),
     frontEnd: choice.frontEnd,
   });
   const stop = (): void => viewer.quit();

@@ -56,6 +56,8 @@ export interface FakeEndpointOptions {
   name?: string;
   /** what `hello` answers as the server's version */
   version?: string;
+  /** take `pane.attach` and `pane.size`, as the server that opened the viewer's pane does */
+  ownsPane?: boolean;
 }
 
 export class FakeViewEndpoint {
@@ -152,6 +154,11 @@ export class FakeViewEndpoint {
       case "subscribe":
         ok({ sub: 1 });
         this.event(sock, { event: "snapshot", items: [this.item] });
+        return;
+      case "pane.attach":
+      case "pane.size":
+        if (this.o.ownsPane) ok({});
+        else fail("forbidden");
         return;
       default:
         fail("unknown_op");

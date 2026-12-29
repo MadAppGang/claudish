@@ -1157,6 +1157,16 @@ binary that passes the version floor but lacks the op. `team` gains the same ver
 `cancel`, `resize`, `scroll`, `transcript`). Why the size is the viewer's and what resizing costs the screen heuristics:
 `pane-session.md`, "Terminal size".
 
+`visible: true` on `create_session`, and on `team` in the modes `run` and `run-and-judge`, also shows
+each session in a tmux or herdr pane beside the caller. The `create_session` answer, its
+`list_sessions` row and each slot row then carry `visible`: `{status: "opened", mux, pane_id,
+owner_pane_id, terminal_id?, record_path?}`, `{status: "closed", …}`, or `{status: "none", reason}` with
+a reason that starts with `NOT VISIBLE: `. The field is absent when nobody asked, and on rows read from
+disk. The pane is opened before the session's own (after the reservation and the records), so the
+session starts at its size; a start that fails closes it. Judge slots get none, and `mode: "judge"`
+refuses the parameter. A pane that cannot open never fails the call. See
+[`view-transport.md`](view-transport.md) § Visible panes.
+
 `scroll_session` (`session_id` and exactly one of `by`, a nonzero signed row count with negative
 toward older content, or `to:"end"`) scrolls the child's own transcript view and answers
 `{session_id, seq}`; `team(mode:"scroll", path, slot, run_id?, by | to)` answers

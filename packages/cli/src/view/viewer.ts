@@ -4,12 +4,16 @@
  * Three connections make it: the endpoint of the MCP server that owns the target (rows), the
  * pane's read-only magmux view socket (frames), and this terminal (the painter and the keys).
  *
- * A viewer only watches. It never holds the view and never sizes the pane: Claude Code sets the
- * session's size, and the picture is painted at that size, clipped to this terminal when the pane
- * is larger and left blank around it when the pane is smaller.
+ * A viewer only watches. It never holds the view: the picture is painted at the session's size,
+ * clipped to this terminal when the session is larger and left blank around it when it is smaller.
  *
- * The one key is q, which quits. No byte typed here reaches the session: neither connection has
- * an op that could carry one.
+ * A viewer claudish started in a session's own pane (`pane`) also reports that pane's size, which
+ * the session follows while nobody holds its view. It is started before its session is listed, so
+ * it waits for the target; it shows the bottom of a larger session, where the prompt is; and it
+ * leaves its last screen up longer, since the pane closes with it.
+ *
+ * The one key is q, which quits; in a session's own pane any other key keeps the last screen up. No
+ * byte typed here reaches the session: neither connection has an op that could carry one.
  */
 
 import { readProcessTableAsync } from "../pane/process-identity.js";
@@ -21,6 +25,7 @@ import {
   type ViewListResult,
   parseViewTarget,
 } from "../pane/view-contract.js";
+import type { PaneAttachment } from "../visible/viewer-env.js";
 import { AnsiPainter, STATUS_ROWS, type StatusTone, type TermSize } from "./ansi-painter.js";
 import {
   endpointOwnerAlive,
@@ -41,6 +46,7 @@ import { isFinishedItem } from "./view-directory.js";
 
 /** How long the final screen and its verdict stay up before the viewer exits. */
 export const VERDICT_MS = 2_000;
+export const PANE_VERDICT_MS = 10_000;
 export const RESIZE_DEBOUNCE_MS = 100;
 const VIEW_RETRY_MS = 500;
 
@@ -80,6 +86,8 @@ export interface ViewerOptions {
   endpoint?: string;
   /** whether an endpoint's server may run; default the process table (tests replace it) */
   endpointAlive?: (endpoint: string) => boolean;
+  /** set when claudish started this viewer in the session's own pane */
+  pane?: PaneAttachment;
   verdictMs?: number;
   resizeDebounceMs?: number;
   openView?: (path: string, o: { fps: number }) => Promise<MagmuxViewClient>;
@@ -196,11 +204,19 @@ export class Viewer {
   private ending = false;
   private finished = false;
   private streamNote = "";
+  /** the last screen painted, and the line that ended the session */
+  private lastScreen: Screen | null = null;
+  private verdict = "";
+  private keptOpen = false;
   private readonly stops: Array<() => void> = [];
   private settle: ((o: ViewerOutcome) => void) | null = null;
 
   constructor(private readonly o: ViewerOptions) {
-    this.painter = new AnsiPainter({ write: (s) => o.io.write(s), term: () => o.io.term() });
+    this.painter = new AnsiPainter({
+      write: (s) => o.io.write(s),
+      term: () => o.io.term(),
+      anchor: o.pane ? "bottom" : "top",
+    });
     this.frontEnd = o.frontEnd ?? PLAIN_TERMINAL;
     this.fps = o.fps ?? DEFAULT_FPS;
   }
@@ -227,6 +243,11 @@ export class Viewer {
       return;
     }
     this.target = target;
+    if (this.o.pane) {
+      this.streamNote = "starting";
+      await this.follow(await this.attachPane(this.o.pane));
+      return;
+    }
     const { found, servers } = await locateTarget(
       this.o.root,
       target,
@@ -301,6 +322,12 @@ export class Viewer {
         }
       }
     }
+    await this.follow(client);
+    await this.ensureWatch();
+  }
+
+  /** Read the target's rows from `client`, and this terminal's keys and size, until the end. */
+  private async follow(client: ViewClient): Promise<void> {
     this.client = client;
     client.on("event", (e) => this.onEvent(e));
     client.on("closed", (why) => {
@@ -311,11 +338,44 @@ export class Viewer {
     this.stops.push(this.o.io.onResize(() => this.onResize()));
     await this.subscribe();
     this.render();
-    await this.ensureWatch();
+  }
+
+  /** The connection of the server that started this viewer, once it took the token. */
+  private async attachPane(pane: PaneAttachment): Promise<ViewClient> {
+    const paths = pane.endpoint
+      ? [pane.endpoint]
+      : (await liveEndpoints(this.o.root, this.o.endpoint, this.o.endpointAlive)).map((n) =>
+          endpointPathOf(this.o.root, n)
+        );
+    for (const path of paths) {
+      const client = await this.dial(path);
+      try {
+        await client.request("pane.attach", {
+          target: this.target,
+          token: pane.token,
+          ...this.pictureSize(),
+        });
+        return client;
+      } catch (e) {
+        client.close();
+        if (!(e instanceof ViewError) || e.code !== "forbidden") throw e;
+      }
+    }
+    throw new Error(`no claudish MCP server opened this pane for ${this.target}`);
+  }
+
+  /** This terminal without the status row: what the session's screen has to fit. */
+  private pictureSize(): TermSize {
+    const t = this.o.io.term();
+    return { cols: Math.max(1, t.cols), rows: Math.max(1, t.rows - STATUS_ROWS) };
   }
 
   private connectTo(endpoint: string): Promise<ViewClient> {
-    return ViewClient.connect(endpointPathOf(this.o.root, endpoint), {
+    return this.dial(endpointPathOf(this.o.root, endpoint));
+  }
+
+  private dial(path: string): Promise<ViewClient> {
+    return ViewClient.connect(path, {
       reconnect: true,
       hello: {
         name: "claudish view",
@@ -433,6 +493,7 @@ export class Viewer {
   /** A keyframe carries the pane's own size: the picture follows it, whatever this terminal is. */
   private onFrame(screen: Screen, changed: number[], keyframe: boolean): void {
     if (this.ending) return;
+    this.lastScreen = screen;
     if (keyframe) {
       this.painter.size(screen.rows, screen.cols);
       this.painter.clear();
@@ -468,6 +529,8 @@ export class Viewer {
       case "snapshot": {
         const item = e.items.find((i) => i.target === this.target) ?? null;
         if (!item) {
+          // the server opens a session's pane before it lists the session
+          if (this.o.pane && !this.item) return;
           void this.end(`${this.target} is no longer listed`);
           return;
         }
@@ -517,15 +580,31 @@ export class Viewer {
         return;
       }
     }
+    if (this.ending && this.o.pane && !this.keptOpen) {
+      this.keptOpen = true;
+      this.paintStatus("ended");
+    }
   }
 
-  /** Only this terminal changed: the picture is painted again, and the pane keeps its size. */
+  /** This terminal changed: the picture is painted again, and a session's own pane says its size. */
   private onResize(): void {
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
     this.resizeTimer = setTimeout(() => {
       this.resizeTimer = null;
-      if (!this.ending) this.render();
+      if (this.o.pane) this.onPaneResized();
+      else if (!this.ending) this.render();
     }, this.o.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS);
+  }
+
+  private onPaneResized(): void {
+    if (!this.ending) {
+      this.render();
+      // refused once the connection was replaced: the session then keeps its size
+      this.client?.request("pane.size", { ...this.pictureSize() }).catch(() => {});
+      return;
+    }
+    if (this.lastScreen && !this.finished) this.painter.repaint(this.lastScreen);
+    this.paintStatus("ended");
   }
 
   /** Paint the session's current screen, at the pane's size, and the status row. */
@@ -537,11 +616,13 @@ export class Viewer {
   }
 
   /** The status row, most important first: a narrow terminal cuts it from the right. */
-  private paintStatus(tone?: StatusTone, verdict?: string): void {
+  private paintStatus(tone?: StatusTone): void {
     const screen = this.shownScreen();
+    const verdict = this.verdict;
     const head = verdict
       ? [verdict]
       : [this.target, this.streamNote, this.item ? stateOf(this.item) : ""];
+    if (verdict && this.o.pane) head.push(this.keptOpen ? "q quit" : "any key keeps this, q quits");
     const bits = [...head, this.item?.model ?? "", ...this.geometryBits(screen)];
     if (!verdict) bits.push("q quit");
     const live = screen !== null && !this.streamNote;
@@ -570,10 +651,12 @@ export class Viewer {
   private async end(verdict: string): Promise<void> {
     if (this.ending) return;
     this.ending = true;
+    this.verdict = verdict;
     this.frontEnd.report({ item: this.item, ended: true });
-    this.paintStatus("ended", verdict);
+    this.paintStatus("ended");
     this.painter.flush();
-    await Bun.sleep(this.o.verdictMs ?? VERDICT_MS);
+    await Bun.sleep(this.o.verdictMs ?? (this.o.pane ? PANE_VERDICT_MS : VERDICT_MS));
+    if (this.keptOpen) return;
     await this.finish({ code: 0, message: verdict });
   }
 

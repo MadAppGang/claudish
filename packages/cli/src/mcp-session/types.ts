@@ -12,6 +12,7 @@ import type {
 } from "../pane/index.js";
 import type { ViewClaims } from "../view/view-claims.js";
 import type { ViewFeed } from "../view/view-feed.js";
+import type { SessionPanes } from "../visible/visible-sessions.js";
 import type { ManagedPaths } from "./inherited-settings.js";
 
 /**
@@ -182,6 +183,8 @@ export interface SessionCreateOptions {
   setupFrom?: string;
   /** SlotRow.task_type, as the caller set it (already validated); absent = none. */
   taskType?: string;
+  /** Show the session in a terminal pane beside the caller's (`SessionManagerOptions.panes`). */
+  visible?: boolean;
   /**
    * Use this id instead of minting a random one. Must be unique among live sessions;
    * a collision throws rather than silently adopting the existing session.
@@ -247,6 +250,8 @@ export interface SessionManagerOptions {
   feed?: ViewFeed;
   /** Holders of the active view. Absent: no answer carries `view` and no resize claims. */
   claims?: ViewClaims;
+  /** The terminal panes of sessions created `visible`. Absent: no session gets one. */
+  panes?: SessionPanes;
   /**
    * Claude Code's managed files, read for a `setup_from` child's inherited MCP servers and plugin copies.
    * Defaults to the machine's own (`realManagedPaths()`); tests point them at a temp dir.

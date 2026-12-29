@@ -91,6 +91,7 @@ import {
   type TranscriptResult,
   type TranscriptSource,
   type ViewHolder,
+  type VisiblePane,
   assertMagmuxAvailable,
   chainAnswerOf,
   checkChildFlags,
@@ -128,6 +129,7 @@ import { promptSummaryOf } from "../view/prompt-summary.js";
 import { watchTokenFile } from "../view/token-watch.js";
 import { type ClaimCaller, MCP_CALLER, type ViewClaims } from "../view/view-claims.js";
 import type { ViewFeed } from "../view/view-feed.js";
+import type { SessionPanes } from "../visible/visible-sessions.js";
 import { sessionsDirFrom } from "./home-dir.js";
 import {
   type InheritedMcpConfig,
@@ -557,7 +559,9 @@ export function sessionRowOf(
   /** the session's upstream-error records (`upstreamRecordsFor`); [] = none read */
   upstreamRecords: readonly string[] = [],
   /** who holds the session's active view; null = nobody */
-  view: ViewHolder | null = null
+  view: ViewHolder | null = null,
+  /** the terminal pane that shows it; absent when the caller asked for none */
+  visible?: VisiblePane
 ): SessionRow {
   const terminal = isTerminalState(info.state);
   return {
@@ -582,6 +586,7 @@ export function sessionRowOf(
     task_type: info.taskType ?? null,
     view,
     ...dialogFieldsOf({ dialog: info.dialog ?? null, dialogsDriven: info.dialogsDriven }),
+    ...(visible ? { visible } : {}),
     session_id: info.sessionId,
     started_at: info.startedAt,
     completed_at: info.completedAt,
@@ -910,6 +915,7 @@ export class SessionManager {
   private readonly magmuxBinary: string | undefined;
   private readonly feed: ViewFeed | undefined;
   private readonly claims: ViewClaims | undefined;
+  private readonly panes: SessionPanes | undefined;
   private readonly managedPaths: ManagedPaths;
 
   constructor(options?: SessionManagerOptions) {
@@ -935,6 +941,7 @@ export class SessionManager {
     this.magmuxBinary = options?.magmuxBinary;
     this.feed = options?.feed;
     this.claims = options?.claims;
+    this.panes = options?.panes;
     this.managedPaths = options?.managedPaths ?? realManagedPaths();
   }
 
@@ -1211,13 +1218,33 @@ export class SessionManager {
       if (inheritedMcp) flags = ["--mcp-config", join(entry.sessionDir, INHERITED_MCP), ...flags];
       this.sessions.set(entry.info.sessionId, entry);
       uncount();
-      await this.startPane(entry, opts, { flags, readAvailable, parentEnv });
+      const panes = opts.visible ? this.panes : undefined;
+      if (panes) await this.openVisible(panes, entry);
+      try {
+        await this.startPane(entry, opts, { flags, readAvailable, parentEnv });
+      } catch (err) {
+        await panes?.close(targetOfSession(entry.info.sessionId));
+        throw err;
+      }
       return entry.info.sessionId;
     } finally {
       this.pendingStarts.delete(tracked);
       releaseStart();
       uncount();
     }
+  }
+
+  /** The session's terminal pane, opened first so the session starts at that pane's size. */
+  private async openVisible(panes: SessionPanes, entry: SessionEntry): Promise<void> {
+    const { sessionId } = entry.info;
+    const size = await panes.open({
+      target: targetOfSession(sessionId),
+      session: sessionId,
+      group: null,
+      cwd: entry.cwd,
+    });
+    // a size Claude Code asked for meanwhile stays
+    if (size) entry.requestedSize ??= size;
   }
 
   /**
@@ -1938,6 +1965,17 @@ export class SessionManager {
   }
 
   /**
+   * Give a session the size of the terminal pane that shows it. Takes no view, unlike
+   * `resizeSession`; a session still starting starts at it. Nothing for one that is not held.
+   */
+  async followPaneSize(sessionId: string, size: PaneSize): Promise<void> {
+    const entry = this.liveEntry(sessionId);
+    if (!entry || isTerminalState(entry.info.state)) return;
+    if (entry.session) await entry.session.resize(size.cols, size.rows);
+    else entry.requestedSize = clampPaneSize(size.cols, size.rows);
+  }
+
+  /**
    * Scroll a session's transcript view (§8 G): `by` rows (negative = older, a target
    * ± 1 row, clamped to MAX_SCROLL_ROWS) or `to:"end"`, as wheel / ctrl-End bytes the
    * child's Claude Code reads as scrolling, never as typing. Mirrors `resizeSession`'s
@@ -2135,7 +2173,8 @@ export class SessionManager {
         sessionRowOf(
           info,
           upstreamRecordsFor(info, entry.upstreamErrorLogPath),
-          this.claims?.holderForMcp(targetOfSession(info.sessionId)) ?? null
+          this.claims?.holderForMcp(targetOfSession(info.sessionId)) ?? null,
+          this.panes?.current(targetOfSession(info.sessionId))
         )
       );
     }
@@ -2151,7 +2190,8 @@ export class SessionManager {
     return sessionRowOf(
       info,
       upstreamRecordsFor(info, entry.upstreamErrorLogPath),
-      this.claims?.holder(targetOfSession(sessionId)) ?? null
+      this.claims?.holder(targetOfSession(sessionId)) ?? null,
+      this.panes?.current(targetOfSession(sessionId))
     );
   }
 

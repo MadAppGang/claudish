@@ -49,6 +49,7 @@ import {
   type PaneBlock,
   type PaneSession,
   type PaneSessionOptions,
+  type PaneSize,
   type PaneSnapshot,
   type ReplayTarget,
   SLOT_STATES,
@@ -67,6 +68,7 @@ import {
   type TeamTranscriptResult,
   type TranscriptCursor,
   type TranscriptSource,
+  type VisiblePane,
   assertMagmuxAvailable,
   chainAnswerOf,
   checkChildFlags,
@@ -107,6 +109,7 @@ import { promptSummaryOf } from "./view/prompt-summary.js";
 import { watchTokenFile } from "./view/token-watch.js";
 import { type ClaimCaller, MCP_CALLER, type ViewClaims } from "./view/view-claims.js";
 import type { ViewFeed } from "./view/view-feed.js";
+import type { SessionPanes } from "./visible/visible-sessions.js";
 
 /*
  * Every team slot is an INTERACTIVE Claude Code session launched through claudish, in its
@@ -314,6 +317,8 @@ export interface TeamRunOptions {
   kind?: "run" | "judge";
   /** SlotRow.task_type of every slot, as the caller set it (already validated); absent = none. */
   taskType?: string;
+  /** Show every slot in a terminal pane beside the caller's (`setViewServices`'s `panes`). */
+  visible?: boolean;
   /** @internal test-only pane timing seams (X-M7); production never passes them */
   paneTimings?: PaneSessionOptions["timings"];
   /** @internal test-only boot bound; production uses the pane's 90 s */
@@ -519,10 +524,17 @@ export function beginTeamCall(): TeamCall {
  */
 const teamRuns = new Map<string, LiveTeamRun>();
 /** Notified of slot changes and consulted for holders; null until a server binds them. */
-let viewServices: { feed: ViewFeed; claims: ViewClaims } | null = null;
+let viewServices: ViewServices | null = null;
+
+interface ViewServices {
+  feed: ViewFeed;
+  claims: ViewClaims;
+  /** the terminal panes of the slots of runs started `visible` */
+  panes?: SessionPanes;
+}
 
 /** Bound once at startup; `team` verbs and the local transport then share the holders. */
-export function setViewServices(services: { feed: ViewFeed; claims: ViewClaims } | null): void {
+export function setViewServices(services: ViewServices | null): void {
   viewServices = services;
 }
 /** resolved path → run_id of the newest run started there */
@@ -635,7 +647,8 @@ function upstreamLogPath(path: string, id: string): string {
 function neverSpawnedRow(
   e: SlotEntry,
   m: ModelStatus | undefined,
-  taskType: string | null
+  taskType: string | null,
+  visible: VisiblePane | undefined
 ): SlotRow {
   return {
     slot: e.id,
@@ -662,11 +675,14 @@ function neverSpawnedRow(
     agent: null,
     task_type: taskType,
     view: null,
+    ...(visible ? { visible } : {}),
   };
 }
 
 function liveSlotRow(run: LiveTeamRun, e: SlotEntry): SlotRow {
-  if (!e.session) return neverSpawnedRow(e, run.status.models[e.id], run.taskType);
+  const target = targetOfSlot(run.runId, e.id);
+  const visible = viewServices?.panes?.current(target);
+  if (!e.session) return neverSpawnedRow(e, run.status.models[e.id], run.taskType, visible);
   const snap = e.session.snapshot();
   return toSlotRow(
     {
@@ -680,7 +696,8 @@ function liveSlotRow(run: LiveTeamRun, e: SlotEntry): SlotRow {
     refreshAccounting(e, snap),
     Date.now(),
     upstreamRecordsFor(snap, upstreamLogPath(run.path, e.id)),
-    viewServices?.claims.holderForMcp(targetOfSlot(run.runId, e.id)) ?? null
+    viewServices?.claims.holderForMcp(target) ?? null,
+    visible
   );
 }
 
@@ -988,6 +1005,20 @@ export async function resizeTeamSlot(
     });
   if (!isTerminalState(e.session.snapshot().state)) viewServices?.claims.claim(target, caller);
   return stamp({ ...where, ...(await e.session.resize(cols, rows)) });
+}
+
+/**
+ * Give one slot the size of the terminal pane that shows it. Takes no view, unlike
+ * `resizeTeamSlot`. Nothing for a slot this process does not run, or one that has ended.
+ */
+export async function followTeamPaneSize(
+  runId: string,
+  slot: string,
+  size: PaneSize
+): Promise<void> {
+  const session = teamRuns.get(runId)?.slots.get(slot)?.session;
+  if (!session || isTerminalState(session.snapshot().state)) return;
+  await session.resize(size.cols, size.rows);
 }
 
 /**
@@ -2374,7 +2405,23 @@ async function startModelsIn(
     return createSessionHookBinding(hookEngine, session, e.inboxPath ?? null);
   }
 
-  async function startSlot(e: SlotEntry, uuid: string, transcriptPath: string): Promise<void> {
+  /** The slot's terminal pane, opened first so the slot starts at that pane's size. */
+  async function openVisible(e: SlotEntry, index: number): Promise<PaneSize | null> {
+    const size = await visiblePanes?.open({
+      target: targetOfSlot(runId, e.id),
+      session: `${runId}/${e.id}`,
+      group: { index, count: slotIds.length },
+      cwd,
+    });
+    return size ?? null;
+  }
+
+  async function startSlot(
+    e: SlotEntry,
+    uuid: string,
+    transcriptPath: string,
+    initialSize: PaneSize | null
+  ): Promise<void> {
     let session: PaneSession;
     e.inboxPath = createHookInbox(join(path, "work"), `${e.id}.hook-inbox.jsonl`);
     const binding = bindingFor(e, uuid);
@@ -2413,6 +2460,7 @@ async function startModelsIn(
         },
         shape: "one-shot",
         initialPrompt: inputContent,
+        ...(initialSize ? { initialSize } : {}),
         readAvailable,
         dialogAnswerable: opts.dialogAnswerable === true,
         decide: (turn) => teamDecide(e, turn),
@@ -2459,6 +2507,7 @@ async function startModelsIn(
   }
 
   const slotIds = Object.keys(manifest.models);
+  const visiblePanes = opts.visible ? viewServices?.panes : undefined;
   reservePanes(slotIds.length, sockRootFor(parentEnv));
   // Each startSlot call consumes exactly one reservation, whether its pane starts or not.
   let reservationsLeft = slotIds.length;
@@ -2520,7 +2569,9 @@ async function startModelsIn(
         turnsCompleted: 0,
         lastActivityAt: null,
       });
-      const start = startSlot(e, uuid, transcriptPath);
+      const size = await openVisible(e, i - 1);
+      if (flight.aborted) throw new Error(SHUTTING_DOWN);
+      const start = startSlot(e, uuid, transcriptPath, size);
       // Observed by the Promise.all below; until then a rejection must not count as
       // unhandled while the loop is still staggering.
       start.catch(() => undefined);
@@ -2542,6 +2593,7 @@ async function startModelsIn(
     for (const s of started) s.cancel();
     await Promise.all(started.map((s) => s.reaped().catch(() => undefined)));
     releasePaneReservations(reservationsLeft);
+    await Promise.all(slotIds.map(async (id) => visiblePanes?.close(targetOfSlot(runId, id))));
     throw err;
   }
 
@@ -2638,7 +2690,11 @@ async function startModelsIn(
   newestRunByPath.set(path, runId);
   pruneRuns();
   markIfSettled(run);
-  for (const e of entries.values()) viewServices?.feed.changed(targetOfSlot(runId, e.id), true);
+  for (const e of entries.values()) {
+    viewServices?.feed.changed(targetOfSlot(runId, e.id), true);
+    // a pane resized before the run was registered had no slot to size
+    visiblePanes?.follow(targetOfSlot(runId, e.id));
+  }
 
   emitProgress(); // one immediately, so status.txt exists from the start
   const progressHandle = setInterval(() => {

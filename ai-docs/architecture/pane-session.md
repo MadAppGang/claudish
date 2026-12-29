@@ -1609,6 +1609,11 @@ other visible change. A magmux without the op (no `resize` in `capabilities.verb
 connect and redial) answers `resize_unsupported`. Once the pin and `MIN_MAGMUX_VERSION` move to the
 magmux release that ships the verb, an older magmux is refused at launch and that path is defensive.
 
+**A session shown in a terminal pane follows that pane.** A session created with `visible` starts at
+the pane's size (`initialSize`) and is resized with it through `followPaneSize`, or
+`followTeamPaneSize` for a team slot. That path takes no view claim and is not used while Claude Code
+holds one ([`view-transport.md`](view-transport.md) § Visible panes).
+
 **Last caller wins, without locks.** The session keeps a `desiredSize` and an `appliedSize` (null =
 unknown, e.g. after `client_lost`/`client_timeout`). `resize()` records the desired size and awaits
 one per-pane drain loop that always sends the LATEST desired size, so a viewer dragging an edge
@@ -1917,6 +1922,10 @@ on its panes: without them a SIGKILLed MCP server would leave REPLs running and 
    in parallel, then exit 128 + n (0 for stdin). `stats-buffer.ts` used to exit synchronously on
    SIGTERM from a module-load listener before any record was ended; `signal-owner.ts` now lets the
    pane registry claim the exit.
+
+The tmux or herdr panes opened for `visible` sessions are not panes of this file and are outside these
+layers: they are closed in the same `before`, after their mark was read back, and a viewer whose
+server died ends by itself ([`view-transport.md`](view-transport.md) § Visible panes).
 
 **Identity before every signal.** A bare pid is never signalled unless it is this process's own
 unreaped child (magmux and the watcher, through their `ChildProcess` handles, which Node refuses to
