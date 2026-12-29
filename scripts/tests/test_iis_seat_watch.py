@@ -3,7 +3,8 @@
 The prototype and its first nine pins came from myia-po-2023:claudish, the seat
 that can read the IIS log (it cannot push, so the pull request is opened in
 another seat's name). Each pin added when the pull request was opened names the
-mutant it kills; the bench is described in the pull request.
+mutant it kills; the bench is described in the pull request. The pins added
+for the hub-probe model filter (the review of #2090) name theirs the same way.
 
 Every child read passes encoding="utf-8", errors="replace" (#1186/#1196): the
 prototype's `text=True` read with the seat's locale, which the directory's
@@ -11,6 +12,7 @@ static guard (test_subprocess_encoding_contract.py) refuses.
 """
 import importlib.util
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,11 @@ import unittest
 SPEC = importlib.util.spec_from_file_location("iis_seat_watch", pathlib.Path(__file__).parents[1] / "iis-seat-watch.py")
 watch = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(watch)
+
+
+def run_watch(*arguments):
+    return subprocess.run([sys.executable, "-I", "-B", str(pathlib.Path(__file__).parents[1] / "iis-seat-watch.py"), *arguments],
+                          capture_output=True, encoding="utf-8", errors="replace")
 
 
 class SeatWatchTests(unittest.TestCase):
@@ -66,19 +73,113 @@ class SeatWatchTests(unittest.TestCase):
             self.assertTrue(row["served_status_unknown"])
 
     def test_hub_candidates_are_bounded_by_signature_and_seat(self):
-        log = ("2026-12-11T13:07:55.123456789Z [claudish] [Request] model=claude-haiku-4-5-20251001 handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
-               "2026-12-11T13:08:00Z [claudish] [Request] model=other handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.5.0\n"
-               "2026-12-11T13:08:01Z [claudish] [Request] model=other msgs=1 max_tokens=100 machine=myia-po-2027 ua=curl/8\n"
-               "2026-12-11T13:08:02Z [claudish] [Request] model=other msgs=2 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
-               "2026-12-11T13:08:03Z [claudish] [Request] model=other msgs=1 max_tokens=101 machine=myia-po-2027 ua=Bun/1.4.5\n"
-               "2026-12-11T13:08:04Z [claudish] [Request] model=other msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/\n"
+        # The refused lines ask the probe model: each is left out by the one
+        # condition it pins, never by the model.
+        probe = "claude-haiku-4-5-20251001"
+        log = (f"2026-12-11T13:07:55.123456789Z [claudish] [Request] model={probe} handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
+               f"2026-12-11T13:08:00Z [claudish] [Request] model={probe} handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.5.0\n"
+               f"2026-12-11T13:08:01Z [claudish] [Request] model={probe} handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=curl/8\n"
+               f"2026-12-11T13:08:02Z [claudish] [Request] model={probe} msgs=2 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
+               f"2026-12-11T13:08:03Z [claudish] [Request] model={probe} msgs=1 max_tokens=101 machine=myia-po-2027 ua=Bun/1.4.5\n"
+               f"2026-12-11T13:08:04Z [claudish] [Request] model={probe} msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/\n"
                "2026-12-11T13:08:05Z [claudish] [Request] handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n")
         with tempfile.TemporaryDirectory() as temp:
             path = pathlib.Path(temp) / "hub.log"
             path.write_text(log, encoding="utf-8")
-            counts = watch.read_hub_candidates(path)
+            counts, fallbacks = watch.read_hub_candidates(path)
         self.assertEqual(sum(counts.values()), 2)
         self.assertEqual(next(iter(counts))[0], "myia-po-2027")
+        self.assertEqual(sum(fallbacks.values()), 0)
+
+    def test_hub_candidates_tell_the_watchdog_probe_by_its_model(self):
+        # Kills "C model not compared", "compared by prefix" and "second
+        # attempt counted as a probe". The watchdog of a seat's host sends the
+        # probe's shape (one message, max_tokens=100, forwarded by the sidecar)
+        # on glm-5.2, every 5 or 15 minutes: on the hub log of 28/12-29/12,
+        # 114 of its 124 signature lines were that probe (review of #2090).
+        line = "2026-12-11T13:07:0{}Z [claudish] [Request] model={} handler=x src=direct stream msgs=1 max_tokens=100 machine={} ua=Bun/1.4.5\n"
+        log = "".join(line.format(second, model, seat) for second, (model, seat) in enumerate([
+            ("glm-5.2", "myia-po-2026"), ("glm-5.2", "myia-po-2026"), ("glm-5.2", "myia-po-2026"),
+            ("glm-5.2", "myia-po-2023"),
+            ("claude-haiku-4-5-20251001", "myia-po-2027"), ("glm-5.3", "myia-po-2027"),
+            ("claude-haiku-4-5", "myia-po-2028"), ("claude-haiku-4-5-20251001x", "myia-po-2028"),
+        ]))
+        import datetime as dt
+        bucket = dt.datetime(2026, 12, 11, 13)
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "hub.log"
+            path.write_text(log, encoding="utf-8")
+            counts, fallbacks = watch.read_hub_candidates(path)
+            self.assertEqual(counts, {("myia-po-2027", bucket): 1})
+            self.assertEqual(fallbacks, {("myia-po-2027", bucket): 1})
+            # A seat that overrides the relay's models names them.
+            counts, fallbacks = watch.read_hub_candidates(path, "glm-5.2", "")
+            self.assertEqual(counts, {("myia-po-2026", bucket): 3, ("myia-po-2023", bucket): 1})
+            self.assertEqual(fallbacks, {})
+
+    def test_cli_names_its_models_and_keeps_a_seat_seen_by_a_fallback_line(self):
+        # Kills "--probe-model ignored", "--probe-fallback-model ignored",
+        # "header names the default, not the value", "fallback lines of another
+        # day not left out", "a seat seen only by a fallback line dropped" and
+        # "last-30 fallback sum dropped".
+        import json
+        fields = "#Fields: date time c-ip cs-method cs-uri-stem s-port sc-status X-Claudish-Machine\n"
+        line = "{} [claudish] [Request] model={} handler=x src=direct stream msgs=1 max_tokens=100 machine={} ua=Bun/1.4.5\n"
+        hub_lines = [
+            ("2026-12-11T13:41:00Z", "glm-5.2", "myia-po-2026"),
+            ("2026-12-11T13:46:00Z", "glm-5.2", "myia-po-2026"),
+            ("2026-12-11T13:42:00Z", "claude-haiku-4-5-20251001", "myia-po-2024"),
+            ("2026-12-11T13:43:00Z", "glm-5.3", "myia-po-2029"),
+            ("2026-12-12T13:43:00Z", "claude-haiku-4-5-20251001", "myia-po-2028"),
+            ("2026-12-12T13:44:00Z", "glm-5.3", "myia-po-2027"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "fixture.log"
+            path.write_text(fields + "2026-12-11 13:55:00 192.0.2.1 GET /health 443 200 myia-po-2026\n", encoding="utf-8")
+            hub = pathlib.Path(temp) / "hub.log"
+            hub.write_text("".join(line.format(*item) for item in hub_lines), encoding="utf-8")
+            command = [str(path), "--hub-log", str(hub), "--last30-ending", "2026-12-11T14:00:00Z"]
+            runs = {
+                "default": run_watch(*command),
+                "watchdog": run_watch(*command, "--probe-model", "glm-5.2", "--probe-fallback-model", ""),
+                "fallback": run_watch(*command, "--probe-fallback-model", "glm-5.2"),
+                "day": run_watch(str(path), "--hub-log", str(hub)),
+                "empty": run_watch(*command, "--probe-model", ""),
+            }
+        self.assertNotIn("192.0.2.", runs["default"].stdout)
+        for name in ("default", "watchdog", "fallback", "day"):
+            self.assertEqual(runs[name].returncode, 0, runs[name].stderr)
+        self.assertNotEqual(runs["empty"].returncode, 0)
+        self.assertIn("--probe-model must not be empty", runs["empty"].stderr)
+        output = {name: [json.loads(line) for line in runs[name].stdout.splitlines()] for name in ("default", "watchdog", "fallback", "day")}
+        self.assertEqual([output[name][0]["hub_probe_model"] for name in output], ["claude-haiku-4-5-20251001", "glm-5.2", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"])
+        self.assertEqual([output[name][0]["hub_probe_fallback_model"] for name in output], ["glm-5.3", "", "glm-5.2", "glm-5.3"])
+        # Two lines fall on the other day, one per model: each run leaves out
+        # those asking a model it does not count.
+        self.assertEqual([output[name][0]["hub_candidates_outside_day"] for name in output], [2, 0, 1, 2])
+        rows = {name: {row["seat"]: row for row in output[name][1:]} for name in output}
+        self.assertEqual([sorted(rows[name]) for name in rows], [["myia-po-2024", "myia-po-2026", "myia-po-2029"], ["myia-po-2026"], ["myia-po-2024", "myia-po-2026"], ["myia-po-2024", "myia-po-2026", "myia-po-2029"]])
+        pairs = lambda row: (row["hub_probe_candidates_30m"], row["hub_probe_fallback_candidates_30m"])
+        # A seat seen at the hub only keeps its line, by a probe line as by a fallback one.
+        self.assertEqual(pairs(rows["default"]["myia-po-2024"]), (1, 0))
+        self.assertEqual(pairs(rows["default"]["myia-po-2029"]), (0, 1))
+        self.assertEqual(rows["default"]["myia-po-2029"]["window_seat_buckets_with_rows"], 0)
+        self.assertEqual(pairs(rows["watchdog"]["myia-po-2026"]), (2, 0))
+        self.assertEqual(pairs(rows["fallback"]["myia-po-2024"]), (1, 0))
+        self.assertEqual(pairs(rows["fallback"]["myia-po-2026"]), (0, 2))
+        # The whole-day form keeps the two counts apart bucket by bucket.
+        day = {(row["seat"], row["bucket_utc"]): (row["hub_probe_candidates"], row["hub_probe_fallback_candidates"]) for row in output["day"][1:]}
+        self.assertEqual(day, {("myia-po-2024", "2026-12-11T13:40:00Z"): (1, 0), ("myia-po-2026", "2026-12-11T13:50:00Z"): (0, 0), ("myia-po-2029", "2026-12-11T13:40:00Z"): (0, 1)})
+
+    def test_probe_models_are_the_relay_ones(self):
+        # The comparison is exact: if the relay changes a probe model and this
+        # reader keeps the old id, part C silently counts nothing.
+        relay = pathlib.Path(__file__).resolve().parents[2] / "packages" / "cli" / "src" / "fork" / "server" / "relay.ts"
+        source = relay.read_text(encoding="utf-8")
+        for name, expected in (("DEFAULT_PROBE_MODEL", watch.DEFAULT_PROBE_MODEL), ("DEFAULT_PROBE_FALLBACK_MODEL", watch.DEFAULT_PROBE_FALLBACK_MODEL)):
+            declared = re.search(r'const ' + name + r' = "([^"]+)";', source)
+            self.assertIsNotNone(declared, name + " is no longer declared in relay.ts: move this pin with it")
+            self.assertEqual(declared.group(1), expected)
 
     def test_last30_cli_reports_port80_in_previous_bucket(self):
         fields = "#Fields: date time c-ip cs-method cs-uri-stem s-port sc-status X-Claudish-Machine\n"
@@ -108,12 +209,14 @@ class SeatWatchTests(unittest.TestCase):
         self.assertEqual(port80["post80_30m"], 1)
         self.assertEqual(port80["first_post80_30m_utc"], "2026-12-11T13:32:57Z")
         self.assertEqual(port80["hub_probe_candidates_30m"], 1)
+        self.assertEqual(port80["hub_probe_fallback_candidates_30m"], 0)
         self.assertIsNone(port80["hub_deep_probes"])
         quiet = by_seat["myia-po-2028"]
         self.assertFalse(quiet["flag_b_30m"])
         self.assertEqual(quiet["post80_30m"], 0)
         self.assertIsNone(quiet["first_post80_30m_utc"])
         self.assertEqual(quiet["hub_probe_candidates_30m"], 0)
+        self.assertEqual(quiet["hub_probe_fallback_candidates_30m"], 0)
         silent = by_seat["myia-po-2029"]
         self.assertEqual(silent["window_seat_buckets_with_rows"], 0)
         self.assertEqual(silent["health_30m"], 0)
@@ -216,20 +319,23 @@ class SeatWatchTests(unittest.TestCase):
         self.assertTrue(row["flag_b"])
 
     def test_hub_candidates_outside_the_day_create_no_seat_or_bucket(self):
-        # Kills "hub day filter dropped": the report is one UTC day, at the gate and at the hub.
+        # Kills "hub day filter dropped" (either count): the report is one UTC
+        # day, at the gate and at the hub, for a probe line as for a fallback one.
         fields = "#Fields: date time c-ip cs-method cs-uri-stem s-port sc-status X-Claudish-Machine\n"
         with tempfile.TemporaryDirectory() as temp:
             path = pathlib.Path(temp) / "fixture.log"
             path.write_text(fields + "2026-12-11 13:45:00 192.0.2.1 GET /health 443 200 myia-po-2027\n", encoding="utf-8")
             hub = pathlib.Path(temp) / "hub.log"
-            hub.write_text("2026-12-12T13:41:00Z [claudish] [Request] model=m handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
-                           "2026-12-12T13:41:00Z [claudish] [Request] model=m handler=x src=relay stream msgs=1 max_tokens=100 machine=myia-po-2029 ua=Bun/1.4.5\n", encoding="utf-8")
-            run = subprocess.run([sys.executable, "-I", "-B", str(pathlib.Path(__file__).parents[1] / "iis-seat-watch.py"), str(path), "--hub-log", str(hub)], capture_output=True, encoding="utf-8", errors="replace", check=True)
+            hub.write_text("2026-12-12T13:41:00Z [claudish] [Request] model=claude-haiku-4-5-20251001 handler=x src=direct stream msgs=1 max_tokens=100 machine=myia-po-2027 ua=Bun/1.4.5\n"
+                           "2026-12-12T13:41:00Z [claudish] [Request] model=glm-5.3 handler=x src=direct stream msgs=1 max_tokens=100 machine=myia-po-2029 ua=Bun/1.4.5\n", encoding="utf-8")
+            run = run_watch(str(path), "--hub-log", str(hub))
         import json
+        self.assertEqual(run.returncode, 0, run.stderr)
         output = [json.loads(line) for line in run.stdout.splitlines()]
         self.assertEqual(output[0]["hub_candidates_outside_day"], 2)
         self.assertEqual([row["seat"] for row in output[1:]], ["myia-po-2027"])
         self.assertTrue(all(row["bucket_utc"].startswith("2026-12-11") for row in output[1:]))
+        self.assertTrue(all((row["hub_probe_candidates"], row["hub_probe_fallback_candidates"]) == (0, 0) for row in output[1:]))
         self.assertNotIn("myia-po-2029", run.stdout)
 
 

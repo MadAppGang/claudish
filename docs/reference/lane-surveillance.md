@@ -22,7 +22,7 @@ The user reasons by seat (`machine:workspace`). An aggregate by machine or by pr
 | Condensations and saturation | `python scripts/lane-saturation.py` — always up to date, answers in a second ([Saturation organ](#saturation-organ)). `scripts/compaction-census.py --per-session <captures> <since> <until>` stays the capture-side reference, for a verdict that is contested (dates as `2026-12-05T16-00-00`, hyphens in the time) | `boucle` or `session pleine` in the organ, never a rate; in the census, a session flagged **THRASH** (at least two condensations, at least one per hour, at least 30 priced requests) or **SAT**, since #1467 (its floor is at least 75 % of its peak) |
 | Who pays | `scripts/payg-by-role.py --hours 2`, and the `[Failover] WALK` lines of the hub log | the PAYG share of a role moving up; walks landing on the PAYG rung |
 | Hub health | `/health` and the coordinator skill's checks | as in the skill |
-| WAN ingress (#1666, proposed; not yet deployed) | `scripts/iis-seat-watch.py` on the IIS host; coordinator cycle once the hub-probe join is available | per-seat HTTP-port and volume flags; input coverage must be verified |
+| WAN ingress (#1666, proposed; not yet deployed) | `scripts/iis-seat-watch.py` on the IIS host; coordinator cycle once the hub-probe join is available — [usage and the probe filter](#wan-gate-per-seat-1666) | per-seat HTTP-port and volume flags; input coverage must be verified |
 
 Instrument notes:
 
@@ -31,6 +31,26 @@ Instrument notes:
 - A floor of 0 is an instrument defect, never a free session.
 - On the coordinator's own machine the fast cron journal is the `SESSION-ROSTER` section of `scripts/split-brain-scan.ps1` (local transcripts only); the session watch runs it every tick and journals the last three lines of its output: the two closing lines and, above them, the verdict line — `OK - none of the checked signatures found…`, the last flag, or an `INCOMPLETE SOURCE` line. At most one flag reaches the journal, the last one: run the script to read them all. Two ids flagged on one folder can be a re-arm after a restart: check that the older one still fires before calling it a double.
 - The SAT share reads the session's **last** stretch, which the window end cuts short while the session is still live: the peak is under-read and the share inflated. The robust figures are the **absolute floor** (the first request after a condensation) and the **rate**. Before asking for a stop, read the floor after each condensation in the session's own transcript (`compact_boundary` entries, then the next assistant usage).
+
+### WAN gate per seat (#1666)
+
+`python scripts/iis-seat-watch.py <IIS log> --day <UTC day> --hub-log <hub log>` reads one UTC day of the site-49 log and prints one JSON line per seat and per 10-minute bucket: POST 443 by status, served POST, POST on port 80 with its earliest time (`flag_b`), `/health` probes, and the volume flag (`flag_a`). `--last30-ending <t>` prints the last 30 minutes instead, one line per seat. Nothing is deployed: the coordinator runs it on demand. The hub log is the hub's own `docker logs -t claudish-proxy`, never a sidecar's.
+
+With `--hub-log`, a line is a return-probe **candidate** when it carries the probe's shape (one message, `max_tokens=100`, `ua=Bun/…`) **and asks the probe's model**. The model is what separates a return probe from the watchdog of the seat's host, which sends the same shape on `glm-5.2` every 5 or 15 minutes. The hub's `[Request]` line does not log the probe's own header (`x-claudish-probe`), so this is as close as the hub log gets. Two counts, never summed:
+
+- `hub_probe_candidates`: lines asking the relay's probe model, `claude-haiku-4-5-20251001`. A seat that sets `CLAUDISH_RELAY_PROBE_MODEL` passes its value as `--probe-model`.
+- `hub_probe_fallback_candidates`: lines asking the model of the probe's second attempt, `glm-5.3` (`--probe-fallback-model`). Ordinary traffic can ask for that id too, which is why it stands apart.
+
+The first line of the output names both models (`hub_probe_model`, `hub_probe_fallback_model`): read it before the counts. Replayed by the coordinator on the hub log of 28/12 21:50Z → 29/12 04:56Z (31 234 `[Request]` lines; review of #2090, 29/12 04:57Z):
+
+| Seat | Lines with the probe's shape | Model asked | What they are |
+|---|---:|---|---|
+| myia-po-2026 | 85 of 86 | `glm-5.2` | the host watchdog's probe, one every 5 minutes, forwarded by the sidecar |
+| myia-po-2023 | 29 of 30 | `glm-5.2` | the same, every 15 minutes |
+| five seats | 8 | `claude-haiku-4-5-20251001` | deep probes, in the two buckets where the hub had restarted (21:50Z, 01:00Z) |
+| myia-po-2024, myia-po-2028 | 2 | `glm-5.3` | not identified in the review; `glm-5.3` is the model of the probe's second attempt (`relay.ts`, `DEFAULT_PROBE_FALLBACK_MODEL`), which fits a restart bucket — read from the code, not paired with a first attempt |
+
+Read without the model, those 124 lines look like a relay flapping all night; 114 of them are the watchdog.
 
 ### Cron table
 
