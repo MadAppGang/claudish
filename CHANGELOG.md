@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.6.3] - 2026-12-29
+
+### Bug Fixes
+
+- send text held back for a tool call that never came *(adapters)* ([`1fa6010`](https://github.com/MadAppGang/claudish/commit/1fa6010d5761604c1929def28045f02cb9731e0d))
+- stop running a tool that a model only names in a sentence *(tools)* ([`b6d0b6d`](https://github.com/MadAppGang/claudish/commit/b6d0b6d679a73ab5f028f94fd225fdfdb6fb8982))
+
+### Documentation
+
+- update CHANGELOG.md for v15.6.2([`d4711c4`](https://github.com/MadAppGang/claudish/commit/d4711c4af21725a902813af382648a4661e7eaa6))
+
 ## [15.6.2] - 2026-12-29
 
 ### Bug Fixes
