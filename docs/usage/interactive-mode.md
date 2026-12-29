@@ -92,7 +92,7 @@ Everything Claude Code offers:
 - **Bash commands** - Run terminal commands
 - **Multi-turn conversation** - Context persists across messages
 - **Project awareness** - Reads your `.claude/` settings
-- **Tool use** - All Claude Code tools work normally
+- **Tool use** - All Claude Code tools work normally, except [WebSearch on non-Claude models](../troubleshooting.md#websearch-is-not-available-for-model-through-claudish)
 
 The only difference is the model processing your requests.
 

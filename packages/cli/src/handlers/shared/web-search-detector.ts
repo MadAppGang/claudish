@@ -1,7 +1,8 @@
 /**
  * Web search tool call detector.
- * v1: Logs a warning when web_search is detected.
- * v2 (future): Will intercept and execute the search.
+ *
+ * Warns when a model calls a web search tool by name. The call reaches Claude
+ * Code as is: claudish runs no search.
  */
 
 import { log, logStderr } from "../../logger.js";
@@ -16,11 +17,13 @@ export function isWebSearchToolCall(toolName: string): boolean {
 }
 
 /**
- * Log a warning that web search was requested but is not yet supported.
+ * Warn that the model called a web search tool, which claudish does not run.
  */
 export function warnWebSearchUnsupported(toolName: string, modelName: string): void {
-  log(`[WebSearch] Tool call '${toolName}' detected from model '${modelName}' — not yet supported`);
+  log(
+    `[WebSearch] Tool call '${toolName}' from model '${modelName}' passed to Claude Code as is — claudish runs no search`
+  );
   logStderr(
-    `Warning: Model requested web search ('${toolName}') but server-side web search is not yet implemented. The tool call will pass through to the client as-is.`
+    `Warning: Model called a web search tool ('${toolName}'). claudish runs no search; the call reaches Claude Code as is.`
   );
 }

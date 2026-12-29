@@ -234,6 +234,7 @@ import {
   withConnectionRetry,
 } from "./shared/transient-retry.js";
 import { captureUpstreamError } from "./shared/upstream-error-capture.js";
+import { isWebSearchRequest, webSearchRefusalResponse } from "./web-search-refusal.js";
 
 /**
  * Backoff schedule for a retryable error that arrived inside an HTTP 200 stream.
@@ -626,6 +627,15 @@ export class ComposedHandler implements ModelHandler {
       provider: this.provider.name,
       native: isNativeRoute(this.bareModelName, this.provider.name, this.options.forceForeignModel),
     };
+  }
+
+  /**
+   * Whether Anthropic's server tools reach an upstream that runs them: a Claude
+   * route whose REQUEST is Anthropic-format. Any other converter turns a server
+   * tool into a function nobody executes.
+   */
+  private forwardsServerTools(): boolean {
+    return this.routeInfo().native && this.explicitAdapter?.getStreamFormat() === "anthropic-sse";
   }
 
   /**
@@ -1372,6 +1382,12 @@ export class ComposedHandler implements ModelHandler {
    * that failed before it was signed (no usable login) names nothing.
    */
   async handle(c: Context, payload: any): Promise<Response> {
+    if (isWebSearchRequest(payload) && !this.forwardsServerTools()) {
+      // Not left for the next request: this one never reaches the stats that read it.
+      this.pendingFallbackMeta = undefined;
+      log(`[WebSearch] refused for ${this.targetModel} (${this.provider.name}): no upstream call`);
+      return webSearchRefusalResponse(this.bareModelName);
+    }
     const signing: { headers?: Record<string, string> } = {};
     const ledger: LedgerDraft = {
       requestId: "",

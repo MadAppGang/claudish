@@ -197,6 +197,10 @@ The model tried to use a tool incorrectly.
 2. Use `--dangerous` flag to disable sandbox (careful!)
 3. Simplify the task
 
+### "WebSearch is not available for \<model\> through claudish"
+
+Anthropic's servers run Claude Code's WebSearch, so it works only on Claude models. On any other model, add a search MCP server to Claude Code (Exa or Firecrawl, for example), or give the model a URL to open with WebFetch.
+
 ### "Session hung" / No response
 
 The model is thinking... or stuck.
