@@ -7,7 +7,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedFile } from "./test-helpers/claude-behaviour.js";
@@ -39,9 +39,13 @@ await isolatedFile(import.meta, async () => {
     });
     const work = join(sandbox().home, "work");
     mkdirSync(work);
+    const bin = join(sandbox().home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "magmux"), "#!/bin/sh\necho 'magmux 0.99.0'\n", { mode: 0o755 });
+    const env = childEnv(sandbox().home);
     const child = Bun.spawn([process.execPath, "--no-env-file", ENTRY, "--mcp"], {
       cwd: work,
-      env: childEnv(sandbox().home),
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "ignore",
@@ -93,6 +97,27 @@ await isolatedFile(import.meta, async () => {
         ["compare_models", { models: [model], prompt: "ping" }],
         ["preflight", { models: [model] }],
       ];
+      // The same address in the flags for the child, in each form.
+      for (const claude_flags of [
+        `--model-opus ${model}`,
+        `--verbose --model-haiku custom-url@${model}`,
+        `--model-subagent=${model}`,
+      ]) {
+        const own = { claude_flags, effort: "medium" };
+        calls.push(
+          ["create_session", { model: "ollama@legit", prompt: "ping", ...own }],
+          [
+            "team",
+            {
+              mode: "run",
+              path: join(work, "run"),
+              models: ["ollama@legit"],
+              input: "ping",
+              ...own,
+            },
+          ]
+        );
+      }
       for (const [name, args] of calls) {
         const answer = await call(name, args);
         expect(answer, name).toContain('"isError":true');

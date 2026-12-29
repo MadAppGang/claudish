@@ -87,6 +87,7 @@ import {
   ensureSwept,
   installPaneShutdownHooks,
   isReplayId,
+  modelAddressesInFlags,
   sockRootFor,
 } from "./pane/index.js";
 import { findAvailablePort } from "./port-manager.js";
@@ -2630,8 +2631,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           items: { type: "string" },
           description:
             "The 'models' or 'judges' entries the USER named as exact models, exactly as " +
-            "written there: they run even when not in the recommended list. Never list a " +
-            "model you chose yourself.",
+            "written there: they run even when not in the recommended list. List a web address " +
+            "the USER put in 'claude_flags' too. Never list a model you chose yourself.",
         },
         input_file: {
           type: "string",
@@ -2823,6 +2824,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         const promptText = (): string | undefined =>
           input !== undefined ? input : readSessionInput(resolved);
 
+        const flagAddresses = modelAddressesInFlags(childFlags);
         // No projectRulesReadable here: team children run in this process's cwd
         // (team-orchestrator.ts) and `path` must lie inside it, so they route by the
         // same ./.claudish.json this check reads. create_session's work_dir can differ.
@@ -2834,10 +2836,11 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             ...(runsJudges && givenJudges && judges
               ? givenJudges.map((given, i) => ({ given, spec: judges[i] }))
               : []),
+            ...flagAddresses.map((given) => ({ given, spec: given })),
           ],
           userRequiredProvidersArg(
             args.user_required_model,
-            [...(givenModels ?? []), ...(givenJudges ?? [])],
+            [...(givenModels ?? []), ...(givenJudges ?? []), ...flagAddresses],
             "user_required_model"
           ),
           'with user_required_model: ["<that entry>"]'
@@ -3387,9 +3390,15 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           new Set(args.user_required_provider === true ? [args.model as string] : [])
         );
         const requestedModel = specs[0];
+        const flagAddresses = modelAddressesInFlags(claudishFlags);
         const choice = await modelChoiceStop(
-          [{ given: args.model as string, spec: requestedModel }],
-          new Set(args.user_required_model === true ? [args.model as string] : []),
+          [
+            { given: args.model as string, spec: requestedModel },
+            ...flagAddresses.map((given) => ({ given, spec: given })),
+          ],
+          new Set(
+            args.user_required_model === true ? [args.model as string, ...flagAddresses] : []
+          ),
           "with user_required_model: true",
           // Project rules are read from this process's cwd, like route() (see pinning above).
           {

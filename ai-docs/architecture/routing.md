@@ -142,7 +142,7 @@ that is not in the recommended list (`modelChoiceProblems`, `mcp-server.ts`):
 |---|---|
 | in the cloud models catalog (id or alias) | `not_recommended`: re-evaluate against the recommended list |
 | not in the catalog, and no stored dynamic models catalog carries it | `unknown_model`: pick the best recommended model |
-| a web address, whatever lists are on disk | `unknown_model`, with the origin only: the caller would choose the host the prompt goes to. `compare_models` and `preflight` have no `user_required_model` and always refuse it |
+| a web address, whatever lists are on disk | `unknown_model`, with the origin only: the caller would choose the host the prompt goes to. An address in `claude_flags` counts (`modelAddressesInFlags` reads them with `classifyPassthroughTokens`, so every claudish flag with a value is covered). `compare_models` and `preflight` have no `user_required_model` and always refuse it |
 
 The answer carries the recommended ids of the same family (the first run of letters, `gpt` for
 `gpt-6.1-sol`) or vendor, newest first, plus the whole recommended list with tiers and release
