@@ -76,6 +76,7 @@ import { flagsRemoveRead } from "./pane/pane-launch.js";
 import { killStillLiveMembers, snapshotDescendants, waitForExit } from "./process-tree.js";
 import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
+import { localServerContextWindow } from "./providers/local-context-window.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
 import { CUSTOM_URL_PROVIDER, parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
@@ -2307,7 +2308,9 @@ export const MAX_AUTO_COMPACT_WINDOW = 1_000_000;
  *    otherwise the window is unknown (null).
  *
  * A provider with `unknownContextWindow` skips the first two steps: live
- * discovery answers, else that default.
+ * discovery answers, else that default. Ollama and a web address skip all three:
+ * the server is asked (`localServerContextWindow`), and its answer or the default
+ * the transport counts with is always a window.
  */
 async function resolveLocalContextWindow(
   spec: string,
@@ -2326,6 +2329,8 @@ async function resolveLocalContextWindow(
     provider = plan.primary.provider;
     wireId = parseModelSpec(plan.primary.modelSpec).model;
   }
+  const localWindow = await localServerContextWindow(provider, wireId);
+  if (localWindow !== undefined) return { modelId: parsed.model, window: localWindow };
   const definition = getProviderByName(provider);
   const limit = definition?.isLocal ? contextWindowLimit() : undefined;
   const capped = (window: number): number => Math.min(window, limit ?? window);

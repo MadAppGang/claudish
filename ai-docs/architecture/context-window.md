@@ -26,6 +26,22 @@ the canonical model id, so canonical-keyed windows remain available.
 
 Local model APIs (LM Studio, Ollama) report `prompt_tokens` as the **full conversation context** each request, not incremental tokens. The `writeTokenFile` function uses assignment (`=`) not accumulation (`+=`) for input tokens to handle this correctly.
 
+## Ollama's window, and a web address's
+
+For `ollama@` and a model named by its web address, the launch asks the server through the
+same `LocalTransport` that serves the requests (`localServerContextWindow`,
+`providers/local-context-window.ts`), so Claude Code compacts by the window claudish counts
+with. The value is Ollama's `/api/show` context length, or `max_model_len` in `/v1/models`,
+which vLLM states; otherwise the transport's default, 32,768. The cloud models catalog is not
+asked. The wait is `LIVE_DISCOVERY_BOUND_MS` at most, and a server that is off at launch gives
+the default for the whole session, since Claude Code reads the variable at spawn.
+
+Without a value Claude Code 2.1.358 prints that it assumes 1m tokens for such a model, and
+never compacts in time. A small window has its own cost: Claude Code's first request is about
+12,700 tokens, so at 32,768 it compacts after nearly every tool call, and at 40,000 a run of
+tool calls ended with `Autocompact is thrashing` (measured). A server that holds more than it
+states needs `--context-window`.
+
 ## LM Studio's window
 
 LM Studio's `/api/v0/models` gives a loaded instance a `loaded_context_length`, and that is the only window claudish reads. `max_context_length` is the most a model supports, and a load can use less (measured: 213,176 loaded of 262,144). A model with no loaded instance takes `unknownContextWindow` from its provider definition, 64,000. The launch path does not ask the cloud models catalog for this provider, because the vendor's published window does not describe a local load. `LocalTransport` applies the same rule, so the status line agrees with the launch.
