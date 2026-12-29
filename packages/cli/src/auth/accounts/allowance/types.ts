@@ -304,6 +304,8 @@ export interface HourBucket {
   /** The hour's start. */
   hour: Ms;
   cu: number;
+  /** The same tokens each counted once, where `cu` weighs them; absent = `cu` is that count. */
+  tokens?: number;
   /** The part of `cu` an account of the pool served and which one is not known; absent = none. */
   noAccountCu?: number;
   n: number;

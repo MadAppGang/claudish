@@ -63,7 +63,7 @@ export interface HistoryView {
   days: number;
   /** The lanes, in the panel's order. */
   accounts: Array<{ number: number; label: string | null }>;
-  /** Weighted tokens per account per hour (the hour's start). */
+  /** Tokens per account per hour (the hour's start). */
   served: Array<{ number: number; hour: number; tokens: number }>;
   switches: Array<{ at: number; to: number | null; cause: HistoryCauseName }>;
   /** The tokens are said to be this machine's: the accounts' percentages count every device's use. */

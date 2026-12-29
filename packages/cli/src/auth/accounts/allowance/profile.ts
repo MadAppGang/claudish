@@ -34,6 +34,7 @@ import type {
   BurnRates,
   Calendar,
   DemandProfile,
+  HourBucket,
   Ms,
 } from "./types.js";
 import { isUnknownHour, unknownMs } from "./unknown.js";
@@ -391,7 +392,7 @@ export function profileFor(
 const WEEK_H = 168;
 
 /**
- * Plain tokens per hour over the `spanH` hours before `now`, the ledger's demand
+ * `countOf` per hour over the `spanH` hours before `now`, the ledger's demand
  * summed and divided by the hours it covers: the span, or less when the ledger
  * began inside it (`recordedFrom`) or part of it is not known (`unknown`: neither its
  * tokens nor its hours count). Null when it covers under `minH` hours.
@@ -400,7 +401,8 @@ function spanRate(
   s: AllowanceState,
   now: Ms,
   spanH: number,
-  minH: number
+  minH: number,
+  countOf: (b: HourBucket) => number
 ): { rate: number; hours: number } | null {
   const from = now - spanH * HOUR_MS;
   const use = tokenUse(s);
@@ -416,7 +418,8 @@ function spanRate(
   let total = 0;
   for (const b of use.demand) {
     if (!(b.hour + HOUR_MS > from && b.hour < now) || isUnknownHour(use, b.hour)) continue;
-    total += b.hour < from ? b.cu * ((b.hour + HOUR_MS - from) / HOUR_MS) : b.cu;
+    const count = countOf(b);
+    total += b.hour < from ? count * ((b.hour + HOUR_MS - from) / HOUR_MS) : count;
   }
   return { rate: total / covered, hours: covered };
 }
@@ -433,16 +436,25 @@ export interface RateSpans {
 }
 
 /**
- * The one rate computation (tokens per hour, plain, each over its named span):
+ * The one rate computation (the model's tokens per hour, each over its named span):
  * the card, the SPEED rows, the safe pace's anchor, the alerts and the
  * simulator's demand level all read it, so no two numbers on the screen claim
  * to be the rate now with different values. A span the ledger does not yet
  * cover is measured over what it does, and says so (`weekHours`).
  */
 export function rateSpans(s: AllowanceState, now: Ms): RateSpans {
-  const short = spanRate(s, now, 2, 0.25);
-  const long = spanRate(s, now, 24, 2);
-  const week = spanRate(s, now, WEEK_H, 24);
+  return spansOf(s, now, (b) => b.cu);
+}
+
+/** `rateSpans` with every token counted once, where the model weighs them: the rates shown. */
+export function plainRateSpans(s: AllowanceState, now: Ms): RateSpans {
+  return spansOf(s, now, (b) => b.tokens ?? b.cu);
+}
+
+function spansOf(s: AllowanceState, now: Ms, countOf: (b: HourBucket) => number): RateSpans {
+  const short = spanRate(s, now, 2, 0.25, countOf);
+  const long = spanRate(s, now, 24, 2, countOf);
+  const week = spanRate(s, now, WEEK_H, 24, countOf);
   return {
     short: short?.rate ?? null,
     long: long?.rate ?? null,
@@ -470,7 +482,7 @@ export function demandDigest(s: AllowanceState, now: Ms): { short: number; long:
   return { short: sum(2), long: sum(24) };
 }
 
-/** Plain tokens per hour over the last 7 days, or since the ledger began (`rateSpans`). */
+/** The model's tokens per hour over the last 7 days, or since the ledger began (`rateSpans`). */
 export function weekRate(s: AllowanceState, now: Ms): number | null {
   return rateSpans(s, now).week;
 }

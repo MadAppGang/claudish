@@ -206,7 +206,6 @@ test("history clips UTC spans at a local midnight across the spring clock change
     outcomes: [],
     refusals: [],
     logins: [],
-    weights: null,
   };
 
   const history = switchHistoryOf({ ...params, unknown: [{ from, to }] });

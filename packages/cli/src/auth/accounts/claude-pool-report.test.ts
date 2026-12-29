@@ -63,6 +63,17 @@ describe("burn.pool", () => {
     expect(Math.abs(ahead / (168 * (burn.week ?? 0)) - 1)).toBeLessThan(0.1);
   });
 
+  test("carries the same rates in plain tokens, for a Claude pool only", () => {
+    const s = pool(TWO_PLANS, 15, now);
+    for (const b of s.demand) b.tokens = 4 * b.cu;
+    const { burn } = report(s);
+    expect(burn.tokens?.week).toBeCloseTo(4 * (burn.week ?? 0), 0);
+    expect(burn.tokens?.long).toBeCloseTo(4 * (burn.long ?? 0), 0);
+    expect(burn.tokens?.short).toBeCloseTo(4 * (burn.short ?? 0), 0);
+    const codex = { ...cfg, provider: "openai-codex" as const };
+    expect(report(s, { provider: "openai-codex", cfg: codex }).burn.tokens).toBeUndefined();
+  });
+
   test("says when the percentages were last read", () => {
     const s = pool({ a: { perDay: 0.1, resetH: 40 } }, 15, now);
     expect(report(s, { at: now + 3 * HOUR }).burn.reportedTo).toBe(new Date(now).toISOString());

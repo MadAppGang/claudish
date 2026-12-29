@@ -92,9 +92,9 @@ test("the event loop keeps its turns while the folders are listed", async () => 
   const { files } = await listTranscripts(roots());
   listing = false;
   expect(files).toHaveLength(1);
-  // The listing waits for 16 folders at a time at most, and a wait lets the loop turn. One that
-  // holds the loop gives it no turn before it ends, on a machine of any speed.
-  expect(turns).toBeGreaterThan(count / 16);
+  // One that holds the loop gives it no turn before it ends. How many turns one that waits gives
+  // is the machine's: the answers of many folders can arrive in one.
+  expect(turns).toBeGreaterThan(1);
 }, 20_000);
 
 describe("the runs of one feed", () => {

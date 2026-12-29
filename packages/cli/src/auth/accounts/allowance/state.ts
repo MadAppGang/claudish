@@ -25,7 +25,7 @@
  *   Ages are measured from the newest event folded (`lastAt`), never a clock.
  */
 
-import { cuOf } from "./constants.js";
+import { cuOf, plainTokens } from "./constants.js";
 import { tokenUse } from "./token-sources.js";
 import type {
   AccountId,
@@ -134,7 +134,7 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
       const cu = cuOf(e.tokens, cfg);
       if (cu > 0) {
         if (account) insertServed(account, e.at, cu);
-        addDemand(s, hourOf(e.at), cu, 1, account === null);
+        addDemand(s, hourOf(e.at), cu, plainTokens(e.tokens, cfg), 1, account === null);
         if (e.session !== null && e.account !== null)
           addSession(s, e.session, e.at, e.account, cu, e.tokens, e.model, 1, e.parent ?? null);
       }
@@ -197,7 +197,7 @@ function fold(s: AllowanceState, e: AllowanceEvent, cfg: AllowanceConfig, seen: 
         if (e.session !== null && e.account !== null)
           addSession(s, e.session, mid, e.account, cu, e.tokens, e.model, e.n, e.parent ?? null);
       }
-      const bucket = addDemand(s, e.hour, cu, e.n, account === null);
+      const bucket = addDemand(s, e.hour, cu, plainTokens(e.tokens, cfg), e.n, account === null);
       bucket.censoredMinutes = Math.min(60, Math.max(bucket.censoredMinutes, e.censoredMinutes));
       // The last reading of the hour at its end, so the hour's served cu (placed
       // at its middle) is credited to it, as a raw row's cu is credited to the
@@ -299,10 +299,13 @@ function addDemand(
   s: AllowanceState,
   hour: Ms,
   cu: number,
+  tokens: number,
   n: number,
   noAccount: boolean
 ): HourBucket {
   const bucket = bucketFor(s, hour);
+  if (tokens !== cu || bucket.tokens !== undefined)
+    bucket.tokens = (bucket.tokens ?? bucket.cu) + tokens;
   bucket.cu += cu;
   if (noAccount && cu > 0) bucket.noAccountCu = (bucket.noAccountCu ?? 0) + cu;
   bucket.n += n;

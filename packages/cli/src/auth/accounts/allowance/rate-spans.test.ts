@@ -5,7 +5,7 @@ import { buildReport } from "../allowance-service.js";
 import { DEFAULT_ALLOWANCE_CONFIG } from "./constants.js";
 import { demandModel } from "./forecast.js";
 import * as M from "./index.js";
-import { burnRates, rateSpans } from "./profile.js";
+import { burnRates, plainRateSpans, rateSpans } from "./profile.js";
 import type { AllowanceConfig, AllowanceEvent } from "./types.js";
 
 const H = 3_600_000;
@@ -58,6 +58,29 @@ function state() {
     cfg
   );
 }
+
+describe("plain tokens beside weighted ones", () => {
+  const weights = { input: 1, cacheRead: 0.1, cacheWrite: 1.25, cacheWrite1h: 2, output: 5 };
+  const claude: AllowanceConfig = { ...cfg, provider: "anthropic", tokenWeights: weights };
+  // 1 input, 90 cache read and 4 output tokens: 95 plain, 1 + 9 + 20 = 30 weighted.
+  const tokens = { input: 1e6, cacheRead: 90e6, cacheWrite: 0, output: 4e6 };
+  const rows = [30, 3, 2, 1].map((h) => ({ ...response(NOW - h * H + 60_000, 0), tokens }));
+
+  test("each rate counts every token once, over the same hours", () => {
+    const s = M.observeAll(M.initialState(), rows, claude);
+    const [plain, weighted] = [plainRateSpans(s, NOW), rateSpans(s, NOW)];
+    expect(weighted.short).toBeCloseTo(30e6, -3);
+    expect(plain.short).toBeCloseTo(95e6, -3);
+    expect((plain.long ?? 0) / (weighted.long ?? 1)).toBeCloseTo(95 / 30, 6);
+    expect((plain.week ?? 0) / (weighted.week ?? 1)).toBeCloseTo(95 / 30, 6);
+    expect(plain.weekHours).toBe(weighted.weekHours);
+  });
+
+  test("without weights the two are the same", () => {
+    const s = M.observeAll(M.initialState(), rows, { ...claude, tokenWeights: undefined });
+    expect(plainRateSpans(s, NOW)).toEqual(rateSpans(s, NOW));
+  });
+});
 
 describe("the chart's past hours count what the rate counts", () => {
   // A calibrated account, as below, beside 30M tokens an hour no account is known to have served.

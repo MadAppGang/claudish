@@ -9,7 +9,7 @@
  * - Displays beautiful changelog with ANSI colors
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { getVersion } from "./cli.js";
 import { cliAnsi } from "./theme/ansi.js";
 import { clearCache, compareVersions, fetchLatestVersionOrThrow } from "./update-checker.js";
@@ -98,9 +98,32 @@ function getUpdateCommand(method: InstallationInfo["method"]): string {
 }
 
 /**
- * Execute update command
+ * The version of the claudish now on disk, or null when that copy does not start.
+ *
+ * Asked by starting it: this process still runs the code it loaded before the
+ * install, and a version read from package.json says nothing about missing files.
  */
-async function executeUpdate(command: string): Promise<boolean> {
+function installedVersion(scriptPath: string): string | null {
+  try {
+    const output = execFileSync(process.execPath, ["--no-env-file", scriptPath, "--version"], {
+      encoding: "utf-8",
+      timeout: 20000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return /^claudish version (\d+\.\d+\.\d+\S*)/m.exec(output)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Execute update command
+ *
+ * The package manager's error is not the answer to "is claudish updated?":
+ * `bun add -g` checks every global package and exits 1 when any of them fails,
+ * also after it put the new claudish in place. So on an error the copy on disk decides.
+ */
+async function executeUpdate(command: string, installInfo: InstallationInfo): Promise<boolean> {
   try {
     execSync(command, {
       stdio: "inherit",
@@ -109,6 +132,17 @@ async function executeUpdate(command: string): Promise<boolean> {
 
     return true;
   } catch {
+    const installed = installedVersion(installInfo.path);
+    if (installed !== null && compareVersions(installed, getVersion()) > 0) {
+      console.error(
+        `\n${YELLOW}!${RESET} ${BOLD}claudish v${installed} is installed${RESET}, but ${installInfo.method} reported the error above.`
+      );
+      console.error(
+        `${DIM}Another global package can cause it. If claudish does not work, run:${RESET}`
+      );
+      console.error(`  ${command}`);
+      return true;
+    }
     console.error(`\n${RED}✗${RESET} ${BOLD}Update failed.${RESET}`);
     console.error(`${YELLOW}Try manually:${RESET}`);
     console.error(`  ${command}\n`);
@@ -378,7 +412,7 @@ export async function performUpdate(): Promise<UpdateOutcome> {
   const command = getUpdateCommand(installInfo.method);
   console.log(`\n${DIM}Updating...${RESET}\n`);
 
-  const success = await executeUpdate(command);
+  const success = await executeUpdate(command, installInfo);
   if (success) {
     // Clear update cache so the next run checks fresh instead of re-offering
     // the version we just installed.

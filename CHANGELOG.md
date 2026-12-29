@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.6.1] - 2026-12-29
+
+### Bug Fixes
+
+- make running Claude sessions take a switched login *(accounts)* ([`377525c`](https://github.com/MadAppGang/claudish/commit/377525c6ca2e8d036a0bcca3ae3161e66950a37b))
+- show other devices' use apart in the week chart's past *(allowance)* ([`54bc002`](https://github.com/MadAppGang/claudish/commit/54bc0028ff3e9001ec4163ea21fa758b302c3cd8))
+- count each token once in the history's tokens a day *(allowance)* ([`a072b43`](https://github.com/MadAppGang/claudish/commit/a072b43a17bccd223400ef32a3fef11dfbf27c4f))
+- show the Claude pool's speeds in tokens per hour *(allowance)* ([`0218b97`](https://github.com/MadAppGang/claudish/commit/0218b97c90feb94e6a50090e705e36d58b6e0b0b))
+- report success when bun fails on another global package *(update)* ([`197e110`](https://github.com/MadAppGang/claudish/commit/197e110cca45058dc5a9e8bafac04f3486d0fa71))
+
+### Documentation
+
+- update CHANGELOG.md for v15.6.0([`80453a9`](https://github.com/MadAppGang/claudish/commit/80453a944d5ab30e41a32ae738ed8eb666c5aa39))
+
 ## [15.6.0] - 2026-12-28
 
 ### Bug Fixes

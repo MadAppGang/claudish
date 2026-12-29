@@ -16,8 +16,7 @@
  * apart (`unknown`): what `served` has of them is only the part that was read.
  */
 
-import { cuOf } from "./allowance/constants.js";
-import type { TokenWeights } from "./allowance/types.js";
+import { plainTokens } from "./allowance/constants.js";
 import type { FollowRefusalKind } from "./follow-refusal-kinds.js";
 import { readCursorFile } from "./harness-usage/cursor.js";
 import { READ_WAIT_DAYS, unknownSpans } from "./harness-usage/day-read.js";
@@ -50,7 +49,7 @@ export interface SwitchHistory {
   start: number;
   end: number;
   days: HistorySpan;
-  /** Weighted tokens per account per hour (the hour's start), both sources summed; none zero. */
+  /** Tokens per account per hour (the hour's start), both sources summed; none zero. */
   served: Array<{ accountId: string; hour: number; tokens: number }>;
   /** Oldest first. */
   switches: HistorySwitch[];
@@ -66,18 +65,9 @@ export function historyStart(now: number, days: number): number {
   return d.getTime();
 }
 
-/** One hour's tokens, weighted as the model weighs them (each token once with no weights). */
-export function weightedTokens(u: HourlyUsage, weights: TokenWeights | null): number {
-  return cuOf(
-    {
-      input: u.input,
-      cacheRead: u.cacheRead,
-      cacheWrite: u.cacheWrite,
-      cacheWrite1h: u.cacheWrite1h,
-      output: u.output,
-    },
-    { provider: "anthropic", tokenWeights: weights ?? undefined }
-  );
+/** One hour's tokens, each counted once. */
+export function tokensOf(u: HourlyUsage): number {
+  return plainTokens(u, { provider: "anthropic" });
 }
 
 type Outcome = Extract<LedgerRow, { kind: "outcome" }>;
@@ -110,7 +100,6 @@ export function switchHistoryOf(i: {
   refusals: readonly Refused[];
   /** Item logins from at least a day before the start, so the first move in the span is seen. */
   logins: FeederFacts["observations"];
-  weights: TokenWeights | null;
   /** The hours whose use is not known; cut here to the history's span. */
   unknown?: ReadonlyArray<{ from: number; to: number }>;
 }): SwitchHistory {
@@ -120,7 +109,7 @@ export function switchHistoryOf(i: {
   for (const u of i.hourly) {
     if (u.accountId === null || u.provider !== "native-anthropic") continue;
     if (u.hour + HOUR_MS <= start || u.hour > i.now) continue;
-    const tokens = weightedTokens(u, i.weights);
+    const tokens = tokensOf(u);
     if (!(tokens > 0)) continue;
     const key = `${u.accountId}\u0000${u.hour}`;
     const kept = byKey.get(key);
@@ -176,7 +165,7 @@ export function switchHistoryOf(i: {
  */
 export function readSwitchHistory(
   env: NodeJS.ProcessEnv,
-  o: { now: number; days: HistorySpan; weights: TokenWeights | null }
+  o: { now: number; days: HistorySpan }
 ): SwitchHistory | null {
   try {
     const store = usageStore(env, { now: o.now });
@@ -193,7 +182,6 @@ export function readSwitchHistory(
       outcomes: store.outcomes({ sinceMs: start }),
       refusals: store.switchRefusals({ sinceMs: start }),
       logins,
-      weights: o.weights,
       unknown: unknownSpans({
         now: o.now,
         firstAt: first === null ? null : Math.max(first, start - DAY_MS),
