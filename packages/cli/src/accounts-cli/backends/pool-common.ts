@@ -61,6 +61,7 @@ export function poolRows(
       ...(view.plan ? { plan: view.plan } : {}),
       table,
       ...(problem ? { problem } : {}),
+      ...(view.loginEnds ? { loginEnds: view.loginEnds } : {}),
       // The active row can be picked: a switch to it changes nothing, or repairs
       // a Claude Code that shows another account. Only an unsettled owner refuses.
       ...(provider === "native-anthropic" &&

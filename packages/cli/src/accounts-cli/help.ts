@@ -6,7 +6,7 @@ import type { AccountVerb } from "./capabilities.js";
 
 const SYNOPSIS: Record<AccountVerb, string> = {
   login:
-    "claudish login  [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]",
+    "claudish login  [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code] | --ending",
   add: "claudish add    [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]",
   remove:
     "claudish remove [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]",
@@ -32,6 +32,10 @@ login and add are one verb: an account that exists is logged in again, a new nam
   --enable             turn a disabled account back on (no browser)
   --rename <new>       rename an account (no browser)
   --from-claude-code   add the account Claude Code uses now, with no browser (claude)
+  --ending             log in again to every Claude account whose login ends within 3 days, one
+                       after another; the account active now stays active at the end
+A Claude login ends 30 days after its browser sign-in, however often it is used. claudish says so
+  3 days before, in usage and on the auto-switch screen, where l runs login claude --ending.
 remove deletes an account, or a single-login provider's login.
   --disable            keep the account but stop using it
   --delete-file        needed to remove the old Codex login file (default, legacy-codex-file)
