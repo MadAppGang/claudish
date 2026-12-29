@@ -940,13 +940,23 @@ The old `prefix/model` format works but emits a deprecation warning suggesting t
 
 ### 5.5 Custom URL Syntax
 
-A full URL is accepted directly as a model spec and treated as a local custom endpoint (no API key required):
+A web address is accepted directly as a model spec. The server must speak OpenAI Chat Completions
+(Ollama, vLLM, llama.cpp, LM Studio). The `custom-url@` prefix is optional:
 
-```
-http://localhost:11434/llama3.2
-http://192.168.1.100:8000/mistral
-https://localhost:8080/model
-```
+| Model spec | Requests go to | Model |
+|---|---|---|
+| `http://localhost:11434/llama3.2` | `http://localhost:11434/v1/chat/completions` | `llama3.2` |
+| `http://localhost:11434/v1/llama3.2:3b` | `http://localhost:11434/v1/chat/completions` | `llama3.2:3b` |
+| `http://192.168.1.100:8000/Qwen/Qwen3-8B` | `http://192.168.1.100:8000/v1/chat/completions` | `Qwen/Qwen3-8B` |
+| `https://host/gateway/v1/mistral` | `https://host/gateway/v1/chat/completions` | `mistral` |
+
+- Everything after the API version (`v1`) is the model. Without a version the whole path is the
+  model, so write the version for a server behind a path prefix.
+- claudish sends no key to the address, and shows no price for it. An address with a user name, a
+  password or a query is refused: declare a server that needs a key under `customEndpoints`.
+- An address that names no model is refused.
+- A `:N` at the end is part of the model name, not a concurrency limit.
+- A routing rule, a project's `.claudish.json` and a project's `.env` cannot name an address.
 
 ---
 

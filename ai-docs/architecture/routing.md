@@ -56,7 +56,21 @@ claudish --model ollama@<model>:3 "task"   # 3 concurrent requests
 Claudish supports local models via:
 - **Ollama**: `claudish --model ollama@llama3.2` (or `ollama@llama3.2:3` for concurrency)
 - **LM Studio**: `claudish --model lmstudio@model-name`
-- **Custom URLs**: `claudish --model http://localhost:11434/model`
+- **Custom URLs**: `claudish --model http://localhost:11434/model`, or `custom-url@http://…`.
+  `parseUrlModel` (`providers/provider-registry.ts`) splits it: with an API version in the path,
+  the rest after it is the model; without one the whole path is the model and the version is
+  `v1`. The wire is Chat Completions, and an Ollama server is recognized by `/api/tags`.
+  `custom-url` has no `BUILTIN_PROVIDERS` row, so whatever is derived from that table misses it:
+  its credential is registered by hand in `CredentialAuthority.buildDefault`
+  (`KeylessCredentialProvider`: ready, signs nothing), its name is reserved in
+  `reserved-namespace.ts` (a custom endpoint of that name would sign every raw address with its
+  key), and it is priced at zero in `getModelPricing`.
+  `rawUrlSpecRefusal` refuses an address that names no model, which the proxy's OpenRouter step
+  would otherwise take, and one with a user name, password or query. Every surface that takes a
+  model spec calls it before it prints or routes the spec: the launch, `serve`, the proxy,
+  `--probe`, preflight, `route()` and the MCP tools. A chain never holds `custom-url` (the
+  credential filter in `routing-rules.ts`), because a rule can come from a project's
+  `.claudish.json`
 
 Local APIs report `prompt_tokens` as the FULL conversation context on every request, not an
 increment — see `ai-docs/architecture/context-window.md`.
