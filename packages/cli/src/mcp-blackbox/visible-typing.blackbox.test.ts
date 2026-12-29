@@ -104,12 +104,14 @@ async function create(visible: boolean, prompt?: string): Promise<Session> {
     return { id: r.session_id };
   }
   const pane = r.visible as Json | undefined;
+  // Bun 1.3 `toMatchObject` puts each matcher into the object it checks: read the id first
+  const paneId = pane?.pane_id as string;
   expect(pane).toMatchObject({
     status: "opened",
     mux: "tmux",
     pane_id: expect.stringMatching(/^%\d+$/),
   });
-  return { id: r.session_id, pane: pane?.pane_id as string };
+  return { id: r.session_id, pane: paneId };
 }
 
 function paneOf(s: Session): string {
@@ -178,7 +180,8 @@ function output(s: Session) {
 
 async function expectAnswer(s: Session, prompt: string, inputs: number) {
   const answer = await output(s);
-  expect(answer).toMatchObject({
+  // a copy, so callers read the output itself and not the matcher (see `create`)
+  expect({ ...answer }).toMatchObject({
     human_inputs: inputs,
     output: expect.stringContaining(typingAnswer(prompt)),
   });
