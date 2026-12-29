@@ -180,7 +180,7 @@ describe("a long text that is no call costs no more for each character", () => {
     ["lists before a broken string", '\n{"input":[[', '"abc\n'],
     ["calls in tags on one line", T],
     ["calls behind open tags", `<tool_call>${J}`],
-    ["inline code", `\`<function=Bash><parameter=command>ls\` `],
+    ["inline code", "`<function=Bash><parameter=command>ls` "],
     ["a block of another language", "<function=Bash><parameter=command>ls\n"],
     ["marks without a partner", "``` `` ` <function=Bash><parameter=command>\n\n"],
   ];
