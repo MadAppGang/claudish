@@ -210,8 +210,10 @@ export class CallWatch {
     PARAMETERS_END.lastIndex = from;
     for (let last = PARAMETERS_END.exec(text); last; last = PARAMETERS_END.exec(text)) {
       const end = PARAMETERS_END.lastIndex;
-      // Without its own closing tag the value can still go on.
-      if (last[1] || last[2]) {
+      const isClosed = last[1] || last[2];
+      // Without its own closing tag the value can end here or still go on.
+      if (!isClosed && endOf(LINE_END, text, end) !== undefined) return "open";
+      if (isClosed) {
         this.parameters = { from, end };
         return end;
       }

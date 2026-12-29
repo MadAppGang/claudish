@@ -1000,6 +1000,16 @@ describe("a value can hold closing tags of other marks", () => {
   );
 });
 
+describe("a last value without its closing tag ends at the end of its function", () => {
+  const call = "<function=Write><parameter=content>Doc\n</function>";
+  const doc: Call = ["Write", { content: "Doc" }];
+  eachRuns([
+    ["and a sentence with a call follows", `${call}\n\nNever send ${X} here.`, [doc]],
+    ["and inline code follows", `${call}\n\nNot \`${X}\`.`, [doc]],
+    ["and a call with words behind it follows", `${call}\n\n${X} no`, [doc]],
+  ]);
+});
+
 describe("a value that ends in a code block that is still open is not clear", () => {
   const end = "</parameter>\n</function>";
   const write = (content: string) =>
