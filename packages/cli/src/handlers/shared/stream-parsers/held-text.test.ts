@@ -194,9 +194,19 @@ describe("openai-sse: held text that is a call, or stands beside one", () => {
   });
 
   it("is not sent as text when the provider sends a call of its own", async () => {
-    const deltas = [text("A "), text("<tool_call> B"), bash('{"command":"ls"}'), text(" C")];
-    for (const end of ["tool_calls", "stop"] as const) {
-      expect(await answer(deltas, end)).toEqual(["text:A ", LS_BLOCK, "tool_use"]);
+    const own = bash('{"command":"ls"}');
+    const answers: [before: string, after: string, text: string][] = [
+      ['<tool_call>{"name":"Bash"', "", "A "],
+      [`${CALL}\nB`, "", "A \nB"],
+      ["B", ` C\n${CALL}`, "A B C\n"],
+      ["<tool_call> B", " C", "A <tool_call> B C"],
+      ["{", " C", "A { C"],
+    ];
+    for (const [before, after, words] of answers) {
+      const deltas = [text("A "), text(before), own, text(after)];
+      for (const end of ["tool_calls", "stop"] as const) {
+        expect(await answer(deltas, end)).toEqual([`text:${words}`, LS_BLOCK, "tool_use"]);
+      }
     }
   });
 });

@@ -1,10 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import {
-  extractToolCallsFromText,
-  hasExtractableFunctionTag,
-  validateAndRepairToolCall,
-} from "./tool-call-recovery.js";
+import { extractToolCallsFromText, validateAndRepairToolCall } from "./tool-call-recovery.js";
 
 describe("extractToolCallsFromText tool-name validation", () => {
   it("rejects a swallowed argument value without breaking Qwen-style recovery", () => {
@@ -50,13 +46,11 @@ describe("extractToolCallsFromText tool-name validation", () => {
     expect(extractToolCallsFromText(`<function=${tooLong}>`)).toEqual([]);
   });
 
-  it("detects exactly the function tags that can be a call", () => {
+  it("reads exactly the function tags that can be a call", () => {
     const valid = "<function=Read>";
     const invalid = "<function=not a name!>";
 
-    expect(hasExtractableFunctionTag(valid)).toBe(true);
     expect(extractToolCallsFromText(valid)).toHaveLength(1);
-    expect(hasExtractableFunctionTag(invalid)).toBe(false);
     expect(extractToolCallsFromText(invalid)).toEqual([]);
   });
 });

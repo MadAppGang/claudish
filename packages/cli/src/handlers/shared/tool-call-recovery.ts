@@ -19,7 +19,7 @@
  * see `schema-validate.ts`.
  */
 
-import { TOOL_NAME_SHAPE, TOOL_NAME_SOURCE } from "../../adapters/tool-name-utils.js";
+import { TOOL_NAME_SHAPE } from "../../adapters/tool-name-utils.js";
 import { log } from "../../logger.js";
 import {
   type JsonSchemaNode,
@@ -47,39 +47,14 @@ export interface ToolSchema {
 }
 
 /**
- * A tool name is an identifier, so nothing else is ever accepted as one.
- *
- * The extractor once captured `[^>]+`, which accepts every character except
- * `>`. A model that opened `<function=` in prose and closed it 80 characters
- * later had all 80 characters taken as the tool name — parameter names, type
- * fragments and ARGUMENT VALUES included. One such name reached a client:
- * `web_search_query_listOpposed["macos security add-generic-password …"]`.
- * See `ai-docs/reports/grok-tool-name-mangling-20260827.md`.
- *
- * Unanchored, no `g` flag, so it holds no `lastIndex` and is safe to share.
- */
-const FUNCTION_TAG_PRESENT = new RegExp(`<function=${TOOL_NAME_SOURCE}>`);
-
-/**
- * Does this text hold a `<function=NAME>` tag that can be a call?
- *
- * Exported so the openai-sse hold-back test uses the SAME shape the extractor
- * uses. When the two drifted, text matching the loose hold-back test but not the
- * extractor was withheld from the client and then never emitted at all: a silent
- * text loss with no tool call to show for it. Called once per streamed chunk, so
- * the pattern is built once at module load rather than per call.
- */
-export function hasExtractableFunctionTag(text: string): boolean {
-  return FUNCTION_TAG_PRESENT.test(text);
-}
-
-/**
  * The client's name of the tool that a model wrote, or undefined when it is not a real tool.
  *
  * Three steps, and the ORDER is the design:
  *
  *  1. **Shape.** Reject a name that is not an identifier — this is how a
- *     swallowed argument value is caught. It runs on the name as it came off
+ *     swallowed argument value is caught, such as the one that reached a client:
+ *     `web_search_query_listOpposed["macos security add-generic-password …"]`
+ *     (`ai-docs/reports/grok-tool-name-mangling-20260827.md`). It runs on the name as it came off
  *     the WIRE, which is the only name `TOOL_NAME_SHAPE`'s 64-character bound
  *     describes.
  *  2. **Decode.** On a wire that renames tools, the model wrote the encoded

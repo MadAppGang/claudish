@@ -57,29 +57,38 @@ type Reading = Place | number;
 export type ToolOf = (name: string) => string | undefined;
 
 /** Tags that only say that calls follow. */
-const WRAPPER = "tool_calls?|function_calls?|tools|toolcall";
+export const WRAPPERS = [
+  ...["tool_call", "tool_calls", "function_call", "function_calls"],
+  ...["tools", "toolcall"],
+];
+const WRAPPER = WRAPPERS.join("|");
 /** The end of these, or of a part of a function. */
 const CLOSING = `</(?:function|parameter|${WRAPPER})>|\\[END_TOOL_REQUEST\\]`;
 /** What a chat template puts around calls is no word. */
-const TOKEN = "<[|｜][^|｜<>\\n]{1,64}[|｜]>|</?s>|\\[TOOL_CALLS\\]";
+export const TOKEN = "<[|｜][^|｜<>\\n]{1,64}[|｜]>|</?s>|\\[TOOL_CALLS\\]";
 const LINE_START = new RegExp(`(?<=^(?:[^\\S\\n]|${TOKEN})*)`, "my");
 /** A closing tag or a closing bracket too many is no word either. */
-const LINE_END = new RegExp(`[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|${CLOSING}|${TOKEN})*(?:\\n|$)`, "iy");
-const BETWEEN_CALLS = new RegExp(`(?:[\\s,]|${TOKEN})*`, "y");
+const REST_OF_LINE = `[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|${CLOSING}|${TOKEN})*`;
+export const LINE_REST = new RegExp(REST_OF_LINE, "iy");
+export const LINE_END = new RegExp(`${REST_OF_LINE}(?:\\n|$)`, "iy");
+export const BETWEEN_CALLS = new RegExp(`(?:[\\s,]|${TOKEN})*`, "y");
 const WORDLESS = new RegExp(`^(?:[\\s,}\\]]|${CLOSING}|${TOKEN})*$`, "i");
-const WRAPPER_END = new RegExp(`\\s*[}\\]]?\\s*(?:</(?:${WRAPPER})>|\\[END_TOOL_REQUEST\\])`, "iy");
-const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
+export const WRAPPER_END = new RegExp(
+  `\\s*[}\\]]?\\s*(?:</(?:${WRAPPER})>|\\[END_TOOL_REQUEST\\])`,
+  "iy"
+);
+export const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
 const PARAMETER = /<parameter=/iy;
 /** In front of a list this word says that calls follow. */
 const LIST_NAME = /(?<=\bfunctools)(?=\[)/y;
-const SPACES = /\s*/y;
-const STRING = /"(?:[^"\\\n]|\\.)*"/y;
+export const SPACES = /\s*/y;
+export const STRING = /"(?:[^"\\\n]|\\.)*"/y;
 /** What makes a function tag something else than a call without arguments. */
 const OTHER_BODY = /[{[]|<(?!function=|tool_call>)/iy;
 
 const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
 /** A fence with a language in front of the end begins another block. */
-const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
+export const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
 /** Where a block can begin: a mark of a list or a quote makes it a part of that. */
 const BLOCK_LINE = /(?<=^(?:[^\S\n]|<[|｜][^|｜<>\n]{1,64}[|｜]>|[-*+>]|\d+[.)])*)/my;
 /** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
@@ -88,14 +97,20 @@ const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 const ARGUMENT_KEYS = ["arguments", "input", "parameters", "tool_input"];
 /** In more brackets than this that hold no JSON, none is looked for. It keeps the time linear. */
 const MOST_BROKEN = 4;
-const CALL_KEYS = new Set([
+export const CALL_KEYS = new Set([
   ...["name", "tool", "type", "id", "call_id", "index", "function", "tool_call"],
   ...ARGUMENT_KEYS,
 ]);
-const CALL_TYPES: unknown[] = [undefined, "tool_use", "tool_call", "function", "function_call"];
+export const CALL_TYPES: unknown[] = [
+  undefined,
+  "tool_use",
+  "tool_call",
+  "function",
+  "function_call",
+];
 
 /** Behind the pattern when it fits at this place. The pattern is sticky. */
-function endOf(pattern: RegExp, text: string, at: number): number | undefined {
+export function endOf(pattern: RegExp, text: string, at: number): number | undefined {
   pattern.lastIndex = at;
   return pattern.test(text) ? pattern.lastIndex : undefined;
 }
@@ -145,7 +160,7 @@ function standingApart(text: string, places: Place[]): Place[] {
   return apart;
 }
 
-function isFirstOnLine(text: string, start: number): boolean {
+export function isFirstOnLine(text: string, start: number): boolean {
   return endOf(LINE_START, text, start) !== undefined;
 }
 
@@ -543,7 +558,7 @@ function endOfInline(text: string, from: number, length: number): number | undef
   return undefined;
 }
 
-function endOfLine(text: string, from: number): number {
+export function endOfLine(text: string, from: number): number {
   const end = text.indexOf("\n", from);
   return end < 0 ? text.length : end;
 }

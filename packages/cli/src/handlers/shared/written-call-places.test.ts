@@ -68,8 +68,10 @@ async function expectText(text: string): Promise<void> {
 
 async function expectCalls(text: string, calls: Call[]): Promise<void> {
   expect(read(text)).toEqual(calls);
-  expect((await answer([text])).calls).toEqual(calls);
-  expect((await answer(text.split(""))).calls).toEqual(calls);
+  const whole = await answer([text]);
+  expect(whole.calls).toEqual(calls);
+  // The text of a call waits from its first letter, so no part of it is sent as words.
+  expect(await answer(text.split(""))).toEqual(whole);
 }
 
 const FENCE = "```";
@@ -784,16 +786,8 @@ describe("the words around a call that runs reach the client, in their order", (
   for (const [form, answer, expected] of forms) {
     it(`in one piece: ${form}`, async () =>
       expect(await blocks([{ content: answer }])).toEqual(expected));
-    it(`letter by letter: ${form}`, async () => {
-      const got = await blocks(answer.split("").map((content) => ({ content })));
-      const isTool = ([kind]: Block) => kind === "Bash";
-      expect(got.filter(isTool)).toEqual(expected.filter(isTool));
-      // The first letters of a call are out before they can be known as one.
-      const start = answer.search(/<[tf]|\{"n|\[\{|`/);
-      const [first, ...others] = got[0][0] === "text" ? got : [text(""), ...got];
-      expect(first[1].startsWith(answer.slice(0, start))).toBe(true);
-      expect(others).toEqual(expected[0][0] === "text" ? expected.slice(1) : expected);
-    });
+    it(`letter by letter: ${form}`, async () =>
+      expect(await blocks(answer.split("").map((content) => ({ content })))).toEqual(expected));
   }
 
   it("with thinking between them", async () => {
@@ -820,6 +814,16 @@ describe("the words around a call that runs reach the client, in their order", (
     ]);
   });
 
+  it("with thinking behind a call, before the next one", async () => {
+    expect(
+      await blocks([
+        { content: T },
+        { reasoning_content: "Now the second." },
+        { content: `\n${inTag(json("pwd"))}` },
+      ])
+    ).toEqual([ls, ["thinking", "Now the second."], pwd]);
+  });
+
   it("when a call behind them does not run", async () => {
     const other = '[{"step":1}].';
     expect(await blocks([{ content: `<tool_call>${J}\n\n${other}` }])).toEqual([
@@ -833,21 +837,12 @@ describe("the words around a call that runs reach the client, in their order", (
     ]);
   });
 
-  it("with thinking behind a call, before the next one", async () => {
-    expect(
-      await blocks([
-        { content: T },
-        { reasoning_content: "Now the second." },
-        { content: `\n${inTag(json("pwd"))}` },
-      ])
-    ).toEqual([ls, ["thinking", "Now the second."], pwd]);
-  });
-
-  it("when the answer is so long that its text is out before its end", async () => {
+  it("when a long text is before the call", async () => {
     const long = `${"word ".repeat(300)}\n`;
     expect(await blocks([{ content: long }, { content: `${T}\nBye` }])).toEqual([
-      text(`${long}${T}\nBye`),
+      text(long),
       ls,
+      text("\nBye"),
     ]);
   });
 
