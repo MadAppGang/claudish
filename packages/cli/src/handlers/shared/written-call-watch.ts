@@ -142,7 +142,7 @@ export class CallWatch {
     if (length >= seen.next) {
       seen.next = (length * 9) / 8;
       const lines = text.slice(0, text.lastIndexOf("\n", this.find(end, () => false) - 1) + 1);
-      seen.starts = new Set(placesOfCalls(lines, this.toolOf, false).map(({ start }) => start));
+      seen.starts = new Set(placesOfCalls(lines, this.toolOf).map(({ start }) => start));
       seen.length = lines.length;
     }
     return (
@@ -210,7 +210,8 @@ export class CallWatch {
     PARAMETERS_END.lastIndex = from;
     for (let last = PARAMETERS_END.exec(text); last; last = PARAMETERS_END.exec(text)) {
       const end = PARAMETERS_END.lastIndex;
-      if (last[1] || last[2] || endOf(LINE_END, text, end) !== undefined) {
+      // Without its own closing tag the value can still go on.
+      if (last[1] || last[2]) {
         this.parameters = { from, end };
         return end;
       }

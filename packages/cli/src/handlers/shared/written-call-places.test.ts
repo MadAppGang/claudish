@@ -989,6 +989,17 @@ describe("a function that goes on behind its closing tags is not clear", () => {
   ]);
 });
 
+describe("a value can hold closing tags of other marks", () => {
+  const start = "<function=Write>\n<parameter=file_path>/a.md</parameter>\n<parameter=content>";
+  eachRuns(
+    ["</tool_call>", "</function>", "a\n</function>\nb", T].map((content) => [
+      JSON.stringify(content),
+      `${start}\n${content}\n</parameter>\n</function>`,
+      [["Write", { file_path: "/a.md", content }]],
+    ])
+  );
+});
+
 describe("a value that ends in a code block that is still open is not clear", () => {
   const end = "</parameter>\n</function>";
   const write = (content: string) =>
@@ -1005,6 +1016,11 @@ describe("a value that ends in a code block that is still open is not clear", ()
     ["with a block at the tag", `${open}${block(end, "xml")}\nEnd\n${end}`],
     ["with a call in between", `${write(example)}\n${T}\nEnd\n${end}`],
     ["without closing tags, when a call follows", `${open}\n${FENCE}js\nx()\n${T}`],
+    ["when an open block behind it holds the end", `${write(`${end}\n${FENCE}xml\n${end}`)}`],
+    [
+      "when an open block holds the end around an example",
+      write(`Doc\n\n${X}\n${FENCE}js\nx()\n${end}`),
+    ],
     ["and also with the block at the tag", `${open}${FENCE}js\nx()\n${T}\n${FENCE}\nEnd`],
   ]);
   eachRuns([

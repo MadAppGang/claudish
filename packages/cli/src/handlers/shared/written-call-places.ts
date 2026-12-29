@@ -122,13 +122,10 @@ export function endOf(pattern: RegExp, text: string, at: number): number | undef
   return pattern.test(text) ? pattern.lastIndex : undefined;
 }
 
-/**
- * The places of the calls that run, in their order. While more of the text can follow, a call stays
- * in it that only a fence behind it makes unclear: its real end may still come.
- */
-export function placesOfCalls(text: string, toolOf: ToolOf, isComplete = true): Place[] {
+/** The places of the calls that run, in their order. */
+export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
   const parts = new PlaceReader(text, (name) => name).findParts();
-  return standingApart(text, new PlaceReader(text, toolOf, parts).readAll(isComplete));
+  return standingApart(text, new PlaceReader(text, toolOf, parts).readAll());
 }
 
 /** Whether the text has the tag of a function, or complete JSON, with the name of a tool. */
@@ -219,13 +216,15 @@ class PlaceReader {
         if (typeof call === "object" && call.openValue === undefined) end = call.end;
       } else end = endOfOtherBlock(text, start, marks.lastIndex);
       if (end === undefined) continue;
-      parts.push({ start, end });
+      const functionEnd = end === text.length ? endOfOuterFunction(text, start) : undefined;
+      parts.push({ start, end: functionEnd ?? end });
+      if (functionEnd !== undefined) break;
       marks.lastIndex = end;
     }
     return parts;
   }
 
-  readAll(isComplete: boolean): Place[] {
+  readAll(): Place[] {
     const { text, places } = this;
     const marks = /[<{[`~]/g;
     /** The last sign of each kind that a value goes on up to there. */
@@ -238,6 +237,8 @@ class PlaceReader {
       if (typeof found === "number") {
         marks.lastIndex = found;
         if (endOf(BARE_FENCE, text, start) && isFirstOnLine(text, start)) strays.fence = start;
+        if (found === text.length && endOfOuterFunction(text, start) !== undefined)
+          strays.function = start;
         if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
         if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
         if (endOf(/<function=/iy, text, start)) {
@@ -264,7 +265,7 @@ class PlaceReader {
     return places.filter(({ start, end, endsAt }) => {
       if (endsAt) unclear = Math.max(unclear, strays[endsAt]);
       // The tag that ends the value can be an example in a block that ends behind it.
-      if (isComplete && endsAt && strays.fence >= end && endsInBlock(text.slice(start, end)))
+      if (endsAt && strays.fence >= end && endsInBlock(text.slice(start, end)))
         unclear = Math.max(unclear, strays.fence);
       return start > unclear;
     });
@@ -560,6 +561,18 @@ function endOfOtherBlock(text: string, start: number, marksEnd: number): number 
     if (found[1].length >= marksEnd - start) return closing.lastIndex;
   }
   return text.length;
+}
+
+/** Where a function ends behind this place that began before it: in a block that has no end. */
+function endOfOuterFunction(text: string, from: number): number | undefined {
+  const tags = /<function=|<\/parameter>\s*<\/function>/gi;
+  tags.lastIndex = from;
+  let depth = 0;
+  for (let tag = tags.exec(text); tag; tag = tags.exec(text)) {
+    if (tag[0][1] !== "/") depth++;
+    else if (depth-- === 0) return tag.index;
+  }
+  return undefined;
 }
 
 /** Whether a block is still open where the text of a call ends. */
