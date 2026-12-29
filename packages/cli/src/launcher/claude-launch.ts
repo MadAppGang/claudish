@@ -79,6 +79,7 @@ import {
   claudeSubscriptionSpecRefusal,
   nativeRouteFor,
 } from "../providers/native-route.js";
+import { rawUrlSpecRefusal } from "../providers/provider-registry.js";
 import { shadowedEndpointRefusal } from "../providers/shadowed-endpoint.js";
 import {
   describeUnknownShortcut,
@@ -445,6 +446,8 @@ export function decideClaudeLaunch(
   );
   const shadowed = (deps.shadowedEndpointRefusal ?? shadowedEndpointRefusal)(named);
   if (shadowed) return { ok: false, message: shadowed };
+  const rawUrlRefusal = rawUrlSpecRefusal(named);
+  if (rawUrlRefusal) return { ok: false, message: rawUrlRefusal };
   for (const spec of [...specs, ...tiers]) {
     if (typeof spec !== "string" || spec.length === 0) continue;
     const refusal = claudeSubscriptionSpecRefusal(spec);

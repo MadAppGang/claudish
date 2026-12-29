@@ -39,6 +39,7 @@ import { LOGIN_ONLY_SIGNING } from "./handlers/shared/anthropic-forward.js";
 import { ensureEndpointsRegistered } from "./providers/endpoint-registration.js";
 import { parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
+import { rawUrlSpecRefusal } from "./providers/provider-registry.js";
 import { newCallerToken } from "./proxy-caller-guard.js";
 import { type ProxyServerOptions, type SlotRoute, createProxyServer } from "./proxy-server.js";
 
@@ -158,6 +159,17 @@ export function serveSubscriptionSlotRefusal(
   );
 }
 
+/** The startup refusal for a slot whose web address claudish cannot serve, or null. */
+export function serveSlotUrlRefusal(slotMap: ReadonlyMap<string, SlotRoute>): string | null {
+  for (const [slot, route] of slotMap) {
+    const refusal = rawUrlSpecRefusal([
+      route.provider ? `${route.provider}@${route.model}` : route.model,
+    ]);
+    if (refusal) return `slot "${slot}": ${refusal}`;
+  }
+  return null;
+}
+
 /**
  * The options `serve` starts its proxy with.
  *
@@ -239,6 +251,12 @@ export async function serveCommand(args: string[]): Promise<void> {
     ({ slotMap, slotIds } = loadModelMap(serveArgs.modelsPath));
   } catch (e) {
     console.error(`[claudish serve] ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+
+  const urlRefusal = serveSlotUrlRefusal(slotMap);
+  if (urlRefusal) {
+    console.error(`[claudish serve] ${urlRefusal}`);
     process.exit(1);
   }
 

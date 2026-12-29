@@ -72,7 +72,7 @@ import {
   ensureEndpointsRegistered,
   getCustomEndpointResult,
 } from "./providers/endpoint-registration.js";
-import { parseModelSpec } from "./providers/model-parser.js";
+import { modelSpecForMessage, parseModelSpec } from "./providers/model-parser.js";
 import {
   claudeSubscriptionSpecRefusal,
   nativeRouteFor,
@@ -80,6 +80,7 @@ import {
 } from "./providers/native-route.js";
 import { PROBE_HOP_ORIGIN_HEADER, probeHopOriginOf } from "./providers/probe-hop-origin.js";
 import { describeMissingCredential, getProviderByName } from "./providers/provider-definitions.js";
+import { rawUrlSpecRefusal } from "./providers/provider-registry.js";
 import {
   describeRoutingRuleProblem,
   loadRoutingRuleSources,
@@ -688,9 +689,6 @@ export async function createProxyServer(
           : slot.model;
       slotMatched = true;
       targetFromLaunch = true;
-      if (!options.quiet) {
-        logStderr(`[Serve] slot ${requestedModel} → ${target}`);
-      }
     }
 
     // 2-claude-row. On a launch that lists providers and keeps the user's login
@@ -751,6 +749,17 @@ export async function createProxyServer(
     if (shadowed) {
       out.refusal = shadowed;
       return nativeHandler;
+    }
+    // A web address that names no model has no handler of its own and would reach
+    // the OpenRouter step below; one with a password or query would be printed
+    // with it. Refused before anything routes or logs the target.
+    const rawUrlRefusal = rawUrlSpecRefusal([target]);
+    if (rawUrlRefusal) {
+      out.refusal = rawUrlRefusal;
+      return nativeHandler;
+    }
+    if (slotMatched && !options.quiet) {
+      logStderr(`[Serve] slot ${requestedModel} → ${target}`);
     }
 
     try {
@@ -1454,7 +1463,7 @@ export async function createProxyServer(
       // log). Captures the three fields claudish otherwise never reads, to
       // diff ultracode vs plain-xhigh sessions for a wire-level marker.
       log(
-        `[RequestMeta] model=${body.model} output_config=${JSON.stringify(body.output_config) ?? "(none)"} metadata=${JSON.stringify(body.metadata) ?? "(none)"} anthropic-beta=${c.req.header("anthropic-beta") ?? "(none)"}`
+        `[RequestMeta] model=${typeof body.model === "string" ? modelSpecForMessage(body.model) : body.model} output_config=${JSON.stringify(body.output_config) ?? "(none)"} metadata=${JSON.stringify(body.metadata) ?? "(none)"} anthropic-beta=${c.req.header("anthropic-beta") ?? "(none)"}`
       );
 
       // Ground-truth capture (no-op unless CLAUDISH_CLASSIFIER_DEBUG). Runs

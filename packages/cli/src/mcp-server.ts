@@ -124,6 +124,7 @@ import {
 import { probeLink } from "./providers/probe-live.js";
 import type { ProbeTarget } from "./providers/probe-runner.js";
 import { BUILTIN_PROVIDERS } from "./providers/provider-definitions.js";
+import { rawUrlSpecRefusal } from "./providers/provider-registry.js";
 import { catalogModelId, gatherRouteCandidates } from "./providers/route-candidates.js";
 import {
   DEFAULT_FALLBACK_PROVIDER,
@@ -885,16 +886,17 @@ export function userRequiredProvidersArg(
 
 /**
  * The tool error for the first caller-given spec `claude@` cannot serve, or that
- * names a custom endpoint a Claude builtin took over (`shadowedEndpointRefusal`),
+ * names a custom endpoint a Claude builtin took over (`shadowedEndpointRefusal`), or
+ * a web address claudish cannot serve (`rawUrlSpecRefusal`),
  * checked on the strings exactly as given, before any provider strip, model-choice stop or
  * effort question, so nothing is started for it. Undefined when every spec passes.
  */
 export function claudeSpecRefusalResult(
   given: readonly string[]
 ): { content: Array<{ type: "text"; text: string }>; isError: true } | undefined {
-  const shadowed = shadowedEndpointRefusal(given);
-  if (shadowed) {
-    return { content: [{ type: "text" as const, text: `Error: ${shadowed}` }], isError: true };
+  const refused = shadowedEndpointRefusal(given) ?? rawUrlSpecRefusal(given);
+  if (refused) {
+    return { content: [{ type: "text" as const, text: `Error: ${refused}` }], isError: true };
   }
   for (const spec of given) {
     const refusal = claudeSubscriptionSpecRefusal(spec);

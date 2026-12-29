@@ -91,6 +91,7 @@ import {
   type ProviderDefinition,
   getProviderByName,
 } from "./providers/provider-definitions.js";
+import { rawUrlSpecRefusal } from "./providers/provider-registry.js";
 import { resolveProviderSlug } from "./providers/provider-slug-resolve.js";
 import {
   type RouteExplanation,
@@ -954,6 +955,12 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
         console.error("--probe requires at least one model name");
         console.error("Usage: claudish --probe minimax-m2.5 kimi-k2.5 gemini-3.1-pro-preview");
         console.error("   or: claudish --probe minimax-m2.5,kimi-k2.5,gemini-3.1-pro-preview");
+        process.exit(1);
+      }
+      // Before anything prints: the probe shows each model as it was typed.
+      const rawUrlRefusal = rawUrlSpecRefusal(expandedModels);
+      if (rawUrlRefusal) {
+        console.error(`[claudish] Error: ${rawUrlRefusal}`);
         process.exit(1);
       }
       const hasJsonFlag = args.includes("--json");
