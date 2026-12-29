@@ -756,7 +756,7 @@ text: a command that writes `</parameter></function>` into a file would be cut i
 when a code block is still open where the call ends and a fence follows behind it: the end was an
 example in that block. A block without an end stops where a function ends that began before it.
 
-**The time is linear** for repeated marks, up to about 0.35 s for 400 KB. Only backticks in runs of
+**The time is linear** for repeated marks, up to about half a second for 400 KB. Only backticks in runs of
 always another length grow faster, 0.14 s for 400 KB. The partners of all brackets and all tags are
 found twice for the text (`endsOfBrackets`, `Tags`): once to find the parts, once within them. A new
 question about what follows must use these tables: a search from each mark to the end of the text is
