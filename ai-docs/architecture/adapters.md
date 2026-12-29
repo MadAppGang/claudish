@@ -812,7 +812,7 @@ that, a gap in the watch would show a call and run it.
 |---|---|
 | no call read from the text and none from the provider, whatever the ending | sent in front of the ending; for a failure, in front of the `error` event |
 | a call read from the text | the words and the thinking around the calls are sent in the order of the model (`putCallsInPlace`), each block with its own index. The text of a call is left out, and so are spaces, commas, closing tags and control tokens between calls. A failed ending sends the words and suppresses the calls |
-| the provider sends a call of its own | the words are sent. The text of written calls is dropped, and so is a call that has only begun. None of them runs |
+| the provider sends a call of its own | all of it is sent in front of that call, but for the text of complete written calls, which is dropped and named in the debug log. A call that has only begun, or whose last value nothing closes, is sent as text: words that follow it would be lost with it. None of them runs |
 
 Held text used to be dropped in every row, so "Models write <tool_call> around JSON." arrived as
 "Models write ", and a second call that does not run left no trace beside one that does. Thinking

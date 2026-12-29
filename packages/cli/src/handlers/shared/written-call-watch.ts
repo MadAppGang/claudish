@@ -64,16 +64,6 @@ const SCALAR = /[^\s,{}[\]"]+/y;
 const INNER_KEYS = new Set(["function", "tool_call", "function_call"]);
 const MESSAGE_KEYS = new Set(["role", "content", "tool_calls", "function_call"]);
 
-const BEGUN = new RegExp(
-  `<(?:function=|(?:${WRAPPERS.join("|")})>)|\\[TOOL_REQUEST\\]|"(?:name|tool)"\\s*:`,
-  "i"
-);
-
-/** Whether this text that waits is more than a mark that anything can begin with. */
-export function beginsCall(text: string): boolean {
-  return BEGUN.test(text);
-}
-
 export class CallWatch {
   private text = "";
   /** Up to here the client may get the text. */

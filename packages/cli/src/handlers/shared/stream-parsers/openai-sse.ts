@@ -22,7 +22,7 @@ import {
 } from "../tool-call-recovery.js";
 import { isWebSearchToolCall, warnWebSearchUnsupported } from "../web-search-detector.js";
 import { namesCall } from "../written-call-places.js";
-import { CallWatch, beginsCall } from "../written-call-watch.js";
+import { CallWatch } from "../written-call-watch.js";
 import { type BlockRef, createBlockWriter } from "./block-writer.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { sseDataPayload } from "./sse-line.js";
@@ -369,14 +369,20 @@ export function createStreamingResponseHandler(
           /**
            * Send all that is held, with these calls in the place of their text. Every
            * `open…` closes whatever is open first, and takes the next index.
+           *
+           * Without the calls only the text of a complete call is left out. Words that
+           * follow an open value would be lost with it.
            */
           const sendHeld = (written: RecoveredCalls[], withCalls: boolean): void => {
             const { length } = state.accumulatedText;
-            if (written.length === 0) {
+            const places = withCalls ? written : written.filter(({ isOpen }) => !isOpen);
+            if (places.length === 0) {
               releaseHeld(length);
               return;
             }
-            const pieces = putCallsInPlace(held, written, length);
+            if (!withCalls)
+              log(`[Streaming] Left out the text of ${places.length} written call(s)`);
+            const pieces = putCallsInPlace(held, places, length);
             held = [];
             sentLength = length;
             for (const piece of pieces) {
@@ -406,16 +412,12 @@ export function createStreamingResponseHandler(
             ).filter(({ start }) => start >= sentLength);
 
           /**
-           * What is held when the provider sends a call of its own: the words go out,
-           * and the text of a call, or of the beginning of one, does not.
+           * What is held when the provider sends a call of its own: all of it goes out,
+           * but for the text of complete calls.
            */
           const dropHeldCalls = (): void => {
             if (held.length === 0) return;
-            const written = readHeldCalls();
-            const isBegun =
-              written.length === 0 && beginsCall(state.accumulatedText.slice(sentLength));
-            if (isBegun) held = held.filter(({ kind }) => kind === "thinking");
-            sendHeld(written, false);
+            sendHeld(readHeldCalls(), false);
             sentLength = state.accumulatedText.length;
             callWatch.skip(sentLength);
           };

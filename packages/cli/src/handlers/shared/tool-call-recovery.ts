@@ -150,6 +150,8 @@ export interface RecoveredCalls {
   start: number;
   end: number;
   calls: ExtractedToolCall[];
+  /** Nothing closes its last value, so words of the model can be a part of that. */
+  isOpen: boolean;
 }
 
 /** As `extractToolCallsFromText`, with the place of the calls. */
@@ -158,9 +160,10 @@ export function recoverCalls(
   toolOf: ToolOf,
   toolSchemas?: ToolSchema[]
 ): RecoveredCalls[] {
-  return placesOfCalls(text, toolOf).map(({ start, end, calls }) => ({
+  return placesOfCalls(text, toolOf).map(({ start, end, calls, openValue }) => ({
     start,
     end,
+    isOpen: openValue !== undefined,
     calls: calls.map(({ form, ...call }) =>
       form === "function"
         ? normalizeAgainstSchema({ ...call, source: "xml_text" }, toolSchemas)
