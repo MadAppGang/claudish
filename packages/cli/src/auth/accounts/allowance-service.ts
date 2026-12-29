@@ -88,7 +88,7 @@ import {
   poolPace,
   shareViews,
 } from "./allowance/pool-pace.js";
-import { rateSpans } from "./allowance/profile.js";
+import { plainRateSpans, rateSpans } from "./allowance/profile.js";
 import { candidatesToChooseRequest, switchAtOf, threadKeyOf } from "./allowance/request.js";
 import { evidenceOf, ledgerDays, spendingNow } from "./allowance/state.js";
 import { initialState, observeAll, observeAllInPlace } from "./allowance/state.js";
@@ -2474,6 +2474,12 @@ export function buildReport(input: ReportInput): AllowanceReport {
   const rates = none ? { long: 0, short: 0, week: null, weekHours: null } : rateSpans(s, now);
   // A rate whose evidence is shorter than its half-life is a few turns' mean, not a rate.
   const ledgerHours = ledgerDays(s, now) * 24;
+  // A rate whose evidence is shorter than its span is not sent, in either count.
+  const spansView = (r: { long: number | null; short: number | null }) => ({
+    long: ledgerHours < cfg.BURN_LONG_HL_H ? null : r.long,
+    short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : r.short,
+  });
+  const plain = none ? null : plainRateSpans(s, now);
   const label = (id: string) => input.labels.get(id) ?? id;
   const percent = countsPercent(cfg) ? poolPace(s, now, cfg) : null;
   const sized = percent ? !none && strongBetas(views) : unit === "tok";
@@ -2556,8 +2562,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
       capacity: pool?.capacity ?? null,
     },
     burn: {
-      long: ledgerHours < cfg.BURN_LONG_HL_H ? null : rates.long,
-      short: ledgerHours < cfg.BURN_SHORT_HL_H ? null : rates.short,
+      ...spansView(rates),
       week: rates.week,
       // The hours `week` really covers: under 168 while the ledger is younger than a week, so the
       // label says "since Dec 2" or "last 3.4 days", never "last 7 days"; and less the hours whose
@@ -2570,6 +2575,7 @@ export function buildReport(input: ReportInput): AllowanceReport {
       ...(percent && !none
         ? {
             pool: poolBurnView(percent, traj.pace?.safe),
+            ...(plain ? { tokens: { ...spansView(plain), week: plain.week } } : {}),
             reportedTo: isoOrNull(percentagesReadAt(s, now)),
           }
         : {}),

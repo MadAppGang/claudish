@@ -337,6 +337,24 @@ invented expired login in a scratch config directory: a refresh makes the same t
 it waits for a lock another program holds, and whether a running session notices that the file was
 replaced. The nightly probe runs on macOS only.
 
+**The file's date tells running sessions to read the item.** Measured on Claude Code 2.1.358 with a
+scratch config directory, a throwaway keychain, made-up logins A and B and a local mock API, one
+session per row, the item swapped from A to B after the first prompt:
+
+| `.credentials.json` | 2 s after the swap | 40 s | 77 s | after a new date |
+|---|---|---|---|---|
+| absent | A | B | B | not run |
+| MCP logins only, date unchanged | A | A | A | B on the next prompt |
+| MCP logins only, new date right after the swap | B | B | B | not run |
+
+So once Claude Code has made that file for an MCP login, a running session no longer adopts a
+changed item by itself. `announceItemChange` (`claude-code-credentials.ts`) gives the file a new
+date after every item write (a switch, the write that undoes one) and when recovery settles an open
+switch. It changes the date only, through a descriptor opened without following a link: it never
+creates the file, never writes to it, and a failure is one debug line. Without it a switch reports
+success while every running session keeps the old account until that account is exhausted, and
+nothing errors.
+
 **The file beside the login keychain.** On macOS, Claude Code also keeps its MCP server logins in
 `.credentials.json` (`mcpOAuth`), so the file existing proves nothing about where its own login is.
 `claudeFileLogin` (`auth/claude-code-file-login.ts`) is the one rule for what the file holds:

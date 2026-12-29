@@ -33,7 +33,8 @@ ledger rows │ allowance/  observe/observeAll → AllowanceState → forecast /
              MCP allowance_status → mod band
 ```
 
-**Usage is counted in plain tokens.** One token is one token: every input token, cached or
+**Usage is counted in plain tokens.** (The Claude pool's model weighs them, see the end of this
+section; what is shown is plain for both pools.) One token is one token: every input token, cached or
 not, plus every output token (`cuOf`, `allowance/constants.ts`). The model's fields are still
 named `cu`, but they hold tokens; the report's unit is `tok` (`tok/h` for rates). Each ledger row
 keeps its vendor's own counts, and the sum follows the vendor's meaning of `input`: Anthropic's
@@ -49,6 +50,12 @@ is off until W learns again from new readings. Two figures follow from plain tok
 worst-case cost is its context plus the output estimate (`requestCostCu`), and `lookahead`'s
 switch cost c_s is the whole context (`switchCostCu`), an upper bound kept so its hysteresis still
 weighs something (in plain tokens the old account would have counted those tokens too).
+
+The Claude pool's model does weigh them (`claudeTokenWeights`: a cache read is a tenth of an input
+token). Those figures are for the model only. An `HourBucket` keeps the plain count beside the weighted
+one (`tokens`, absent where they are equal), `plainRateSpans` is `rateSpans` over it, and the report
+sends it as `burn.tokens`, which the view shows. Measured on one pool, the same week read 25M weighted
+tok/h beside an account column that added up to 123M per hour.
 
 **Claude calibration needs coverage.** A Claude account's use is seen only where claudish can
 attribute it: proxied requests, and Claude Code's transcripts while two `item-login` observations
@@ -567,8 +574,8 @@ recent latest file the screen builds its own and writes it.
 
 `auth/accounts/switch-history.ts` (data) and `allowance-panel/history.ts` (lines): the screen's
 `h` view over the last 7 days, `d` for 14. Lanes per account from `usage_hourly` (both sources,
-weighted as `cuOf` weighs them with the catalog's token weights), an `active` row of the account
-that served most per cell, the `switch` row, and a table of weighted tokens per account per day.
+each token counted once, `plainTokens`), an `active` row of the account that served most per cell,
+the `switch` row, and a table of tokens per account per day.
 
 A switch is a move of a login item between two consecutive item-login observations. Its cause comes
 from the outcome row of the same target at most `MATCH_MS` (10 min) away: the row's `why`, `auto`
@@ -1053,7 +1060,7 @@ use on average.
   earlier window's reset is no reading of it. An idle account is read as often as the one
   in use: over 7 days and 8 accounts the median and the 90th percentile between two readings were
   2 minutes, with 2 or 3 pauses of 6 to 51 hours per account while others were read. The panel says
-  "Up to N% more may have been used that claudish did not see" from 5 % on.
+  "The last 7 days may be up to N tok/h higher: claudish did not see all the use." from 5 % on.
 - **Rates** (`reportedRates`). The last 168 and 24 hours over the hours covered since the first
   reading; null under 24 and 6 covered hours. Until then the pace is the open windows' own rate
   (`windowRates`), each account at its size, as in the pool's total. A disabled account's use counts, as it was used.
@@ -1089,13 +1096,31 @@ share over the last 7 days. With no such figure the shares go out in `hourlyFrac
 added up. Its one entry is this machine's ledger. The one exception is `spendingNow`, which asks which
 account this machine is on.
 
-**The screen.** SPEED's rows are the last day and the last 7 days in percent against the safe pace, and
-the verdicts, the accounts tag and every gauge (`gaugePace`, `row.ts`) read the same figures. A safe
-pace of 0 % is known (`safePaceOf`): nothing is left at any pace, so any use is `too fast`. In tokens a
-safe pace of 0 is one not known, and no verdict is shown. This Mac's
-tokens over the last 2 hours are a dim row with no bar and no verdict. Tokens elsewhere say once
+**The screen.** Every speed is in tokens per hour. A share of all accounts' weekly allowance is no
+number a person can check: a safe pace of 165 % is right (accounts refill inside the week) and looks
+wrong. SPEED's rows are this Mac's last day and last 7 days, and the safe pace is in the same tokens:
+`paceShare.safe` × this Mac's week ÷ `paceShare.week` (`poolPaceInTokens`, `row.ts`). It leaves the
+other devices the share they had in the last 7 days. So the week's verdict is always the one the
+percentages give, and the day's is the one its two shown numbers give; where the percentages of the
+day say otherwise, a dim line says whether the accounts emptied faster or slower than this Mac's speed
+shows. The gauges (`gaugePace`) read the same figures. Without a week of tokens there is no safe pace
+in them, and no verdict. A safe share of 0 is a safe pace of 0, and known: nothing is left at any pace,
+so any use is `too fast`. For Codex a safe pace of 0 is one not known. This Mac's
+tokens over the last 2 hours are a dim row with no bar and no verdict: a pace is safe over days.
+The 7-day speed can be over the sum of the `THIS MAC/WK` column: it also counts the use whose account
+is not known, which no account's row can hold. Tokens elsewhere say once
 that they are this Mac's: the chart's axis, the `THIS MAC/WK` column, the history's heading. Where the
 hours ahead come as shares, the chart scales the past and the future each on its own peak.
+
+The week chart's past tells this Mac's use from the other devices' (`pastCellsOf`, `forecast.ts`). An
+account's percentage falls whoever uses it, so lanes filled from the percentages alone showed two
+accounts in use at once for a whole day, where this Mac used one and another device the other. A lane is
+`█` where the ledger has this Mac's tokens on the account (`view.hereUse`, from the report's `usage`),
+`▂` where its percentage fell with none in the hours between the two readings, and `░` where some of
+those hours' use, or its account, is not known. An account that both used in one cell shows as this
+Mac's. The `active` row is the account this Mac used most, `switch` marks where it changed. Without
+`hereUse` (Codex, whose own client's use claudish does not read, or an older report) a lane is `█` for
+any fall, with no key entry.
 Codex, and a report without `burn.pool`, are drawn in tokens as before.
 
 ### No forecast while its inputs are unread
@@ -1134,7 +1159,8 @@ a `slow` rate it asked for accounts the pace did not need.
 
 ### The rates: one computation (`rateSpans`)
 
-`burn.short`, `burn.long` and `burn.week` are plain tokens per hour over the last 2 hours, the last
+`burn.short`, `burn.long` and `burn.week` are the model's tokens per hour (plain for Codex, weighted
+for the Claude pool, whose plain ones are `burn.tokens`) over the last 2 hours, the last
 day and the last 7 days (or since the ledger began, `burn.weekHours`; the label then names the true
 span). The card, the SPEED rows, the safe pace's anchor and the alerts read them, and the
 simulator's demand level is the same 7-day value (closed hours only, so the open hour moves the
@@ -1145,8 +1171,9 @@ only the fallback with no ledger, and it adds the windows' use over ONE span (th
 summing each window's own average added a window opened two hours ago at its burst rate on top of
 the others (477M tok/h against 167M on a measured pool).
 
-For the Claude pool these rates are this machine's part of the use: its forecast, card and SPEED
-verdicts read the reported percentages instead ("The Claude pool's forecast").
+For the Claude pool these rates are this machine's part of the use: its forecast reads the reported
+percentages instead, and its card and SPEED turn the safe pace into this machine's tokens ("The Claude
+pool's forecast").
 
 Unknown hours ("The Claude pool's rows") are in neither the tokens nor the hours, so `burn.weekHours`
 is the known hours, and a span with too few of them has a null rate, never 0. The alerts then

@@ -180,8 +180,8 @@ export type AllowanceView = {
   /**
    * the Claude pool's pace, every device's use in it (the report's `burn.pool`): shares of all
    * accounts' weekly allowance per 7 days, null where not known. `hiddenUpTo`: the most the week
-   * may have used besides. With it, every gauge and verdict is its, and `rate` is this machine's
-   * tokens alone; absent for Codex and from an older claudish
+   * may have used besides. With it, `rate` is this machine's tokens alone, and the safe pace is
+   * turned into them (`safePaceOf`); absent for Codex and from an older claudish
    */
   paceShare?: {
     week: number | null;
@@ -258,6 +258,16 @@ export type AllowanceView = {
    * drop in `history`
    */
   pastUse?: { start: number; used: number[] } | null;
+  /**
+   * beside `paceShare`: `pastUse` by account (the report's `usage`), and the use of no known account
+   * apart. An account's percentage counts every device, so a drop in `history` in hours without
+   * tokens here is another device's. Absent: the two cannot be told apart
+   */
+  hereUse?: {
+    start: number;
+    accounts: { account: number; used: number[] }[];
+    noAccount: number[];
+  };
   /**
    * the past hours whose use is not known, because Claude Code's transcripts of them were not all
    * read (the report's `usage.unknown`), as spans of whole hours (ms): in none of the rates, and in

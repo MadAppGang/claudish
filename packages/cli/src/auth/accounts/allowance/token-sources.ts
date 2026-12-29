@@ -52,6 +52,8 @@ function addedHours(sources: readonly TokenSource[]): HourBucket[] {
       byHour.set(b.hour, { ...b });
       continue;
     }
+    if (sum.tokens !== undefined || b.tokens !== undefined)
+      sum.tokens = (sum.tokens ?? sum.cu) + (b.tokens ?? b.cu);
     sum.cu += b.cu;
     sum.n += b.n;
     sum.censoredMinutes = Math.max(sum.censoredMinutes, b.censoredMinutes);

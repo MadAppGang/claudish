@@ -67,7 +67,7 @@ function login(at: number, item: string): void {
   writeFileSync(usageRawPath(date, env), `${JSON.stringify({ ...row, cause: "read" })}\n`);
 }
 
-const history = (days: 7 | 14 = 7) => readSwitchHistory(env, { now: NOW, days, weights: null })!;
+const history = (days: 7 | 14 = 7) => readSwitchHistory(env, { now: NOW, days })!;
 
 describe("the switch history names the hours whose use is not known", () => {
   test("as time spans: a day summary with no mark, outside the read interval", () => {

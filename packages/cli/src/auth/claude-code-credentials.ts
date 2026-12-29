@@ -37,6 +37,7 @@ import {
   existsSync,
   constants as fsConstants,
   fstatSync,
+  futimesSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -924,6 +925,39 @@ function recheckWriteTarget(grant: ClaudeCodeItemGrant, state: GrantState): void
   }
 }
 
+/**
+ * Give `.credentials.json` a new date, so running Claude Code sessions read the
+ * Keychain item again. Claude Code keeps MCP logins in that file on macOS, and
+ * while the file exists with an unchanged date, a running session keeps signing
+ * with the login it holds; without the file it reads the item again after 30 s.
+ * Call it after the item changed: a session that looks before the write would
+ * remember the new date with the old login.
+ *
+ * Changes the date only: never creates the file, writes to it or follows a link.
+ * A failure is one debug line, because the login itself is already written.
+ */
+export function announceItemChange(grant: ClaudeCodeItemGrant, binding: ItemBinding): void {
+  if (binding.backend === "credentials-file") return;
+  let fd: number | undefined;
+  try {
+    recheckWriteTarget(grant, checked(grant, binding));
+    fd = openSync(
+      join(binding.configDir, ".credentials.json"),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK
+    );
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) return;
+    futimesSync(fd, stat.atime, new Date());
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    log(
+      `[claude item] .credentials.json kept its date: ${err instanceof Error ? err.message : err}`
+    );
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /** One login file, by its own identity and its directory's. */
 export interface LoginFileIdentity {
   dev: number;
@@ -1085,7 +1119,10 @@ export async function startItemWriter(
       child.closeStdin();
     },
     abandon: async () => child.closeStdin(),
-    exited: child.exited,
+    exited: child.exited.then((code) => {
+      announceItemChange(grant, binding);
+      return code;
+    }),
     detach: () => child.detach(),
   };
 }
@@ -1124,7 +1161,10 @@ async function argvItemWriter(
         finish(1);
         throw err;
       }
-      void child.exited.then(finish);
+      void child.exited.then((code) => {
+        announceItemChange(grant, binding);
+        finish(code);
+      });
     },
     abandon: async () => finish(1),
     exited,

@@ -513,6 +513,18 @@ export const allowanceReportSchema = z.object({
         hiddenUpTo: nonNegative.nullable(),
       })
       .optional(),
+    /**
+     * With `pool`: `short`, `long` and `week` with every token counted once. The three beside it
+     * are weighted as the model weighs them (a cache read a tenth of an input token), which is no
+     * number a person can count. Absent from an older claudish.
+     */
+    tokens: z
+      .object({
+        short: nonNegative.nullable(),
+        long: nonNegative.nullable(),
+        week: nonNegative.nullable(),
+      })
+      .optional(),
     /** With `pool`: when an account's weekly percentage was last read; null: none was. */
     reportedTo: iso.nullable().optional(),
     /**

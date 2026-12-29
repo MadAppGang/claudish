@@ -28,10 +28,11 @@ beforeEach(() => {
 });
 
 const H = 3_600_000;
-const UNIT = "% of all accounts' weekly allowance, on every device";
+const UNIT = "This Mac's tokens. Safe leaves your other devices their usual share.";
 const VERDICT = /\b(?:slow|fine|a bit fast|too fast)\b/u;
 const TAG = "(this week's pace needs 2 more accounts)";
-const HIDDEN = /Up to (\d+)% more may have been used that claudish did not see\./u;
+const HIDDEN =
+  /The last 7 days may be up to (\S+) tok\/h higher: claudish did not see all the use\./u;
 
 type Pool = {
   day: number | null;
@@ -127,20 +128,21 @@ function row(lines: string[], label: string): string {
   return line;
 }
 
-test("pool rows display all-device percentages, with a dim token-only this Mac row", async () => {
+test("pool rows display this Mac's tokens against a safe pace in them, the last 2 hours dim", async () => {
   const { lines, all, speed, c, lineText } = await draw();
   const text = all.map(lineText).join("\n");
   const day = row(lines, "last day");
   const week = row(lines, "last 7 days");
-  const mac = row(lines, "this Mac");
+  const mac = row(lines, "last 2 hours");
 
-  // 0.58 × 100 = 58%, fine against the 84% safe pace. 1.26 × 100 = 126%, half again as fast as safe.
-  expect(day).toMatch(/58%.*safe 84%.*\bfine\b/u);
-  expect(week).toMatch(/126%.*safe 84%.*\btoo fast\b/u);
+  // 6M tok/h is a week of 1.26, so a safe 0.84 is 6M / 1.26 × 0.84 = 4M: the day at 4M is at it.
+  expect(day).toMatch(/4\.0M tok\/h.*safe 4\.0M tok\/h.*\bfine\b/u);
+  expect(week).toMatch(/6\.0M tok\/h.*safe 4\.0M tok\/h.*\btoo fast\b/u);
+  expect(lines.join("\n")).not.toContain("%");
   expect(week).toContain(TAG); // This report calls for two additional accounts.
   expect(day).not.toContain("pace needs");
   expect(text.split(UNIT)).toHaveLength(2); // One legend produces two substrings.
-  expect(mac).toContain("8.2M tok/h in the last 2 hours"); // 8,200,000 / 1,000,000 = 8.2.
+  expect(mac).toContain("8.2M tok/h"); // 8,200,000 / 1,000,000 = 8.2.
   expect(mac).not.toMatch(/[█░]|\bsafe\b/u);
   expect(mac).not.toMatch(VERDICT);
   const styledMac = speed.find((line) => lineText(line) === mac)!;
@@ -150,10 +152,10 @@ test("pool rows display all-device percentages, with a dim token-only this Mac r
   expect(ink.every((segment) => typeof segment !== "string" && segment.color === c.dim)).toBe(true);
 });
 
-test("the this Mac speed row is omitted when there is no short token rate", async () => {
+test("the last 2 hours' row is omitted when there is no short token rate", async () => {
   const { lines } = await draw({ short: null });
-  expect(lines.some((line) => line.trimStart().startsWith("this Mac"))).toBe(false);
-  expect(row(lines, "last 7 days")).toContain("126%"); // 1.26 × 100.
+  expect(lines.some((line) => line.trimStart().startsWith("last 2 hours"))).toBe(false);
+  expect(row(lines, "last 7 days")).toContain("6.0M tok/h");
 });
 
 for (const [value, shown] of [
@@ -168,10 +170,10 @@ for (const [value, shown] of [
       // 4.9% rounds to 5%, but the unrounded share is below the threshold.
       expect(line).toBeUndefined();
     } else {
-      // 0.05 × 100 = 5%; 0.09 × 100 = 9%.
+      // 6M / 1.26 × 0.05 = 238k; × 0.09 = 429k.
       if (!line) throw new Error("Expected a hidden-use line");
       expect(lineText(line).trim()).toBe(
-        `Up to ${value === 0.05 ? 5 : 9}% more may have been used that claudish did not see.`
+        `The last 7 days may be up to ${value === 0.05 ? 238 : 429}k tok/h higher: claudish did not see all the use.`
       );
       expect(line.some((part) => typeof part !== "string" && part.color === c.dim)).toBe(true);
     }
@@ -184,12 +186,11 @@ for (const days of [1, 2]) {
     // The test clock is 26 Oct UTC. Three days and one day before it are 23 and 25 Oct.
     const notice =
       days === 1
-        ? "No data from this Mac for 23 Oct; its chart leaves it out."
-        : "No data from this Mac for 23 Oct and 25 Oct; its chart leaves them out.";
+        ? "No data from this Mac for 23 Oct; the 7-day figure leaves it out."
+        : "No data from this Mac for 23 Oct and 25 Oct; the 7-day figure leaves them out.";
     const text = all.map(lineText).join("\n");
     expect(text).toContain(notice);
-    expect(text).toMatch(/last 7 days[^\n]*126%/u); // 1.26 × 100, unchanged by unknown transcript hours.
-    expect(text).not.toContain("the 7-day figure leaves");
+    expect(text).toMatch(/last 7 days[^\n]*6\.0M tok\/h/u);
   });
 }
 
@@ -220,7 +221,7 @@ test("unread local transcripts do not hide a forecast with fresh percentages", a
   const text = all.map(lineText).join("\n");
 
   expect(text).toContain("runs out"); // The source report has a projected outage.
-  expect(text).toMatch(/last 7 days[^\n]*126%/u); // 1.26 × 100.
+  expect(text).toContain("this Mac's use is not read yet");
   expect(text).not.toContain("forecast returns when");
 });
 
@@ -230,18 +231,18 @@ test("stale percentages hide the forecast even though the report has pool burn",
 
   expect(text).toContain("ACCOUNT");
   expect(text).not.toContain("runs out");
-  expect(text).not.toContain("126%"); // The stale 1.26 share must not be displayed.
+  expect(text).not.toMatch(/safe \d/u);
   expect(text).not.toContain("pace needs");
 });
 
-test("the narrow panel keeps the week percent and drops the verdict before it overflows", async () => {
+test("the narrow panel keeps the week's tokens and drops the verdict before it overflows", async () => {
   const columns = 44;
   const { all, lines, lineCells } = await draw({ columns });
   const week = row(lines, "last 7 days");
 
-  expect(week).toContain("126%"); // 1.26 × 100.
+  expect(week).toContain("6.0M");
   // The verdict is the first column a narrow row drops, and it is back where it fits.
   expect(week).not.toMatch(VERDICT);
-  expect(row((await draw({ columns: 60 })).lines, "last 7 days")).toContain("too fast");
+  expect(row((await draw({ columns: 120 })).lines, "last 7 days")).toContain("too fast");
   expect(all.every((line) => lineCells(line) <= columns)).toBe(true);
 });

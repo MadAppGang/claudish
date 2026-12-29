@@ -47,8 +47,8 @@ import {
   SPEED_SLOW_SHARE,
   gaugeCells,
   gaugePace,
-  paceValue,
   paceVerdict,
+  poolPaceInTokens,
   profileChip,
   profileChipInk,
   profileColor,
@@ -56,7 +56,6 @@ import {
   rateCells,
   rateValue,
   safePaceOf,
-  shareValue,
   usdText,
   verdictColor,
 } from "./row.js";
@@ -157,10 +156,18 @@ export const FORECAST_TEXT = {
   usedWeek: "USED/WK",
   /** the same beside a pool pace every device adds to: these tokens are this machine's */
   usedWeekHere: "THIS MAC/WK",
-  /** what SPEED's percentages are of */
-  speedShare: "% of all accounts' weekly allowance, on every device",
-  /** SPEED's last row and the chart's axis: tokens this machine alone used */
+  /** what SPEED's tokens are, beside a pool other devices spend too */
+  speedHere: "This Mac's tokens. Safe leaves your other devices their usual share.",
+  /** SPEED while this machine's transcripts are not read: it has no rate to show */
+  speedUnread: "this Mac's use is not read yet",
+  /** under SPEED: the pool ran over its safe pace in the last day and this machine did not */
+  othersMore: "In the last day the accounts emptied faster than this Mac's speed shows.",
+  /** the reverse: this machine ran over it and the pool did not */
+  othersLess: "In the last day the accounts emptied slower than this Mac's speed shows.",
+  /** the chart's axis: tokens this machine alone used; and the week chart's use by it */
   thisMac: "this Mac",
+  /** the week chart's use of an account by the other devices signed in to it */
+  otherDevices: "other devices",
   /** LEFT NOW's column of what each account's last 7 days would cost on the metered Claude API */
   apiPriceWeek: "API $/WK",
   /** LEFT NOW's column of each account's usage threshold per window */
@@ -185,6 +192,8 @@ export type LegendGroup = "state" | "refill" | "switch";
  * the switch window `├─┼─┤`.
  */
 export const LEGEND: readonly (readonly [mark: LegendMark, text: string, group: LegendGroup])[] = [
+  ["█", FORECAST_TEXT.thisMac, "state"],
+  ["▂", FORECAST_TEXT.otherDevices, "state"],
   ["▓", "predicted", "state"],
   ["░", "no data", "state"],
   ["╳", "nothing left", "state"],
@@ -194,7 +203,7 @@ export const LEGEND: readonly (readonly [mark: LegendMark, text: string, group: 
   ["↻", "refills in", "refill"],
   ["┼", "will switch, likely between", "switch"],
 ];
-export type LegendMark = "▓" | "░" | "╳" | "━" | "┃" | "◆" | "┼" | "↻";
+export type LegendMark = "█" | "▂" | "▓" | "░" | "╳" | "━" | "┃" | "◆" | "┼" | "↻";
 
 // ── small parts ───────────────────────────────────────────────────────────────
 
@@ -424,17 +433,16 @@ export function activeRowColor(n: number, c: AllowanceColors): string {
  */
 function onActiveRow(line: PaneLine, n: number, c: AllowanceColors): PaneLine {
   const backgroundColor = activeRowColor(n, c);
-  return line.map((part) =>
-    typeof part === "string"
-      ? { text: part, backgroundColor }
-      : part.backgroundColor === undefined
-        ? {
-            ...part,
-            backgroundColor,
-            ...(isGraphic(part.text) ? {} : { color: badgeInk(backgroundColor, c, part.color) }),
-          }
-        : part
-  );
+  return line.map((part) => {
+    if (typeof part === "string") return { text: part, backgroundColor };
+    if (part.backgroundColor !== undefined) return part;
+    const drawn: PaneSegment = {
+      ...part,
+      backgroundColor,
+      ...(isGraphic(part.text) ? {} : { color: badgeInk(backgroundColor, c, part.color) }),
+    };
+    return UNMARKED.has(part) ? unmarked(drawn) : drawn;
+  });
 }
 
 /** Whether claudish says account `n`'s login must be renewed. */
@@ -982,9 +990,9 @@ export function speedometer(
   return [
     ...gauge,
     { text: " " },
-    ...rateCells(rate, safe, c, pace.inShares),
+    ...rateCells(rate, safe, c),
     { text: "  " },
-    dim(`safe ${paceValue(safe, pace)}`, c),
+    dim(`safe ${rateValue(safe)}`, c),
   ];
 }
 
@@ -1291,7 +1299,7 @@ function bigText(label: string): [string, string, string] {
  * The card's big speedometer, for a wide card's top right: the small speedometer's gauge (the same
  * cells, colours and lit cells, so the same step) drawn BIG_GAUGE_ROWS tall and BIG_GAUGE_CELL wide
  * per cell, the number beside it in big digits in the colour of the gauge's lit tip, and under them
- * `<rate> tok/h` in that colour (`58% a week` for the Claude pool), the verdict, then `· safe <rate>
+ * `<rate> tok/h` in that colour, the verdict, then `· safe <rate>
  * · last 2 hours` dim, the rate's own span. [] when the small one draws nothing.
  */
 export function bigSpeedometer(
@@ -1305,7 +1313,7 @@ export function bigSpeedometer(
   if (gauge.length === 0 || rate === null || safe === null) return [];
   const tone = rateCells(rate, safe, c)[0]?.color ?? c.text;
   // The number alone in big digits; its scale letter and the unit go on the line under them.
-  const value = paceValue(rate, pace);
+  const value = rateValue(rate);
   const digits = bigText(/^[\d.]+/.exec(value)?.[0] ?? value);
   const out: PaneLine[] = [];
   for (let k = 0; k < BIG_GAUGE_ROWS; k++) {
@@ -1325,10 +1333,10 @@ export function bigSpeedometer(
   // The rate with its unit, then its own span as SPEED labels it.
   const v = paceVerdict(rate, safe);
   out.push([
-    { text: `${value}${pace.inShares ? " a week" : " tok/h"}`, color: tone },
+    { text: `${value} tok/h`, color: tone },
     dim(" · ", c),
     { text: v, color: verdictColor(v, c), bold: true },
-    dim(` · safe ${paceValue(safe, pace)} · ${SPEED_LABELS[pace.span]}`, c),
+    dim(` · safe ${rateValue(safe)} · ${SPEED_LABELS[pace.span]}`, c),
   ]);
   return out;
 }
@@ -1393,6 +1401,64 @@ function switchLine(
   return flow(cardHeading(c, opts), [...who, ...said], columns, "");
 }
 
+/** Who used the accounts in one past cell of the week chart, as far as it can be told. */
+type PastCell = {
+  /** accounts this machine sent tokens to, with how many */
+  here: Map<number, number>;
+  /** accounts whose percentage fell while this machine sent them none */
+  others: Set<number>;
+  /** accounts whose percentage fell in hours not all of this machine's use is known of */
+  unclear: Set<number>;
+  /** this machine's use in it is not all known */
+  unknown: boolean;
+};
+
+/**
+ * The week chart's cells before `nowC`, from this machine's tokens by account (`use`) and the drops
+ * in the accounts' percentages, which count every device. A drop is this machine's where it sent the
+ * account tokens in an hour between the two readings: the percentage follows the use by minutes, so
+ * it can fall in the hour after.
+ */
+function pastCellsOf(
+  view: AllowanceView,
+  use: NonNullable<AllowanceView["hereUse"]>,
+  nowC: number,
+  cellOf: (t: number) => number
+): PastCell[] {
+  const out = Array.from(
+    { length: Math.max(0, nowC) },
+    (): PastCell => ({ here: new Map(), others: new Set(), unclear: new Set(), unknown: false })
+  );
+  const hourAt = (i: number) => use.start + i * HOUR_MS;
+  const unknownHour = (i: number) =>
+    (use.noAccount[i] ?? 0) > 0 ||
+    (view.unknownUse ?? []).some((s) => s.from < hourAt(i + 1) && s.to > hourAt(i));
+  use.noAccount.forEach((_, i) => {
+    const cell = out[cellOf(hourAt(i + 0.5))];
+    if (cell && unknownHour(i)) cell.unknown = true;
+  });
+  for (const { account, used } of use.accounts)
+    used.forEach((v, i) => {
+      const cell = v > 0 ? out[cellOf(hourAt(i + 0.5))] : undefined;
+      cell?.here.set(account, (cell.here.get(account) ?? 0) + v);
+    });
+  for (const { account, points } of view.history ?? []) {
+    const used = use.accounts.find((a) => a.account === account)?.used ?? [];
+    const read = [...points].sort((x, y) => x.at - y.at);
+    read.forEach((q, k) => {
+      const p = read[k - 1];
+      const cell = out[cellOf(q.at)];
+      if (!p || !cell || !(p.remaining > q.remaining)) return;
+      const first = Math.floor((p.at - use.start) / HOUR_MS);
+      const last = Math.floor((q.at - use.start) / HOUR_MS);
+      const between = Array.from({ length: last - first + 1 }, (_, j) => first + j);
+      if (between.some((i) => (used[i] ?? 0) > 0)) return;
+      (between.some(unknownHour) ? cell.unclear : cell.others).add(account);
+    });
+  }
+  return out;
+}
+
 // ── B4 the relay strip ────────────────────────────────────────────────────────
 
 /** Monday 00:00 of `now`'s week, in local time. */
@@ -1417,8 +1483,10 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
  * never an account's colour (in one, the range reads as that account in use), where two would
  * share a cell only the earlier one (a later range is dropped whole);
  * then one lane per account, under its name (accountName, within the label column): `┃` at its weekly refills and `◆` at its 5-hour refills
- * claudish read (not projected), `█` in its colour where its history (the view's `history`, its
- * last 24 h) shows allowance used in the cell and `·` where it shows none, `▓` where the takeovers
+ * claudish read (not projected), behind now `█` in its colour where this machine used it, `▂` where
+ * its percentage fell without this machine's tokens (another device used it), `░` where that cannot
+ * be told and `·` for no use (pastCellsOf); without the view's `hereUse`, `█` where its history (the
+ * view's `history`, its last 24 h) shows allowance used in the cell and `·` where it shows none, `▓` where the takeovers
  * have it in use and `·` elsewhere ahead; an exhausted account (a window over 90 % used) a red `━`
  * from now to that window's refill where it is not in use, `bad` tinted by EXHAUSTED_TINTS (100 %,
  * over 95 %, over 90 %); and `−NN% lost` in the dim reddish `lost` colour, no fill, over the latest
@@ -1426,7 +1494,8 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
  * not have it in use, shortened to `−NN%` when it does not fit, left out when neither does. The now
  * column is `┃` on every row from the third. The lane of the account in use is drawn on its tint
  * (onActiveRow), where a text colour that does not read there gives way to one that does.
- * The past `in use`, `how busy` and `switch` rows and the lanes before history starts need data claudish does not send; they are blank or left out.
+ * Behind now the `active` row has the account this machine used most in the cell, and the `switch`
+ * row `┼` where that is another one than before; `░` where its use is not known.
  * With `spend` (the auto-switch screen's animation frame), a light sweeps along the lane of the
  * account in use while it spends tokens (activeLight): its cells keep their glyphs and move toward
  * the light's colour under it, text only where that reads on the row's tint, an idle `·` is drawn as
@@ -1515,6 +1584,11 @@ export function relayLines(
       (r) => r.account === account && r.from < hi && r.to > lo && r.to > r.from
     );
   };
+  // Who used what behind now, where this machine's use can be told from the other devices'.
+  const told = view.hereUse ? pastCellsOf(view, view.hereUse, nowC, cellOf) : null;
+  /** The account this machine used most in a past cell; null for none. */
+  const hereMost = (i: number): number | null =>
+    [...(told?.[i]?.here ?? [])].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
   const faded = (account: number) => tint(profileColor(account, c), c, c.tintFaded);
   const nowMark = () => unmarked(strong("┃", c.text));
   // A real cell claudish has no recorded history for: never blank, never the idle `·`.
@@ -1606,7 +1680,11 @@ export function relayLines(
     out.push([
       ...label([heading("active", c)]),
       ...strip((i) => {
-        if (i < nowC) return noData();
+        if (i < nowC) {
+          const most = hereMost(i);
+          if (most !== null) return { text: "█", color: profileColor(most, c) };
+          return told === null || told[i]!.unknown ? noData() : dim("·", c);
+        }
         const b = band[i];
         if (b === "gap") return strong("╳", c.bad);
         return b === null || b === undefined ? " " : { text: "▓", color: faded(b) };
@@ -1636,7 +1714,16 @@ export function relayLines(
     }
     out.push([
       ...label([dim("switch", c)]),
-      ...strip((i) => marks[i] ?? (i < nowC ? noData() : " ")),
+      ...strip((i) => {
+        if (i >= nowC) return marks[i] ?? " ";
+        if (told === null) return noData();
+        const most = hereMost(i);
+        // The last account used before the cell: an idle stretch between two of them is no switch.
+        let before: number | null = null;
+        for (let k = i - 1; k >= 0 && before === null; k--) before = hereMost(k);
+        if (most !== null && before !== null && most !== before) return strong("┼", c.dim);
+        return most === null && told[i]!.unknown ? noData() : " ";
+      }),
     ]);
   }
   out.push([...label([]), ...strip(() => " ")]);
@@ -1744,9 +1831,15 @@ export function relayLines(
         const k = i - reloginAt;
         if (k >= 0 && k < relogin.length) return { text: relogin[k]!, color: c.bad };
         if (lane[i] !== null) return lane[i]!;
+        if (i < nowC && told !== null) {
+          const cell = told[i]!;
+          if (cell.here.has(a.number)) return { text: "█", color: hue };
+          if (cell.others.has(a.number)) return { text: "▂", color: hue };
+          if (cell.unclear.has(a.number)) return noData();
+        }
         if (i < nowC)
-          return used.has(i)
-            ? { text: "█", color: hue }
+          return told === null && used.has(i)
+            ? unmarked({ text: "█", color: hue })
             : recordedFrom !== null && i >= recordedFrom
               ? dim("·", c)
               : noData();
@@ -1886,7 +1979,7 @@ function unknownWeek(view: AllowanceView, now: number): { from: number; to: numb
 /**
  * The local days the 7-day rate leaves out, for some or all of their hours: `No data for 23 Dec and
  * 26 Dec; the 7-day figure leaves them out.`, over NAMED_DAYS of them counted; null for none. Beside
- * the Claude pool's percentages, which have those days, it is this machine's chart that lacks them.
+ * the Claude pool's percentages, which have those days, it is this machine that lacks them.
  */
 function noDataText(view: AllowanceView, now: number): string | null {
   const days = new Map<number, string>();
@@ -1903,9 +1996,8 @@ function noDataText(view: AllowanceView, now: number): string | null {
     named.length > NAMED_DAYS
       ? `${Math.min(WEEK_DAYS, named.length)} of the last ${WEEK_DAYS} days`
       : [named.slice(0, -1).join(", "), named.at(-1)].filter((s) => s !== "").join(" and ");
-  const [whose, figure] =
-    view.paceShare === undefined ? ["", "the 7-day figure"] : [" from this Mac", "its chart"];
-  return `No data${whose} for ${what}; ${figure} leaves ${named.length === 1 ? "it" : "them"} out.`;
+  const whose = view.paceShare === undefined ? "" : " from this Mac";
+  return `No data${whose} for ${what}; the 7-day figure leaves ${named.length === 1 ? "it" : "them"} out.`;
 }
 
 /** What follows the speed bar, widest first: each rung drops one more column (verdict, then `safe …`, then the unit). */
@@ -1918,47 +2010,50 @@ const SPEED_TAILS: readonly { unit: boolean; safe: boolean; verdict: boolean }[]
 
 type SpeedRow = readonly [label: string, rate: number, week: boolean];
 
-/** What SPEED draws: its rows and safe pace in one unit, and what it says besides. */
+/** What SPEED draws, in tokens per hour: its rows and safe pace, and what it says besides. */
 type Speed = {
   rows: SpeedRow[];
   safe: number | null;
-  value: (rate: number) => string;
-  /** after a value where there is room; with `cells`, the column value and unit take before `safe` */
-  unit: string;
-  cells: number;
   /** what the values are, beside the heading where no scale is drawn there */
   said: string;
   /** `said` must be read somewhere: under the rows where it is not beside the heading */
   explain: boolean;
-  /** this machine's own tokens per hour, under rows that count every device */
-  thisMac: number | null;
+  /** the last 2 hours, under rows they are not judged with */
+  recent: number | null;
   notes: string[];
 };
 
 const known = (v: number | null | undefined): v is number =>
   v !== null && v !== undefined && Number.isFinite(v);
 
-/** SPEED from the ledger's tokens per hour: the last 2 hours, the day, the week. */
-function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed {
+/** The unit after a value where there is room; with it the value takes SPEED_VALUE_CELLS before `safe`. */
+const SPEED_UNIT = " tok/h";
+const SPEED_VALUE_CELLS = 12;
+
+/** The 7 days' row, labelled with the span its rate covers; none without the rate. */
+function weekSpeedRow(view: AllowanceView, now: number): SpeedRow[] {
   // Hours with no data are missing from the rate, not from the span it is about.
   const unknownHours = unknownWeek(view, now).reduce((h, s) => h + (s.to - s.from) / HOUR_MS, 0);
-  const { short, long, week, weekHours } = view.rate;
+  const { week, weekHours } = view.rate;
   const spanHours = typeof weekHours === "number" ? weekHours + unknownHours : weekHours;
-  const rows: SpeedRow[] = [];
-  if (known(short)) rows.push([SPEED_LABELS.short, short, false]);
-  if (known(long)) rows.push([SPEED_LABELS.long, long, false]);
-  const weekRow = withWeek && known(week);
-  if (weekRow) rows.push([weekLabel(spanHours), week, true]);
-  const missing = weekRow ? noDataText(view, now) : null;
+  return known(week) ? [[weekLabel(spanHours), week, true]] : [];
+}
+
+/** SPEED of a pool only this machine spends: the last 2 hours, the day, the week. */
+function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed {
+  const { short, long } = view.rate;
+  const weekRow = withWeek ? weekSpeedRow(view, now) : [];
+  const missing = weekRow.length > 0 ? noDataText(view, now) : null;
   return {
-    rows,
+    rows: [
+      ...(known(short) ? [[SPEED_LABELS.short, short, false] as const] : []),
+      ...(known(long) ? [[SPEED_LABELS.long, long, false] as const] : []),
+      ...weekRow,
+    ],
     safe: safePaceOf(view),
-    value: rateValue,
-    unit: " tok/h",
-    cells: 12,
     said: "per hour",
     explain: false,
-    thisMac: null,
+    recent: null,
     notes: missing === null ? [] : [missing],
   };
 }
@@ -1966,60 +2061,66 @@ function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed 
 /** From this share of the pool's week on, use the last readings may have missed is worth saying. */
 const HIDDEN_USE_SAID = 0.05;
 
-/** SPEED from the Claude pool's percentages: the day and the week, every device's use in them. */
-function shareSpeed(
+/**
+ * SPEED of the Claude pool: this machine's day and week, against the pool's safe pace in this
+ * machine's tokens (safePaceOf). The week is on the same side of it as the pool's own week, being
+ * what that pace is measured with; the day need not be, and a note then says which way the
+ * accounts went. The last 2 hours are not judged: a pace is safe over days.
+ */
+function sharedSpeed(
   view: AllowanceView,
-  pace: NonNullable<AllowanceView["paceShare"]>,
+  pool: NonNullable<AllowanceView["paceShare"]>,
   now: number,
   withWeek: boolean
 ): Speed {
-  const rows: SpeedRow[] = [];
-  if (known(pace.day)) rows.push([SPEED_LABELS.long, pace.day, false]);
-  const weekRow = withWeek && known(pace.week);
-  if (weekRow) rows.push([SPEED_LABELS.week, pace.week as number, true]);
-  const missing = withWeek ? noDataText(view, now) : null;
-  const hidden = weekRow ? (pace.hiddenUpTo ?? 0) : 0;
+  const { short, long } = view.rate;
+  const safe = safePaceOf(view);
+  const weekRow = withWeek ? weekSpeedRow(view, now) : [];
+  const hidden = pool.hiddenUpTo ?? 0;
+  const unseen =
+    weekRow.length > 0 && hidden >= HIDDEN_USE_SAID ? poolPaceInTokens(view, hidden) : null;
+  const missing = weekRow.length > 0 ? noDataText(view, now) : null;
+  const notes: string[] = [];
+  if (known(long) && known(safe) && known(pool.day) && known(pool.safe)) {
+    const [poolOver, hereOver] = [pool.day > pool.safe, long > safe];
+    if (poolOver && !hereOver) notes.push(FORECAST_TEXT.othersMore);
+    if (hereOver && !poolOver) notes.push(FORECAST_TEXT.othersLess);
+  }
+  if (unseen !== null)
+    notes.push(
+      `The last 7 days may be up to ${rateValue(unseen)}${SPEED_UNIT} higher: claudish did not see all the use.`
+    );
+  if (missing !== null) notes.push(missing);
   return {
-    rows,
-    safe: safePaceOf(view),
-    value: shareValue,
-    unit: "",
-    cells: 6,
-    said: FORECAST_TEXT.speedShare,
+    rows: [...(known(long) ? [[SPEED_LABELS.long, long, false] as const] : []), ...weekRow],
+    safe,
+    said: FORECAST_TEXT.speedHere,
     explain: true,
-    thisMac: known(view.rate.short) ? view.rate.short : null,
-    notes: [
-      ...(hidden >= HIDDEN_USE_SAID
-        ? [`Up to ${shareValue(hidden)} more may have been used that claudish did not see.`]
-        : []),
-      ...(missing === null ? [] : [missing]),
-    ],
+    recent: known(short) ? short : null,
+    notes,
   };
 }
 
-/** `this Mac  8.2M tok/h in the last 2 hours`, dim: no bar and no verdict, as no safe pace is its. */
-function thisMacLine(rate: number | null, columns: number, c: AllowanceColors): PaneLine[] {
+/** `last 2 hours   8.2M tok/h`, dim: no bar and no verdict. */
+function recentLine(rate: number | null, c: AllowanceColors): PaneLine[] {
   if (rate === null) return [];
-  const label = padTo([dim(FORECAST_TEXT.thisMac, c)], LABEL_CELLS);
-  const value = `${rateValue(rate)} tok/h`;
-  const whole: PaneLine = [...label, dim(`${value} in the ${SPEED_LABELS.short}`, c)];
-  return [cells(whole) <= columns ? whole : [...label, dim(value, c)]];
+  const label = padTo([dim(SPEED_LABELS.short, c)], LABEL_CELLS);
+  return [[...label, dim(`${rateValue(rate)}${SPEED_UNIT}`, c)]];
 }
 
 /**
- * SPEED (design B6): rates against the safe pace. Of the Claude pool with its percentages
- * (`paceShare`), the last day and the last 7 days in percent of all accounts' weekly allowance,
- * which every device spends (shareSpeed), and under them, dim, this machine's tokens over the last 2
- * hours (thisMacLine). Else claudish's burn in tokens per hour (tokenSpeed): its short burn
- * (SPEED_LABELS.short), its long burn (SPEED_LABELS.long) and the week.
+ * SPEED (design B6): tokens per hour against the safe pace. Of the Claude pool with its percentages
+ * (`paceShare`), this machine's last day and last 7 days, and under them, dim, its last 2 hours
+ * (sharedSpeed, recentLine). Else claudish's burn (tokenSpeed): its short burn (SPEED_LABELS.short),
+ * its long burn (SPEED_LABELS.long) and the week.
  *
  * With a safe pace: a header `slow … safe│ … fast` over the bar (safe at two thirds), per row a bar,
  * the value, `safe …` and a verdict (paceVerdict: `slow` under SPEED_SLOW_SHARE × safe, where the bar
  * is blue, and in the warn colour since unused allowance is lost; `fine` from there to safe; `a bit
  * fast` over safe; `too fast` over TOO_FAST_OVER × safe), the week row ending with how many accounts
  * to add to keep the pace (weekPaceTag), when any. Under the rows, dim, each only when it applies:
- * what the percentages are of, how much more the week may have used, and the days left out for want
- * of data (noDataText). The bar is the graphic: it is SPEED_CELLS wide at most and keeps at least
+ * whose tokens they are, whether the accounts emptied at another speed, how much the week may be
+ * short of, and the days left out for want of data (noDataText). The bar is the graphic: it is SPEED_CELLS wide at most and keeps at least
  * SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then the unit
  * (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe pace, or with
  * no use at a safe pace of 0, the values alone, their unit beside the heading. [] with no rate at all.
@@ -2035,11 +2136,15 @@ export function speedLines(
   // The week's is the first row a short screen drops (`opts.week: false`).
   const withWeek = opts.week !== false;
   const s = view.paceShare
-    ? shareSpeed(view, view.paceShare, now, withWeek)
+    ? sharedSpeed(view, view.paceShare, now, withWeek)
     : tokenSpeed(view, now, withWeek);
   const { rows } = s;
-  const last = thisMacLine(s.thisMac, columns, c);
-  if (rows.length === 0 && last.length === 0) return [];
+  const last = recentLine(s.recent, c);
+  if (rows.length === 0 && last.length === 0) {
+    // The transcripts are read in turn, the percentages at once: say why the speed is not there yet.
+    if (view.paceShare === undefined || !usageUnread(given, now)) return [];
+    return [[...padTo([heading("SPEED", c)], LABEL_CELLS), dim(FORECAST_TEXT.speedUnread, c)]];
+  }
   const note = (said: string): PaneLine[] =>
     cells([said]) <= columns
       ? [[dim(said, c)]]
@@ -2051,8 +2156,8 @@ export function speedLines(
         );
   const notes = s.notes.flatMap(note);
   const value = (rate: number, withUnit: boolean): PaneLine => [
-    heading(s.value(rate), c),
-    ...(withUnit && s.unit !== "" ? [dim(s.unit, c)] : []),
+    heading(rateValue(rate), c),
+    ...(withUnit ? [dim(SPEED_UNIT, c)] : []),
   ];
   const rowLabel = (label: string) => padTo([text(label, c)], LABEL_CELLS);
   const safe = known(s.safe) ? s.safe : null;
@@ -2079,9 +2184,9 @@ export function speedLines(
   const tailOf = (rate: number, t: (typeof SPEED_TAILS)[number]): PaneLine => {
     const line: PaneLine = [
       "  ",
-      ...(t.safe ? padTo(value(rate, t.unit), s.cells) : value(rate, t.unit)),
+      ...(t.safe ? padTo(value(rate, t.unit), SPEED_VALUE_CELLS) : value(rate, t.unit)),
     ];
-    if (t.safe) line.push(dim(`safe ${s.value(safe)}${t.unit ? s.unit : ""}`, c));
+    if (t.safe) line.push(dim(`safe ${rateValue(safe)}${t.unit ? SPEED_UNIT : ""}`, c));
     if (t.verdict) line.push("  ", verdict(rate));
     return line;
   };
@@ -2124,8 +2229,8 @@ export function speedLines(
  */
 function weekPaceTag(view: AllowanceView, now: number, c: AllowanceColors): PaneSegment[] {
   const drawn = drawnView(view, now);
-  const { week } = drawn.paceShare ?? drawn.rate;
-  const safe = safePaceOf(drawn);
+  // The pool's own figures: they say it also where this machine has no tokens to show.
+  const { week, safe } = drawn.paceShare ?? { week: drawn.rate.week, safe: safePaceOf(drawn) };
   if (week === null || week === undefined || safe === null) return [];
   if (!Number.isFinite(week) || !Number.isFinite(safe)) return [];
   const v = paceVerdict(week, safe);
@@ -2555,10 +2660,14 @@ const LEGEND_GROUP_GAP = "      ";
  * A mark's legend sample, segment for segment as the week chart draws it: `░`, `╳`, `━` at its
  * strongest red, `◆`, the switch window `├─┼─┤` (dim, `┼` bold, one segment per cell) and the lost
  * tag's `↻` in `lost` (the active lane's may take the text colour, onActiveRow). A mark the chart
- * draws in each account's own colour (`▓`, `┃`) takes the same rule on the neutral text colour.
+ * draws in each account's own colour (`█`, `▂`, `▓`, `┃`) takes the same rule on the neutral text colour.
  */
 function legendSample(mark: LegendMark, c: AllowanceColors): PaneSegment[] {
   switch (mark) {
+    case "█":
+      return [{ text: "█", color: c.text }];
+    case "▂":
+      return [{ text: "▂", color: c.text }];
     case "▓":
       return [{ text: "▓", color: tint(c.text, c, c.tintFaded) }];
     case "░":
@@ -2722,11 +2831,13 @@ export function profileKeyLines(
   );
 }
 
-/** Marks keyed only under their own section: a meter's unlit `░` is not the strip's missing data. */
-const OWN_SECTION_ONLY: ReadonlySet<LegendMark> = new Set(["░"]);
+/** Marks keyed only under their own section: a meter's `█` and `░` are not the strip's. */
+const OWN_SECTION_ONLY: ReadonlySet<LegendMark> = new Set(["█", "▂", "░"]);
 
 /** The section whose key explains each mark, where that section draws it. */
 const MARK_SECTION: Record<LegendMark, PanelSection> = {
+  "█": "relay",
+  "▂": "relay",
   "▓": "relay",
   "░": "relay",
   "╳": "relay",
