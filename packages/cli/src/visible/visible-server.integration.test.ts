@@ -35,6 +35,9 @@ let layout: TempLayout | undefined;
 let server: McpServer | undefined;
 let tmux: PrivateTmux | undefined;
 
+// longer than the waits inside the cleanup, which may take 25 s together
+const CLEANUP_HOOK_MS = 40_000;
+
 afterEach(async () => {
   const ended = { layout, server, tmux };
   layout = undefined;
@@ -53,7 +56,7 @@ afterEach(async () => {
   } finally {
     ended.tmux?.stop();
   }
-});
+}, CLEANUP_HOOK_MS);
 
 /** The sessions run the fake child; `view` is claudish's own. */
 function claudishBin(dir: string): string {
