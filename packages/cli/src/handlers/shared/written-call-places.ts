@@ -35,7 +35,7 @@ export interface Place {
   /**
    * Nothing in the value of a parameter is escaped, so a closing tag that comes later can be the
    * real end of a value: any closing tag when the value has none of its own, else only the whole end
-   * of a function.
+   * of a function, or one more parameter.
    */
   endsAt?: "tag" | "function";
   /** Where a value begins that nothing closes before the next call. */
@@ -188,8 +188,10 @@ class PlaceReader {
   readAll(): Place[] {
     const { text, places } = this;
     const marks = /[<{[`~]/g;
-    /** The last closing tag of each kind that belongs to no call. */
+    /** The last sign of each kind that a value goes on up to there. */
     const strays = { tag: -1, function: -1 };
+    /** Whether the parameters that follow belong to a function that is no call. */
+    let isInOther = false;
     for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
       const start = mark.index;
       const found = this.read(start);
@@ -197,7 +199,12 @@ class PlaceReader {
         marks.lastIndex = found;
         if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
         if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
-      } else if (found.openValue === undefined) {
+        if (endOf(/<function=/iy, text, start)) isInOther = true;
+        else if (!isInOther && endOf(PARAMETER, text, start)) strays.function = start;
+        continue;
+      }
+      isInOther = false;
+      if (found.openValue === undefined) {
         marks.lastIndex = found.end;
         if (start >= this.valueEnd) places.push(found);
       } else {

@@ -927,6 +927,27 @@ describe("tags in any script enclose too", () => {
   eachRuns([["tokens with the wide bar", `<｜tool▁call▁begin｜>${J}<｜tool▁call▁end｜>`, [LS]]]);
 });
 
+describe("a function that goes on behind its closing tags is not clear", () => {
+  const cut = "cat > doc.md <<EOF\nEnd a call with\n</parameter>\n</function>\nEOF\nls";
+  const next = "<parameter=description>\nWrite the doc\n</parameter>\n</function>";
+  eachIsText([
+    ["one more parameter", `<function=Bash>\n<parameter=command>\n${cut}\n</parameter>\n${next}`],
+    [
+      "a call in between",
+      `<function=Bash>\n<parameter=command>\n${cut}\n${J}\n</parameter>\n${next}`,
+    ],
+    ["in a wrapper", inTag(`<function=Bash><parameter=command>${cut}</parameter>\n${next}`)],
+  ]);
+  eachRuns([
+    ["the parameters of the next function", `${X}\n${tags("pwd")}`, [LS, PWD]],
+    [
+      "a parameter in the next call",
+      `${X}\n${inTag(json("echo <parameter=x>"))}`,
+      [LS, ["Bash", { command: "echo <parameter=x>" }]],
+    ],
+  ]);
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));
