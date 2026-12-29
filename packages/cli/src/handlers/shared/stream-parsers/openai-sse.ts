@@ -964,14 +964,10 @@ export function createStreamingResponseHandler(
 
                       // An adapter emptying a chunk is LEGITIMATE on this path, so
                       // there is deliberately no "non-empty in, non-empty out" guard
-                      // here — unlike gemini-sse.ts, which has one. Two adapters
-                      // return "" by design:
-                      //   • QwenModelDialect — the chunk was entirely chat-template
-                      //     special tokens (`<|im_start|>` &c.); passing the original
-                      //     through would leak them to the user.
-                      //   • GrokModelDialect — it is buffering a `<xai:function_call>`
-                      //     XML block split across chunks; passing the original
-                      //     through would emit half a tool call as visible text.
+                      // here — unlike gemini-sse.ts, which has one. QwenModelDialect
+                      // returns "" by design when the chunk was entirely chat-template
+                      // special tokens (`<|im_start|>` &c.); passing the original
+                      // through would leak them to the user.
                       // Per-chunk emptiness is therefore not evidence of loss here.
                       // What WOULD be a bug is a whole turn arriving empty; that is
                       // caught at the turn level by the probe and by stop_reason.
