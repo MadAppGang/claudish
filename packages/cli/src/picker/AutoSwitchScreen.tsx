@@ -205,16 +205,17 @@ export function selectedFields(
 
 /**
  * The key hints, in order; `f` names what it does in the current state. `⏎` is left out while the
- * selected account is the one in use (`inUse`); `a` is offered with `add`.
+ * selected account is the one in use (`inUse`); `a` is offered with `add`, `l` with `loginsEnding`.
  */
 export function autoSwitchHints(
   follow: LiveFollowState | undefined,
   pinned = false,
   history = false,
-  o: { inUse?: boolean; add?: boolean } = {}
+  o: { inUse?: boolean; add?: boolean; loginsEnding?: boolean } = {}
 ) {
   return [
     { key: "↑↓", label: "account" },
+    ...(o.loginsEnding === true ? [{ key: "l", label: "log in again" }] : []),
     ...(o.inUse === true ? [] : [{ key: "⏎", label: "use now" }]),
     ...(o.add === true ? [{ key: "a", label: "add" }] : []),
     { key: "s", label: "usage threshold" },
@@ -371,8 +372,8 @@ export interface AutoSwitchScreenProps {
   noticeMs?: number;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
   add?: boolean;
-  /** Logins end soon, before the first refresh: the line, and the `l` key (`{ kind: "renew" }`). */
-  loginsEnding?: string;
+  /** Some login ends soon, before the first refresh: offers the `l` key (`{ kind: "renew" }`). */
+  loginsEnding?: boolean;
   onDone: (choice: AutoSwitchChoice) => void;
 }
 
@@ -882,7 +883,7 @@ export function AutoSwitchScreen({
       onDone({ kind: "add" });
       return;
     }
-    if (name === "l" && plain(key) && loginsEnding !== undefined) {
+    if (name === "l" && plain(key) && loginsEnding === true) {
       onDone({ kind: "renew" });
       return;
     }
@@ -1030,6 +1031,7 @@ export function AutoSwitchScreen({
       : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined, {
           inUse: inUseAt(cursor),
           add,
+          loginsEnding: loginsEnding === true,
         });
   // The dialog keeps the width of the whole forecast, so switching tabs does not narrow it.
   const widest = Math.max(
@@ -1074,7 +1076,6 @@ export function AutoSwitchScreen({
     (frame?.panelFailure ? panelNotDrawn(frame.panelFailure) : undefined) ??
     notice?.text ??
     (follow === "stopped" ? FOLLOW_STOPPED_NOTICE : undefined) ??
-    loginsEnding ??
     (follow === "off" ? FOLLOW_OFF_NOTICE : undefined);
   const fieldsDrawn = fields.slice(0, fieldsShown).map((l) => cutFieldLine(l, columns));
   screenTextRef.current = () =>

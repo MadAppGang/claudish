@@ -156,6 +156,10 @@ export const FORECAST_TEXT = {
   usedWeek: "USED/WK",
   /** the same beside a pool pace every device adds to: these tokens are this machine's */
   usedWeekHere: "THIS MAC/WK",
+  /** beside an account whose login ends soon, before the time left: `ends in 2d` */
+  loginEndsIn: "ends in",
+  /** the same once it has ended */
+  loginEnded: "login ended",
   /** SPEED while this machine's transcripts are not read: it has no rate to show */
   speedUnread: "this Mac's use is not read yet",
   /** under SPEED: the pool ran over its safe pace in the last day and this machine did not */
@@ -2435,6 +2439,34 @@ export type AccountColumn = {
   blank?: string;
 };
 
+/** The time left in its largest unit, rounded down: `2d`, `23h`, `59m`; never less than `1m`. */
+function largestUnit(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * What LEFT NOW says beside account `a`'s name: `active` or `next`, and when its login ends, while
+ * that is near (`active · ends in 2d`, `login ended`). A login to renew already says `log in again`.
+ */
+function accountState(
+  a: AllowanceViewAccount,
+  isNext: boolean,
+  now: number,
+  c: AllowanceColors
+): PaneLine {
+  const role = a.active === true ? heading("active", c) : isNext ? text("next", c) : null;
+  if (a.loginEndsAt === undefined || a.relogin === true) return role === null ? [] : [role];
+  const left = a.loginEndsAt - now;
+  const ends: PaneSegment =
+    left <= 0
+      ? { text: FORECAST_TEXT.loginEnded, color: c.bad }
+      : { text: `${FORECAST_TEXT.loginEndsIn} ${largestUnit(left)}`, color: c.warn };
+  return role === null ? [ends] : [role, dim(" · ", c), ends];
+}
+
 /** LEFT NOW's columns as one layout draws them: the rung and the account column's width. */
 type LeftGrid = { rung: (typeof LEFT_RUNGS)[number]; nameCells: number };
 
@@ -2450,7 +2482,9 @@ function leftNowWith(
   const switchAt = rung.switchAt && view.switchAt !== undefined;
   // The forecast's next takeover where there is one; else the switching rule's pick, which has no time.
   const next = nextSwitch(view, now)?.account ?? view.nextAccount;
-  const first = nameCells + (rung.state ? LEFT_STATE_CELLS : 0);
+  const states = view.accounts.map((a) => accountState(a, a.number === next, now, c));
+  const stateCells = Math.max(LEFT_STATE_CELLS, ...states.map((s) => cells(s) + 2));
+  const first = nameCells + (rung.state ? stateCells : 0);
   // Every column after the account is as wide as its widest cell, heading included, plus two.
   const columns: { head: PaneLine; cells: PaneLine[] }[] = [
     ...accountColumns
@@ -2536,10 +2570,8 @@ function leftNowWith(
     ...tail((col) => col.head),
   ];
   const rows = view.accounts.map((a, i): PaneLine => {
-    const state =
-      a.active === true ? heading("active", c) : a.number === next ? text("next", c) : "";
     const row: PaneLine = [...padTo(accountName(view, a.number, c, nameCells - 2), nameCells)];
-    if (rung.state) row.push(...padTo(state === "" ? [] : [state], LEFT_STATE_CELLS));
+    if (rung.state) row.push(...padTo(states[i]!, stateCells));
     row.push(...tail((col) => col.cells[i] ?? []));
     return row;
   });
@@ -2593,7 +2625,8 @@ function leftNowLayout(
 
 /**
  * LEFT NOW (design B7): per account, its number chip and name (accountName, the name cut to its
- * column), its state (`active` for the account in use, bold; `next` for nextSwitch's), then each of
+ * column), its state (`active` for the account in use, bold; `next` for nextSwitch's; `ends in 2d`
+ * beside either while its login ends soon, accountState), then each of
  * its 5-hour and week windows, headed `5H LEFT` and `7D LEFT` (the share left, never the share used,
  * which the account selector's 5H/7D show): an 8-cell meter of what is left (█ green from half, amber from a
  * quarter, red below; ░ dim, no background) and the share left, `12% left ↻ <dur>` (the active

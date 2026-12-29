@@ -2,10 +2,42 @@
  * Renewing the logins that end soon: which rows, in which order, what each step says, and which
  * account is active afterwards. The backend is a fake whose browser signs in to a scripted account.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setKeychainTestDeps } from "../providers/keychain.js";
 import type { AccountBackend, AccountRow } from "./backend.js";
 import { AccountCancelled, AccountCommandError } from "./errors.js";
-import { endingRows, loginsEndingNotice, renewEndingLogins } from "./login-renewal.js";
+
+const scratch = mkdtempSync(join(tmpdir(), "claudish-login-ends-"));
+const keys = ["HOME", "CLAUDE_CONFIG_DIR", "CLAUDISH_ACCOUNTS_DIR"] as const;
+const previous = keys.map((key) => process.env[key]);
+for (const key of keys) {
+  const dir = join(scratch, key);
+  mkdirSync(dir);
+  process.env[key] = dir;
+}
+function forbidden(): never {
+  throw new Error("unexpected Keychain access");
+}
+setKeychainTestDeps({
+  platform: () => "darwin",
+  run: forbidden,
+  runAsync: forbidden,
+  spawnAsync: forbidden,
+});
+afterAll(() => {
+  setKeychainTestDeps(null);
+  for (const [index, key] of keys.entries()) {
+    const value = previous[index];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const { endingRows, renewEndingLogins } = await import("./login-renewal.js");
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 29, 8, 0);
@@ -79,26 +111,6 @@ describe("endingRows", () => {
       row("e", 0.1, { enabled: false }),
     ];
     expect(endingRows(rows).map((r) => r.id)).toEqual(["d", "b", "a"]);
-  });
-});
-
-describe("loginsEndingNotice", () => {
-  test("says how many end and when the first does", () => {
-    expect(loginsEndingNotice([row("a", 2), row("b", 1.5), row("c", null)], NOW)).toBe(
-      "2 logins end soon. Press l to log in again."
-    );
-    expect(loginsEndingNotice([row("a", 2)], NOW)).toBe(
-      "1 login ends soon. Press l to log in again."
-    );
-  });
-  test("says when one has ended already", () => {
-    expect(loginsEndingNotice([row("a", 2), row("b", -1)], NOW)).toBe(
-      "1 login ended. Press l to log in again."
-    );
-    expect(loginsEndingNotice([row("b", -1)], NOW)).toBe("1 login ended. Press l to log in again.");
-  });
-  test("is absent when nothing ends", () => {
-    expect(loginsEndingNotice([row("c", null)], NOW)).toBeUndefined();
   });
 });
 

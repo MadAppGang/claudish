@@ -22,17 +22,6 @@ export function endingRows(rows: readonly AccountRow[]): AccountRow[] {
     );
 }
 
-/** The auto-switch screen's line while logins end soon; undefined when none does. */
-export function loginsEndingNotice(rows: readonly AccountRow[], now: number): string | undefined {
-  const ends = endingRows(rows).map((row) => row.loginEnds?.at ?? 0);
-  if (ends.length === 0) return undefined;
-  const ended = ends.filter((at) => at <= now).length;
-  const count = ended || ends.length;
-  const logins = count === 1 ? "1 login" : `${count} logins`;
-  const what = ended ? "ended" : count === 1 ? "ends soon" : "end soon";
-  return `${logins} ${what}. Press l to log in again.`;
-}
-
 /**
  * Signs in to each ending account in turn, naming it before the browser opens.
  * The rows are read again before each one: a browser signed in to another
