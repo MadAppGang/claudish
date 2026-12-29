@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { VisiblePane } from "../pane/contract.js";
 import { herdrRecordPath } from "./herdr-records.js";
 import { shellQuote } from "./mux.js";
+import { viewerArgv } from "./self-argv.js";
 import { FakeHerdrPanes } from "./test-helpers/fake-herdr-panes.js";
 import { NO_TMUX_MESSAGE, PrivateTmux, TMUX } from "./test-helpers/private-tmux.js";
 import { type OpenRequest, VisiblePanes, type VisiblePanesOptions } from "./visible-panes.js";
@@ -99,6 +100,31 @@ describe.skipIf(!TMUX)(`tmux (${TMUX ? "private server" : NO_TMUX_MESSAGE})`, ()
     const root = newRoot();
     return { tmux, caller, root, panes: panesWith(tmux.envIn(caller), root, o) };
   }
+
+  test(
+    "what the user types before the viewer reads waits for it, an Enter as an Enter",
+    async () => {
+      const root = newRoot();
+      const viewer = join(root, "viewer");
+      const got = join(root, "got");
+      const go = join(root, "go");
+      // a viewer that is slow to start, then reads what is there
+      writeFileSync(
+        viewer,
+        `#!/bin/sh\necho starting\nwhile [ ! -e "${go}" ]; do sleep 0.05; done\ndd bs=1 count=4 2>/dev/null > "${got}.part"\nmv "${got}.part" "${got}"\nexec sleep 60\n`,
+        { mode: 0o755 }
+      );
+      const { tmux, panes } = rig({ command: (target) => viewerArgv([viewer], target) });
+      const pane = opened((await panes.open(open("early"))).visible).pane_id;
+      await until(() => tmux.screen(pane).includes("starting"), "the viewer to start");
+      tmux.run("send-keys", "-t", pane, "hi", "C-c", "Enter");
+      expect(tmux.screen(pane).trim()).toBe("starting");
+      writeFileSync(go, "");
+      await until(() => existsSync(got), "the keys");
+      expect(readFileSync(got, "latin1")).toBe("hi\x03\r");
+    },
+    T
+  );
 
   test(
     "a known group of three takes the right half in equal thirds, marked, with the focus unmoved",

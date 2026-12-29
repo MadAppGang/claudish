@@ -15,6 +15,17 @@ export interface SelfArgvInput {
   argv?: readonly string[];
 }
 
+/**
+ * What runs `self view <target>` in a new pane. The terminal is raw before claudish starts: until
+ * then it would echo what the user types and turn their Enter into a line feed, which Claude Code
+ * takes for a new line and not for a prompt sent. What is typed meanwhile waits in the terminal for
+ * the viewer, ctrl-c included.
+ */
+export function viewerArgv(self: readonly string[], target: string): string[] {
+  const start = 'stty raw opost -echo 2>/dev/null; exec "$@"';
+  return ["/bin/sh", "-c", start, "claudish", ...self, "view", target];
+}
+
 export function selfArgv(input: SelfArgvInput = {}): string[] {
   const env = input.env ?? process.env;
   const execPath = input.execPath ?? process.execPath;

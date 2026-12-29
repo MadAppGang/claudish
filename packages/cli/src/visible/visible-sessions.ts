@@ -23,6 +23,7 @@ import { pidMayBeAlive } from "../pane/process-identity.js";
 import { ViewError } from "../pane/view-contract.js";
 import { STATUS_ROWS } from "../view/ansi-painter.js";
 import { NotVisible } from "./mux.js";
+import { viewerArgv } from "./self-argv.js";
 import { VIEW_PANE_ENDPOINT, VIEW_PANE_TOKEN_FILE } from "./viewer-env.js";
 import { type OpenRequest, VisiblePanes } from "./visible-panes.js";
 
@@ -90,7 +91,7 @@ export class VisibleSessions {
     this.panes = new VisiblePanes({
       env: o.env,
       root: o.root,
-      command: (target) => [...o.self, "view", target],
+      command: (target) => viewerArgv(o.self, target),
       commandEnv: (target) => this.viewerEnv(target),
       log: o.log,
       attachTimeoutMs: o.attachTimeoutMs,

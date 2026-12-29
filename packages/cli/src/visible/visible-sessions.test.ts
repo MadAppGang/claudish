@@ -260,6 +260,15 @@ describe("pane.attach and pane.size", () => {
     );
   });
 
+  test("the pane's terminal is raw before its viewer starts", async () => {
+    const r = await rig();
+    await r.start("a");
+    const line = String(r.herdr.callsOf("pane.send_input").at(-1)?.text);
+    expect(line).toMatch(
+      /^exec \/bin\/sh -c 'stty raw .*exec "\$@"' claudish \/bin\/claudish view s:a$/
+    );
+  });
+
   test("shutdown leaves no file, and no pane opens after it", async () => {
     const r = await rig();
     await r.start("a");
