@@ -51,6 +51,7 @@ import {
   ITEM_READ_TIMEOUT_MS,
   type ItemWriter,
   accountOfItem,
+  announceItemChange,
   fileLockLedger,
   itemHasCreationDate,
   itemTokens,
@@ -809,6 +810,7 @@ async function recoverOnce(input: {
           const deadline = now() - hold.elapsed() + HOLD_DEADLINE_MS;
           const answer = await itemAgainstJournal(grant, journal);
           if (answer === "other") return "other-item-state";
+          announceItemChange(grant, grant.binding);
           try {
             if (answer === "after")
               await finishHandoff(state, journal, deadline, false, { env, at: now() });
