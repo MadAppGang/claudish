@@ -101,7 +101,7 @@ export interface AccountView {
 export interface LoginEndsView {
   /** Epoch ms. */
   at: number;
-  /** `Login ends in 2d 1h (Thu 20:00)`, or `Login ended`. */
+  /** `Login ends Thu 20:00`, or `Login ended`. */
   text: string;
 }
 
@@ -196,8 +196,7 @@ export function loginEndsView(
 ): LoginEndsView | undefined {
   if (at === undefined || !Number.isFinite(at) || at - now > LOGIN_ENDS_SOON_MS) return undefined;
   if (at <= now) return { at, text: "Login ended" };
-  const clock = formatResetClock(at, now, timeZone);
-  return { at, text: `Login ends in ${formatResetsIn(at, now)} (${clock})` };
+  return { at, text: `Login ends ${formatResetClock(at, now, timeZone)}` };
 }
 
 /**

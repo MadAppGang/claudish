@@ -107,7 +107,7 @@ describe("loginEndsView", () => {
   test("names the time left and the local time, then that it ended", () => {
     expect(loginEndsView(NOW + 2 * DAY + 3_600_000, NOW, "Australia/Sydney")).toEqual({
       at: NOW + 2 * DAY + 3_600_000,
-      text: "Login ends in 2d 1h (Thu 20:00)",
+      text: "Login ends Thu 20:00",
     });
     expect(loginEndsView(NOW - 1, NOW)).toEqual({ at: NOW - 1, text: "Login ended" });
   });

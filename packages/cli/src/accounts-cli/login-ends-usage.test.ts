@@ -124,14 +124,14 @@ test.each([{ active: false }, { active: true }])(
     const index = output.findIndex((line) => line.includes("linden@example.com"));
     expect(index).toBeGreaterThanOrEqual(0);
     expect(output[index + 1]).toMatch(
-      /^Login ends in 2d 1h \([^)]+\): claudish login claude --ending$/
+      /^Login ends \w{3} \d{2}:\d{2}\. Log in again: claudish login claude --ending$/
     );
   }
 );
 
 test("D: says when the login has ended", () => {
   expect(lines(row("linden", "aaaaaaaaaaaa", { at: NOW - HOUR }))).toContain(
-    `Login ended: ${COMMAND}`
+    `Login ended. Log in again: ${COMMAND}`
   );
 });
 

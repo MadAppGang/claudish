@@ -59,13 +59,11 @@ test.each(
     ["login", "--ending"],
   ].map((argv) => ({ argv }))
 )("A: $argv refuses --ending without Claude", ({ argv }) =>
-  expect(refusal(argv)).toContain("--ending applies to claude only.")
+  expect(refusal(argv)).toContain("--ending works with claude only")
 );
 
 test("A: --ending refuses an account name", () => {
-  expect(refusal(["login", "claude", "work", "--ending"])).toContain(
-    "--ending takes nothing else."
-  );
+  expect(refusal(["login", "claude", "work", "--ending"])).toContain("Use --ending on its own");
 });
 
 test.each([
@@ -168,14 +166,14 @@ test("B: sends the earliest eligible login first and the active login last, with
   expect(f.calls.map(({ target, note }) => ({ target, note }))).toEqual([
     {
       target: { ref: { id: "other" } },
-      note: "Login 1 of 2: in the browser, sign in as other@example.com.",
+      note: "Log in as other@example.com (1 of 2).",
     },
     {
       target: { ref: { id: "active" } },
-      note: "Login 2 of 2: in the browser, sign in as active@example.com.",
+      note: "Log in as active@example.com (2 of 2).",
     },
   ]);
-  expect(result.stdout.at(-1)).toBe("Renewed 2 of 2 logins.");
+  expect(result.stdout.at(-1)).toBe("Logged in again to 2 accounts.");
   expect(result.exitCode).toBe(0);
 });
 
@@ -187,7 +185,7 @@ test("B: sorts non-active rows by date and restores an undated active account af
     { ref: { id: "later" } },
   ]);
   expect(f.switched).toEqual([{ id: "active", yes: true, after: 2 }]);
-  expect(result.stdout.at(-1)).toBe("Renewed 2 of 2 logins.");
+  expect(result.stdout.at(-1)).toBe("Logged in again to 2 accounts.");
   expect(result.exitCode).toBe(0);
 });
 
@@ -195,7 +193,7 @@ test("B: no eligible login prints the no-op message and starts no sign-in", asyn
   const f = fake([row("active", undefined, "active"), row("disabled", 0, "disabled")]);
   const result = await dispatch(f.backend);
   expect(f.calls).toEqual([]);
-  expect(result).toEqual({ exitCode: 0, stderr: [], stdout: ["No login ends within 3 days."] });
+  expect(result).toEqual({ exitCode: 0, stderr: [], stdout: ["No logins end soon."] });
 });
 
 test("B: a failed second sign-in preserves the first sign-in output", async () => {
@@ -220,7 +218,7 @@ test("B: cancelling the first sign-in exits successfully without restoring an ac
 });
 
 test.each([
-  { failure: false, expected: "Renewed 2 of 2 logins." },
+  { failure: false, expected: "Logged in again to 2 accounts." },
   { failure: true, expected: "Renewal was refused." },
 ])("C: renew reopens the screen with '$expected'", async ({ failure, expected }) => {
   const f = fake(

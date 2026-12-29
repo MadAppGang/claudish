@@ -209,9 +209,10 @@ export function parseAccountArgv(argv: readonly string[]): ParsedAccountArgv {
       if (rename !== undefined) command.rename = rename;
       command.fromClaudeCode = flags.has("--from-claude-code");
       if (flags.has("--ending")) {
-        if (entry?.key !== "claude") return refuse("--ending applies to claude only.");
+        if (entry?.key !== "claude")
+          return refuse("--ending works with claude only: claudish login claude --ending");
         if (named || command.enable || rename !== undefined || command.fromClaudeCode) {
-          return refuse("--ending takes nothing else.");
+          return refuse("Use --ending on its own: claudish login claude --ending");
         }
         command.ending = true;
       }

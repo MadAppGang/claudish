@@ -85,19 +85,17 @@ describe("endingRows", () => {
 describe("loginsEndingNotice", () => {
   test("says how many end and when the first does", () => {
     expect(loginsEndingNotice([row("a", 2), row("b", 1.5), row("c", null)], NOW)).toBe(
-      "2 logins end soon, the first in 1d 12h. Press l to log in again."
+      "2 logins end soon. Press l to log in again."
     );
     expect(loginsEndingNotice([row("a", 2)], NOW)).toBe(
-      "1 login ends in 2d. Press l to log in again."
+      "1 login ends soon. Press l to log in again."
     );
   });
   test("says when one has ended already", () => {
     expect(loginsEndingNotice([row("a", 2), row("b", -1)], NOW)).toBe(
-      "2 logins end soon, the first has ended. Press l to log in again."
+      "1 login ended. Press l to log in again."
     );
-    expect(loginsEndingNotice([row("b", -1)], NOW)).toBe(
-      "1 login has ended. Press l to log in again."
-    );
+    expect(loginsEndingNotice([row("b", -1)], NOW)).toBe("1 login ended. Press l to log in again.");
   });
   test("is absent when nothing ends", () => {
     expect(loginsEndingNotice([row("c", null)], NOW)).toBeUndefined();
@@ -109,10 +107,10 @@ describe("renewEndingLogins", () => {
     const f = fake([row("a", 1, { active: true }), row("b", 2), row("c", null)], ["b", "a"]);
     const lines = await renewEndingLogins(f.backend, { fromHarness: false });
     expect(f.notes).toEqual([
-      "Login 1 of 2: in the browser, sign in as b@example.com.",
-      "Login 2 of 2: in the browser, sign in as a@example.com.",
+      "Log in as b@example.com (1 of 2).",
+      "Log in as a@example.com (2 of 2).",
     ]);
-    expect(lines.at(-1)).toBe("Renewed 2 of 2 logins.");
+    expect(lines.at(-1)).toBe("Logged in again to 2 accounts.");
     expect(f.switched).toEqual([]);
     expect(f.active()).toBe("a");
   });
@@ -128,10 +126,8 @@ describe("renewEndingLogins", () => {
     const f = fake([row("a", null, { active: true }), row("b", 1), row("c", 2)], ["c"]);
     const lines = await renewEndingLogins(f.backend, { fromHarness: false });
     expect(f.notes).toHaveLength(1);
-    expect(lines).toContain(
-      "b@example.com was not renewed: the browser signed in to another account."
-    );
-    expect(lines.at(-1)).toBe("Renewed 1 of 2 logins.");
+    expect(lines).toContain("b@example.com still needs a login. The browser used another account.");
+    expect(lines.at(-1)).toBe("Logged in again to 1 of 2 accounts.");
     expect(f.active()).toBe("a");
   });
 
@@ -141,7 +137,7 @@ describe("renewEndingLogins", () => {
       ["b", new AccountCancelled()]
     );
     const lines = await renewEndingLogins(f.backend, { fromHarness: false });
-    expect(lines.at(-1)).toBe("Stopped. Renewed 1 of 2 logins.");
+    expect(lines.at(-1)).toBe("Logged in again to 1 of 2 accounts.");
     expect(f.active()).toBe("a");
   });
 
@@ -178,7 +174,7 @@ describe("renewEndingLogins", () => {
   test("with nothing ending it signs in to nothing", async () => {
     const f = fake([row("a", null, { active: true })], []);
     expect(await renewEndingLogins(f.backend, { fromHarness: false })).toEqual([
-      "No login ends within 3 days.",
+      "No logins end soon.",
     ]);
   });
 });

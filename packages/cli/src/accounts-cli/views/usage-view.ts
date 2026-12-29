@@ -207,7 +207,9 @@ export function problemOf(view: AccountView): string | undefined {
   if (view.status === "needs-login") return `Log in again: ${view.loginCommand}`;
   const command = view.ownership?.command;
   if (!command) {
-    return view.loginEnds ? `${view.loginEnds.text}: ${RENEW_LOGINS_COMMAND}` : undefined;
+    return view.loginEnds
+      ? `${view.loginEnds.text}. Log in again: ${RENEW_LOGINS_COMMAND}`
+      : undefined;
   }
   if (command.startsWith("claudish switch")) return `Finish the switch: ${command}`;
   if (command.startsWith("claudish add")) return `Add it from Claude Code: ${command}`;

@@ -6,7 +6,6 @@
  * own login does not end, claudish switches back to it at the end.
  */
 
-import { LOGIN_ENDS_SOON_MS, formatResetsIn } from "../auth/accounts/account-view.js";
 import type { AccountBackend, AccountRow, LoginRunner } from "./backend.js";
 import { AccountCancelled, AccountCommandError } from "./errors.js";
 
@@ -27,14 +26,11 @@ export function endingRows(rows: readonly AccountRow[]): AccountRow[] {
 export function loginsEndingNotice(rows: readonly AccountRow[], now: number): string | undefined {
   const ends = endingRows(rows).map((row) => row.loginEnds?.at ?? 0);
   if (ends.length === 0) return undefined;
-  const first = Math.min(...ends);
-  const ended = first <= now;
-  const left = formatResetsIn(first, now);
-  const what =
-    ends.length === 1
-      ? `1 login ${ended ? "has ended" : `ends in ${left}`}`
-      : `${ends.length} logins end soon, the first ${ended ? "has ended" : `in ${left}`}`;
-  return `${what}. Press l to log in again.`;
+  const ended = ends.filter((at) => at <= now).length;
+  const count = ended || ends.length;
+  const logins = count === 1 ? "1 login" : `${count} logins`;
+  const what = ended ? "ended" : count === 1 ? "ends soon" : "end soon";
+  return `${logins} ${what}. Press l to log in again.`;
 }
 
 /**
@@ -50,7 +46,7 @@ export async function renewEndingLogins(
   const before = await backend.rows();
   const ending = endingRows(before);
   if (ending.length === 0) {
-    return [`No login ends within ${LOGIN_ENDS_SOON_MS / 86_400_000} days.`];
+    return ["No logins end soon."];
   }
   const active = before.find(isActive);
   const lines: string[] = [];
@@ -62,7 +58,8 @@ export async function renewEndingLogins(
   for (const [i, row] of ending.entries()) {
     if (signedIn && !(await stillEnds(row.id))) continue;
     try {
-      const note = `Login ${i + 1} of ${ending.length}: in the browser, sign in as ${nameOf(row)}.`;
+      const step = ending.length === 1 ? "" : ` (${i + 1} of ${ending.length})`;
+      const note = `Log in as ${nameOf(row)}${step}.`;
       lines.push(...(await backend.signIn({ ref: { id: row.id } }, { ...o, note })));
       signedIn = true;
     } catch (err) {
@@ -70,7 +67,7 @@ export async function renewEndingLogins(
       break;
     }
     if (await stillEnds(row.id)) {
-      lines.push(`${nameOf(row)} was not renewed: the browser signed in to another account.`);
+      lines.push(`${nameOf(row)} still needs a login. The browser used another account.`);
     }
   }
 
@@ -91,8 +88,11 @@ export async function renewEndingLogins(
   }
   const left = new Set(endingRows(after).map((row) => row.id));
   const renewed = ending.filter((row) => !left.has(row.id)).length;
-  const count = `Renewed ${renewed} of ${ending.length} logins.`;
-  lines.push(stopped === undefined ? count : `Stopped. ${count}`);
+  // One account: its own line already says it.
+  if (ending.length > 1) {
+    const count = renewed === ending.length ? `${renewed}` : `${renewed} of ${ending.length}`;
+    lines.push(`Logged in again to ${count} accounts.`);
+  }
   return lines;
 }
 
