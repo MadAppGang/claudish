@@ -180,59 +180,58 @@ export function rateValue(rate: number): string {
   return compact(Math.max(0, rate));
 }
 
-/** A share of the pool's weekly allowance in whole percent: `58%`. */
-export function shareValue(share: number): string {
-  return `${Math.round(Math.max(0, share) * 100)}%`;
-}
-
-/** What a gauge reads: a rate, the safe pace in the same unit, how to write them, and the rate's span. */
+/** What a gauge reads, in tokens per hour: a rate, the safe pace, and the rate's span. */
 export type GaugePace = {
   rate: number | null;
   safe: number | null;
-  /** shares of all accounts' weekly allowance per week, not tokens per hour */
-  inShares: boolean;
   span: "short" | "long" | "week";
 };
 
 /**
- * The view's safe pace, in its own unit; null while it is not known. The Claude pool's is known at 0
- * too: its accounts have nothing left at any pace. One in tokens per hour is known only over 0.
+ * A pace of the Claude pool (a share of its weekly allowance per 7 days) in this machine's tokens per
+ * hour: what this machine uses while the pool runs at that pace and the other devices keep the part
+ * of the use they had over the last 7 days. null without a week of both to take that part from.
+ */
+export function poolPaceInTokens(view: AllowanceView, share: number | null): number | null {
+  const used = view.paceShare?.week ?? null;
+  const tokens = view.rate.week ?? null;
+  if (share === null || used === null || tokens === null) return null;
+  if (!(used > 0) || !(tokens > 0)) return null;
+  return (share * tokens) / used;
+}
+
+/**
+ * The view's safe pace in tokens per hour; null while it is not known. The Claude pool's comes from
+ * its percentages (poolPaceInTokens), and is known at 0 too: its accounts have nothing left at any
+ * pace. Any other is known only over 0.
  */
 export function safePaceOf(view: AllowanceView): number | null {
-  if (view.paceShare) return view.paceShare.safe;
+  if (view.paceShare)
+    return view.paceShare.safe === 0 ? 0 : poolPaceInTokens(view, view.paceShare.safe);
   const { safe } = view.rate;
   return safe !== null && safe > 0 ? safe : null;
 }
 
 /**
- * The one pace the gauges read: the Claude pool's last day in percent (its last 7 days while the day
- * is not known), else the last 2 hours in tokens. This machine's tokens are never set against the
- * pool's safe pace: other devices spend the same allowance.
+ * The one pace the gauges read, this machine's tokens per hour: for the Claude pool the last day (the
+ * last 7 days while the day is not known), else the last 2 hours.
  */
 export function gaugePace(view: AllowanceView): GaugePace {
-  const p = view.paceShare;
   const safe = safePaceOf(view);
-  if (p === undefined) return { rate: view.rate.short, safe, inShares: false, span: "short" };
-  const { day, week } = p;
-  return { rate: day ?? week, safe, inShares: true, span: day === null ? "week" : "long" };
-}
-
-/** A gauge's rate as text, without its unit: `124k`, or `58%`. */
-export function paceValue(rate: number, p: Pick<GaugePace, "inShares">): string {
-  return p.inShares ? shareValue(rate) : rateValue(rate);
+  const { short, long, week } = view.rate;
+  if (view.paceShare === undefined) return { rate: short, safe, span: "short" };
+  return { rate: long ?? week ?? null, safe, span: long === null ? "week" : "long" };
 }
 
 /**
- * The rate (claudish's short burn, per hour) as its value then a dim `/h`, or a share of the week's
- * allowance and `/wk` (`inShares`). The value takes the
+ * The rate (gaugePace's, per hour) as its value then a dim `/h`. The value takes the
  * colour of the gauge's lit tip, so the two never disagree; plain text inside the safe band or with
  * no gauge. None while the rate is missing or not finite.
  */
 export function rateCells(
   rate: number | null,
   safe: number | null,
-  c: AllowanceColors,
-  inShares = false
+  c: AllowanceColors
 ): PaneSegment[] {
   if (rate === null || !Number.isFinite(rate)) return [];
   // The verdict's colour over safe; the slow side keeps the gauge's heat, plain near safe.
@@ -246,8 +245,8 @@ export function rateCells(
           ? c.text
           : heat(GAUGE_CENTRE + step, c);
   return [
-    { text: paceValue(rate, { inShares }), color: tone, bold: true },
-    { text: inShares ? "/wk" : "/h", color: c.dim },
+    { text: rateValue(rate), color: tone, bold: true },
+    { text: "/h", color: c.dim },
   ];
 }
 
@@ -496,7 +495,7 @@ export function allowanceRow(
   ].filter((m) => m.length > 0);
   const pace = gaugePace(view);
   let gauge = gaugeCells(pace.rate, pace.safe, c);
-  let rate = rateCells(pace.rate, pace.safe, c, pace.inShares);
+  let rate = rateCells(pace.rate, pace.safe, c);
   if (view.blockedNow && rate.length > 0) rate = [{ ...rate[0]!, color: c.bad }, ...rate.slice(1)];
 
   const parts = () => [chip, ...minis, gauge, rate].filter((p) => p.length > 0);

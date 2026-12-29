@@ -180,8 +180,8 @@ export type AllowanceView = {
   /**
    * the Claude pool's pace, every device's use in it (the report's `burn.pool`): shares of all
    * accounts' weekly allowance per 7 days, null where not known. `hiddenUpTo`: the most the week
-   * may have used besides. With it, every gauge and verdict is its, and `rate` is this machine's
-   * tokens alone; absent for Codex and from an older claudish
+   * may have used besides. With it, `rate` is this machine's tokens alone, and the safe pace is
+   * turned into them (`safePaceOf`); absent for Codex and from an older claudish
    */
   paceShare?: {
     week: number | null;

@@ -18,6 +18,8 @@ function view(age: number, lostShare: number | null, hiddenUpTo = 0): AllowanceV
       lostShare: index === 0 ? lostShare : null,
       lostAt: index === 0 && lostShare !== null ? now + hour : null,
     })),
+    // 600k tok/h is a week of 1.26, so a safe 0.84 is 400k.
+    rate: { ...source.rate, week: 600_000, weekHours: 168 },
     paceShare: { day: 0.58, week: 1.26, safe: 0.84, hiddenUpTo },
     percentReadAt: now - age,
     usageReadTo: now,
@@ -45,7 +47,7 @@ test.each([
   (surface, select) => {
     // 0.37 × 100 = 37% projected loss; the freshness boundary is 10 minutes, inclusive.
     const atBoundary = select(render(view(USAGE_READ_FRESH_MS, 0.37)));
-    expect(atBoundary).toContain("126%");
+    expect(atBoundary).toMatch(/safe 400k|\baccounts\b/u);
     if (surface === "main") {
       expect(atBoundary).toContain("37%");
       expect(atBoundary).not.toBe(select(render(view(USAGE_READ_FRESH_MS, null))));
@@ -55,7 +57,7 @@ test.each([
     const staleWithoutProjection = select(render(view(USAGE_READ_FRESH_MS + 1, null)));
     if (surface === "main") expect(stale).toContain("Test account one");
     expect(stale).toContain("forecast returns");
-    expect(stale).not.toContain("126%"); // The all-device speed of 1.26 per week is also hidden.
+    expect(stale).not.toContain("safe 400k");
     expect(stale).not.toContain("runs out");
     expect(stale, "a stale forecast must not affect the account table or any page").toBe(
       staleWithoutProjection
@@ -67,11 +69,11 @@ test("R11 an unseen-use notice still gives the bound without claiming claudish s
   const notice = (hidden: number) =>
     render(view(0, null, hidden))
       .main.split("\n")
-      .filter((line) => /Up to \d+% more/u.test(line));
+      .filter((line) => /up to \S+ tok\/h higher/u.test(line));
 
-  // 0.049 is below the 5% display threshold even though it rounds to 5%; 0.09 displays as 9%.
+  // 0.049 is below the 5% it is said from; 600k / 1.26 × 0.09 = 43k.
   expect(notice(0.049)).toEqual([]);
   const atNine = notice(0.09);
-  expect(atNine).toEqual([expect.stringContaining("Up to 9% more")]);
+  expect(atNine).toEqual([expect.stringContaining("up to 43k tok/h higher")]);
   expect(atNine[0]).not.toMatch(/while claudish was not running|while claudish was off/iu);
 });

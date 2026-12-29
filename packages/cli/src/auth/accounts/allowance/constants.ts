@@ -217,6 +217,11 @@ export function cuOf(
   return input + count(tokens.output);
 }
 
+/** A request's tokens, each counted once whatever the model's weights: what a person can count. */
+export function plainTokens(tokens: TokenCounts, cfg: Pick<AllowanceConfig, "provider">): number {
+  return cuOf(tokens, { provider: cfg.provider });
+}
+
 /**
  * What was read up to a time further back than this is unread: a pool in use is read every few
  * minutes, idle accounts too (measured: every 2 minutes, 90 % of the time).

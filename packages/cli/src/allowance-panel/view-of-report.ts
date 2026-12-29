@@ -451,6 +451,8 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
   const { byLabel, byId } = numbering(report.accounts);
   const burn =
     report.burn.unit === undefined || report.burn.unit === RATE_UNIT ? report.burn : null;
+  // The Claude pool's own rates are weighted; the ones shown count every token once.
+  const shown = burn?.pool !== undefined && burn.tokens !== undefined ? burn.tokens : burn;
   const trajectory = report.trajectory;
   const view: AllowanceView = {
     generatedAt: time(report.generatedAt) ?? 0,
@@ -459,9 +461,9 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
     unit: report.unit,
     vendor: o.vendor,
     rate: {
-      short: num(burn?.short),
-      long: num(burn?.long),
-      week: num(burn?.week),
+      short: num(shown?.short),
+      long: num(shown?.long),
+      week: num(shown?.week),
       weekHours: num((burn as { weekHours?: number | null } | null)?.weekHours),
       safe: num(burn?.sustainable),
     },

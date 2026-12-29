@@ -1,6 +1,6 @@
 /**
- * The Claude pool's pace on the panel: in percent of all accounts' weekly allowance, which every
- * device spends, with this machine's tokens beside it and never judged against it.
+ * The Claude pool's pace on the panel: this machine's tokens per hour against a safe pace in the
+ * same tokens, worked out from the percentages, which every device adds to.
  */
 import { describe, expect, test } from "bun:test";
 import { ALLOWANCE_DARK as c } from "./colors.js";
@@ -29,7 +29,8 @@ import type { AllowanceView } from "./view.js";
 
 const H = 3_600_000;
 const SHARE = { week: 0.67, day: 0.58, safe: 0.84, hiddenUpTo: 0 };
-const LEGEND = "% of all accounts' weekly allowance, on every device";
+/** view()'s rates and SHARE: 6M tok/h in a week of 67 %, so a safe 84 % is 6M / 0.67 × 0.84 = 7.5M. */
+const LEGEND = "This Mac's tokens. Safe leaves your other devices their usual share.";
 
 function view(o: Partial<AllowanceView> = {}): AllowanceView {
   return {
@@ -48,42 +49,50 @@ const speed = (v: AllowanceView, columns = 160) => speedLines(v, now, columns, c
 const row = (lines: string[], head: string) => lines.find((l) => l.startsWith(head)) ?? "";
 
 describe("SPEED", () => {
-  test("the day and the week in percent against the safe pace, then this Mac's tokens", () => {
+  test("the day and the week in this Mac's tokens against a safe pace in them", () => {
     const lines = speed(view());
     expect(lines[0]).toMatch(/^SPEED +slow +safe│ +fast$/u);
-    expect(lines[1]).toMatch(/^last day {7}█+░+ {2}58% {3}safe 84% {2}fine$/u);
-    expect(lines[2]).toMatch(/^last 7 days {4}█+░+ {2}67% {3}safe 84% {2}fine$/u);
-    expect(lines[3]).toBe("this Mac       8.2M tok/h in the last 2 hours");
+    expect(lines[1]).toMatch(/^last day {7}█+░+ {2}7\.0M tok\/h +safe 7\.5M tok\/h {2}fine$/u);
+    expect(lines[2]).toMatch(/^last 7 days {4}█+░+ {2}6\.0M tok\/h +safe 7\.5M tok\/h {2}fine$/u);
+    expect(lines[3]).toBe("last 2 hours   8.2M tok/h");
     expect(lines[4]).toBe(LEGEND);
     expect(lines).toHaveLength(5);
+    expect(lines.join("\n")).not.toContain("%");
   });
 
   describe("a safe pace of 0: the pool has nothing left at any pace", () => {
+    const rate = { ...view().rate, long: 0 };
     const empty = (o: Partial<AllowanceView> = {}) =>
-      view({ paceShare: share({ day: 0, week: 0.41, safe: 0 }), ...o });
+      view({ rate, paceShare: share({ day: 0, week: 0.41, safe: 0 }), ...o });
 
     test("the week's row has its bar, the safe pace and its verdict", () => {
       const lines = speed(empty());
       expect(lines[0]).toMatch(/^SPEED +slow +safe│ +fast$/u);
-      expect(row(lines, SPEED_LABELS.long)).toMatch(/^last day {7}░+ +0% +safe 0% {2}fine$/u);
+      expect(row(lines, SPEED_LABELS.long)).toMatch(
+        /^last day {7}░+ +0 tok\/h +safe 0 tok\/h {2}fine$/u
+      );
       expect(row(lines, SPEED_LABELS.week)).toMatch(
-        /^last 7 days {4}█{36} {2}41% +safe 0% {2}too fast$/u
+        /^last 7 days {4}█{36} {2}6\.0M tok\/h +safe 0 tok\/h {2}too fast$/u
       );
     });
 
     test("the gauge shows its fastest step, and the accounts to add are named", () => {
       const v = empty({
+        rate: view().rate,
         paceShare: share({ day: 0.2, week: 0.41, safe: 0 }),
         accountsNeeded: { add: 2, at: "week", pace: "long" },
       });
-      const fastest = speedometer(view({ paceShare: share({ day: 9, week: 9 }) }), c, now);
+      const fastest = speedometer(view({ rate: { ...view().rate, long: 900e6 } }), c, now);
       expect(speedometer(v, c, now).slice(0, 9)).toEqual(fastest.slice(0, 9));
-      expect(textOf(speedometer(v, c, now))).toEndWith("20%/wk  safe 0%");
+      expect(textOf(speedometer(v, c, now))).toEndWith("7.0M/h  safe 0");
       expect(row(speed(v), SPEED_LABELS.week)).toContain("pace needs 2 more accounts");
     });
 
     test("with no use at all there is nothing to judge", () => {
-      const v = empty({ paceShare: share({ day: 0, week: 0, safe: 0 }) });
+      const v = empty({
+        rate: { ...rate, week: 0 },
+        paceShare: share({ day: 0, week: 0, safe: 0 }),
+      });
       expect(speed(v).join("\n")).not.toContain("safe");
       expect(speedometer(v, c, now)).toEqual([]);
     });
@@ -101,25 +110,52 @@ describe("SPEED", () => {
     });
   });
 
-  test("this Mac's row is dim, and left out where its rate is not known", () => {
-    const line = speedLines(view(), now, 160, c)[3] ?? [];
+  test("the last 2 hours are dim, not judged, and left out where their rate is not known", () => {
+    const line = speedLines(view({ rate: { ...view().rate, short: 900e6 } }), now, 160, c)[3] ?? [];
+    expect(textOf(line)).toBe("last 2 hours   900M tok/h");
     expect(line.every((p) => typeof p === "string" || p.color === c.dim)).toBe(true);
     const none = speed(view({ rate: { ...view().rate, short: null } }));
-    expect(row(none, "this Mac")).toBe("");
-    expect(row(none, SPEED_LABELS.long)).toContain("58%");
+    expect(row(none, SPEED_LABELS.short)).toBe("");
+    expect(row(none, SPEED_LABELS.long)).toContain("7.0M");
   });
 
-  test("the verdicts come from the pool alone, whatever the tokens say", () => {
-    const tokens = { short: 900e6, long: 900e6, week: 900e6, weekHours: 168, safe: 1e6 };
-    const lines = speed(view({ rate: tokens }));
-    expect(row(lines, SPEED_LABELS.week)).toEndWith("fine");
-    expect(lines.join("\n")).not.toContain("fast  ");
-    expect(row(speed(view({ paceShare: share({ week: 0.9 }) })), SPEED_LABELS.week)).toEndWith(
-      "a bit fast"
-    );
-    expect(row(speed(view({ paceShare: share({ day: 0.2 }) })), SPEED_LABELS.long)).toEndWith(
-      "slow"
-    );
+  test("the week is over the safe pace exactly when the pool's week is", () => {
+    const week = (share_: number, tokens = 6e6) =>
+      row(
+        speed(view({ rate: { ...view().rate, week: tokens }, paceShare: share({ week: share_ }) })),
+        SPEED_LABELS.week
+      );
+    for (const tokens of [2e3, 6e6, 900e6]) {
+      expect(week(0.83, tokens)).toEndWith("fine");
+      expect(week(0.9, tokens)).toEndWith("a bit fast");
+      expect(week(1.2, tokens)).toEndWith("too fast");
+      expect(week(0.2, tokens)).toEndWith("slow");
+    }
+  });
+
+  test("the day's verdict fits its own two numbers, and a note says where the accounts differ", () => {
+    const day = (tokens: number, pool: number) =>
+      speed(view({ rate: { ...view().rate, long: tokens }, paceShare: share({ day: pool }) }));
+    const more = day(7e6, 0.95);
+    expect(row(more, SPEED_LABELS.long)).toEndWith("fine");
+    expect(more).toContain(FORECAST_TEXT.othersMore);
+    const less = day(8e6, 0.5);
+    expect(row(less, SPEED_LABELS.long)).toEndWith("a bit fast");
+    expect(less).toContain(FORECAST_TEXT.othersLess);
+    for (const agreed of [day(7e6, 0.7), day(9e6, 0.95)])
+      expect(agreed.join("\n")).not.toContain("the accounts emptied");
+  });
+
+  test("no safe pace without this Mac's tokens or the pool's use in the week", () => {
+    for (const v of [
+      view({ rate: { ...view().rate, week: null } }),
+      view({ rate: { ...view().rate, week: 0 } }),
+      view({ paceShare: share({ week: null }) }),
+      view({ paceShare: share({ week: 0 }) }),
+    ]) {
+      expect(speed(v).join("\n")).not.toMatch(/safe \d/u);
+      expect(speedometer(v, c, now)).toEqual([]);
+    }
   });
 
   test("the accounts to add stand on the week row, only over the safe pace", () => {
@@ -134,32 +170,30 @@ describe("SPEED", () => {
   test("with no safe pace: the values alone, and the unit beside the heading", () => {
     expect(speed(view({ paceShare: share({ safe: null }) }))).toEqual([
       `SPEED          ${LEGEND}`,
-      "last day       58%",
-      "last 7 days    67%",
-      "this Mac       8.2M tok/h in the last 2 hours",
+      "last day       7.0M tok/h",
+      "last 7 days    6.0M tok/h",
+      "last 2 hours   8.2M tok/h",
     ]);
   });
 
   test("a rate not known yet has no row; with none, no unit is explained", () => {
-    const young = speed(view({ paceShare: share({ week: null }) }));
+    const young = speed(view({ rate: { ...view().rate, week: null } }));
     expect(row(young, SPEED_LABELS.week)).toBe("");
-    const none = speed(
-      view({ paceShare: { week: null, day: null, safe: null, hiddenUpTo: null } })
-    );
-    expect(none).toEqual(["SPEED", "this Mac       8.2M tok/h in the last 2 hours"]);
+    const none = speed(view({ rate: { ...view().rate, long: null, week: null } }));
+    expect(none).toEqual(["SPEED", "last 2 hours   8.2M tok/h"]);
   });
 
   test("what claudish did not see is said from 5 % on, dim", () => {
-    const said = "Up to 9% more may have been used that claudish did not see.";
+    const said = (hiddenUpTo: number) => speed(view({ paceShare: share({ hiddenUpTo }) }));
     const lines = speedLines(view({ paceShare: share({ hiddenUpTo: 0.09 }) }), now, 160, c);
-    expect(lines.at(-1)).toEqual([{ text: said, color: c.dim }]);
-    expect(speed(view({ paceShare: share({ hiddenUpTo: 0.05 }) })).at(-1)).toStartWith("Up to 5%");
-    expect(speed(view({ paceShare: share({ hiddenUpTo: 0.049 }) })).join("\n")).not.toContain(
-      "Up to"
-    );
+    const text =
+      "The last 7 days may be up to 806k tok/h higher: claudish did not see all the use.";
+    expect(lines.at(-1)).toEqual([{ text, color: c.dim }]);
+    expect(said(0.05).at(-1)).toContain("up to 448k tok/h higher");
+    expect(said(0.049).join("\n")).not.toContain("up to");
   });
 
-  test("a day with no data is this Mac's, and its chart's", () => {
+  test("a day with no data is this Mac's", () => {
     const at = new Date(2026, 11, 28, 12).getTime();
     const day = (d: number) => ({
       from: new Date(2026, 11, d).getTime(),
@@ -174,12 +208,14 @@ describe("SPEED", () => {
       )
         .map(textOf)
         .filter((l) => l.startsWith("No data"));
-    expect(said([23])).toEqual(["No data from this Mac for 23 Dec; its chart leaves it out."]);
+    expect(said([23])).toEqual([
+      "No data from this Mac for 23 Dec; the 7-day figure leaves it out.",
+    ]);
     expect(said([23, 26])).toEqual([
-      "No data from this Mac for 23 Dec and 26 Dec; its chart leaves them out.",
+      "No data from this Mac for 23 Dec and 26 Dec; the 7-day figure leaves them out.",
     ]);
     expect(said([22, 23, 24, 25])).toEqual([
-      "No data from this Mac for 4 of the last 7 days; its chart leaves them out.",
+      "No data from this Mac for 4 of the last 7 days; the 7-day figure leaves them out.",
     ]);
   });
 
@@ -197,17 +233,17 @@ describe("SPEED", () => {
 });
 
 describe("the gauges", () => {
-  test("the band's row and the card's read the last day against the safe pace, in percent", () => {
-    expect(textOf(speedometer(view(), c, now))).toEndWith(" 58%/wk  safe 84%");
-    expect(textOf(allowanceRow(view(), now, 160, c)?.segments ?? [])).toContain("58%/wk");
+  test("the band's row and the card's read the last day against the safe pace, in tokens", () => {
+    expect(textOf(speedometer(view(), c, now))).toEndWith(" 7.0M/h  safe 7.5M");
+    expect(textOf(allowanceRow(view(), now, 160, c)?.segments ?? [])).toContain("7.0M/h");
     const dial = bigSpeedometer(view(), c, now).map(textOf);
-    expect(dial.at(-1)).toBe("58% a week · fine · safe 84% · last day");
+    expect(dial.at(-1)).toBe("7.0M tok/h · fine · safe 7.5M · last day");
   });
 
   test("the last 7 days where the day is not known", () => {
-    const v = view({ paceShare: share({ day: null }) });
+    const v = view({ rate: { ...view().rate, long: null } });
     expect(textOf(bigSpeedometer(v, c, now).at(-1) ?? [])).toEndWith("· last 7 days");
-    expect(textOf(speedometer(v, c, now))).toContain("67%/wk");
+    expect(textOf(speedometer(v, c, now))).toContain("6.0M/h");
   });
 });
 
@@ -228,11 +264,12 @@ describe("the forecast is held by the percentages alone", () => {
 
   test("unread transcripts and unmeasured token sizes hold nothing back", () => {
     for (const o of [{ usageReadTo: null }, { usageReadTo: now - 3 * H }, { usageSized: false }]) {
+      const read = "usageSized" in o;
       expect(forecastHeld(view(o), now)).toBe(false);
       const out = drawn(view(o));
       expect(out).toContain("switch in");
       expect(out).not.toContain("forecast returns");
-      expect(out).toMatch(/last 7 days .*67%/u);
+      expect(out).toMatch(read ? /last 7 days .*6\.0M/u : /SPEED +this Mac's use is not read yet/u);
     }
   });
 
@@ -245,7 +282,7 @@ describe("the forecast is held by the percentages alone", () => {
     expect(d.rate).toEqual({ short: null, long: null, week: null, weekHours: null, safe: null });
     const from = Math.floor((now - 3 * H) / H) * H;
     expect(d.unknownUse).toEqual([{ from, to: now }]);
-    expect(drawn(v)).not.toContain("this Mac       ");
+    expect(drawn(v)).not.toContain("tok/h");
     expect(drawn(v)).toContain(NO_DATA_MARK);
     expect(drawnView(view(), now)).toEqual(view());
   });
@@ -263,9 +300,9 @@ describe("the forecast is held by the percentages alone", () => {
       expect(forecastHeld(v, now)).toBe(true);
       const out = drawn(v);
       expect(out).toMatch(why);
-      expect(out).not.toMatch(/switch in|\bfine\b|safe \d|58%|67%/u);
+      expect(out).not.toMatch(/switch in|\bfine\b|safe \d/u);
       // This Mac's own rate was read.
-      expect(out).toContain("8.2M tok/h in the last 2 hours");
+      expect(out).toContain("last 2 hours   8.2M tok/h");
     }
   });
 
@@ -316,6 +353,18 @@ describe("tokens say once whose they are", () => {
 
 describe("the report's pool fields in the view", () => {
   const at = new Date(now).toISOString();
+
+  test("the speeds are the plain tokens the report sends, and the safe pace is in them", () => {
+    const report = warnReport();
+    const tokens = { short: 80e6, long: 70e6, week: 67e6 };
+    const burn = { ...report.burn, week: 6e6, pool: SHARE, reportedTo: at };
+    const v = viewOfReport({ ...report, burn: { ...burn, tokens } }, { vendor: "Claude" });
+    expect(v.rate).toMatchObject(tokens);
+    // 67M in a week of 67 %: a safe 84 % is 84M.
+    expect(textOf(speedometer(v, c, now))).toEndWith("70M/h  safe 84M");
+    const older = viewOfReport({ ...report, burn }, { vendor: "Claude" });
+    expect(older.rate.week).toBe(6e6);
+  });
 
   test("are decoded; without them the view has neither", () => {
     const report = warnReport();
