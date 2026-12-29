@@ -73,6 +73,42 @@ async function hasOllamaTagsShape(response: Response): Promise<boolean> {
   }
 }
 
+/** How many redirects inside one server a request follows. */
+const MAX_REDIRECTS = 5;
+
+/**
+ * `fetch` for a model named by its web address: a redirect is followed inside the
+ * address's own origin only. One to another origin gets no request, because the user
+ * chose the first server and the body is the conversation; the answer names it.
+ */
+export async function fetchWithinOrigin(url: string, init: RequestInit): Promise<Response> {
+  const { origin } = new URL(url);
+  let current = url;
+  for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status > 399 || !location) return response;
+    if (!URL.canParse(location, current)) return response;
+    const next = new URL(location, current);
+    await response.body?.cancel();
+    if (next.origin !== origin) {
+      return Response.json(
+        {
+          error: {
+            message: `${origin} redirects to ${next.origin}, another server, so nothing was sent there. If you trust it, name it in --model.`,
+          },
+        },
+        { status: 400 }
+      );
+    }
+    current = next.href;
+  }
+  return Response.json(
+    { error: { message: `${origin} redirected more than ${MAX_REDIRECTS} times.` } },
+    { status: 400 }
+  );
+}
+
 /** How long a placement is trusted before LM Studio is asked again (one `lms ps` costs about 250 ms). */
 const PLACEMENT_RECHECK_MS = 10_000;
 
@@ -118,8 +154,12 @@ export class LocalTransport implements ProviderTransport {
   /** Cached result of the Ollama-backend probe; undefined until first probed. */
   private _isOllamaBackend?: boolean;
 
+  /** The request client in place of `fetch`, for a raw URL only. */
+  readonly fetch?: ProviderTransport["fetch"];
+
   constructor(config: LocalProviderConfig, modelName: string, options?: { concurrency?: number }) {
     this.config = config;
+    if (config.name === CUSTOM_URL_PROVIDER) this.fetch = fetchWithinOrigin;
     if (config.name === "lmstudio") {
       const { model, device } = splitLMStudioDevice(modelName);
       this.modelName = model;
@@ -147,6 +187,10 @@ export class LocalTransport implements ProviderTransport {
 
   getEndpoint(): string {
     return `${this.config.baseUrl}${this.config.apiPath}`;
+  }
+
+  private probe(url: string, init: RequestInit): Promise<Response> {
+    return this.fetch ? this.fetch(url, init) : fetch(url, init);
   }
 
   /** A server URL for a message or a log: a raw URL by its origin, since its path can carry a credential. */
@@ -454,7 +498,7 @@ export class LocalTransport implements ProviderTransport {
     if (this._isOllamaBackend !== undefined) return this._isOllamaBackend;
 
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/tags`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/tags`, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -495,7 +539,7 @@ export class LocalTransport implements ProviderTransport {
     const healthUrl = `${this.config.baseUrl}/api/tags`;
     try {
       log(`[${this.displayName}] Trying health check: ${this.shown(healthUrl)}`);
-      const response = await fetch(healthUrl, {
+      const response = await this.probe(healthUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -529,7 +573,7 @@ export class LocalTransport implements ProviderTransport {
     const modelsUrl = this.modelsUrl();
     try {
       log(`[${this.displayName}] Trying health check: ${this.shown(modelsUrl)}`);
-      const response = await fetch(modelsUrl, {
+      const response = await this.probe(modelsUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(5000),
@@ -599,7 +643,7 @@ export class LocalTransport implements ProviderTransport {
   /** `max_model_len` of the model's row in the OpenAI models list, which vLLM states. */
   private async fetchListedContextWindow(): Promise<void> {
     try {
-      const response = await fetch(this.modelsUrl(), {
+      const response = await this.probe(this.modelsUrl(), {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(3000),
@@ -619,7 +663,7 @@ export class LocalTransport implements ProviderTransport {
 
   private async fetchOllamaContextWindow(): Promise<void> {
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/show`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/show`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await this.probeHeaders()) },
         body: JSON.stringify({ name: this.modelName }),
@@ -659,7 +703,7 @@ export class LocalTransport implements ProviderTransport {
 
   private async fetchLMStudioContextWindow(): Promise<void> {
     try {
-      const response = await fetch(`${this.config.baseUrl}/api/v0/models`, {
+      const response = await this.probe(`${this.config.baseUrl}/api/v0/models`, {
         method: "GET",
         headers: await this.probeHeaders(),
         signal: AbortSignal.timeout(3000),

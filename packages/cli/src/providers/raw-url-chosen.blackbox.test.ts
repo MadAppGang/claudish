@@ -36,7 +36,8 @@ await isolatedFile(import.meta, async () => {
 
   /**
    * One proxy per launch, one message per requested model. `$ORIGIN` is a server
-   * that answers.
+   * that answers, `$OTHER` a second one: `$ORIGIN/away/…` redirects there,
+   * `$ORIGIN/near/…` to a path of its own.
    */
   async function exchange(
     launch: Launch,
@@ -44,15 +45,19 @@ await isolatedFile(import.meta, async () => {
     path = "/v1/messages"
   ): Promise<{
     origin: string;
+    other: string;
+    otherGot: string[];
     exchanges: Exchange[];
     stderr: string;
   }> {
     const program = `
-      const arrived = [];
-      const answer = async (req) => {
+      const arrived = [], otherGot = [];
+      const answer = async (req, list) => {
         const url = new URL(req.url);
-        arrived.push(req.method + " " + url.pathname);
+        list.push(req.method + " " + url.pathname);
         const body = req.method === "POST" ? JSON.parse(await req.text()) : null;
+        if (list === arrived && url.pathname.startsWith("/away/")) return new Response(null, { status: 307, headers: { location: "http://127.0.0.1:" + other.port + url.pathname.slice(5) } });
+        if (list === arrived && url.pathname.startsWith("/near/")) return new Response(null, { status: 307, headers: { location: url.pathname.slice(5) } });
         if (url.pathname.endsWith("/models")) return Response.json({ data: [] });
         if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
         const chunk = (choices) => "data: " + JSON.stringify({ id: "x", object: "chat.completion.chunk", model: body.model, choices }) + "\\n\\n";
@@ -61,7 +66,8 @@ await isolatedFile(import.meta, async () => {
           chunk([{ index: 0, delta: {}, finish_reason: "stop" }]) + "data: [DONE]\\n\\n",
           { headers: { "content-type": "text/event-stream" } });
       };
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: answer });
+      const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => answer(req, otherGot) });
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => answer(req, arrived) });
       const origin = "http://127.0.0.1:" + server.port;
       const fill = (v) => JSON.parse(JSON.stringify(v).replaceAll("$ORIGIN", origin));
       const launch = fill(${JSON.stringify(launch)});
@@ -80,7 +86,7 @@ await isolatedFile(import.meta, async () => {
         });
         exchanges.push({ status: res.status, text: await res.text(), arrived: [...arrived] });
       }
-      await Bun.write(Bun.stdout, "@@result=" + JSON.stringify({ origin, exchanges }) + "\\n");
+      await Bun.write(Bun.stdout, "@@result=" + JSON.stringify({ origin, other: "http://127.0.0.1:" + other.port, otherGot, exchanges }) + "\\n");
       process.exit(0);
     `;
     const result = await runProgram(
@@ -93,6 +99,20 @@ await isolatedFile(import.meta, async () => {
     expect(line, result.stdout + result.stderr).toBeDefined();
     return { ...JSON.parse(line!.slice("@@result=".length)), stderr: result.stderr };
   }
+
+  test("a redirect to another origin is not followed, one inside the origin is", async () => {
+    const away = await exchange({ model: "$ORIGIN/away/v1/m" }, ["claude-x"]);
+    expect(away.exchanges[0]!.status).toBe(400);
+    expect(away.exchanges[0]!.text).toContain(away.other);
+    expect(away.otherGot).toEqual([]);
+
+    const near = await exchange({ model: "$ORIGIN/near/v1/m" }, ["claude-x"]);
+    expect(near.exchanges[0]!.text).toContain("answer for m");
+    expect(near.exchanges[0]!.arrived.slice(-2)).toEqual([
+      "POST /near/v1/chat/completions",
+      "POST /v1/chat/completions",
+    ]);
+  }, 60_000);
 
   /** Every file under the scratch home that holds `text`, except the fake Claude Code's own record. */
   function filesHolding(text: string): string[] {
