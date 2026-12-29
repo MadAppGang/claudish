@@ -254,14 +254,14 @@ function parseModelSpecWithoutMarkers(modelSpec: string): ParsedModel {
     // credential authority has no notion of where a model spec came from, so it cannot
     // deny a repo-chosen host on its own. The guarantee that a spec reaching here was not
     // chosen by an unreviewed checkout is enforced where a checkout can name a model:
-    //   - `dotenv-allowlist.ts`: its `.env`, and a model variable from the `env` of its
-    //     `.claude/settings.json`;
+    //   - `dotenv-allowlist.ts`: its `.env`, and every model variable of a claudish inside
+    //     Claude Code, which the `env` of its `.claude/settings.json` can set;
     //   - `project-models.ts`: a profile in its `.claudish.json`;
     //   - `routing-rules.ts`: a routing rule never routes here (the credential filter);
     //   - `proxy-server.ts`: the model of a request, which Claude Code also takes from a
     //     settings file, an agent, a command or a skill. Only an address the launch chose
     //     is served (`rawUrlKey`).
-    // An address must come from the shell, a flag, a `claudish serve` slot or the user's
+    // An address must come from the user's terminal, a flag, a `claudish serve` slot or the user's
     // own config.
     return {
       provider: CUSTOM_URL_PROVIDER,

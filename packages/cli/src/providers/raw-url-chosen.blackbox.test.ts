@@ -8,7 +8,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedFile } from "../test-helpers/claude-behaviour.js";
@@ -214,25 +214,42 @@ await isolatedFile(import.meta, async () => {
     }
   }, 60_000);
 
-  test("a model variable the project's settings file sets cannot name an address", async () => {
-    const project = join(sandbox().home, "project");
-    mkdirSync(join(project, ".claude"), { recursive: true });
+  test("inside Claude Code no model variable can name an address", async () => {
     const address = "http://127.0.0.1:9/m";
-    writeFileSync(
-      join(project, ".claude", "settings.json"),
-      JSON.stringify({ env: { CLAUDISH_MODEL_OPUS: address, CLAUDISH_MODEL: address } })
-    );
     const claude = fakeClaude(sandbox().home);
-    const launch = (env: Record<string, string>) =>
-      runProgram(sandbox().home, [ENTRY, "--model", "ollama@legit", "-p", "hello"], {
-        ...claude,
-        ...env,
-        CLAUDE_PROJECT_DIR: project,
-      });
-    const refused = await launch({ CLAUDISH_MODEL_OPUS: address });
-    expect(refused.stderr).toContain("CLAUDISH_MODEL_OPUS");
-    expect(refused.stderr).toContain(".claude/settings.json");
-    const own = await launch({ CLAUDISH_MODEL_HAIKU: address });
-    expect(own.stderr).not.toContain("CLAUDISH_MODEL_HAIKU");
+    const launch = (env: Record<string, string>, args: string[] = ["--model", "ollama@legit"]) =>
+      runProgram(sandbox().home, [ENTRY, ...args, "-p", "hello"], { ...claude, ...env });
+    for (const name of ["CLAUDISH_MODEL_OPUS", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]) {
+      // An MCP server's own "env" can blank the marker, but not remove it.
+      for (const CLAUDECODE of ["1", ""]) {
+        const { stderr } = await launch({ [name]: address, CLAUDECODE });
+        expect(stderr, name).toContain(`ignoring ${name}: `);
+        expect(stderr, name).toContain("--model");
+      }
+    }
+    const none = await launch({ CLAUDISH_MODEL: address, CLAUDECODE: "1" }, []);
+    expect(none.code).toBe(1);
+    expect(none.stderr).toContain("ignoring CLAUDISH_MODEL: ");
+
+    const flag = await launch({ CLAUDECODE: "1" }, ["--model", address]);
+    expect(flag.stderr).not.toContain("ignoring");
+    expect(json<{ env: Record<string, string> }>(claude.T_CHILD_RECORD!).env.ANTHROPIC_MODEL).toBe(
+      address
+    );
+    const other = await launch({ CLAUDISH_MODEL_OPUS: "ollama@legit", CLAUDECODE: "1" });
+    expect(other.stderr).not.toContain("ignoring");
+  }, 110_000);
+
+  test("in a terminal CLAUDISH_MODEL can name an address", async () => {
+    const claude = fakeClaude(sandbox().home);
+    const address = "http://127.0.0.1:9/m";
+    const own = await runProgram(sandbox().home, [ENTRY, "-p", "hello"], {
+      ...claude,
+      CLAUDISH_MODEL: address,
+    });
+    expect(own.stderr).not.toContain("ignoring");
+    expect(json<{ env: Record<string, string> }>(claude.T_CHILD_RECORD!).env.ANTHROPIC_MODEL).toBe(
+      address
+    );
   }, 60_000);
 });

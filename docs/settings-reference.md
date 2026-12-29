@@ -962,6 +962,9 @@ A web address is accepted directly as a model spec. The server must speak OpenAI
   `~/.claudish/config.json`, or a slot in the `--models` file of `claudish serve`. A project's
   `.claudish.json` (a profile or a routing rule), its `.env` and the `env` of its
   `.claude/settings.json` cannot.
+- Inside Claude Code (its Bash tool, a hook, an MCP server) claudish ignores a model variable that
+  names an address, and says so, because a project's settings can set one. Pass the address with
+  `--model` there. In a terminal `CLAUDISH_MODEL=http://…` works.
 - A request that names another address is refused and nothing is sent there. A project's
   `.claude/settings.json`, agent, command or skill can name a model, and so can a client of
   `claudish serve`. An address you type in `/model` looks the same to claudish, so it is refused

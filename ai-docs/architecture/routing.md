@@ -79,11 +79,13 @@ Claudish supports local models via:
   `.claude/settings.json`, an agent, a command and a skill all sent the conversation to the
   address before this check. `requestNamesModel` (MCP `run_prompt`) and `probeProxy` lift it, because
   their only client is claudish. A new proxy that serves Claude Code sets neither. A nested claudish
-  inherits the `env` of the project's `.claude/settings.json` from Claude Code:
-  `dropProjectSettingsAddresses` (`dotenv-allowlist.ts`) removes a model variable there that names an
-  address. The path before the model can carry a token, so messages, logs, `--probe` and Claude
+  inherits the `env` of the project's `.claude/settings.json` from Claude Code, and nothing in a
+  variable says who set it. So `dropAddressesInsideClaudeCode` (`dotenv-allowlist.ts`) removes every
+  model variable that names an address when `CLAUDECODE` is defined. Measured on 2.1.358: Claude Code
+  sets it to `1` for its Bash tool, a hook and an MCP server, and a settings `env` cannot change it.
+  The `env` of a server in `.mcp.json` can blank it, so a blank one counts. The path before the model can carry a token, so messages, logs, `--probe` and Claude
   Code's model name use `modelSpecForDisplay`, and `fetchWithinOrigin` (`transport/local.ts`)
-  follows no redirect to another origin
+  follows no redirect to another origin, or to one that is not `http(s)`
 
 Local APIs report `prompt_tokens` as the FULL conversation context on every request, not an
 increment — see `ai-docs/architecture/context-window.md`.

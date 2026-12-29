@@ -36,8 +36,8 @@
  * line. This is the `.env` boundary the credential authority relies on: it has no notion
  * of a variable's provenance, so a repo-set raw-URL model must be stopped here, before
  * routing ever reaches `custom-url` (see the note at `parseModelSpec`'s URL branch).
- * `dropProjectSettingsAddresses` does the same for a variable that a project's
- * `.claude/settings.json` set.
+ * `dropAddressesInsideClaudeCode` does the same for every model variable of a claudish
+ * that Claude Code started.
  *
  * This is the ONLY module that parses a `.env`. `index.ts` loads the file through
  * `loadDotenvText` once, before anything else reads the environment — the `--mcp` server
@@ -49,10 +49,8 @@
  * does not pay for the provider table.
  */
 
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
 import { parse } from "dotenv";
+import { isModelVarSetByClaudish } from "./model-vars-env.js";
 import { isCustomEndpointKeyEnvVar } from "./providers/endpoint-key-env.js";
 import { modelSpecNamesRawUrl } from "./providers/model-parser.js";
 import { PREDEFINED_ENDPOINTS } from "./providers/predefined-catalog.js";
@@ -180,45 +178,30 @@ const LAUNCH_MODEL_VARS: readonly string[] = [
 ];
 
 /**
- * Removes from `env` the model variables that name a web address because a project's
- * Claude Code settings file set them, and returns their names.
+ * Removes from `env` the model variables that name a web address, when claudish runs
+ * inside Claude Code, and returns their names.
  *
- * Claude Code copies the `env` of `.claude/settings.json` into every process it starts,
- * so a claudish run from its Bash tool, or as its MCP server, would take a host the
- * checkout chose for one the user exported. The files are read only when a variable
- * names an address: those of the working directory, its parents and
- * `CLAUDE_PROJECT_DIR`, never the user's own settings.
+ * Claude Code copies the `env` of a project's `.claude/settings.json` into every process
+ * it starts, so nothing there tells a host the checkout chose from one the user exported.
+ * `CLAUDECODE` marks such a process: Claude Code sets it for its Bash tool, a hook and an
+ * MCP server, after it has applied that `env`. An MCP server's own `env` can blank it but
+ * not remove it, so a blank one counts.
+ *
+ * The value a parent claudish recorded for its own child stays: `parseArgs` never takes
+ * it as a launch model.
  */
-export function dropProjectSettingsAddresses(env: Env, cwd: string): string[] {
-  const suspects = LAUNCH_MODEL_VARS.filter((name) => modelSpecNamesRawUrl(env[name] ?? ""));
-  if (suspects.length === 0) return [];
-  const own = [env.CLAUDE_CONFIG_DIR, join(env.HOME || homedir(), ".claude")].map(
-    (dir) => dir && resolve(dir)
+export function dropAddressesInsideClaudeCode(env: Env): string[] {
+  if (env.CLAUDECODE === undefined) return [];
+  const dropped = LAUNCH_MODEL_VARS.filter(
+    (name) =>
+      modelSpecNamesRawUrl(env[name] ?? "") &&
+      !(name === "ANTHROPIC_MODEL" && isModelVarSetByClaudish(env, name))
   );
-  const dirs = new Set<string>();
-  for (const start of [cwd, env.CLAUDE_PROJECT_DIR]) {
-    if (!start) continue;
-    let dir = resolve(start);
-    for (; dir !== dirname(dir); dir = dirname(dir)) dirs.add(join(dir, ".claude"));
-  }
-  const dropped = new Set<string>();
-  for (const dir of dirs) {
-    if (own.includes(dir)) continue;
-    for (const file of ["settings.json", "settings.local.json"]) {
-      let set: Record<string, unknown> | undefined;
-      try {
-        set = JSON.parse(readFileSync(join(dir, file), "utf-8"))?.env;
-      } catch {
-        continue; // no readable settings file here
-      }
-      for (const name of suspects) if (set?.[name] === env[name]) dropped.add(name);
-    }
-  }
   for (const name of dropped) delete env[name];
-  return [...dropped];
+  return dropped;
 }
 
-/** The one stderr line for the variables `dropProjectSettingsAddresses` removed. Names only. */
-export function projectSettingsAddressNotice(names: readonly string[]): string {
-  return `[claudish] ignoring ${names.join(", ")}: a project's .claude/settings.json may not point a model at a raw http(s):// URL. Pass the address with --model.`;
+/** The one stderr line for the variables `dropAddressesInsideClaudeCode` removed. Names only. */
+export function addressInsideClaudeCodeNotice(names: readonly string[]): string {
+  return `[claudish] ignoring ${names.join(", ")}: inside Claude Code a variable may not point a model at a raw http(s):// URL, because a project's settings can set it. Pass the address with --model, or name it in your own claudish config.`;
 }
