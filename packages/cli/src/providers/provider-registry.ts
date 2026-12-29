@@ -13,6 +13,7 @@ import {
   CUSTOM_URL_PROVIDER,
   hasProviderPrefix,
   isLocalProviderName,
+  modelSpecForDisplay,
   modelSpecNamesRawUrl,
   parseModelChain,
   parseModelSpec,
@@ -41,6 +42,8 @@ function resolveApiKey(envVar: string): string | undefined {
   // Config wins (set via `s` key in TUI). Env is fallback.
   return getApiKey(envVar) || process.env[envVar] || undefined;
 }
+
+export { modelSpecForDisplay } from "./model-parser.js";
 
 export interface LocalProvider {
   name: string;
@@ -217,6 +220,21 @@ export function parseUrlModel(modelId: string): UrlParsedModel | null {
     apiPath: `/${version}/chat/completions`,
     modelName,
   };
+}
+
+/** What two spellings of one address have in common: server, path and model. Null for no address. */
+export function rawUrlKey(spec: string): string | null {
+  const parsed = parseUrlModel(spec);
+  return parsed && JSON.stringify([parsed.baseUrl, parsed.apiPath, parsed.modelName]);
+}
+
+/**
+ * A `--model` value as a resume command prints it. An address whose path is not shown
+ * (`modelSpecForDisplay`) names another server without it, so it is not printed.
+ */
+export function modelSpecForResume(spec: string): string {
+  const shown = modelSpecForDisplay(spec);
+  return rawUrlKey(shown) === rawUrlKey(spec) ? shown : "<the same web address>";
 }
 
 /**

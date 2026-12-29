@@ -72,7 +72,11 @@ import {
   ensureEndpointsRegistered,
   getCustomEndpointResult,
 } from "./providers/endpoint-registration.js";
-import { modelSpecForMessage, parseModelSpec } from "./providers/model-parser.js";
+import {
+  modelSpecForDisplay,
+  modelSpecForMessage,
+  parseModelSpec,
+} from "./providers/model-parser.js";
 import {
   claudeSubscriptionSpecRefusal,
   nativeRouteFor,
@@ -759,7 +763,7 @@ export async function createProxyServer(
       return nativeHandler;
     }
     if (slotMatched && !options.quiet) {
-      logStderr(`[Serve] slot ${requestedModel} → ${target}`);
+      logStderr(`[Serve] slot ${requestedModel} → ${modelSpecForDisplay(target)}`);
     }
 
     try {

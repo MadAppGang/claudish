@@ -161,9 +161,14 @@ describe("routing and billing", () => {
   );
 
   test("a routing rule, which a project file can set, never routes to an address", async () => {
-    for (const entry of ["custom-url@http://user:PASSWORD-SECRET@h.test/m", "http://h.test/m"]) {
+    for (const entry of [
+      "custom-url@http://user:PASSWORD-SECRET@h.test/m",
+      "http://h.test/PATH-SECRET/v1/m",
+    ]) {
       const rules = { "some-model": [entry] };
-      expect((await route("some-model", rules)).kind).toBe("no-route");
+      const plan = await route("some-model", rules);
+      expect(plan.kind).toBe("no-route");
+      expect(JSON.stringify(plan)).not.toContain("SECRET");
       const [problem] = routingRuleProblems({ globalRules: {}, localRules: rules });
       const line = describeRoutingRuleProblem(problem!);
       expect(line).toContain("<a raw URL at http://h.test>");

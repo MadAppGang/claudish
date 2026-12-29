@@ -501,6 +501,16 @@ export function splitRawUrl(
   };
 }
 
+/**
+ * A model spec as the terminal, a log and Claude Code are shown it. A web address is
+ * its origin and its model, `http://host:port/<model>`: a path before the model can
+ * carry a credential. Every other spec is unchanged.
+ */
+export function modelSpecForDisplay(modelSpec: string): string {
+  const parts = splitRawUrl(modelSpec);
+  return parts ? `${parts.url.origin}/${parts.model.join("/")}` : modelSpec;
+}
+
 /** A model spec as a message or a log line may show it: each URL element by its origin only. */
 export function modelSpecForMessage(value: string): string {
   return parseModelChain(value)

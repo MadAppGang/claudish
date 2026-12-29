@@ -276,16 +276,19 @@ export function sanitizeMessage(msg: string): string {
   // 7. Strip IPv6 addresses in brackets
   s = s.replace(/\[[0-9a-fA-F:]{4,}\]/g, "<host>");
 
-  // 8. Strip non-public hostnames from URLs
-  s = s.replace(/https?:\/\/([a-zA-Z0-9.-]+)(:\d+)?/g, (match, host) => {
-    const lowerHost = host.toLowerCase();
-    for (const pub of KNOWN_PUBLIC_HOSTS) {
-      if (lowerHost === pub || lowerHost.endsWith(`.${pub}`)) {
-        return match; // Keep known public hosts intact
+  // 8. Strip non-public hostnames from URLs, with the path, which can carry a token
+  s = s.replace(
+    /https?:\/\/([a-zA-Z0-9.-]+|<host>)(:\d+|:<port>)?(\/[^\s"'`]*)?/g,
+    (match, host) => {
+      const lowerHost = host.toLowerCase();
+      for (const pub of KNOWN_PUBLIC_HOSTS) {
+        if (lowerHost === pub || lowerHost.endsWith(`.${pub}`)) {
+          return match; // Keep known public hosts intact
+        }
       }
+      return "https://<host>";
     }
-    return "https://<host>";
-  });
+  );
 
   // 9. Strip "Bearer ..." and "Authorization: ..." header values
   s = s.replace(/Bearer\s+[^\s"']+/gi, "Bearer <credential>");

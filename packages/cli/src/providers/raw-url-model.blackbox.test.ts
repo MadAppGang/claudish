@@ -232,6 +232,6 @@ await isolatedFile(import.meta, async () => {
     const { exchanges } = await exchange(["http://$OFF/v1/llama3.2"]);
     const [{ status, text }] = exchanges as [Exchange];
     expect(status).toBe(400);
-    expect(text).toMatch(/Cannot connect to Custom URL at http:\/\/127\.0\.0\.1:\d+\/v1\/models/);
+    expect(text).toMatch(/Cannot connect to Custom URL at http:\/\/127\.0\.0\.1:\d+\b/);
   }, 30_000);
 });

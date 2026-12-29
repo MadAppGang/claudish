@@ -78,7 +78,7 @@ import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
 import { localServerContextWindow } from "./providers/local-context-window.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
-import { isUnpricedServer, parseModelSpec } from "./providers/model-parser.js";
+import { isUnpricedServer, modelSpecForDisplay, parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
 import { getProviderByName } from "./providers/provider-definitions.js";
 import { route } from "./providers/routing-rules.js";
@@ -2801,10 +2801,11 @@ export function childModelVarsFor(
   config: ClaudishConfig
 ): Partial<Record<"ANTHROPIC_MODEL" | "ANTHROPIC_SMALL_FAST_MODEL", string>> {
   const modelId = childModelIdOf(config);
+  // An address is shown without its path: the proxy replaces the id with the launch model.
   const id =
     config.monitor || isAdvisorNativeSession(config)
       ? (config.claudeLaunchModel ?? modelId)
-      : modelId;
+      : modelId && modelSpecForDisplay(modelId);
   if (!id) return {};
   if ((config.modelListings?.length ?? 0) > 0) return { ANTHROPIC_MODEL: id };
   return { ANTHROPIC_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
@@ -3024,7 +3025,7 @@ export async function runClaudeWithProxy(
 
   // Environment variables for Claude Code
   // For display: show profile name before first request; token file model_name takes over after
-  const modelDisplayName = modelId || config.profile || "default";
+  const modelDisplayName = modelId ? modelSpecForDisplay(modelId) : config.profile || "default";
   // Resolved BEFORE the env literal so the "set by claudish" / "inherited from
   // your environment" distinction is recorded rather than lost in a spread. The
   // startup notice that reports it is printed by index.ts before this runs.

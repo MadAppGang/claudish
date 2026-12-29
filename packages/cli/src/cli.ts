@@ -71,6 +71,7 @@ import { ensureEndpointsRegistered } from "./providers/endpoint-registration.js"
 import { explainRouteSettled } from "./providers/explain-route-settled.js";
 import { describeMuseSigningSource } from "./providers/meta-muse/muse-credentials.js";
 import {
+  modelSpecForDisplay,
   parseListingEntry,
   parseModelChain,
   parseModelFlags,
@@ -1882,7 +1883,12 @@ async function probeModelRouting(
     // probed, so it has no target.
     const probed = chain.filter((link) => !link.notProbed);
     const targets = probeTargets(explanation).map((target, i) => ({ target, link: probed[i] }));
-    return { modelInput, explanation, chain, dropped, targets };
+    // Shown, never sent: a target keeps the whole address.
+    for (const link of chain) {
+      link.modelSpec = modelSpecForDisplay(link.modelSpec);
+      if (link.wireId) link.wireId = modelSpecForDisplay(link.wireId);
+    }
+    return { modelInput: modelSpecForDisplay(modelInput), explanation, chain, dropped, targets };
   }
 
   /**

@@ -1835,7 +1835,7 @@ async function applyCandidateFilters(
       cause: "no-credential",
       reason:
         skipped.length > 0
-          ? `No credentialed providers in chain for "${model}" (tried: ${skipped.join(", ")}).`
+          ? `No credentialed providers in chain for "${model}" (tried: ${skipped.map(modelSpecForMessage).join(", ")}).`
           : `No providers available for "${model}".`,
       hint: buildCredentialHint(model, skipped) ?? undefined,
     };

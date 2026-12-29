@@ -149,6 +149,11 @@ export class LocalTransport implements ProviderTransport {
     return `${this.config.baseUrl}${this.config.apiPath}`;
   }
 
+  /** A server URL for a message or a log: a raw URL by its origin, since its path can carry a credential. */
+  private shown(url: string): string {
+    return this.config.name === CUSTOM_URL_PROVIDER ? new URL(url).origin : url;
+  }
+
   /** The server's models list, beside its chat path. */
   private modelsUrl(): string {
     return `${this.config.baseUrl}${this.config.apiPath.replace(/\/chat\/completions$/, "/models")}`;
@@ -309,7 +314,7 @@ export class LocalTransport implements ProviderTransport {
         new Error(this.getConnectionErrorMessage(), {
           cause: this.lastProbeError,
         }),
-        { claudishEndpoint: this.lastProbeUrl ?? this.config.baseUrl }
+        { claudishEndpoint: this.shown(this.lastProbeUrl ?? this.config.baseUrl) }
       );
     }
 
@@ -459,7 +464,7 @@ export class LocalTransport implements ProviderTransport {
       this._isOllamaBackend = false;
     }
     log(
-      `[${this.displayName}] Ollama backend probe (${this.config.baseUrl}): ${this._isOllamaBackend}`
+      `[${this.displayName}] Ollama backend probe (${this.shown(this.config.baseUrl)}): ${this._isOllamaBackend}`
     );
     return this._isOllamaBackend;
   }
@@ -489,7 +494,7 @@ export class LocalTransport implements ProviderTransport {
     // Try Ollama-specific health check first
     const healthUrl = `${this.config.baseUrl}/api/tags`;
     try {
-      log(`[${this.displayName}] Trying health check: ${healthUrl}`);
+      log(`[${this.displayName}] Trying health check: ${this.shown(healthUrl)}`);
       const response = await fetch(healthUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
@@ -523,7 +528,7 @@ export class LocalTransport implements ProviderTransport {
     // Try generic OpenAI-compatible health check
     const modelsUrl = this.modelsUrl();
     try {
-      log(`[${this.displayName}] Trying health check: ${modelsUrl}`);
+      log(`[${this.displayName}] Trying health check: ${this.shown(modelsUrl)}`);
       const response = await fetch(modelsUrl, {
         method: "GET",
         headers: await this.probeHeaders(),
@@ -703,7 +708,7 @@ export class LocalTransport implements ProviderTransport {
       case "vllm":
         return `Cannot connect to vLLM at ${this.config.baseUrl}. Make sure vLLM server is running.`;
       default:
-        return `Cannot connect to ${this.displayName} at ${this.config.baseUrl}. Make sure the server is running.`;
+        return `Cannot connect to ${this.displayName} at ${this.shown(this.config.baseUrl)}. Make sure the server is running.`;
     }
   }
 }
