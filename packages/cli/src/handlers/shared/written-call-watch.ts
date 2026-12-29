@@ -175,7 +175,7 @@ export class CallWatch {
   private startOf(at: number, isFirst: boolean): Start {
     const { text } = this;
     const list = endOf(LIST_NAME, text, at);
-    if (list !== undefined) return list === text.length ? "open" : this.listAt(list - 1, false, 0);
+    if (list !== undefined) return list === text.length ? "open" : this.listAt(list - 1, true, 0);
     if (text[at] === "<" || endOf(WRAPPER, text, at) !== undefined) return this.tagAt(at, 0);
     const isOnLine = isFirstOnLine(text, at);
     if (isFirst && !isOnLine) return "none";

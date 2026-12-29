@@ -62,6 +62,8 @@ export const WRAPPERS = [
   ...["tools", "toolcall"],
 ];
 const WRAPPER = WRAPPERS.join("|");
+/** In these also an object with a name alone, or with a key that is not known, is a call. */
+const CALL_TAGS = new Set(["tool_call", "toolcall", "[tool_request]"]);
 /** The end of these, or of a part of a function. */
 const CLOSING = `</(?:function|parameter|${WRAPPER})>|\\[END_TOOL_REQUEST\\]`;
 /** What a chat template puts around calls is no word. */
@@ -339,7 +341,7 @@ class PlaceReader {
       let part: Reading | undefined;
       if (text[at] === "<" || this.tags.at(at)) part = this.readTag(at);
       else if (text[at] === "{" || text[at] === "[")
-        part = this.readJson(at, wrapper === "tool_call");
+        part = this.readJson(at, wrapper !== undefined && CALL_TAGS.has(wrapper));
       // Behind a call the fence ends a block around the wrapper.
       else if (wrapper && all.calls.length === 0 && endOf(BLOCK_START, text, at))
         part = this.readBlock(at);
@@ -436,14 +438,14 @@ class PlaceReader {
       return this.endOfOpened(start, isJson ? endOfParagraph(text, start) : endOfLine(text, start));
     }
     const value = parseJson(text.slice(start, end));
+    const hasTags = endOf(LIST_NAME, text, start) !== undefined;
     const calls: WrittenCall[] = [];
     for (const entry of entriesOf(value)) {
-      const call = this.callOf(entry, isTagged);
+      const call = this.callOf(entry, isTagged || hasTags);
       if (!call) return this.endOfOpened(start, end);
       calls.push(call);
     }
     if (calls.length === 0) return end;
-    const hasTags = endOf(LIST_NAME, text, start) !== undefined;
     return { start: hasTags ? start - "functools".length : start, end, calls, hasTags };
   }
 

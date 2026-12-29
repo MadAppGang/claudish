@@ -867,6 +867,13 @@ describe("other marks of vendors that say that calls follow", () => {
     ["<TOOLCALL>", `<TOOLCALL>${calls}</TOOLCALL>`, [LS, PWD]],
     ["functools", `functools${calls}`, [LS, PWD]],
     ["words before functools", `I look: functools[${J}]`, [LS]],
+    ["a name alone in <TOOLCALL>", `<TOOLCALL>[{"name":"Bash"}]</TOOLCALL>`, [["Bash", {}]]],
+    ["a name alone in functools", 'functools[{"name":"Bash"}]', [["Bash", {}]]],
+    [
+      "another key in [TOOL_REQUEST]",
+      `[TOOL_REQUEST]${J.replace("{", '{"why":1,')}[END_TOOL_REQUEST]`,
+      [LS],
+    ],
     ["an object of tool_calls", `{"tool_calls":${calls}}`, [LS, PWD]],
     ["a whole message", message({ tool_calls: [listed, listed] }), [LS, LS]],
     ["a message with empty content", message({ content: "", tool_calls: [listed] }), [LS]],
