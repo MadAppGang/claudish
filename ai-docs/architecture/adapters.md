@@ -661,7 +661,7 @@ Five properties are not obvious from the source and each one shipped as a defect
    prose swallowed everything up to the next `>`, so parameter names and ARGUMENT VALUES
    became the tool name. `TOOL_NAME_SHAPE` (`adapters/tool-name-utils.ts`) is the one
    definition; `hasExtractableFunctionTag` exists so the parser's text hold-back test cannot
-   drift from what the extractor accepts. Drift there withheld text that nothing later emitted.
+   drift from what the extractor accepts.
 4. **One place in the text is one call, however many patterns match it.** The patterns overlap:
    JSON in `<tool_call>` or in a code block is also a bare JSON call, so it was sent, and run,
    twice. `keepOneCallPerPlace` compares the SPANS of the readings and never name and arguments,
@@ -673,6 +673,23 @@ Five properties are not obvious from the source and each one shipped as a defect
    read "use the X tool with a=b" as a call ran `Bash {"command":"reboot"}` for "Do not use the
    Bash tool with command=reboot because it is dangerous.": the words of a warning and of an
    intent are the same. No narrower sentence rule separates them, so there is none.
+
+**The hold-back (`emitSplitContent`, `releaseHeld` in `openai-sse.ts`).** From the chunk in which
+the text so far matches the start of a call (`<function=NAME>`, `<tool_call>`, `{"name":"Bash"` and
+the like), text waits, so a call never shows as text and then runs. What became of the wait
+decides what the client gets:
+
+| The turn | Held text |
+|---|---|
+| no call read from the text and none from the provider, whatever the ending | sent in front of the ending; for a failure, in front of the `error` event |
+| the text reaches 1000 characters | sent with the new piece, and nothing waits any more. A call that is still read at the end was then also shown as text |
+| a call read from the text, also one that a failed ending suppresses | dropped, with the words around the call |
+| the provider sends a call of its own | dropped |
+
+Held text used to be dropped in every row, so "Models write <tool_call> around JSON." arrived as
+"Models write ". Thinking that arrives while text is held waits behind it: the text may still have
+to go out first, and a block cannot be inserted before one that is already on the wire. It does not
+count as activity, so the client gets pings meanwhile. It is never dropped.
 
 `TokenTracker.recordToolUse` re-checks the shape and buckets a failure under `malformed`.
 The map is written to `stats/*.json` and printed in the session summary, neither of which is

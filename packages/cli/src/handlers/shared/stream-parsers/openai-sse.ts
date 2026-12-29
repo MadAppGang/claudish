@@ -321,6 +321,35 @@ export function createStreamingResponseHandler(
           const thinkSplitter = createThinkTagSplitter();
 
           /**
+           * What the client has not got yet, in the order of the model: text that may
+           * be the start of a call, and thinking that came after it. Thinking waits
+           * too, because the held text may still have to go out in front of it. Always
+           * empty once the provider has sent a call of its own.
+           */
+          let held: { kind: "text" | "thinking"; payload: string }[] = [];
+
+          /** Send what is held. Without `withText` its text is (part of) a call, and is dropped. */
+          const releaseHeld = (withText: boolean): void => {
+            const pieces = held;
+            held = [];
+            for (const { kind, payload } of pieces) {
+              if (kind === "thinking") writer.append(writer.openThinking(), payload);
+              else if (withText) writer.append(writer.openText(), payload);
+            }
+          };
+
+          const emitThinking = (thinking: string): void => {
+            if (held.length > 0) {
+              held.push({ kind: "thinking", payload: thinking });
+              return;
+            }
+            // Only thinking that goes out counts as activity: while it waits, the
+            // client gets pings instead.
+            state.lastActivity = Date.now();
+            writer.append(writer.openThinking(), thinking);
+          };
+
+          /**
            * Route one splitter result to its blocks.
            *
            * Shared by the streaming path and by `finalize()`'s flush, so a fragment
@@ -330,9 +359,7 @@ export function createStreamingResponseHandler(
            * rest of.
            */
           const emitSplitContent = ({ thinking, text }: ThinkSplit): void => {
-            if (thinking) {
-              writer.append(writer.openThinking(), thinking);
-            }
+            if (thinking) emitThinking(thinking);
             if (!text) return;
 
             // Accumulate text for potential tool call extraction
@@ -342,9 +369,8 @@ export function createStreamingResponseHandler(
             // Only hold back for patterns we can actually parse (XML, JSON)
             const hasStructuredToolPattern =
               // Qwen XML-style: <function=ToolName>. Same shape the
-              // extractor accepts, so text held back here is always text
-              // the extractor can act on. A looser test here withheld
-              // text that nothing later emitted.
+              // extractor accepts, so text does not wait for a call the
+              // extractor could never read.
               hasExtractableFunctionTag(state.accumulatedText) ||
               // JSON tool call in text: {"name": "Task", "arguments":
               /\{\s*"(?:name|tool)"\s*:\s*"(?:Task|Read|Write|Edit|Bash|Grep|Glob)"/i.test(
@@ -361,9 +387,13 @@ export function createStreamingResponseHandler(
               log(
                 `[Streaming] Text held back (structured tool pattern): ${state.accumulatedText.length} chars accumulated`
               );
+              // Beside a call of the provider's own no text is read as a call, and
+              // text that looks like one is dropped.
+              if (state.tools.size === 0) held.push({ kind: "text", payload: text });
               return;
             }
 
+            releaseHeld(true);
             writer.append(writer.openText(), text);
           };
 
@@ -576,6 +606,11 @@ export function createStreamingResponseHandler(
               // existed — but that partial is exactly the case the client-side
               // measurement covers.
               const emitToolCalls = ending !== "failure";
+
+              // No call came of the held text, so it is the model's words, also in
+              // front of an error. The text of a call is not, even when the call
+              // itself is suppressed.
+              releaseHeld(textToolCalls.length === 0);
 
               if (textToolCalls.length > 0 && !emitToolCalls) {
                 log(
@@ -903,12 +938,11 @@ export function createStreamingResponseHandler(
                       // providers whose chat template opens `<think>` server-side and
                       // leaks the bare close into the content.
                       thinkSplitter.disarmOpen();
-                      state.lastActivity = Date.now();
                       // Reasoning arriving AFTER text used to open a thinking block
                       // while the text block was still open — two open blocks, which
                       // Anthropic's wire does not allow. `openThinking` closes the
                       // text block first. That difference is the point of this change.
-                      writer.append(writer.openThinking(), reasoningText);
+                      emitThinking(reasoningText);
                     }
 
                     // Handle text content
@@ -976,6 +1010,8 @@ export function createStreamingResponseHandler(
                           // in silence.
                           const restoredName = toolNameMap?.get(accumulatedName) || accumulatedName;
                           if (!t) {
+                            // Before the index is reserved: held thinking came first.
+                            releaseHeld(false);
                             // The hand-written "close thinking, then close text"
                             // pair that used to stand here is `openTool`'s job now.
                             t = {
