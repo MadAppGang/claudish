@@ -28,6 +28,10 @@
  *          today's path (nominal first)
  *   H8  6 — never the LAST rung, unless CLAUDISH_FAILOVER_WALK_HOLD_LAST=1
  *   H9  7 — no failure state; a session under an ARMED cascade never reads it
+ *   H9b 7 — #2102: a session that IS held (on a step that is NOT the
+ *          cascade's first) stops reading the hold the moment its role is
+ *          ARMED — and the step that serves it is the armed cascade's own
+ *          first step, not the held one
  *   H10 8 — announced like a walk: the `[Failover] WALK-HOLD <role>` line and
  *          the notice that names the serving step
  *   H11 9 — excluded: no session, the liveness probe, x-claudish-no-failover
@@ -56,7 +60,7 @@ import {
   resetFailoverForTests,
   setRoleNominalResolver,
 } from "./fork/failover.js";
-import { resetWalkHoldForTests } from "./fork/walk-hold.js";
+import { readWalkHold, resetWalkHoldForTests } from "./fork/walk-hold.js";
 import { resetOverflowCapsForTests } from "./handlers/shared/context-overflow.js";
 import { createProxyServer } from "./proxy-server.js";
 import { sandboxedHomePath } from "./test-support/sandboxed-home-path.js";
@@ -212,20 +216,22 @@ const WALK_ENV = {
 } as Record<string, string>;
 
 const SONNET_NOMINAL = "nom-ep@fake-nom";
-const bucketOfNominal = () => {
-  const nb = classifyNominalBucket(SONNET_NOMINAL, () => false);
+const bucketOfNominal = (nominal: string = SONNET_NOMINAL): string => {
+  const nb = classifyNominalBucket(nominal, () => false);
   if (!("bucket" in nb))
     throw new Error("route test: custom-endpoint nominal must classify to a bucket");
   return nb.bucket;
 };
 
-/** The cascade under test — one step (s0) or two (s0→s1). */
+/** The cascade under test — one step (s0) or two (s0→s1). `nominal` is the
+ *  role's nominal (H9b: one that SHARES a step's bucket). */
 function resetWalk(
   extra: Record<string, string> = {},
-  steps = "s0-ep@fake-s0>s1-ep@fake-s1"
+  steps = "s0-ep@fake-s0>s1-ep@fake-s1",
+  nominal: string = SONNET_NOMINAL
 ): void {
   resetFailoverForTests({ ...WALK_ENV, CLAUDISH_FAILOVER_SONNET: steps, ...extra });
-  setRoleNominalResolver((r) => (r === "sonnet" ? SONNET_NOMINAL : undefined));
+  setRoleNominalResolver((r) => (r === "sonnet" ? nominal : undefined));
 }
 
 function writeTestConfig(extra: Record<string, unknown> = {}): void {
@@ -242,6 +248,7 @@ function writeTestConfig(extra: Record<string, unknown> = {}): void {
         "nom-ep": ep("nm"),
         "s0-ep": ep("s0"),
         "s1-ep": ep("s1"),
+        "s2-ep": ep("s2"),
       },
       ...extra,
     }),
@@ -558,6 +565,52 @@ describe("#2075 — the walk hold: a served session keeps its step while the nom
     await postMessage("claude-sonnet-5", { session: "sess-armed" });
     await postMessage("claude-sonnet-5", { session: "sess-armed" });
     expect(failoverLog.some((l) => l.includes("[Failover] WALK-HOLD "))).toBe(false);
+  }, 30_000);
+
+  test("H9b (#2102): a HELD session stops reading the hold the moment its role is ARMED", async () => {
+    // H9 arms a session that was never held, so there is no hold to refuse.
+    // Here the session IS held first — on a step that is NOT the cascade's
+    // first, so the two paths are told apart by WHO SERVES: the nominal
+    // shares step 0's bucket (it is the s0 endpoint), so the walk skips
+    // step 0 (#348) and lands on step 1; a third step keeps step 1 off the
+    // last rung, where no hold is written (H8).
+    const NOMINAL_ON_S0 = "s0-ep@fake-nom";
+    const CASCADE = "s0-ep@fake-s0>s1-ep@fake-s1>s2-ep@fake-s2";
+    await spin({ sonnet: NOMINAL_ON_S0 });
+    resetWalk({}, CASCADE, NOMINAL_ON_S0);
+    process.env.CLAUDISH_FAILOVER_WALK_HOLD_MS = "60000";
+    endpointStatus.s0 = 529; // the nominal refuses
+    const r1 = await postMessage("claude-sonnet-5", { session: "sess-held" });
+    expect(r1.status).toBe(200);
+    expect(calls.s0).toBe(1); // the nominal attempt
+    expect(calls.s1).toBe(1); // the walk landed on step 1
+    endpointStatus.s0 = 200;
+    // Held: the next request goes straight to the step that served it.
+    const r2 = await postMessage("claude-sonnet-5", { session: "sess-held" });
+    expect(r2.status).toBe(200);
+    await r2.text();
+    expect(
+      failoverLog.some(
+        (l) => l.includes("[Failover] WALK-HOLD sonnet") && l.includes("s1-ep@fake-s1 (step 1)")
+      )
+    ).toBe(true);
+    expect(calls.s1).toBe(2);
+    expect(calls.s0).toBe(1);
+    // The role is ARMED — and the hold is NOT reset: the arm and the hold
+    // live in different stores (the hold in `walk-hold.ts`, the arm in
+    // `failover.ts`), so this is exactly the state the guard arbitrates.
+    failoverLog = [];
+    resetWalk({ CLAUDISH_FAILOVER_ACTIVE: "sonnet" }, CASCADE, NOMINAL_ON_S0);
+    expect(isFailoverActive("sonnet")).toBe(true);
+    expect(readWalkHold("sonnet", bucketOfNominal(NOMINAL_ON_S0), "sess-held")).not.toBeNull();
+    const r3 = await postMessage("claude-sonnet-5", { session: "sess-held" });
+    expect(r3.status).toBe(200);
+    await r3.text();
+    // No hold was read: the armed cascade substitutes on its own, from ITS
+    // first step.
+    expect(failoverLog.some((l) => l.includes("WALK-HOLD"))).toBe(false);
+    expect(calls.s1).toBe(2); // the HELD step did not serve
+    expect(calls.s0).toBe(2); // the armed cascade's first step did
   }, 30_000);
 
   test("H10: announced like a walk — the WALK-HOLD line and the notice naming the serving step", async () => {

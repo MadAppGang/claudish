@@ -1018,6 +1018,29 @@ describe("#2052 — a request in flight across a relay mode change still writes 
     expect(lines[0]).toMatchObject({ relay: "local", status: "ok", final: true, model_req: MODEL });
   });
 
+  test("#2102 — the same fall-through on /v1/chat/completions writes its locally served line, relay local", async () => {
+    // The admission stamp is a SECOND call site, on the translated ingress.
+    // Without this pin, removing that one call left the whole file green: the
+    // line was still written (the OpenAI ingress's own ledger pin above stays
+    // true) — only its PLANE was wrong, read at the write instead of stamped
+    // at the admission.
+    hopAnswer = healthySSE;
+    const port = await spinRelay(true);
+    const answer = await ask(port, { route: "/v1/chat/completions" });
+
+    expect(forwards.length).toBeGreaterThan(0);
+    expect(answer.status).toBe(200);
+    expect(answer.text).toContain("Hello from the local hop.");
+    const lines = await ledgerLines(1);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      relay: "local",
+      status: "ok",
+      final: true,
+      model_req: MODEL,
+    });
+  });
+
   test("a NOMINAL forward the hub answers writes NO line on the seat — the hub captures, never a duplicate", async () => {
     hubAnswer = () =>
       new Response(
