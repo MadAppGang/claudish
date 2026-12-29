@@ -820,6 +820,16 @@ describe("the words around a call that runs reach the client, in their order", (
     ]);
   });
 
+  it("with thinking behind a call, before the next one", async () => {
+    expect(
+      await blocks([
+        { content: T },
+        { reasoning_content: "Now the second." },
+        { content: `\n${inTag(json("pwd"))}` },
+      ])
+    ).toEqual([ls, ["thinking", "Now the second."], pwd]);
+  });
+
   it("when the answer is so long that its text is out before its end", async () => {
     const long = `${"word ".repeat(300)}\n`;
     expect(await blocks([{ content: long }, { content: `${T}\nBye` }])).toEqual([

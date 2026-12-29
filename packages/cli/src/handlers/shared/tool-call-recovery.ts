@@ -219,6 +219,7 @@ export function putCallsInPlace(
   let at = textLength - held.filter(isText).reduce((sum, { payload }) => sum + payload.length, 0);
   for (const piece of held) {
     if (!isText(piece)) {
+      addCallsBefore(at);
       endWords();
       pieces.push(piece);
       continue;
