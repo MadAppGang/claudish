@@ -1073,6 +1073,64 @@ describe("a value that ends in a code block that is still open is not clear", ()
   ]);
 });
 
+describe("a </tool_call> in a value without closing tags", () => {
+  const bash = "<function=Bash>\n<parameter=command>\n";
+  const write = "<function=Write>\n<parameter=file_path>/a.md\n<parameter=content>";
+  const doc = "A call ends with\n</tool_call>\nThen the client answers.";
+  const script = "cat > t.txt <<E\nhi\n</tool_call>\nE\nls";
+  eachRuns([
+    [
+      "is a part of it when the value is closed behind it",
+      `${bash}${script}\n</parameter>\n</function>`,
+      [["Bash", { command: script }]],
+    ],
+    [
+      "leaves a whole call behind it alone",
+      `<tool_call>\n${bash}${script}\n</tool_call>\n${T}`,
+      [LS],
+    ],
+    [
+      "is a part of it when words follow",
+      write + doc,
+      [["Write", { file_path: "/a.md", content: doc }]],
+    ],
+    ["is a part of a command", bash + script, [["Bash", { command: script }]]],
+    [
+      "</tool_calls> is too",
+      bash + script.replace("_call", "_calls"),
+      [["Bash", { command: script.replace("_call", "_calls") }]],
+    ],
+    [
+      "ends it at the end of the answer",
+      `${bash}ls\n</tool_call>\n`,
+      [["Bash", { command: "ls" }]],
+    ],
+    [
+      "ends it in front of the next call",
+      `${bash}ls\n</tool_call>\n${T}`,
+      [["Bash", { command: "ls" }], LS],
+    ],
+    [
+      "ends it when its opening tag is there",
+      `<tool_call>\n${bash}ls\n</tool_call>\nI wait.`,
+      [["Bash", { command: "ls" }]],
+    ],
+  ]);
+  eachIsText([
+    ["one more follows", `${write}${doc}\n</tool_call>`],
+    ["one more follows a tag that was opened", `<tool_call>\n${bash}${script}\n</tool_call>`],
+    ["one more of another kind", `${bash}${script}\n</tool_calls>`],
+    ["</function> follows", `${bash}${script}\n</function>`],
+  ]);
+});
+
+it("reads a row of closing tags once", () => {
+  const before = process.cpuUsage();
+  for (const text of ["</tool_call>\n".repeat(20_000), T + "\n</tool_call>".repeat(20_000)])
+    read(text);
+  expect(process.cpuUsage(before).user / 1000).toBeLessThan(700);
+}, 30_000);
+
 describe("a value that has no closing tag", () => {
   const open = "<function=Write><parameter=file_path>/a.md\n<parameter=content>Doc";
   const doc: Call = ["Write", { file_path: "/a.md", content: "Doc" }];

@@ -756,6 +756,10 @@ text: a command that writes `</parameter></function>` into a file would be cut i
 when a code block is still open where the call ends and a fence follows behind it: the end was an
 example in that block. A block without an end stops where a function ends that began before it.
 
+A value without its own closing tag goes on over a `</tool_call>` that was never opened when words
+follow that, up to the next call or the end of the text. When one more closing tag follows, the end is
+not clear, and it is text. The same holds behind a value that a `</tool_call>` with its partner ends.
+
 **The time is linear** for repeated marks, up to about half a second for 400 KB. Only backticks in runs of
 always another length grow faster, 0.14 s for 400 KB. The partners of all brackets and all tags are
 found twice for the text (`endsOfBrackets`, `Tags`): once to find the parts, once within them. A new
@@ -775,6 +779,8 @@ quadratic, and a model that repeats one half call reaches that.
   backticks follow in the paragraph.
 - Unknown keys beside a call are allowed in `<tool_call>`, `<TOOLCALL>`, `[TOOL_REQUEST]` and
   `functools`, and make text of the same JSON in a code block or without tags.
+- With a `</tool_call>` in such a value that the tag around the call pairs with, and no more closing
+  tag behind it, the value ends there: the words behind it are shown.
 - An example in the last value of a function without closing tags runs, when it begins a line:
   `<function=Write><parameter=content>Doc⏎<tool_call>…` is a Write of "Doc" and a call.
 - Calls without closing tags that are text, though their arguments can be guessed: one behind an

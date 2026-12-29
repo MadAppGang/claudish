@@ -34,10 +34,10 @@ export interface Place {
   hasTags: boolean;
   /**
    * Nothing in the value of a parameter is escaped, so a closing tag that comes later can be the
-   * real end of a value: any closing tag when the value has none of its own, else only the whole end
-   * of a function, or one more parameter.
+   * real end of a value: any closing tag when the value has none of its own, also one of a wrapper
+   * when that is what ends it, else only the whole end of a function, or one more parameter.
    */
-  endsAt?: "tag" | "function";
+  endsAt?: "wrapper" | "tag" | "function";
   /** Where a value begins that nothing closes before the next call. */
   openValue?: number;
   /** What ends that value is the tag of a function that does not run. */
@@ -228,7 +228,9 @@ class PlaceReader {
     const { text, places } = this;
     const marks = /[<{[`~]/g;
     /** The last sign of each kind that a value goes on up to there. */
-    const strays = { tag: -1, function: -1, fence: -1 };
+    const strays = { wrapper: -1, tag: -1, function: -1, fence: -1 };
+    /** Behind the last call there are no words up to here. */
+    let wordlessTo = 0;
     /** Whether the parameters that follow belong to a function that is no call. */
     let isInOther = false;
     for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
@@ -239,7 +241,13 @@ class PlaceReader {
         if (endOf(BARE_FENCE, text, start) && isFirstOnLine(text, start)) strays.fence = start;
         if (found === text.length && endOfOuterFunction(text, start) !== undefined)
           strays.function = start;
-        if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
+        if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.wrapper = strays.tag = start;
+        // Directly behind a call it is the end of that.
+        else if (endOf(WRAPPER_END, text, start)) {
+          const from = Math.max(wordlessTo, places[places.length - 1]?.end ?? 0);
+          if (isWordless(text.slice(from, start))) wordlessTo = found;
+          else strays.wrapper = start;
+        }
         if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
         if (endOf(/<function=/iy, text, start)) {
           isInOther = true;
@@ -360,7 +368,8 @@ class PlaceReader {
         part = this.readBlock(at);
       if (part === undefined || typeof part === "number") return all;
       all.calls.push(...part.calls);
-      if (all.endsAt !== "tag") all.endsAt = part.endsAt ?? all.endsAt;
+      if (part.endsAt === "wrapper" || all.endsAt === undefined || all.endsAt === "function")
+        all.endsAt = part.endsAt ?? all.endsAt;
       all.openValue = part.openValue;
       all.end = part.end;
       at = endOf(BETWEEN_CALLS, text, all.end) ?? all.end;
@@ -407,7 +416,9 @@ class PlaceReader {
       const end = endOf(FUNCTION_END, text, read.end);
       const place: Place = { start, end: end ?? read.end, calls: [call], hasTags: true };
       if (read.isClosed) return { ...place, endsAt: "function" };
-      return { ...place, endsAt: "tag", openValue: end === undefined ? body + 1 : undefined };
+      const isInWrapper = endOf(WRAPPER_END, text, read.end) !== undefined;
+      const openValue = end === undefined ? body + 1 : undefined;
+      return { ...place, endsAt: isInWrapper ? "wrapper" : "tag", openValue };
     }
     // The call behind a value whose end is not clear can be a part of it.
     if (tag.closedAt !== undefined && endOf(PARAMETER, text, body))
@@ -676,6 +687,8 @@ interface Tag {
   end: number;
   /** Behind its closing tag. */
   closedAt?: number;
+  /** A closing tag whose opening tag is there. */
+  isPartner?: boolean;
   isWrapper: boolean;
 }
 
@@ -729,7 +742,10 @@ class Tags {
       }
       if (opening !== undefined) {
         const opener = open.get(opening)?.pop();
-        if (opener) opener.closedAt = end;
+        if (opener) {
+          opener.closedAt = end;
+          tag.isPartner = true;
+        }
       } else {
         this.openers.set(start, tag);
         addTo(open, kind, tag);
@@ -803,14 +819,24 @@ class Tags {
     return undefined;
   }
 
+  /** Whether this closes a wrapper that was never opened, and words follow it. */
+  private isInValue(tag: number): boolean {
+    const { kind, end, isPartner } = this.ofCalls[tag] ?? {};
+    if (end === undefined || isPartner || !/^\/(?!function|parameter)/.test(kind ?? ""))
+      return false;
+    return !isWordless(this.text.slice(end, this.ofCalls[tag + 1]?.start));
+  }
+
   /** Each value ends at the next tag. Another call begins on a line of its own. */
   private readOpen(first: number, values: Fields): Parameters | undefined {
     const { ofCalls, text } = this;
     let next = first;
     while (ofCalls[next]?.kind === "parameter") {
-      if (!this.addValue(values, next, ofCalls[next + 1]?.start ?? text.length)) return undefined;
-      next++;
+      const last = next++;
+      if (this.isInValue(next)) next++;
+      if (!this.addValue(values, last, ofCalls[next]?.start ?? text.length)) return undefined;
     }
+    if (this.isInValue(next - 1) && ofCalls[next]?.kind[0] === "/") return undefined;
     for (let i = next; i < ofCalls.length && ofCalls[i].kind !== "function"; i++) {
       if (ofCalls[i].kind === "/parameter") return undefined;
     }
