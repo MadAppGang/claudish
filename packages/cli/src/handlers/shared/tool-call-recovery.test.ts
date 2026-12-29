@@ -257,7 +257,7 @@ describe("extractToolCallsFromText: one place gives one call", () => {
   });
 
   it("does not run an advertised call that is a part of a call to an unadvertised tool", () => {
-    expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([]);
+    expect(calls(`The form:\n<function=example><parameter=p>v\n${LS}`)).toEqual([]);
     expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([]);
   });
 });

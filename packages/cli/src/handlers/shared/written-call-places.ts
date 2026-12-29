@@ -4,11 +4,12 @@
  * The words around a call can warn against it, and a call inside of something else is a part of
  * that. So a call counts only when it stands apart, and in doubt it is text:
  *
- * - Nothing in other JSON, well formed or not, or in an unknown function is a call. A list of
- *   nothing but calls is still calls.
+ * - Nothing between two brackets or two tags is a call, whatever else is there. A list of nothing
+ *   but calls, and a tag that only says that calls follow, are still calls. A bracket or another
+ *   form of a call that was cut off reaches to the next empty line.
  * - JSON without tags has its lines to itself, or shares them only with other calls.
  * - Tags can have words before them on their line, but none behind them. A function whose value has
- *   no closing tag takes all that follows, so it has to begin its line.
+ *   no end takes all that follows, so it has to begin its line.
  * - A code block counts when it is JSON or has no named language, and holds nothing but calls.
  * - Nothing in inline code is a call, and the definition of a tool is none.
  *
@@ -44,22 +45,29 @@ export interface Place {
 /** What begins at a mark: a place of calls, or else where the text goes on behind it. */
 type Reading = Place | number;
 
-const BLOCK_START = /```[^\S\n]*(?:json)?\s*/iy;
-/** A fence with a language in front of the end begins another block. */
-const BLOCK_END = /````*(?![^\S\n]*[a-z])|$/iy;
-/** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
-const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
-const TOOL_CALL = /<tool_call>\s*/iy;
-const TOOL_CALL_END = /\s*<\/tool_call>/iy;
-const FUNCTION = /<function=([^<>\s]{0,256})>/iy;
-const FUNCTION_END = /\s*(?:<\/function>(?:\s*<\/tool_call>)?|<\/tool_call>)/iy;
+/** Takes a name as the model wrote it, and gives the name of the tool when there is one. */
+type ToolOf = (name: string) => string | undefined;
+
+/** Tags that only say that calls follow. */
+const WRAPPER = "tool_calls?|function_calls?|tools";
+const LINE_START = /(?<=^[^\S\n]*)/my;
+/** A closing tag too many is no word. */
+const LINE_END = new RegExp(`(?:[^\\S\\n]|</(?:function|parameter|${WRAPPER})>)*(?:\\n|$)`, "iy");
+const BETWEEN_CALLS = /[\s,]*/y;
+const WRAPPER_END = new RegExp(`\\s*</(?:${WRAPPER})>`, "iy");
+const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
 const PARAMETER = /<parameter=/iy;
 const SPACES = /\s*/y;
-const BETWEEN_CALLS = /[\s,]*/y;
-/** A closing tag too many is no word. */
-const LINE_END = /(?:[^\S\n]|<\/(?:function|parameter|tool_call)>)*(?:\n|$)/iy;
-/** Other brackets are prose or code. */
-const JSON_START = /\{\s*(?:"(?:[^"\\\n]|\\.)*"\s*:|\})|\[\s*(?:["{[\]\d]|-\d|true|false|null)/y;
+/** What makes a function tag something else than a call without arguments. */
+const OTHER_BODY = /[{[]|<(?!function=|tool_call>)/iy;
+
+const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
+/** A fence with a language in front of the end begins another block. */
+const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
+/** Where a block can begin: a mark of a list or a quote makes it a part of that. */
+const BLOCK_LINE = /(?<=^(?:[^\S\n]|[-*+>]|\d+[.)])*)/my;
+/** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
+const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
 const ARGUMENT_KEYS = ["arguments", "input", "parameters", "tool_input"];
 const CALL_KEYS = new Set([
@@ -74,22 +82,16 @@ function endOf(pattern: RegExp, text: string, at: number): number | undefined {
   return pattern.test(text) ? pattern.lastIndex : undefined;
 }
 
-/**
- * The places of the calls that run, in their order. `toolOf` takes a name as the model wrote it and
- * gives the name of the tool, or undefined when there is none.
- */
+/** The places of the calls that run, in their order. */
 export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
   return standingApart(text, new PlaceReader(text, toolOf).readAll());
 }
 
-type ToolOf = (name: string) => string | undefined;
-
 /** The places that share their lines only with each other, but for words before a tag. */
 function standingApart(text: string, places: Place[]): Place[] {
-  const isTogether = (one: Place, next: Place) => {
-    const between = text.slice(one.end, next.start);
-    return /^[\s,]*$/.test(between) && (between.includes(",") || !between.includes("\n"));
-  };
+  const isTogether = (one: Place, next: Place) =>
+    endOf(BETWEEN_CALLS, text, one.end) === next.start &&
+    /,|^[^\n]*$/.test(text.slice(one.end, next.start));
   const apart: Place[] = [];
   for (let from = 0; from < places.length; ) {
     let to = from + 1;
@@ -98,7 +100,7 @@ function standingApart(text: string, places: Place[]): Place[] {
     from = to;
     if (endOf(LINE_END, text, places[to - 1].end) === undefined) continue;
     if (isFirstOnLine(text, group[0].start)) apart.push(...group);
-    else if (group.every(({ endsAt }) => endsAt !== "tag")) {
+    else if (group.every(({ openValue }) => openValue === undefined)) {
       const first = group.findIndex(({ hasTags }) => hasTags);
       if (first >= 0) apart.push(...group.slice(first));
     }
@@ -107,24 +109,28 @@ function standingApart(text: string, places: Place[]): Place[] {
 }
 
 function isFirstOnLine(text: string, start: number): boolean {
-  let at = start;
-  while (at > 0 && text[at - 1] !== "\n" && text[at - 1].trim() === "") at--;
-  return at === 0 || text[at - 1] === "\n";
+  return endOf(LINE_START, text, start) !== undefined;
 }
 
 class PlaceReader {
   private readonly places: Place[] = [];
+  private readonly brackets: Map<number, number | undefined>;
+  private readonly tags: Tags;
   /** Marks of inline code in this paragraph, by their length, with how many places are before. */
   private readonly inline = new Map<number, number>();
   private lastMarks = 0;
   /** The end of the last value that nothing closes. */
   private valueEnd = -1;
-  private allTags?: Tags;
+  /** How many wrappers are around the place that is read. */
+  private depth = 0;
 
   constructor(
     private readonly text: string,
     private readonly toolOf: ToolOf
-  ) {}
+  ) {
+    this.brackets = endsOfBrackets(text);
+    this.tags = new Tags(text);
+  }
 
   readAll(): Place[] {
     const { text, places } = this;
@@ -134,19 +140,20 @@ class PlaceReader {
     for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
       const start = mark.index;
       const found = this.read(start);
-      if (typeof found !== "number") {
+      if (typeof found === "number") {
+        marks.lastIndex = found;
+        if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
+        if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
+      } else if (found.openValue === undefined) {
         marks.lastIndex = found.end;
-        if (start < this.valueEnd) continue;
-        places.push(found);
-        if (found.openValue === undefined) continue;
+        if (start >= this.valueEnd) places.push(found);
+      } else {
         // What begins in such a value can go on around the next call.
         marks.lastIndex = found.openValue;
+        if (start < this.valueEnd || !this.isBeginning(start)) continue;
+        places.push(found);
         this.valueEnd = found.end;
-        continue;
       }
-      marks.lastIndex = found;
-      if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
-      if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
     }
     // A place before such a tag can be a part of the value that ends there.
     let unclear = -1;
@@ -156,9 +163,18 @@ class PlaceReader {
     });
   }
 
+  /** Whether nothing but other calls stands before this place on its line. */
+  private isBeginning(start: number): boolean {
+    const last = this.places[this.places.length - 1];
+    return (
+      isFirstOnLine(this.text, start) ||
+      (last && endOf(BETWEEN_CALLS, this.text, last.end) === start)
+    );
+  }
+
   private read(start: number): Reading {
     const mark = this.text[start];
-    if (mark === "<") return start < this.valueEnd ? start + 1 : this.readTags(start);
+    if (mark === "<") return this.readTag(start);
     if (mark === "{" || mark === "[") return this.readJson(start, false);
     return this.readMarks(start, mark);
   }
@@ -174,15 +190,17 @@ class PlaceReader {
     const isBacktick = mark === "`";
     const lineEnd = endOf(isBacktick ? /[^\n`]*/y : /[^\n]*/y, text, end) ?? end;
     const endsInline = isBacktick && inline.has(length) && !LANGUAGE.test(text.slice(end, lineEnd));
-    if (length >= 3 && !endsInline && isFirstOnLine(text, start)) {
-      const block = isBacktick && length === 3 ? this.readBlock(start) : undefined;
+    if (length >= 3 && !endsInline && endOf(BLOCK_LINE, text, start) !== undefined) {
+      const block = isFirstOnLine(text, start) ? this.readBlock(start) : undefined;
       if (block || text[lineEnd] !== "`") {
         inline.clear();
         return block ?? endOfOtherBlock(text, mark, length, lineEnd);
       }
     }
-    if (isBacktick) this.passInline(length);
-    return end;
+    if (!isBacktick) return end;
+    const inlineEnd = inline.has(length) ? undefined : endOfInline(text, end, length);
+    if (inlineEnd === undefined) this.passInline(length);
+    return inlineEnd ?? end;
   }
 
   /** Inline code does not reach over an empty line. */
@@ -191,7 +209,7 @@ class PlaceReader {
     this.lastMarks = to;
   }
 
-  /** What stands between two equal marks is code. */
+  /** What stands between two equal marks is code, also over a line end. */
   private passInline(length: number): void {
     const before = this.inline.get(length);
     if (before === undefined) this.inline.set(length, this.places.length);
@@ -205,124 +223,141 @@ class PlaceReader {
   /** undefined: something in the block is no call. */
   private readBlock(start: number): Place | undefined {
     const { text } = this;
-    const block: Place = { start, end: start, calls: [], hasTags: false };
-    for (let at = endOf(BLOCK_START, text, start) ?? text.length; ; ) {
-      const end = endOf(BLOCK_END, text, at);
-      if (end !== undefined) return block.calls.length > 0 ? { ...block, end } : undefined;
-      const part = text[at] === "<" ? this.readTags(at) : this.readJson(at, false);
-      if (typeof part === "number") return undefined;
-      // Such a value takes the fence that ends the block, and the calls behind it.
-      const { openValue } = part;
-      if (openValue !== undefined && (part.end < text.length || text.includes("```", openValue)))
-        return undefined;
-      block.calls.push(...part.calls);
-      if (block.endsAt !== "tag") block.endsAt = part.endsAt ?? block.endsAt;
-      at = endOf(BETWEEN_CALLS, text, part.end) ?? part.end;
-    }
+    BLOCK_START.lastIndex = start;
+    const fence = BLOCK_START.exec(text)?.[1] ?? "";
+    const { calls, end, endsAt, openValue } = this.readCalls(BLOCK_START.lastIndex);
+    if (calls.length === 0) return undefined;
+    // Such a value takes the fence that ends the block, and the calls behind it.
+    if (openValue !== undefined && (end < text.length || text.includes(fence, openValue)))
+      return undefined;
+    BLOCK_END.lastIndex = endOf(BETWEEN_CALLS, text, end) ?? end;
+    const isCut = BLOCK_END.lastIndex === text.length;
+    if (!isCut && !BLOCK_END.exec(text)?.[1].startsWith(fence)) return undefined;
+    const blockEnd = isCut ? text.length : BLOCK_END.lastIndex;
+    return { start, end: blockEnd, calls, hasTags: false, endsAt, openValue };
   }
 
-  /** <tool_call> around JSON or a function, or a function alone. */
-  private readTags(start: number): Reading {
+  /** The calls from this place on, up to the first thing that is none. */
+  private readCalls(from: number, wrapper?: string): Place {
     const { text } = this;
-    const body = endOf(TOOL_CALL, text, start) ?? start;
-    if (text[body] === "<") return this.readFunction(start, body);
-    const calls: WrittenCall[] = [];
-    let end = body;
-    for (let at = body; text[at] === "{" || text[at] === "["; ) {
-      const part = this.readJson(at, true);
-      if (typeof part === "number") {
-        if (calls.length === 0) return part;
-        break;
-      }
-      calls.push(...part.calls);
-      end = part.end;
-      at = endOf(BETWEEN_CALLS, text, end) ?? end;
+    const all: Place = { start: from, end: from, calls: [], hasTags: true };
+    for (let at = endOf(SPACES, text, from) ?? from; all.openValue === undefined; ) {
+      let part: Reading | undefined;
+      if (text[at] === "<") part = this.readTag(at);
+      else if (text[at] === "{" || text[at] === "[")
+        part = this.readJson(at, wrapper === "tool_call");
+      // Behind a call the fence ends a block around the wrapper.
+      else if (wrapper && all.calls.length === 0 && endOf(BLOCK_START, text, at))
+        part = this.readBlock(at);
+      if (part === undefined || typeof part === "number") return all;
+      all.calls.push(...part.calls);
+      if (all.endsAt !== "tag") all.endsAt = part.endsAt ?? all.endsAt;
+      all.openValue = part.openValue;
+      all.end = part.end;
+      at = endOf(BETWEEN_CALLS, text, all.end) ?? all.end;
     }
-    if (calls.length === 0) return body;
-    return { start, end: endOf(TOOL_CALL_END, text, end) ?? end, calls, hasTags: true };
+    return all;
   }
 
-  private readFunction(start: number, tag: number): Reading {
+  private readTag(start: number): Reading {
     const { text } = this;
-    this.allTags ??= new Tags(text);
-    const ownEnd = this.allTags.endOfFunction(tag);
-    FUNCTION.lastIndex = tag;
-    const name = FUNCTION.exec(text)?.[1];
-    if (name === undefined) {
-      // A parameter outside of a function belongs to a tool that nobody has.
-      const isParameter = endOf(PARAMETER, text, tag) !== undefined;
-      return isParameter ? (ownEnd ?? text.length) : Math.max(tag, start + 1);
-    }
-    const tagEnd = FUNCTION.lastIndex;
-    const body = endOf(SPACES, text, tagEnd) ?? tagEnd;
-    const tool = this.toolOf(name);
-    const call: WrittenCall | undefined =
-      tool === undefined ? undefined : { name: tool, arguments: {}, form: "function" };
-    const place = call && this.readCall(start, call, tagEnd, body);
-    if (place && (place.endsAt !== "tag" || this.isBeginning(start))) return place;
-    if (ownEnd !== undefined) return ownEnd;
-    if (!call) return "<{[".includes(text[body] ?? " ") ? text.length : tagEnd;
-    // Behind the tags of an example its line goes on. Else a value goes on, to an unclear end.
-    if (endOf(PARAMETER, text, body)) return place ? body + "<parameter=".length : text.length;
-    // Without anything in it the tag can as well be a word, so it has its line to itself.
-    const isAlone =
-      text[body] !== "{" &&
-      isFirstOnLine(text, start) &&
-      endOf(LINE_END, text, tagEnd) !== undefined;
-    return isAlone ? { start, end: tagEnd, calls: [call], hasTags: false } : tagEnd;
+    const tag = this.tags.at(start);
+    if (!tag) return start + 1;
+    const { kind, end, closedAt } = tag;
+    const call = tag.isWrapper ? this.readWrapper(tag) : this.readFunction(tag);
+    if (call) return call;
+    if (closedAt !== undefined) return closedAt;
+    const isOtherCall = kind === "function" || kind === "tool_call";
+    return isOtherCall && isFirstOnLine(text, start) ? endOfParagraph(text, end) : end;
   }
 
-  /** Whether nothing but other calls stands before this place on its line. */
-  private isBeginning(start: number): boolean {
-    let at = start;
-    while (at > 0 && /[\s,]/.test(this.text[at - 1])) at--;
-    const last = this.places[this.places.length - 1];
-    return isFirstOnLine(this.text, start) || at === last?.end;
+  /** undefined: it holds something that is no call. */
+  private readWrapper(tag: Tag): Place | undefined {
+    if (this.depth > 1) return undefined;
+    this.depth++;
+    const all = this.readCalls(tag.end, tag.kind);
+    this.depth--;
+    if (all.calls.length === 0) return undefined;
+    const end = endOf(WRAPPER_END, this.text, all.end);
+    if (end === undefined && (tag.closedAt ?? 0) > all.end) return undefined;
+    return { ...all, start: tag.start, end: end ?? all.end };
   }
 
-  /** The call of a function whose end is clear. */
-  private readCall(
-    start: number,
-    call: WrittenCall,
-    tagEnd: number,
-    body: number
-  ): Place | undefined {
+  /** undefined: it is no call, or its end is not clear. */
+  private readFunction(tag: Tag): Reading | undefined {
     const { text } = this;
-    const place: Place = { start, end: tagEnd, calls: [call], hasTags: true };
-    const read = this.allTags?.readParameters(body);
+    const name = tag.kind === "function" && tag.name && this.toolOf(tag.name);
+    if (!name) return undefined;
+    const call: WrittenCall = { name, arguments: {}, form: "function" };
+    const { start } = tag;
+    const body = endOf(SPACES, text, tag.end) ?? tag.end;
+
+    const read = this.tags.readParameters(body);
     if (read) {
       call.arguments = read.values;
-      const end = endOf(FUNCTION_END, text, read.end) ?? read.end;
-      if (read.isClosed) return { ...place, end, endsAt: "function" };
-      const openValue = end === read.end ? body + "<parameter=".length : undefined;
-      return { ...place, end, endsAt: "tag", openValue };
+      const end = endOf(FUNCTION_END, text, read.end);
+      const place: Place = { start, end: end ?? read.end, calls: [call], hasTags: true };
+      if (read.isClosed) return { ...place, endsAt: "function" };
+      return { ...place, endsAt: "tag", openValue: end === undefined ? body + 1 : undefined };
     }
-    let end = tagEnd;
-    if (text[body] === "{") {
-      const json = this.readJson(body, true);
-      end = typeof json === "number" ? json : json.end;
-      const args = parseJson(text.slice(body, end));
-      if (typeof json !== "number") place.calls = json.calls;
-      else if (isArguments(args)) call.arguments = args;
-      else return undefined;
+    // The call behind a value whose end is not clear can be a part of it.
+    if (tag.closedAt !== undefined && endOf(PARAMETER, text, body))
+      return endOfLine(text, tag.closedAt);
+    if (text[body] === "{") return this.readJsonFunction(tag, call, body);
+    const end = endOf(FUNCTION_END, text, tag.end);
+    if (end !== undefined) return { start, end, calls: [call], hasTags: true };
+    // Without anything in it the tag can as well be a word, so it has its line to itself.
+    const isAlone =
+      tag.closedAt === undefined &&
+      isFirstOnLine(text, start) &&
+      endOf(LINE_END, text, tag.end) !== undefined &&
+      endOf(OTHER_BODY, text, body) === undefined;
+    return isAlone ? { start, end: tag.end, calls: [call], hasTags: false } : undefined;
+  }
+
+  /** The JSON in the tag of a function is its arguments, or a call itself. */
+  private readJsonFunction(tag: Tag, call: WrittenCall, body: number): Place | undefined {
+    const { text } = this;
+    const json = this.readJson(body, true);
+    const jsonEnd = typeof json === "number" ? json : json.end;
+    const end = endOf(FUNCTION_END, text, jsonEnd);
+    const place: Place = { start: tag.start, end: end ?? jsonEnd, calls: [call], hasTags: true };
+    const args = parseJson(text.slice(body, jsonEnd));
+    if (isArguments(args)) {
+      call.arguments = args;
+      return end === undefined ? undefined : place;
     }
-    const closed = endOf(FUNCTION_END, text, end);
-    return closed === undefined ? undefined : { ...place, end: closed };
+    const isClear = end !== undefined || isFirstOnLine(text, tag.start);
+    return typeof json !== "number" && isClear ? { ...place, calls: json.calls } : undefined;
   }
 
   /** One call, or a list of nothing but calls. */
   private readJson(start: number, isTagged: boolean): Reading {
-    const { text } = this;
-    if (endOf(JSON_START, text, start) === undefined) return start + 1;
-    const end = endOfBrackets(text, start);
+    const { text, brackets } = this;
+    const end = brackets.get(start);
+    if (end === undefined) {
+      if (!brackets.has(start)) return start + 1;
+      const isJson = isFirstOnLine(text, start);
+      return this.endOfOpened(start, isJson ? endOfParagraph(text, start) : endOfLine(text, start));
+    }
     const value = parseJson(text.slice(start, end));
     const calls: WrittenCall[] = [];
     for (const entry of Array.isArray(value) ? value : [value]) {
       const call = this.callOf(entry, isTagged);
-      if (!call) return end;
+      if (!call) return this.endOfOpened(start, end);
       calls.push(call);
     }
     return calls.length > 0 ? { start, end, calls, hasTags: false } : end;
+  }
+
+  /** Behind all that opens in this part, also when its end is behind the end of the part. */
+  private endOfOpened(start: number, end: number): number {
+    let last = end;
+    for (let at = start; at < last; at++) {
+      const isTag = this.text[at] === "<";
+      last = Math.max(last, (isTag ? this.tags.at(at)?.closedAt : this.brackets.get(at)) ?? 0);
+    }
+    return last;
   }
 
   private callOf(value: unknown, isTagged: boolean): WrittenCall | undefined {
@@ -388,7 +423,7 @@ function isSchema(value: unknown): boolean {
 
 /** Behind a block that is no call: at a line with nothing but marks, not fewer than in front. */
 function endOfOtherBlock(text: string, mark: string, length: number, from: number): number {
-  const closing = new RegExp(`\\n[^\\S\\n]*(${mark}+)[^\\S\\n]*(?=\\n|$)`, "g");
+  const closing = new RegExp(`\\n(?:[^\\S\\n]|>)*(${mark}+)[^\\S\\n]*(?=\\n|$)`, "g");
   closing.lastIndex = from;
   for (let found = closing.exec(text); found; found = closing.exec(text)) {
     if (found[1].length >= length) return closing.lastIndex;
@@ -396,14 +431,56 @@ function endOfOtherBlock(text: string, mark: string, length: number, from: numbe
   return text.length;
 }
 
+/** Behind the next marks of this length on the line. */
+function endOfInline(text: string, from: number, length: number): number | undefined {
+  const marks = /`+|\n/g;
+  marks.lastIndex = from;
+  for (let found = marks.exec(text); found && found[0] !== "\n"; found = marks.exec(text)) {
+    if (found[0].length === length) return marks.lastIndex;
+  }
+  return undefined;
+}
+
+function endOfLine(text: string, from: number): number {
+  const end = text.indexOf("\n", from);
+  return end < 0 ? text.length : end;
+}
+
+/** The next empty line. */
+function endOfParagraph(text: string, from: number): number {
+  const empty = /\n[^\S\n]*\n/g;
+  empty.lastIndex = from;
+  return empty.exec(text)?.index ?? text.length;
+}
+
+/**
+ * Behind the partner of each opening bracket, or undefined when it has none. Each kind is counted
+ * for itself, so a bracket too many of one kind does not end the other. A string ends on its line.
+ */
+function endsOfBrackets(text: string): Map<number, number | undefined> {
+  const ends = new Map<number, number | undefined>();
+  const open: Record<string, number[]> = { "}": [], "]": [] };
+  for (const { 0: found, index } of text.matchAll(/\\.|"(?:[^"\\\n]|\\.)*"|[{}[\]]/g)) {
+    if (found === "{" || found === "[") {
+      open[found === "{" ? "}" : "]"].push(index);
+      ends.set(index, undefined);
+    } else {
+      const start = open[found]?.pop();
+      if (start !== undefined) ends.set(start, index + 1);
+    }
+  }
+  return ends;
+}
+
 interface Tag {
   kind: string;
   /** Behind the "=". */
-  name: string;
+  name?: string;
   start: number;
   end: number;
-  /** Whether nothing but spaces is between it and the next tag, or the end of the text. */
-  isNextToNext: boolean;
+  /** Behind its closing tag. */
+  closedAt?: number;
+  isWrapper: boolean;
 }
 
 interface Parameters {
@@ -412,38 +489,45 @@ interface Parameters {
   isClosed: boolean;
 }
 
-/** The tags of functions. The text is read once for all of them. */
+/** All tags of the text, and the values of functions in them. The text is read once for all. */
 class Tags {
-  private readonly tags: Tag[];
-  private readonly indexAt: Map<number, number>;
-  private readonly functionEnds = new Map<number, number>();
+  private readonly openers = new Map<number, Tag>();
+  /** The tags that calls are made of. */
+  private readonly ofCalls: Tag[] = [];
+  private readonly indexAt = new Map<number, number>();
 
   constructor(private readonly text: string) {
-    const found = [
-      ...text.matchAll(/<(\/?(?:function|parameter|tool_call))(?:=([^<>\s]{0,256}))?>/gi),
-    ];
-    this.tags = found.map(({ 0: tag, 1: kind, 2: name = "", index }, i) => ({
-      kind: kind.toLowerCase(),
-      name,
-      start: index,
-      end: index + tag.length,
-      isNextToNext:
-        text.slice(index + tag.length, found[i + 1]?.index ?? text.length).trim() === "",
-    }));
-    this.indexAt = new Map(this.tags.map(({ start }, i) => [start, i]));
-    const open: number[] = [];
-    for (const { kind, start, end } of this.tags) {
-      // A parameter outside of a function stands in one whose tag is missing.
-      if (kind === "function" || (kind === "parameter" && open.length === 0)) open.push(start);
-      if (kind !== "/function") continue;
-      const opened = open.pop();
-      if (opened !== undefined) this.functionEnds.set(opened, end);
+    const open = new Map<string, Tag[]>([["<!--", []]]);
+    const all = /<(\/?[a-z][\w:.-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->/gi;
+    const isWrapper = new RegExp(`^(?:${WRAPPER})$`);
+    const isCallEnd = new RegExp(`^/(?:function|parameter|${WRAPPER})$`);
+    for (const { 0: found, 1: word = found, 2: name, index: start } of text.matchAll(all)) {
+      const kind = word.toLowerCase();
+      const isBare = found.length === kind.length + 2;
+      const end = start + found.length;
+      const tag: Tag = { kind, name, start, end, isWrapper: isBare && isWrapper.test(kind) };
+      const isOfFunction = /^(?:function|parameter)$/.test(kind) && name !== undefined;
+      const isClosing = kind[0] === "/" || kind === "-->";
+      const isEnd = isBare && isCallEnd.test(kind);
+      if (isOfFunction || tag.isWrapper || isEnd) {
+        this.indexAt.set(start, this.ofCalls.length);
+        this.ofCalls.push(tag);
+      }
+      if (isClosing) {
+        const opener = open.get(kind === "-->" ? "<!--" : kind.slice(1))?.pop();
+        if (opener) opener.closedAt = end;
+      } else {
+        this.openers.set(start, tag);
+        const same = open.get(kind);
+        if (same) same.push(tag);
+        else open.set(kind, [tag]);
+      }
     }
   }
 
-  /** Behind the closing tag that belongs to the function tag at this place. */
-  endOfFunction(start: number): number | undefined {
-    return this.functionEnds.get(start);
+  /** The opening tag at this place. */
+  at(start: number): Tag | undefined {
+    return this.openers.get(start);
   }
 
   /**
@@ -451,24 +535,28 @@ class Tags {
    * there is none, or it is not clear where a value ends.
    */
   readParameters(start: number): Parameters | undefined {
+    const { ofCalls } = this;
     const first = this.indexAt.get(start);
-    if (first === undefined || this.tags[first].kind !== "parameter") return undefined;
+    if (first === undefined || ofCalls[first].kind !== "parameter") return undefined;
     const values: Fields = {};
     for (let parameter = first; ; ) {
       const closing = this.closingOf(parameter);
-      if (closing === undefined) return parameter === first ? this.readOpen(first) : undefined;
-      if (!this.addValue(values, parameter, this.tags[closing].start)) return undefined;
+      if (closing === undefined) {
+        return parameter === first ? this.readOpen(first, values) : undefined;
+      }
+      if (!this.addValue(values, parameter, ofCalls[closing].start)) return undefined;
       parameter = closing + 1;
-      if (this.tags[parameter]?.kind !== "parameter")
-        return { values, end: this.tags[closing].end, isClosed: true };
+      if (ofCalls[parameter]?.kind !== "parameter")
+        return { values, end: ofCalls[closing].end, isClosed: true };
     }
   }
 
   /** Spaces and line ends around a value are none of it. false: the parameter has no name. */
   private addValue(values: Fields, parameter: number, end: number): boolean {
-    const { name, end: start } = this.tags[parameter];
+    const { name, end: start } = this.ofCalls[parameter];
+    if (!name) return false;
     values[name] = this.text.slice(start, end).trim();
-    return name !== "";
+    return true;
   }
 
   /**
@@ -477,52 +565,37 @@ class Tags {
    * one is a part of the value, and with a function tag in it whose tags follow.
    */
   private closingOf(parameter: number): number | undefined {
+    const { ofCalls, text } = this;
     let hasClosingTag = false;
-    for (let i = parameter + 1; i < this.tags.length; i++) {
-      const { kind, isNextToNext } = this.tags[i];
+    for (let i = parameter + 1; i < ofCalls.length; i++) {
+      const { kind, end } = ofCalls[i];
       if (kind === "parameter" || kind === "function") return undefined;
       if (kind !== "/parameter") continue;
-      const next = this.tags[i + 1]?.kind;
+      const next = ofCalls[i + 1];
+      const isNextToNext = endOf(SPACES, text, end) === (next?.start ?? text.length);
       if (!isNextToNext) hasClosingTag = true;
-      else if (next === "/parameter") return undefined;
-      else return !hasClosingTag || next === "/function" || next === "parameter" ? i : undefined;
+      else if (next?.kind === "/parameter") return undefined;
+      else {
+        const isEnd = next?.kind === "/function" || next?.kind === "parameter";
+        return !hasClosingTag || isEnd ? i : undefined;
+      }
     }
     return undefined;
   }
 
   /** Each value ends at the next tag. Another call begins on a line of its own. */
-  private readOpen(first: number): Parameters | undefined {
-    const { tags, text } = this;
-    const values: Fields = {};
+  private readOpen(first: number, values: Fields): Parameters | undefined {
+    const { ofCalls, text } = this;
     let next = first;
-    while (tags[next]?.kind === "parameter") {
-      if (!this.addValue(values, next, tags[next + 1]?.start ?? text.length)) return undefined;
+    while (ofCalls[next]?.kind === "parameter") {
+      if (!this.addValue(values, next, ofCalls[next + 1]?.start ?? text.length)) return undefined;
       next++;
     }
-    for (let i = next; i < tags.length && tags[i].kind !== "function"; i++) {
-      if (tags[i].kind === "/parameter") return undefined;
+    for (let i = next; i < ofCalls.length && ofCalls[i].kind !== "function"; i++) {
+      if (ofCalls[i].kind === "/parameter") return undefined;
     }
-    const end = tags[next]?.start ?? text.length;
-    const isCall = tags[next]?.kind === "function" || tags[next]?.kind === "tool_call";
+    const end = ofCalls[next]?.start ?? text.length;
+    const isCall = ofCalls[next] !== undefined && ofCalls[next].kind[0] !== "/";
     return isCall && !isFirstOnLine(text, end) ? undefined : { values, end, isClosed: false };
   }
-}
-
-/** Behind the bracket that closes the one at this place, or the end of the text when none does. */
-function endOfBrackets(text: string, start: number): number {
-  let depth = 0;
-  for (let at = start; at < text.length; at++) {
-    const letter = text[at];
-    if (letter === '"') at = endOfString(text, at + 1);
-    else if (letter === "{" || letter === "[") depth++;
-    else if ((letter === "}" || letter === "]") && --depth === 0) return at + 1;
-  }
-  return text.length;
-}
-
-/** The place of the closing quote, or the end of the text. */
-function endOfString(text: string, from: number): number {
-  let at = from;
-  while (at < text.length && text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
-  return Math.min(at, text.length);
 }
