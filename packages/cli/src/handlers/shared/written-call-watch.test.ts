@@ -156,6 +156,36 @@ describe("text that can be no call goes out", () => {
   });
 });
 
+describe("a long text that is no call costs no more for each character", () => {
+  // Words behind the repeated part make the watch look at it again.
+  const texts: [form: string, piece: string, last?: string][] = [
+    ["<s>", "<s>"],
+    ["</s> and spaces", "</s> "],
+    ["control tokens", "<|im_end|>"],
+    ["[TOOL_CALLS]", "[TOOL_CALLS]"],
+    ["tokens on lines", "<s><s>\n"],
+    ["tokens before a call that does not run", "<s>", `${J} is\n`],
+    ["objects before a broken string", '\n{"input":{', '"abc\n'],
+    ["the same in functools", 'functools[{"input":{', '"abc\n'],
+    ["the same in a tag", '<tool_call>{"x":{ ', '"abc\n'],
+    ["lists before a broken string", '\n{"input":[[', '"abc\n'],
+    ["calls in tags on one line", T],
+    ["calls behind open tags", `<tool_call>${J}`],
+    ["inline code", `\`<function=Bash><parameter=command>ls\` `],
+    ["a block of another language", "<function=Bash><parameter=command>ls\n"],
+    ["marks without a partner", "``` `` ` <function=Bash><parameter=command>\n\n"],
+  ];
+  for (const [form, piece, last = ""] of texts)
+    it(form, () => {
+      const size = 100_000;
+      const start = form.startsWith("a block") ? `${FENCE}ts\n` : "";
+      const text = start + piece.repeat(size / piece.length) + last;
+      const before = process.cpuUsage();
+      waiting(text + "word ".repeat(size / 20), 16);
+      expect(process.cpuUsage(before).user / 1000).toBeLessThan(700);
+    }, 60_000);
+});
+
 it("costs no more for each character of a long text", () => {
   const start = process.cpuUsage();
   const pieces = [

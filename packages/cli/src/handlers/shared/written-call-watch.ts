@@ -162,6 +162,8 @@ export class CallWatch {
   private complete = 0;
 
   private parameters = { from: 0, end: 0 };
+  /** Behind each bracket that was read, or "none" when a broken string comes first. */
+  private readonly jsonEnds = new Map<number, Start>();
 
   constructor(private readonly toolOf: ToolOf) {}
 
@@ -201,13 +203,13 @@ export class CallWatch {
     for (let mark = MARK.exec(text); mark; mark = MARK.exec(text)) {
       const at = mark.index;
       this.passed = at + 1;
-      const end = at < this.complete ? this.complete : this.startOfLine(at);
-      // Behind words nothing on this line can run, but a call in something around it can.
-      const isAround = /[`~]/.test(mark[0]) || endOf(WRAPPER, text, at) !== undefined;
-      const isRead = end === "none" && !isAround;
-      const next = isRead ? Math.max(at + 1, Math.min(this.passed, endOfLine(text, at))) : at + 1;
+      // All tokens in a row stand before the same place.
+      const first = endOf(TOKENS, text, at) ?? at;
+      const end = at < this.complete ? this.complete : this.startOfLine(first);
+      // Words behind the last of these calls hold for all of them on this line.
+      const behind = end === "none" ? Math.min(this.passed, endOfLine(text, at)) : 0;
       if (end === "open" || (end !== "none" && isCall(at, end))) return at;
-      MARK.lastIndex = next;
+      MARK.lastIndex = Math.max(at + 1, first, behind);
     }
     return text.length;
   }
@@ -233,7 +235,7 @@ export class CallWatch {
   /** Calls that share a line: behind the last one, once the line has its end. */
   private startOfLine(at: number): Start {
     const { text } = this;
-    let next = endOf(TOKENS, text, at) ?? at;
+    let next = at;
     if (next === text.length) return "open";
     for (let isFirst = true; ; isFirst = false) {
       const end = this.startOf(next, isFirst);
@@ -386,20 +388,28 @@ export class CallWatch {
     return key === "content" && value !== "" && !isTagged ? "none" : end;
   }
 
-  /** Any object or list. */
+  /** Any object or list. What is in it is read once for all: a string that is broken ends none. */
   private endOfJson(at: number): Start {
-    const { text } = this;
+    const { text, jsonEnds } = this;
+    const known = jsonEnds.get(at);
+    if (known !== undefined) return known;
     const marks = /["{}[\]]/g;
     marks.lastIndex = at;
-    let depth = 0;
+    const open: number[] = [];
     for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
       if (mark[0] === '"') {
         const end = endOf(STRING, text, mark.index);
-        if (end === undefined)
-          return endOf(HALF_STRING, text, mark.index) === undefined ? "none" : "open";
+        if (end === undefined) {
+          if (endOf(HALF_STRING, text, mark.index) !== undefined) return "open";
+          for (const start of open) jsonEnds.set(start, "none");
+          return "none";
+        }
         marks.lastIndex = end;
-      } else if (mark[0] === "{" || mark[0] === "[") depth++;
-      else if (--depth === 0) return marks.lastIndex;
+      } else if (mark[0] === "{" || mark[0] === "[") open.push(mark.index);
+      else {
+        jsonEnds.set(open.pop() ?? at, marks.lastIndex);
+        if (open.length === 0) return marks.lastIndex;
+      }
     }
     return "open";
   }
