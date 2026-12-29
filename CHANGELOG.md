@@ -2,6 +2,17 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.2] - 2026-12-29
+
+### Bug Fixes
+
+- show "ends in 2d" in the row of each Claude login to renew *(accounts)* ([`b78ed48`](https://github.com/MadAppGang/claudish/commit/b78ed489f447400be3de22ca54ffccb7224a5620))
+- remove the "This Mac's tokens" line under SPEED *(allowance)* ([`5062280`](https://github.com/MadAppGang/claudish/commit/5062280decc75db49eadecf130a97a932886a719))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.1([`3aacd63`](https://github.com/MadAppGang/claudish/commit/3aacd6302bfd69a5c45901125ae8c23b3a835f3c))
+
 ## [15.7.1] - 2026-12-29
 
 ### Bug Fixes
