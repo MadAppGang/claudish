@@ -531,8 +531,9 @@ class Tags {
   }
 
   /**
-   * The parameters from this place on. Either each value has its closing tag or none has. undefined:
-   * there is none, or it is not clear where a value ends.
+   * The parameters from this place on. Either each value has its closing tag, but for the last one
+   * before the end of the function, or none has. undefined: there is none, or it is not clear where
+   * a value ends.
    */
   readParameters(start: number): Parameters | undefined {
     const { ofCalls } = this;
@@ -542,13 +543,20 @@ class Tags {
     for (let parameter = first; ; ) {
       const closing = this.closingOf(parameter);
       if (closing === undefined) {
-        return parameter === first ? this.readOpen(first, values) : undefined;
+        const isLast = parameter === first || this.isEndOfLine(parameter + 1);
+        return isLast ? this.readOpen(parameter, values) : undefined;
       }
       if (!this.addValue(values, parameter, ofCalls[closing].start)) return undefined;
       parameter = closing + 1;
       if (ofCalls[parameter]?.kind !== "parameter")
         return { values, end: ofCalls[closing].end, isClosed: true };
     }
+  }
+
+  /** Whether this tag ends a function, and nothing follows on its line. */
+  private isEndOfLine(tag: number): boolean {
+    const { kind, end } = this.ofCalls[tag] ?? {};
+    return kind === "/function" && endOf(LINE_END, this.text, end) !== undefined;
   }
 
   /** Spaces and line ends around a value are none of it. false: the parameter has no name. */

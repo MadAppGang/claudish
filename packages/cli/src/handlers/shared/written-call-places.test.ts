@@ -504,6 +504,16 @@ describe("the arguments of a function in tags are its values, whatever stands ar
       "Hi\n<function=Write><parameter=file_path>/a\n<parameter=content>b",
       [A_B],
     ],
+    [
+      "no closing tag of the last value",
+      "<function=Write>\n<parameter=file_path>\n/a\n</parameter>\n<parameter=content>\nb\n</function>",
+      [A_B],
+    ],
+    [
+      "no closing tag of the last value, words before it",
+      `Hi ${inTag(write("/a", "b").replace(/<.parameter><.function>$/, "\n</function>"))}\nBye`,
+      [A_B],
+    ],
     ["a closing tag too many", `${X}</function>`, [LS]],
     ["a call in a value", `Hi ${write("/a", J)}`, [["Write", { file_path: "/a", content: J }]]],
     ["tags in a value", `Hi ${write("/a", T)}`, [["Write", { file_path: "/a", content: T }]]],
@@ -519,6 +529,18 @@ describe("the arguments of a function in tags are its values, whatever stands ar
     ],
   ]);
   eachIsText([
+    [
+      "words behind a function whose last value has no closing tag",
+      write("/a", "b").replace(/<.parameter><.function>$/, "</function> no"),
+    ],
+    [
+      "a tag behind a function whose last value has no closing tag",
+      `${write("/a", "b").replace(/<.parameter><.function>$/, "</function>")} ${T}`,
+    ],
+    [
+      "neither the last closing tag nor the end of the function",
+      write("/a", "b").replace(/<.parameter><.function>$/, ""),
+    ],
     ["two closing tags of a value", `${first}ls</parameter>${last}`],
     [
       "a closing tag in a value, and no end of the function",
