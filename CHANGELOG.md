@@ -2,6 +2,68 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.4] - 2026-12-29
+
+### Bug Fixes
+
+- refuse an unrequested web address in claude_flags *(mcp)* ([`7b7208d`](https://github.com/MadAppGang/claudish/commit/7b7208d194ad9d05413d7fa16412bff5eae19a5f))
+- ignore an address in a model variable in Claude Code *(custom-url)* ([`c33b156`](https://github.com/MadAppGang/claudish/commit/c33b1561d4cb2f49a9133c9fc8852330ffa0672d))
+- explain a redirect that names no web address *(custom-url)* ([`df01a33`](https://github.com/MadAppGang/claudish/commit/df01a3306ea1d97600340257df13b0317a59d902))
+- stop telling Claude Code the window of a local server *(context)* ([`683d3f8`](https://github.com/MadAppGang/claudish/commit/683d3f8f567841c8ecbfacaad8070db60f901df9))
+- start a web address only when the user named it *(mcp)* ([`bdb204c`](https://github.com/MadAppGang/claudish/commit/bdb204cf8adc46aeea418b66dae270c998f7c019))
+- refuse a web address the launch did not choose *(custom-url)* ([`e362278`](https://github.com/MadAppGang/claudish/commit/e362278d5fad513426b7bfe206e23424a4097c7d))
+- stop a redirect to another server *(custom-url)* ([`478ac82`](https://github.com/MadAppGang/claudish/commit/478ac821f88963557a37792e372e553194bd4c4d))
+- show a web address without the path before its model *(custom-url)* ([`7b85615`](https://github.com/MadAppGang/claudish/commit/7b8561575811c017ab70bdf3dfc70727e07e9b32))
+- refuse a web address in a + chain or --advisor *(custom-url)* ([`ef86c2a`](https://github.com/MadAppGang/claudish/commit/ef86c2ac4d989ce087a14ab22a5d69e686042248))
+- show no price for a model on a local server *(billing)* ([`46c35ec`](https://github.com/MadAppGang/claudish/commit/46c35ecde3f8316053e03bbf1471f0b7cc8519c4))
+- tell Claude Code the window an Ollama server states *(context)* ([`0607eaa`](https://github.com/MadAppGang/claudish/commit/0607eaa6d019c7a0b72d900bbca11922883813a4))
+- refuse an address with no model or with a password *(custom-url)* ([`00bd743`](https://github.com/MadAppGang/claudish/commit/00bd743e8c661789f1bc68d6c4f6d903f60184fc))
+- show no price for a model named by its web address *(custom-url)* ([`99d98b1`](https://github.com/MadAppGang/claudish/commit/99d98b11fbc70488f5140a37ac2750be0aa90d83))
+- run a model named by its web address again *(custom-url)* ([`635aaf5`](https://github.com/MadAppGang/claudish/commit/635aaf539f7ae8e9d035a2ec3caa3ab15af80262))
+- look for a line end only behind calls that were passed *(openai-sse)* ([`40484b9`](https://github.com/MadAppGang/claudish/commit/40484b9bff3e89774506b8ac0c86b957af5731ed))
+- hide closing tags before a call that comes in pieces *(openai-sse)* ([`bba4a51`](https://github.com/MadAppGang/claudish/commit/bba4a5151c8f8ff995666110dbd64bd1cacdc98d))
+- read a value over a </function_call> too *(openai-sse)* ([`f718ca5`](https://github.com/MadAppGang/claudish/commit/f718ca58869cc1d15d1f875d5b6281342a1cd706))
+- read a value over a </tool_call> that words follow *(openai-sse)* ([`5204e22`](https://github.com/MadAppGang/claudish/commit/5204e2298076243316e3b49f11fc9aaf232ad47b))
+- read repeated tokens and cut JSON once while text waits *(openai-sse)* ([`fb6ec07`](https://github.com/MadAppGang/claudish/commit/fb6ec0780df70ca6dd1b334becce80e45e85cd69))
+- stop holding text behind a call that is named in code *(openai-sse)* ([`f6c8506`](https://github.com/MadAppGang/claudish/commit/f6c8506878409cf2eefa802fb1df9834cca73321))
+- send text behind an open call before a structured call *(openai-sse)* ([`5f25460`](https://github.com/MadAppGang/claudish/commit/5f254605adba21fa8147706a3cdd658a89c8dd6d))
+- hold a call whose last value has no closing tag *(openai-sse)* ([`45d4144`](https://github.com/MadAppGang/claudish/commit/45d4144c2e468af3af708aed160a331e86b946b7))
+- keep a call as text when an open block hides its end *(tools)* ([`6a8eaab`](https://github.com/MadAppGang/claudish/commit/6a8eaab3a49d7201d03df186580e924a85e80541))
+- keep a function as text when a code block hides its end *(tools)* ([`9726119`](https://github.com/MadAppGang/claudish/commit/97261192a2eaf2d18f771caa1a79cf26e0476acb))
+- run a block whose functions hold parts of tags in JSON *(tools)* ([`fe30585`](https://github.com/MadAppGang/claudish/commit/fe30585bca8f441a13967ed20a3198e57cc222f1))
+- run a call with a name alone in TOOLCALL and TOOL_REQUEST *(tools)* ([`6b91453`](https://github.com/MadAppGang/claudish/commit/6b91453b47cdcf77788a3bfa208917a2f7b88185))
+- hold every written call back from its first character *(openai-sse)* ([`c3592ef`](https://github.com/MadAppGang/claudish/commit/c3592efe754a2f4c8bba1e2af0c07b86bfa09dac))
+- keep a call as text when an unknown function follows it *(tools)* ([`562d57e`](https://github.com/MadAppGang/claudish/commit/562d57ed9193c470486bc77a3e53cc0db7b6a172))
+- report a call cut off without finish_reason as error *(openai-sse)* ([`4a99b5a`](https://github.com/MadAppGang/claudish/commit/4a99b5a1c6cd585cf151c7b332857e4e4c137ab0))
+- send thinking behind the written call it followed *(openai-sse)* ([`7bfc4a3`](https://github.com/MadAppGang/claudish/commit/7bfc4a3f4fa07ef2979cd4a614d329b75c90a269))
+- run a call in tags with a description beside its arguments *(tools)* ([`245a4e9`](https://github.com/MadAppGang/claudish/commit/245a4e92b4d91ba7e15cfdb941fee10f488c1478))
+- run an unclosed function in front of an unknown one *(tools)* ([`063d150`](https://github.com/MadAppGang/claudish/commit/063d1507ffcfbd80008afbe19989c68af9210b32))
+- keep a function as text when parameters follow its end *(tools)* ([`de08053`](https://github.com/MadAppGang/claudish/commit/de080531d5cfdc45268e7d58b874d30394709683))
+- keep a call inside a DeepSeek DSML tag as text *(tools)* ([`26f42ce`](https://github.com/MadAppGang/claudish/commit/26f42cec1001c5d3edf2737f79afc2eb05d5eb9d))
+- run a call behind a tag or bracket named in a sentence *(tools)* ([`c40a7d3`](https://github.com/MadAppGang/claudish/commit/c40a7d34e71e5723abda3cacaaa007a5d7f30e0e))
+- run calls in TOOL_REQUEST, TOOLCALL, functools, tool_calls *(tools)* ([`0b257b6`](https://github.com/MadAppGang/claudish/commit/0b257b6fa6e7414c1db3a5e916b39f196314ad8f))
+- send the words around a written call to the client *(openai-sse)* ([`873cfa9`](https://github.com/MadAppGang/claudish/commit/873cfa9c87689cee60babb4b9bc21b1139141aee))
+- run a call beside a control token of a chat template *(tools)* ([`2a8faca`](https://github.com/MadAppGang/claudish/commit/2a8faca62ed8fddab734c1d77d6bf966a4c2aaab))
+- run a function whose last argument has no closing tag *(tools)* ([`a6cc1a8`](https://github.com/MadAppGang/claudish/commit/a6cc1a83dea6c2ea6723e8a4cefe21379961ba61))
+- keep a call inside brackets, tags or a list as text *(tools)* ([`86b84b8`](https://github.com/MadAppGang/claudish/commit/86b84b87006a478d70876d3e848ded078d944c63))
+- send a call written as xai:function_call to the client *(grok)* ([`3614c6e`](https://github.com/MadAppGang/claudish/commit/3614c6e3d36ae92aaab16901eab95b6b9b73a8a6))
+- read a written JSON call to its closing bracket *(tools)* ([`b0d9d0c`](https://github.com/MadAppGang/claudish/commit/b0d9d0cefe356d1610af067e9394acf61a95f16f))
+- read JSON arguments inside a function tag *(tools)* ([`42c1f9a`](https://github.com/MadAppGang/claudish/commit/42c1f9aa05bf035694b111cb01410d28bc0e7625))
+- end a written argument at its closing tag *(tools)* ([`2fadf94`](https://github.com/MadAppGang/claudish/commit/2fadf9457e5468ff6b10e6d3e102b528707d83b0))
+- run a written tool call only when it stands apart *(tools)* ([`e3f68a8`](https://github.com/MadAppGang/claudish/commit/e3f68a83e6bdee95d7a87f44644f080fefa626d6))
+
+### Documentation
+
+- describe which web addresses a launch serves *(custom-url)* ([`fca0420`](https://github.com/MadAppGang/claudish/commit/fca042049ae87b5202c7d42c6644d1d438db9270))
+- describe the address forms and what is refused *(custom-url)* ([`aa4bd14`](https://github.com/MadAppGang/claudish/commit/aa4bd1424c43b2496a08b79b39aa7e856f5a2371))
+- update CHANGELOG.md for v15.7.3([`22e0c47`](https://github.com/MadAppGang/claudish/commit/22e0c478da6d02c4c19914d0e785f540466157d8))
+- state the time of the slowest written-call text *(adapters)* ([`2f3be94`](https://github.com/MadAppGang/claudish/commit/2f3be94aeae0be83e8c59cca6311acaf3e6c67ab))
+- name the limits of a value that holds its own tags *(adapters)* ([`ec01015`](https://github.com/MadAppGang/claudish/commit/ec01015911383109be0395660db352f416a42fb5))
+- describe a call whose value ends in an open block *(adapters)* ([`13e3d03`](https://github.com/MadAppGang/claudish/commit/13e3d038eef0b618819467fa6e44032157bfc05a))
+- describe wrappers, parts and hold-back of written calls *(adapters)* ([`cc37a9d`](https://github.com/MadAppGang/claudish/commit/cc37a9de6754bd5281aa56a3623eca391176be12))
+- describe what encloses a written tool call *(adapters)* ([`98ab063`](https://github.com/MadAppGang/claudish/commit/98ab06326eb0d13baa07faa584e1f418c8d80ff9))
+- describe where a written tool call may stand *(adapters)* ([`908dcb8`](https://github.com/MadAppGang/claudish/commit/908dcb88305a114855b37f860ade3d265feb49a2))
+
 ## [15.7.3] - 2026-12-29
 
 ### Bug Fixes
