@@ -81,7 +81,7 @@ export interface PaneSnapshot {
   turnsCompleted: number;
   /**
    * The index of the last settled turn (`turnAnswer`), where the user can type into the session: a
-   * turn his prompt ran on from another counts in `turnsCompleted` and shares that one's index.
+   * turn their prompt ran on from another counts in `turnsCompleted` and shares that one's index.
    */
   settledIndex?: number;
   /** from the transcript (main chain + subagents, once per message.id); null = no source yet */

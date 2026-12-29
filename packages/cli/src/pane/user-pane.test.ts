@@ -1,6 +1,6 @@
 /**
  * What the gate and Claude Code's session record together say is over the input box: a panel the user
- * opened, or something that is not his to have opened.
+ * opened, or something that is not theirs to have opened.
  */
 
 import { expect, test } from "bun:test";

@@ -1,6 +1,6 @@
 /**
- * A session whose pane the user has in front of him: his keys, his input box, and when a session
- * ends while he may still be typing. The hidden rules hold again as soon as the pane is gone.
+ * A session whose pane the user has in front of them: their keys, their input box, and when a session
+ * ends while they may still be typing. The hidden rules hold again as soon as the pane is gone.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -309,7 +309,7 @@ describe("Esc before the first word, which puts the prompt back into the box", (
     return p;
   }
 
-  /** The user presses Esc, and what he sent is in his box again. */
+  /** The user presses Esc, and what they sent is in their box again. */
   async function withdrawn(p: AttachedPane): Promise<string> {
     await p.type(ESC);
     await p.until(() => p.box !== "", "the returned text");
@@ -317,7 +317,7 @@ describe("Esc before the first word, which puts the prompt back into the box", (
   }
 
   test(
-    "holds a one-shot open, whose text stays his; another prompt of his ends it with that answer",
+    "holds a one-shot open, whose text stays theirs; another prompt of theirs ends it with that answer",
     async () => {
       const p = await asked({ readAvailable: true });
       const text = await withdrawn(p);
@@ -331,7 +331,7 @@ describe("Esc before the first word, which puts the prompt back into the box", (
       await Bun.sleep(1_800);
       expect([p.state, p.activity]).toEqual(["AWAITING_INPUT", INTERRUPTED]);
       await p.type("Reply with LIME\r");
-      await p.until(() => p.state === "RUNNING", "his prompt");
+      await p.until(() => p.state === "RUNNING", "their prompt");
       p.answer("LIME");
       p.endTurn();
       await finished(p);
@@ -378,7 +378,7 @@ describe("Esc before the first word, which puts the prompt back into the box", (
   );
 
   test(
-    "a prompt he sends at once, before the withdrawal was noticed, takes the first one's place",
+    "a prompt they send at once, before the withdrawal was noticed, takes the first one's place",
     async () => {
       const p = await asked({ readAvailable: true });
       await withdrawn(p);
@@ -418,17 +418,17 @@ describe("Esc before the first word, which puts the prompt back into the box", (
   );
 
   test(
-    "a prompt of his own is the same, also with a background shell running",
+    "a prompt of their own is the same, also with a background shell running",
     async () => {
       const p = await idle();
       p.shell = true;
       await p.type("LIME\r");
-      await p.until(() => p.state === "RUNNING", "his turn");
+      await p.until(() => p.state === "RUNNING", "their turn");
       await withdrawn(p);
       await settled(p);
       expect([p.activity, turnsOf(p)]).toEqual([INTERRUPTED, 0]);
       await p.type("\x15FIG\r");
-      await p.until(() => p.state === "RUNNING", "his next turn");
+      await p.until(() => p.state === "RUNNING", "their next turn");
       p.answer("FIG");
       p.endTurn();
       await settled(p);
@@ -446,12 +446,12 @@ describe("Esc before the first word, which puts the prompt back into the box", (
       p.endTurn();
       await settled(p);
       await p.type("\r");
-      await p.until(() => p.state === "RUNNING", "his prompt");
+      await p.until(() => p.state === "RUNNING", "their prompt");
       await withdrawn(p);
       await settled(p);
       expect([p.activity, turnsOf(p)]).toEqual([INTERRUPTED, 1]);
       await p.type("\x15FIG\r");
-      await p.until(() => p.state === "RUNNING", "his next prompt");
+      await p.until(() => p.state === "RUNNING", "their next prompt");
       p.answer("FIG");
       p.endTurn();
       await finished(p);
@@ -583,7 +583,7 @@ describe("the user's box", () => {
       await Bun.sleep(2_500);
       expect(p.box).toBe("my own words");
       expect(p.cleared).toBe(0);
-      // the user can type while claudish waits for him
+      // the user can type while claudish waits for them
       expect(await p.type("\x15")).toEqual({ accepted: true });
       expect(p.typed).toBe("\x15");
       await p.until(() => p.deadline > before + 2_000, "the time given back");
@@ -728,7 +728,7 @@ describe("keys while claudish has the box", () => {
       p.release?.();
       await Bun.sleep(300);
       expect(p.typed).toBe("");
-      // the user answers the dialog himself
+      // the user answers the dialog themselves
       expect(await p.type("2")).toEqual({ accepted: true });
       expect(p.typed).toBe("2");
       expect(p.session.snapshot().paneKeys).toBeNull();

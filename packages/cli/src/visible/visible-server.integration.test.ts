@@ -207,7 +207,7 @@ describe.skipIf(!MAGMUX_AVAILABLE || !TMUX)(
         await row(
           chat.id,
           { state: "AWAITING_INPUT", turns_completed: 1, human_inputs: 1 },
-          "his turn"
+          "their turn"
         );
         const out = await s.callTool("get_output", { session_id: chat.id });
         expect(String(out.json?.output)).toContain("ANSWER contract-fake-model");

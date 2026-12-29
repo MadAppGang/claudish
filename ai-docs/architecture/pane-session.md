@@ -227,9 +227,9 @@ documented reader, refuses under a user's `disableAgentView` and omits fields; t
 undocumented, and a torn write can leave a trailing `}` (#96438), which the parser tolerates.
 
 For a session that was never shown in a pane it is TELEMETRY: no claudish decision reads it. For one
-that was, three do: whether a `question` gate is a panel the user opened, whether he withdrew his prompt,
-and whether Claude Code left the conversation (§ The user in the pane). (magmux's gate reads it too, by the bound session id, for its own
-readiness.) Each evaluation compares it with the input gate and
+that was, three do: whether a `question` gate is a panel the user opened, whether they withdrew their
+prompt, and whether Claude Code left the conversation (§ The user in the pane). (magmux's gate reads it
+too, by the bound session id, for its own readiness.) Each evaluation compares it with the input gate and
 counts the onset of a disagreement held for 2 s as an anomaly — `registry_record_missing` (no live
 record 5 s after boot was ready), `registry_idle_gate_starting` (registry idle while the gate still
 says `starting`/`no_input_box`, held 5 s because the gate legitimately says `starting` for up to
@@ -637,8 +637,8 @@ lost or partly written send may have left: that text and a draft look the same o
 of claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes,
 and the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity`
 says `waiting: the user has a draft in the box`, or `waiting: the user has a panel open`. When the user
-sends a prompt meanwhile, his turn runs first and claudish's prompt goes back to the head of the queue.
-An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
+sends a prompt meanwhile, their turn runs first and claudish's prompt goes back to the head of the
+queue. An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
 (`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text 0.45 s later and an emptied box 1.1 s later
 (measured, 2.1.358).
 
@@ -674,9 +674,9 @@ the answer, and the verdict waits (`paneHold`, `pane/user-pane.ts`) until all of
 
 Otherwise the session is AWAITING_INPUT, and `activity` says why: `draft in the pane`,
 `panel open in the pane` or `interrupted in the pane`. `cancel` and the caller's own time limit work as
-always. An interrupted turn is not a verdict here because the user is about to type what he wants instead;
-that prompt runs a normal turn, judged by the same rule. A settled turn whose queue is still open stays
-RUNNING for the settle rule's 32 s grace, then waits as AWAITING_INPUT; it does not finish.
+always. An interrupted turn is not a verdict here because the user is about to type what they want
+instead; that prompt runs a normal turn, judged by the same rule. A settled turn whose queue is still open
+stays RUNNING for the settle rule's 32 s grace, then waits as AWAITING_INPUT; it does not finish.
 
 **Esc before the model's first word** gives the prompt back: Claude Code puts its text into the empty
 input box and writes no record at all, no interrupt marker and no `turn_duration`. With text already in
@@ -698,12 +698,12 @@ record: the latest prompt has no assistant record, marker or command output afte
 `idle` or `shell` since a moment after that prompt; and the user pressed a key after it. The transcript is
 read once more before it is concluded, and any word in it wins. The turn is then AWAITING_INPUT,
 `interrupted in the pane`, with no answer, and `turns_completed` does not count it. The text in the box is
-the user's draft like any other. A prompt he sends before the 500 ms are over is recognised by its
+the user's draft like any other. A prompt they send before the 500 ms are over is recognised by its
 `parentUuid`, and the turn goes on with it.
 
-A task delivered as a file and not read when he stopped it, by either Esc, is no longer what the turn
-answers once he sends another prompt: his prompt's answer is the session's, and `prompt_not_read` does not
-fail it. When the prompt he sends names the task file again, the file has to be read as before
+A task delivered as a file and not read when they stopped it, by either Esc, is no longer what the turn
+answers once they send another prompt: their prompt's answer is the session's, and `prompt_not_read`
+does not fail it. When the prompt they send names the task file again, the file has to be read as before
 (`runOnFrom`). When the viewer detaches while the withdrawn prompt is the last one, the hidden rules
 judge the turn, and a one-shot with a task file fails `prompt_not_read`.
 
@@ -2303,7 +2303,7 @@ verb is unknown would send every mod into the unsupported state for nothing. Eve
 | `pane/gate-binding.ts` | `checkGateBinding`: pane 0 declared, gated and bound by name to this session's id and transcript |
 | `pane/box-locate.ts` | `locateBox` / `inspectBox`: the input box from the cursor row, no width test |
 | `pane/settle-rule.ts` | the pure P/I/S/X/L decision, gate corroboration and its 32 s grace, `SECONDARY_QUIET_MS` |
-| `pane/user-pane.ts`, `pane/user-keys.ts` | the user in the pane: who has the box, what a verdict waits for; his keys on their way in |
+| `pane/user-pane.ts`, `pane/user-keys.ts` | the user in the pane: who has the box, what a verdict waits for; their keys on their way in |
 | `pane/transcript-follower.ts` | the turn-scoped reducer: witness, waking records, background balance, read coverage, answer start |
 | `pane/screen-model.ts`, `pane/screen-classifier.ts` | frames → screen with our `seq`; dialog text, boot screen names, working row, degraded answer |
 | `pane/pane-size.ts` | launch size, the resize clamp (magmux's limits), `RESIZE_QUIET_MS` |

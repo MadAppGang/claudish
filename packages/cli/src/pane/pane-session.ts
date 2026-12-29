@@ -445,7 +445,7 @@ export interface PaneSessionOptions {
   onTurnRecorded?: (turn: SettledTurn) => void;
   /**
    * The caller asked for a pane that shows this session (`setPaneAttached`): the user's own prompts
-   * are counted in the snapshot, and a one-shot turn that waits for him in that pane is handed to
+   * are counted in the snapshot, and a one-shot turn that waits for them in that pane is handed to
    * `onTurnRecorded` as well.
    */
   visible?: boolean;
@@ -1825,7 +1825,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * screen), and the gate with the screen readers it is replacing; count each disagreement
    * once at its onset. The counts decide nothing in the session itself. Three decisions read the
    * record, all only for a session shown in a pane: whether a panel covers the box (`panelOpen`),
-   * whether the user withdrew his prompt (`promptWithdrawn`) and whether Claude Code left the
+   * whether the user withdrew their prompt (`promptWithdrawn`) and whether Claude Code left the
    * conversation (`checkConversation`).
    */
   private checkRegistry(): void {
@@ -3327,7 +3327,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * `own` ctrl-u keys, or more when an earlier copy that may be in the box (`unreadCopy`)
    * fills more rows: it is cleared with it. That copy is forgotten only once the keys were
    * sent; while they were not, the next clear is still sized for it. Nothing is cleared while the
-   * user has the pane: the box is his.
+   * user has the pane: the box is theirs.
    */
   private async sendClear(own: number): Promise<boolean> {
     if (this.paneAttached) {
@@ -4236,9 +4236,9 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /* ───────────────────────────── the user in the pane ───────────────────────────── */
 
   /**
-   * The user has this session in a pane of his own (`on`), or that pane is gone. While it is there
-   * the input box is his, and a session does not end over what he is typing; without it every rule
-   * of a session nobody sees holds again, from this step on.
+   * The user has this session in a pane of their own (`on`), or that pane is gone. While it is
+   * there the input box is theirs, and a session does not end over what they are typing; without it
+   * every rule of a session nobody sees holds again, from this step on.
    */
   setPaneAttached(on: boolean): void {
     if (on === this.paneAttached || isTerminalPhase(this.phase)) return;
@@ -4345,7 +4345,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return this.queueMoves > 0 && Date.now() - this.queueMovedAt < QUEUE_REST_MS;
   }
 
-  /** Why the user keeps this one-shot from ending now; null when he does not. */
+  /** Why the user keeps this one-shot from ending now; null when they do not. */
   private paneHoldNow(): ReturnType<typeof paneHold> {
     return paneHold({
       ...this.userAtPane(),
@@ -4412,10 +4412,10 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return rests && rec.statusUpdatedAt >= asked && this.userKeys.lastKeyAt > asked;
   }
 
-  /** The verdict of a turn that waited for the user, once he no longer keeps it. */
+  /** The verdict of a turn that waited for the user, once they no longer keep it. */
   private finishPaneHeld(): void {
     if (!this.paneHeld || this.waitsForUser("one-shot")) return;
-    // what he sent last may have been written since the last poll
+    // what they sent last may have been written since the last poll
     const t = this.pollFollower(true).current;
     if ((t && this.rewakeIfWoken(t)) || this.waitsForUser("one-shot")) return;
     this.concludePaneHeld(null);
@@ -4477,8 +4477,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   }
 
   /**
-   * Before a prompt is typed while the user has the pane. His text and his panel are waited out
-   * however long he takes, and the send's own time starts after that. Text of claudish's own that a
+   * Before a prompt is typed while the user has the pane. Their text and their panel are waited out
+   * however long they take, and the send's own time starts after that. Text of claudish's own that a
    * lost or refused send may have left there is not cleared either: the box has to be seen empty.
    */
   private async awaitUserBox(adm: Admission): Promise<"send" | "stopped" | "waited"> {
@@ -4530,7 +4530,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (adm.initial) this.bootClockFrom = this.bootClock() + waited;
   }
 
-  /** The user sent a prompt of his own while this one waited: his turn runs first. */
+  /** The user sent a prompt of their own while this one waited: their turn runs first. */
   private yieldToUserTurn(adm: Admission): void {
     this.step(() => {
       if (adm.item.kind === "hook") {
@@ -5245,7 +5245,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.conclude(exitNoteOf(code));
       if (isTerminalPhase(this.phase)) return;
     }
-    // a turn that waited for the user is decided now, unless he had already sent it on
+    // a turn that waited for the user is decided now, unless they had already sent it on
     if (this.phase === "IDLE" && this.paneHeld) {
       const t = view.current;
       if (!t || !this.rewakeIfWoken(t)) {

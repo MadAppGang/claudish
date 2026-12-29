@@ -258,13 +258,13 @@ export interface FollowerState {
 }
 
 /**
- * What a person typed into the session himself. Read once per record, in file order: records
+ * What a person typed into the session. Read once per record, in file order: records
  * folded a second time by `rewindTo` add nothing.
  */
 interface UserFacts {
   /** claudish's turn files are here: a prompt pointing into it is claudish's own */
   turnDir: string | null;
-  /** a person can type into this session: his prompt after an interrupt runs the turn on */
+  /** a person can type into this session: their prompt after an interrupt runs the turn on */
   typing: boolean;
   /** the last offset read */
   readTo: number;
@@ -272,7 +272,7 @@ interface UserFacts {
   queued: number;
   /** how often that queue has changed */
   queueMoves: number;
-  /** his prompts, a line taken into a running turn included */
+  /** their prompts, a line taken into a running turn included */
   inputs: number;
   /** offsets of those that are records of their own, oldest first */
   prompts: number[];
@@ -280,7 +280,7 @@ interface UserFacts {
   asked: { at: number; parent: string | null | undefined } | null;
   /** the latest prompt was stopped, and nothing followed it yet */
   stopped: boolean;
-  /** prompts taken back before the model's first word, less those of claudish's he sent again */
+  /** prompts taken back before the model's first word, less claudish's own the user sent again */
   takenBack: number;
 }
 
@@ -789,7 +789,7 @@ function applyQueuedNotification(t: TurnState, r: Rec): void {
 }
 
 /**
- * The user's next prompt after the one he stopped. Unless it names the task file again, a task that
+ * The user's next prompt after the one they stopped. Unless it names the task file again, a task that
  * was not read by then is no longer what the turn answers, and what was said before it no answer.
  */
 function runOnFrom(t: TurnState, r: Rec, offset: number): void {
@@ -927,7 +927,7 @@ const QUEUE_LEFT: Record<string, (n: number) => number> = {
   popAll: () => 0,
 };
 
-/** Fold what the user did himself. `own`: the record is a prompt claudish typed. */
+/** Fold what the user did. `own`: the record is a prompt claudish typed. */
 function noteUser(state: FollowerState, r: Rec, offset: number, own: boolean): void {
   const u = state.user;
   if (offset <= u.readTo) return;
@@ -939,7 +939,7 @@ function noteUser(state: FollowerState, r: Rec, offset: number, own: boolean): v
   }
   const line = queuedUserLine(r);
   const pointer = u.turnDir !== null && pointsInto(line ?? userText(r), u.turnDir);
-  // claudish's own prompt, sent again by the user in place of the one he stopped
+  // claudish's own prompt, sent again by the user in place of the one they stopped
   if (line === null && pointer && !own && u.stopped && isHumanPrompt(r)) u.takenBack--;
   noteAsked(u, r);
   const typed = line !== null || (isHumanPrompt(r) && !own);
@@ -973,7 +973,7 @@ function localOutputOf(r: Rec): boolean {
 
 /**
  * A prompt that follows the same record as the one still waiting for its first word: Claude Code
- * gave that one back to the user, without a record, before he sent this one.
+ * gave that one back to the user, without a record, before they sent this one.
  */
 function replacesAsked(u: UserFacts, r: Rec): boolean {
   if (!u.asked || u.asked.parent === undefined || !isHumanPrompt(r)) return false;
@@ -1450,7 +1450,7 @@ export class TranscriptFollower {
     this.state.user.typing = true;
   }
 
-  /** How many prompts a person typed himself. */
+  /** How many prompts a person typed. */
   get userInputs(): number {
     return this.state.user.inputs;
   }
@@ -1467,7 +1467,7 @@ export class TranscriptFollower {
 
   /**
    * Claude Code gave the latest prompt back to the user before the model's first word. It writes no
-   * record of that; the open turn reads as one he interrupted.
+   * record of that; the open turn reads as one they interrupted.
    */
   withdrawPrompt(): void {
     const t = this.state.turns.at(-1);

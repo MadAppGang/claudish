@@ -1,6 +1,6 @@
 /**
  * What magmux's input gate and Claude Code's session record say about a pane the user types in: who
- * has the input box, and what of his keeps a one-shot from ending. Pure.
+ * has the input box, and what of theirs keeps a one-shot from ending. Pure.
  */
 
 import type { GateInput } from "./input-gate.js";
@@ -25,7 +25,7 @@ export interface GateAndRecord {
 
 export interface UserAtPane extends GateAndRecord {
   lastKeyAt: number;
-  /** his keys are being written, or wait to be */
+  /** their keys are being written, or wait to be */
   keysPending: boolean;
 }
 
@@ -51,8 +51,9 @@ function afterLastKey(u: UserAtPane): boolean {
 }
 
 /**
- * Whose the input box is. `user`: it holds his text, a panel covers it, or he typed too recently to
- * tell. `unknown`: nothing was read, or something that is not about the box is in the way.
+ * Whose the input box is. `user`: it holds their text, a panel covers it, or they typed too
+ * recently to tell. `unknown`: nothing was read, or something that is not about the box is in the
+ * way.
  */
 export function boxHolder(u: UserAtPane): "user" | "free" | "unknown" {
   if (u.keysPending) return "user";

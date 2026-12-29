@@ -218,7 +218,7 @@ export interface SlotRow {
    * or "hook" (the turn settled and claudish's session hooks run before the verdict);
    * AWAITING_PERMISSION: blocked tool; AWAITING_INPUT on a question: "AskUserQuestion"; otherwise null.
    * A session shown in a pane also says what the user does there: "draft in the pane", "panel open in
-   * the pane", "interrupted in the pane", or that a prompt waits for his draft.
+   * the pane", "interrupted in the pane", or that a prompt waits for their draft.
    * Treat unknown values as "busy". */
   activity: string | null;
   /** informational only (do not parse, no verb takes it); null if no pane was ever spawned */
