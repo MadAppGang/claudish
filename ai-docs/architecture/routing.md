@@ -70,7 +70,20 @@ Claudish supports local models via:
   model spec calls it before it prints or routes the spec: the launch, `serve`, the proxy,
   `--probe`, preflight, `route()` and the MCP tools. A chain never holds `custom-url` (the
   credential filter in `routing-rules.ts`), because a rule can come from a project's
-  `.claudish.json`
+  `.claudish.json`. `--advisor` refuses an address in `cli.ts`, since the flag splits at its last
+  `:`.
+  **Only the launch chooses an address.** The proxy keeps the addresses of `--model`, the tiers and
+  the `serve` slots (`chosenRawUrls`, whole parsed address, `rawUrlKey`) and refuses any other one
+  that a request names, before a health check is sent. Claude Code takes a request's model from
+  files of the checkout too. Measured on Claude Code 2.1.358 with `-p`: `model` in
+  `.claude/settings.json`, an agent, a command and a skill all sent the conversation to the
+  address before this check. `requestNamesModel` (MCP `run_prompt`) and `probeProxy` lift it, because
+  their only client is claudish. A new proxy that serves Claude Code sets neither. A nested claudish
+  inherits the `env` of the project's `.claude/settings.json` from Claude Code:
+  `dropProjectSettingsAddresses` (`dotenv-allowlist.ts`) removes a model variable there that names an
+  address. The path before the model can carry a token, so messages, logs, `--probe` and Claude
+  Code's model name use `modelSpecForDisplay`, and `fetchWithinOrigin` (`transport/local.ts`)
+  follows no redirect to another origin
 
 Local APIs report `prompt_tokens` as the FULL conversation context on every request, not an
 increment — see `ai-docs/architecture/context-window.md`.
@@ -127,6 +140,7 @@ that is not in the recommended list (`modelChoiceProblems`, `mcp-server.ts`):
 |---|---|
 | in the cloud models catalog (id or alias) | `not_recommended`: re-evaluate against the recommended list |
 | not in the catalog, and no stored dynamic models catalog carries it | `unknown_model`: pick the best recommended model |
+| a web address, whatever lists are on disk | `unknown_model`, with the origin only: the caller would choose the host the prompt goes to. `compare_models` and `preflight` have no `user_required_model` and always refuse it |
 
 The answer carries the recommended ids of the same family (the first run of letters, `gpt` for
 `gpt-6.1-sol`) or vendor, newest first, plus the whole recommended list with tiers and release

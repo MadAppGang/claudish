@@ -959,7 +959,18 @@ A web address is accepted directly as a model spec. The server must speak OpenAI
 - Claude Code compacts by the context window the server states (Ollama, vLLM). For a server that
   states none, claudish counts with 32,768 tokens, which is tight for Claude Code: set the real
   size with `--context-window 128k`.
-- A routing rule, a project's `.claudish.json` and a project's `.env` cannot name an address.
+- Only your launch can choose an address: `--model`, `--model-<tier>`, your environment, your own
+  `~/.claudish/config.json`, or a slot in the `--models` file of `claudish serve`. A project's
+  `.claudish.json` (a profile or a routing rule), its `.env` and the `env` of its
+  `.claude/settings.json` cannot.
+- A request that names another address is refused and nothing is sent there. A project's
+  `.claude/settings.json`, agent, command or skill can name a model, and so can a client of
+  `claudish serve`. An address you type in `/model` looks the same to claudish, so it is refused
+  too: start claudish with `--model`.
+- An address stands alone: a `+` is refused, so write a `+` in a model's name as `%2B` and a `%` as
+  `%25`. `--advisor` takes no address: declare the server under `customEndpoints`.
+- claudish shows an address as `http://host:port/<model>`, without a path before the model. It
+  follows a redirect inside the same server only.
 
 ---
 
