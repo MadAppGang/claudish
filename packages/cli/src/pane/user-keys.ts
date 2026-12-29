@@ -5,12 +5,16 @@
  * and the three spellings of ctrl-z are taken out: Claude Code answers it by suspending itself,
  * and a headless pane has no shell to bring it back.
  *
+ * A control key goes in apart from the text around it (`key-writes.ts`): together they would be read
+ * as pasted text, and an Enter would not submit. It also keeps a moment's distance (`KEY_PAUSE_MS`).
+ *
  * The owner says for each piece whether it goes in now, waits, or is refused (`KeyRoute`). Waiting
  * keys go in later in the order typed, or are dropped when a dialog opened meanwhile: typed for the
  * input box, they would answer that dialog. No key is logged.
  */
 
 import { StringDecoder } from "node:string_decoder";
+import { type KeyWrite, PasteMarks, type TypedText, writesOf } from "./key-writes.js";
 
 /** The most decoded bytes one piece may carry. */
 export const MAX_KEY_BYTES = 16_384;
@@ -22,8 +26,13 @@ export const MAX_HELD_BYTES = 64 * 1024;
  * piece too and must not feel late.
  */
 const SEQUENCE_REST_MS = 40;
-/** The longest text of one write. */
-const WRITE_CHARS = 8_192;
+/**
+ * The least time between a control key and the write before or after it. While Claude Code draws, it
+ * reads two writes at once, and then takes the key for pasted text. Measured on 2.1.358 with a write
+ * right behind a cleared box: no pause, 11 of 12 read together; 5 ms, none of 12; 10 ms on a loaded
+ * machine, none of 12. A person's own keys are further apart than this.
+ */
+export const KEY_PAUSE_MS = 20;
 
 /** ctrl-z as a byte, and as the two escape sequences of an extended keyboard protocol. */
 const SUSPEND_SEQUENCES = ["\x1b[122;5u", "\x1b[27;5;122~"] as const;
@@ -58,28 +67,16 @@ function withoutSuspend(text: string): string {
   return out;
 }
 
-/** `text` in writes of bounded length, no surrogate pair cut in two. */
-function writesOf(text: string): string[] {
-  const out: string[] = [];
-  let at = 0;
-  while (at < text.length) {
-    let end = Math.min(text.length, at + WRITE_CHARS);
-    const last = text.charCodeAt(end - 1);
-    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
-    out.push(text.slice(at, end));
-    at = end;
-  }
-  return out;
-}
-
 export class UserKeys {
   private decoder = new StringDecoder("utf8");
   /** the end of the last piece, while it may still become a ctrl-z sequence */
   private open = "";
   private openTimer: ReturnType<typeof setTimeout> | null = null;
-  private held: string[] = [];
+  private paste = new PasteMarks();
+  private held: TypedText[] = [];
   private heldBytes = 0;
   private writing = 0;
+  private lastWrite = { at: 0, control: false };
   private line: Promise<unknown> = Promise.resolve();
   private lastKey = 0;
   private droppedNote = false;
@@ -109,6 +106,8 @@ export class UserKeys {
     const route = this.owner.route();
     if (route !== "pass" && route !== "hold") {
       this.restart();
+      // the rest of a paste is still pasted text when its start was refused
+      this.paste.parts(Buffer.from(bytes).toString("latin1"));
       return { accepted: false, reason: route };
     }
     const waits = route === "hold" || this.held.length > 0;
@@ -125,15 +124,17 @@ export class UserKeys {
       this.hold(text);
       return { accepted: true };
     }
-    return (await this.send(text)) ? { accepted: true } : { accepted: false, reason: "lost" };
+    return (await this.send(this.paste.parts(text)))
+      ? { accepted: true }
+      : { accepted: false, reason: "lost" };
   }
 
   /** Send the held keys, in the order typed. */
   release(): void {
     if (this.held.length === 0) return;
-    const text = this.held.join("");
+    const held = this.held;
     this.forgetHeld();
-    void this.send(text);
+    void this.send(held);
     this.owner.changed();
   }
 
@@ -150,6 +151,7 @@ export class UserKeys {
   clear(): void {
     this.forgetHeld();
     this.restart();
+    this.paste = new PasteMarks();
     this.droppedNote = false;
   }
 
@@ -184,21 +186,25 @@ export class UserKeys {
     if (!text) return;
     const route = this.owner.route();
     if (route === "hold" || this.held.length > 0) this.hold(text);
-    else if (route === "pass") void this.send(text);
+    else if (route === "pass") void this.send(this.paste.parts(text));
   }
 
   private hold(text: string): void {
-    this.held.push(text);
+    for (const part of this.paste.parts(text)) {
+      const last = this.held.at(-1);
+      if (last?.pasted === part.pasted) last.text += part.text;
+      else this.held.push(part);
+    }
     this.heldBytes += Buffer.byteLength(text);
     this.owner.changed();
   }
 
   /** One write after another, whoever asked: the pane gets the keys in the order typed. */
-  private send(text: string): Promise<boolean> {
+  private send(typed: TypedText[]): Promise<boolean> {
     this.writing++;
     const sent = this.line.then(async () => {
       try {
-        for (const part of writesOf(text)) if (!(await this.owner.write(part))) return false;
+        for (const part of typed.flatMap(writesOf)) if (!(await this.put(part))) return false;
         return true;
       } finally {
         this.writing--;
@@ -207,5 +213,15 @@ export class UserKeys {
     });
     this.line = sent.catch(() => false);
     return sent.catch(() => false);
+  }
+
+  private async put({ text, control }: KeyWrite): Promise<boolean> {
+    const early = this.lastWrite.at + KEY_PAUSE_MS - Date.now();
+    if ((control || this.lastWrite.control) && early > 0) await Bun.sleep(early);
+    try {
+      return await this.owner.write(text);
+    } finally {
+      this.lastWrite = { at: Date.now(), control };
+    }
   }
 }

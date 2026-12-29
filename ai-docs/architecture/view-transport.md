@@ -392,8 +392,12 @@ When the session ends, the last screen and the verdict stay 10 s, then the pane 
 viewer. Any key keeps it, `q` closes.
 
 **Typing.** While the session runs no key is the viewer's own: `q` and ctrl-c go to Claude Code too, and
-closing the pane is how to stop watching. The terminal is in raw mode with bracketed paste on, and is
-given back at every end: the viewer's own, SIGTERM, SIGHUP, SIGINT and SIGQUIT, and a crash (the
+closing the pane is how to stop watching. The pane's command puts the terminal in raw mode before
+claudish starts (`viewerArgv`, `visible/self-argv.ts`). Without it the terminal turns an Enter typed
+before the viewer reads (0.3 to 1.9 s after the session was ready, on a loaded Mac) into a line feed, which
+Claude Code takes for a new line: the prompt stays in the box, unsent, and nothing says so. What is typed
+meanwhile waits in the terminal, and comes to the viewer in one read. The viewer runs in raw mode with
+bracketed paste on, and the terminal is given back at every end: the viewer's own, SIGTERM, SIGHUP, SIGINT and SIGQUIT, and a crash (the
 process's `exit` event). One `input.bytes` is in flight at a time, and what is typed meanwhile goes into
 the next, so keys keep their order without a sequence number. Bytes with no answer are not sent again:
 they may have arrived, and a repeated Enter answers the next dialog. Nothing typed without a connection
@@ -401,7 +405,28 @@ is kept, for the same reason.
 
 The server passes the bytes on unchanged (`pane/user-keys.ts`), except ctrl-z in its three spellings
 (`0x1a`, `ESC[122;5u`, `ESC[27;5;122~`): Claude Code answers it by suspending itself, and a headless pane
-has no shell to bring it back. What the status row says:
+has no shell to bring it back.
+
+It does choose the writes (`pane/key-writes.ts`), because keys that were held, or typed while a request was
+in flight, arrive joined. Claude Code takes one read of 64 bytes or more for pasted text. Measured on
+2.1.358 (Enter: 63 bytes submit, 64 to 1200 do not):
+
+| in one read of 64 bytes or more | becomes |
+|---|---|
+| Enter | a new line; nothing is submitted |
+| tab | spaces |
+| ctrl-u, ctrl-w | nothing |
+| backspace, arrows | the key, as in a short read |
+| Enter after the end mark of a bracketed paste | the key: it submits |
+
+So a control key is a write of its own, and a bracketed paste stays whole. Two writes can still meet in one
+read while Claude Code draws: text and a control key right behind a cleared box were read together 11 of 12
+times with no pause, 8 of 12 beside load, and 0 of 12 at every pause tried (5 to 80 ms, and 10 to 80 ms
+beside load). `KEY_PAUSE_MS` (20 ms) is the least time between a control key and the write beside it,
+counted from that write, so keys typed by hand rarely wait. The price: several lines pasted with no paste
+marks (tmux `paste-buffer` without `-p`) are typed keys, and each line submits.
+
+What the status row says:
 
 | When | Keys | Row |
 |---|---|---|
@@ -643,6 +668,6 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 | `herdr/front-end.ts`, `herdr/herdr-socket.ts`, `herdr/reporter.ts` | a `claudish view` in a herdr pane: front end detection and the agent report |
 | `visible/visible-panes.ts`, `visible/tmux-mux.ts`, `visible/herdr-mux.ts`, `visible/herdr-records.ts` | the panes of `visible`: placement, marks, closing |
 | `visible/visible-sessions.ts`, `visible/viewer-env.ts`, `visible/self-argv.ts` | their tokens, the attachment, the session's size, and what the viewer is started with |
-| `view/pane-typing.ts`, `pane/user-keys.ts` | the keys typed in a session's own pane: the viewer's side, the server's side |
+| `view/pane-typing.ts`, `pane/user-keys.ts`, `pane/key-writes.ts` | the keys typed in a session's own pane: the viewer's side, the server's side, how they are cut into writes |
 | `herdr/app-mod/`, `herdr/hc-reporter.ts`, `herdr/osc7501.ts`, `view/feed-relay.ts`, `view/endpoint-watch.ts` | the Herdr.app front end |
 | `pane/test-helpers/fake-herdr.ts` | the fake herdr 0.9.5 socket, one request per connection |

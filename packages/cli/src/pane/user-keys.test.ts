@@ -3,7 +3,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { type KeyRoute, MAX_HELD_BYTES, UserKeys } from "./user-keys.js";
+import { KEY_PAUSE_MS, type KeyRoute, MAX_HELD_BYTES, UserKeys } from "./user-keys.js";
 
 function rig() {
   const written: string[] = [];
@@ -100,4 +100,98 @@ test("a refused piece answers its reason; a write that failed answers lost", asy
   r.state.route = "pass";
   r.state.ok = false;
   expect(await r.type("a")).toEqual({ accepted: false, reason: "lost" });
+});
+
+test("a control key goes in apart from the text around it, in the order typed", async () => {
+  const r = rig();
+  await r.type(`${"long ".repeat(20)}end\rnext\x15last\tx`);
+  expect(r.written).toEqual([`${"long ".repeat(20)}end`, "\r", "next", "\x15", "last", "\t", "x"]);
+  r.written.length = 0;
+  // backspace, arrows and option+enter are keys of more than one kind of byte, or none to part
+  await r.type("ab\x7f\x1b[D\x1b\rc\r\r");
+  expect(r.written).toEqual(["ab\x7f\x1b[D", "\x1b\r", "c", "\r\r"]);
+  r.written.length = 0;
+  await r.type("\r".repeat(100));
+  expect(r.text()).toBe("\r".repeat(100));
+  expect(Math.max(...r.written.map((w) => w.length))).toBeLessThan(64);
+});
+
+test("held text and the Enter after it are two writes", async () => {
+  const r = rig();
+  r.state.route = "hold";
+  for (const key of "a prompt") await r.type(key);
+  await r.type("\r");
+  await r.type("more");
+  r.state.route = "pass";
+  r.keys.release();
+  await r.type("!");
+  expect(r.written).toEqual(["a prompt", "\r", "more", "!"]);
+});
+
+test("a bracketed paste stays whole, however it is cut, and the Enter after it is apart", async () => {
+  const paste = "\x1b[200~one\r\ttwo\nthree\x1b[201~";
+  const whole = rig();
+  await whole.type(`see ${paste}\r`);
+  expect(whole.written).toEqual(["see ", paste, "\r"]);
+  for (let at = 1; at < paste.length; at++) {
+    const r = rig();
+    r.state.route = "hold";
+    await r.type(paste.slice(0, at));
+    await r.type(`${paste.slice(at)}\r`);
+    r.state.route = "pass";
+    r.keys.release();
+    await r.type("x");
+    expect(r.text()).toBe(`${paste}\rx`);
+    expect(r.written.slice(-2)).toEqual(["\r", "x"]);
+    expect(r.written.filter((w) => w === "\t" || w === "\n")).toEqual([]);
+  }
+});
+
+test("the rest of a paste whose start was refused is still pasted text", async () => {
+  const r = rig();
+  r.state.route = "starting";
+  await r.type("\x1b[200~one\r");
+  r.state.route = "pass";
+  await r.type("two\rthree\x1b[201~");
+  await r.type("four\r");
+  expect(r.written).toEqual(["two\rthree\x1b[201~", "four", "\r"]);
+});
+
+test("a long paste goes in writes of bounded length, no character cut in two", async () => {
+  const r = rig();
+  const paste = `\x1b[200~${"😀\r".repeat(4_000)}\x1b[201~`;
+  await r.type(Buffer.from(paste).subarray(0, 16_000));
+  await r.type(Buffer.from(paste).subarray(16_000));
+  await Bun.sleep(20);
+  expect(r.text()).toBe(paste);
+  expect(Math.max(...r.written.map((w) => w.length))).toBeLessThanOrEqual(8_192);
+  expect(r.written.length).toBeLessThan(6);
+});
+
+test("a control key keeps a moment's distance from the write beside it; other keys wait for nothing", async () => {
+  const at: Array<[string, number]> = [];
+  const keys = new UserKeys({
+    route: () => "pass",
+    write: async (text) => {
+      at.push([text, performance.now()]);
+      return true;
+    },
+    changed: () => {},
+  });
+  const gap = (i: number): number => (at[i]?.[1] ?? 0) - (at[i - 1]?.[1] ?? 0);
+  await keys.input(Buffer.from("text\rmore"));
+  expect(at.map(([text]) => text)).toEqual(["text", "\r", "more"]);
+  expect(gap(1)).toBeGreaterThanOrEqual(KEY_PAUSE_MS - 1);
+  expect(gap(2)).toBeGreaterThanOrEqual(KEY_PAUSE_MS - 1);
+  // the same when the key comes in a piece of its own, right behind the text
+  await Bun.sleep(KEY_PAUSE_MS * 2);
+  at.length = 0;
+  await Promise.all([keys.input(Buffer.from("text")), keys.input(Buffer.from("\r"))]);
+  expect(gap(1)).toBeGreaterThanOrEqual(KEY_PAUSE_MS - 1);
+  await Bun.sleep(KEY_PAUSE_MS * 2);
+  at.length = 0;
+  const start = performance.now();
+  for (let i = 0; i < 50; i++) await keys.input(Buffer.from("x"));
+  expect(at).toHaveLength(50);
+  expect(performance.now() - start).toBeLessThan((50 * KEY_PAUSE_MS) / 2);
 });
