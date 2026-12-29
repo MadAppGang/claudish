@@ -389,7 +389,7 @@ describe("herdr", () => {
     const { root, herdr, env } = await rig();
     const dir = join(root, "herdr-panes", "0123456789ab");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const dead = Bun.spawnSync(["/usr/bin/true"]).pid;
+    const dead = Bun.spawnSync(["/usr/bin/true"], { env: {} }).pid;
     writeFileSync(join(dir, "dead.json"), JSON.stringify({ version: 1, server_pid: dead }));
     writeFileSync(join(dir, "live.json"), JSON.stringify({ version: 1, server_pid: process.pid }));
     writeFileSync(join(dir, "odd.json"), "not json");

@@ -19,6 +19,7 @@ import {
   teamRunRowFromDisk,
 } from "./team-orchestrator.js";
 import {
+  FINISH_PANE_TEST_HOOK_MS,
   type PaneTestEnv,
   finishPaneTest,
   makePaneTestEnv,
@@ -79,7 +80,7 @@ afterEach(async () => {
   for (const u of undo.splice(0).reverse()) u();
   resetTeamRegistryForTests();
   await finishPaneTest(t);
-});
+}, FINISH_PANE_TEST_HOOK_MS);
 
 function move(over: Partial<pane.PaneSnapshot>): void {
   snap = { ...snap, ...over };

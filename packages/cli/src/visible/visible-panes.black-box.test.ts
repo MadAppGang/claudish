@@ -906,7 +906,7 @@ describe("fake herdr socket", () => {
 
   test("startup removes only records whose server PID is dead", async () => {
     await withHerdr(async (box, herdr) => {
-      const child = Bun.spawn(["/bin/sh", "-c", "exit 0"]);
+      const child = Bun.spawn(["/bin/sh", "-c", "exit 0"], { env: {} });
       expect(await child.exited).toBe(0);
       expect(() => process.kill(child.pid, 0)).toThrow();
       mkdirSync(herdr.folder, { recursive: true, mode: 0o700 });
