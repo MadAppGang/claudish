@@ -43,10 +43,12 @@ form the SONNET ladder changed four times, every time by user order:
 | `2026-12-23T04-po2025-haiku-po2023-muse` | `308331fd` | none (HAIKU only: po-2023 back on the local step; same hash as the 18/12 canon) | — |
 | `2026-12-23T21-po2025-sonnet-minimax-before-ds` | `f82d9fdb` | **MiniMax back as step 3, just before the DeepSeek PAYG rung** | 23/12 mandate (DeepSeek under 500 $ a month); kept until 14/01 by the user on 26/12 07:14Z « OK pour Minimax reste » |
 | `2026-12-24T09-po2025-haiku-po2026-muse` | `bdd8b2fa` | none (HAIKU only: po-2026 no longer excluded from the local step) | 24/12 09:33Z |
-| `2026-12-26T19-po2025-muse-label-no-step-notes` (**current**) | `c57dda74` | none (labels and notes only: the local step is now called Muse, the four `_NOTE` are empty) | 26/12 00:07Z « Le rappel sur le modèle utilisé ne devrait avoir lieu qu'à la condensation certainement pas à tous les messages » |
+| `2026-12-26T19-po2025-muse-label-no-step-notes` | `c57dda74` | none (labels and notes only: the local step is now called Muse, the four `_NOTE` are empty) | 26/12 00:07Z « Le rappel sur le modèle utilisé ne devrait avoir lieu qu'à la condensation certainement pas à tous les messages » |
+| `2026-12-29T04-po2025-haiku-po2025-web2-muse` (**current**) | `44cb889d` | none (ACTIVE only: po-2025 and web2 join the haiku seats that start on the local step) | 28/12 20:55Z « maximiser les lanes haiku qu'il peur servir » |
 
 ```
-CLAUDISH_FAILOVER_ACTIVE   = haiku@myia-po-2027,haiku@myia-po-2023,haiku@myia-po-2024,haiku@myia-ai-01,haiku@myia-po-2026,haiku@myia-po-2028
+CLAUDISH_FAILOVER_ACTIVE   = haiku@myia-po-2027,haiku@myia-po-2023,haiku@myia-po-2024,haiku@myia-ai-01,haiku@myia-po-2026,haiku@myia-po-2028,
+                             haiku@myia-po-2025,haiku@myia-web2
                              (haiku arms only: no sonnet@machine piece is left)
 CLAUDISH_FAILOVER_HAIKU    = vllm-myia@swift-1.5-27b!own > mmc@MiniMax-M3.1-Flash > cx@gpt-6-luna > role:sonnet
                              LABEL Muse local (vllm-myia)>MiniMax M3.1>GPT-6 Luna>Sonnet role
@@ -83,11 +85,11 @@ Four readings that cost a diagnosis when missed:
 
 - **An armed seat starts its role on step 0, not on the nominal.** `_ACTIVE` diverts the whole role
   for each `role@machine` piece, and the pieces are **haiku only**. The consumer line names each
-  one's first step: Muse (the local `swift-1.5-27b`) for po-2023, po-2024, po-2026, po-2027 and
-  po-2028; **MiniMax for `myia-ai-01`** (the local step is subtracted for it). When Muse is full,
+  one's first step: Muse (the local `swift-1.5-27b`) for po-2023, po-2024, po-2025, po-2026,
+  po-2027, po-2028 and web2; **MiniMax for `myia-ai-01`** (the local step is subtracted for it). When Muse is full,
   po-2026 and po-2028 skip MiniMax and go to Luna.
-  The profile's `haiku` entry serves the haiku of every seat that is **not** armed — po-2025, web1
-  and web2 among them.
+  The profile's `haiku` entry serves the haiku of every seat that is **not** armed — web1 is the
+  only one left.
 - **The SONNET walk is GLM (Mistral credit) → Kimi → Qwen prepaid → MiniMax → DeepSeek Flash PAYG
   since 23/12.** Qwen is pinned to the **`-1214` snapshot by name**: a later snapshot is a manual
   repin (cascade canon + drained recreate). OpenAI is no rung of SONNET; it is HAIKU's step 2 (Luna),
@@ -105,7 +107,8 @@ Four readings that cost a diagnosis when missed:
   They are inert: no value, so no closure (#261); deleting them stays a deliberate gesture of the
   seat owner.
 
-The cascade values were read again on 28/12 21:50Z, after the recreate onto `26b31d0c`: identical.
+The cascade values were read again on 29/12 05:06Z, after the recreate onto `8e76da89`: the two new
+haiku pieces are the only change, `compare` reads RUNNING = INTENDED and the boot line names eight arms.
 
 VERIFIED 27/12 23:50Z by `roosync_claudish_cascade collect` on `claudish-proxy` (`proc-1-environ`,
 container started 23:23:00Z, `coverage ok`), by named reads of the other keys above (non-secret
@@ -164,11 +167,11 @@ Re-read at 09:32Z, same method (790 native responses since 08:34Z): ai-01 736 re
 | Item | Value | Status |
 | --- | --- | --- |
 | Role | Hub, central capture | VERIFIED (traffic attribution) |
-| Image | `claudish-main:26b31d0c` (`sha256:b1782a96a5f7…`, built 28/12 21:41:37Z from `main`, #2081 and #2082); `/health` `revision 26b31d0c90f3…`. Previous image, for rollback: `claudish-main:f558dc42` (`sha256:0276dd0e534b…`). Pinned by `image:` in the seat's `docker-compose.override.yml` (a bare `up -d` would otherwise rebuild) | VERIFIED 28/12 21:50Z (`docker inspect` + drain log + live `/health`) |
-| Container | created **28/12 21:49:26Z**, started 21:49:57Z, by a drained recreate (image `26b31d0c`) — change-log row 2026-12-28 21:49; healthcheck = **liveness** (#1267) | VERIFIED 28/12 21:50Z (`docker inspect`, `roosync_claudish_cascade collect` `started_at`) |
+| Image | `claudish-main:8e76da89` (`sha256:21524602ed25…`, built 29/12 04:58:36Z from `main`, #2090 and #2091); `/health` `revision 8e76da8976a1…`. Previous image, for rollback: `claudish-main:26b31d0c` (`sha256:b1782a96a5f7…`). Pinned by `image:` in the seat's `docker-compose.override.yml` (a bare `up -d` would otherwise rebuild) | VERIFIED 29/12 05:06Z (`docker inspect` + drain log + live `/health`) |
+| Container | created **29/12 05:05:19Z**, started 05:05:49Z, by a drained recreate (image `8e76da89`) — change-log row 2026-12-29 05:05; healthcheck = **liveness** (#1267) | VERIFIED 29/12 05:06Z (`docker inspect`, `roosync_claudish_cascade compare` `startedAt`) |
 | ⚠ Elective restart | the watchdog's proactive restart (uptime ≥ 11 h, local 03–06 h) gives up the zero wait and restarts at the quietest moment seen, however many streams that is: **134 cut on 30/11 02:10Z**, 2–8 on the nights from 17/11 to 27/11. Fix proposed in #1291 (defer above a cap) | VERIFIED 30/11 (`watchdog.log` + docker-events collector) |
-| Last restart | **drained recreate 28/12 20:03:35Z** — no zero within 300 s, restarted at 10 streams in flight after 458 s, **18 answers cut**. The one before: 28/12 12:21:15Z, 5 streams. Before both, the whole Docker VM was cut 28/12 10:47:41Z by the machine's memory guard (hub back 10:47:56Z, no drain) | VERIFIED 28/12 (`drain.log`; captures against the usage ledger; the guard's own log) |
-| `instanceId` | `1d2544a2…` (`/health`, `status ok`, `captureBindWrite=ok`, revision `26b31d0c`) | VERIFIED 28/12 21:50Z (live `/health`) |
+| Last restart | **drained recreate 29/12 05:05:49Z** — no zero within 300 s, restarted at 5 streams, **9 answers cut**, 4 of them accepted in the last four seconds of the old process (what #2091 refuses from the next restart on). Before it, the whole Docker VM was cut 29/12 01:07:15Z by the machine's memory guard (no drain), the third time since 25/12 | VERIFIED 29/12 (`drain.log`; captures against the usage ledger; the guard's own log) |
+| `instanceId` | `53026f0f…` (`/health`, `status ok`, `captureBindWrite=ok`, revision `8e76da89`) | VERIFIED 29/12 05:06Z (live `/health`) |
 | `config.json` (bind) | sha256 `6cb65c64…db04`, mtime 04/12 10:33:10Z. Four changes since 30/11: (1) `customEndpoints.vllm-myia.url` set to **`http://192.168.0.47:5002/v1`** (LAN, user Q-71); before that it was the public name `api.medium.text-generation-webui.myia.io`. (2) Two scoped `inboundKeys` added: `gh-reviewer` (`mmc@MiniMax-M3.1-Flash`, cap 2) and `owui-compaction` (`glm-4.5-air`, cap 4) (user Q-98). (3) **04/12** — routing alias **`nb-luna` → `["cx@gpt-6-luna"]`** added (single-entry chain, no cascade rung): `routing` **28 → 29 keys**, textual insertion, backup `config.json.bak-2026-12-04T0100Z`, by-value diff proves `nb-luna` the only changed value (see the change log). (4) **04/12 10:17–10:33Z** — the dedicated Anthropic PAYG endpoint `customEndpoints.anthropic-payg-coursia` (clone of `anthropic-payg`, `apiKey = ${CLAUDISH_ANTHROPIC_PAYG_COURSIA_KEY}`), the scoped key `inboundKeys.coursia-anthropic` (cap 2) and its routing alias `coursia-anthropic-small` → `["anthropic-payg-coursia@claude-haiku-5-5"]`: `routing` **29 → 30 keys**, `inboundKeys` 13 → 14, `customEndpoints` 6 → 7. The natural id `anthropic-payg-coursia@claude-haiku-5-5` is deliberately **out** of the allowlist: `modelMap[role]` rewrites any id carrying a role keyword before the endpoint is read (#1427), so it would be served by MiniMax in silence. Backups `config.json.bak-20261204T101712Z-coursia-endpoint` and `config.json.bak-20261204T103310Z-coursia-alias`. `/endpoints/VLLM_BASE_URL` still names the public URL; no route uses the builtin `vllm@` | VERIFIED 04/12 10:5xZ (in-container `sha256sum` identical to the host file + live positive/negative alias probe) |
 | Endpoint | `192.168.0.50:3000` (LAN) | VERIFIED 07/09 14:05Z (ai-01 `/health`) |
 | Deploy dir | `D:\claudish-shadow` | DECLARED 07/09 |
@@ -335,6 +338,7 @@ profile without `models`), each by its own `[PROPOSAL]`/ACK.
 
 | Date (Z) | Machine | Change | Proof |
 | --- | --- | --- | --- |
+| 2026-12-29 05:05 | po-2025 | **Hub drained recreate onto `claudish-main:8e76da89`** (#2091: a request that arrives after the stop signal is refused 503 instead of being started and cut; #2090 is a script). Canon `2026-12-29T04-po2025-haiku-po2025-web2-muse`: `haiku@myia-po-2025` and `haiku@myia-web2` armed, everything else unchanged. One new name, `CLAUDISH_SHUTDOWN_REFUSE`, empty = on. Config: the scoped inbound key of the EPITA lane takes both spellings of its two models. No zero within 300 s: restarted at 5 streams. **9 answers cut** (8 requests without a ledger line, 1 `client_cancel`). | `drain.log` `OUTCOME success` 05:06:10Z; `/health` `revision 8e76da8976a1…`; `roosync_claudish_cascade compare` 05:06Z, RUNNING aligned, 8 arms; captures against ledger, old instance `240b033d` |
 | 2026-12-28 21:49 | po-2025 | **Hub drained recreate onto `claudish-main:26b31d0c`** (#2081: a session skipped by a busy step is held off it for 2 min, not for as long as it stays active; #2082: a consumer-key list of more than 16 items is refused). Cascades, labels, exclusions and machine nominals unchanged; one new name, `CLAUDISH_FAILOVER_BUSY_HOLD_MS`, empty = 120 000. Config: a trial endpoint `alpie` (`alpie-seed-q4`, po-2026 `:5027`, window 8 192, 2 at a time), to remove on 02/01. No zero within 300 s: restarted at 6 streams after 376 s. **10 answers cut**. Not proven yet: the share of haiku requests that leave the local step while it has room (#2080, 97 % before). | `drain.log` `OUTCOME success` 21:50:17Z; `/health` `revision 26b31d0c90f3…`; `roosync_claudish_cascade collect` 21:50Z, `coverage ok`; `alpie@alpie-seed-q4` answered 200 through the hub; captures against ledger, old instance `0a362012` |
 | 2026-12-28 20:03 | po-2025 | **Hub drained recreate onto `claudish-main:f558dc42`** (#2073: an OpenAI-format request without `max_tokens` leaves with 16 384 instead of 4 096). Cascades, labels, exclusions and machine nominals unchanged; one new name, `CLAUDISH_OPENAI_INGRESS_MAX_TOKENS`, empty = 16 384. No zero within 300 s: restarted at 10 streams after 458 s. **18 answers cut**, 10 of them received after the stop signal on connections already open (#2076). Not proven yet: the effect on the bot (#2069, reading after 29/12 20:04Z). | `drain.log` `OUTCOME success` 20:03:55Z; `/health` `revision f558dc429490…`; `roosync_claudish_cascade collect` 20:04Z, `coverage ok`; captures against ledger, old instance `2e4790d6` |
 | 2026-12-28 12:21 | po-2025 | **Hub drained recreate onto `claudish-main:6b6632bc`** (#2065: a cascade step benched on a wall its own model has left is re-probed after 10 min). Cascades, labels, exclusions and machine nominals unchanged; one new name, `CLAUDISH_FAILOVER_SERVED_REOPENS`, empty = on. 5 streams cut. Not proven yet: no MiniMax wall has been read since (#2064 stays open for it). | `drain.log` `OUTCOME success` 12:21:42Z; `/health` `revision 6b6632bcbd0f…`; `roosync_claudish_cascade collect` 12:23Z, `coverage ok`; first minute: haiku served by MiniMax, sonnet by `glm-5.4` |
