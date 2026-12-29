@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.3] - 2026-12-29
+
+### Bug Fixes
+
+- show the number of a signal that has no name *(keychain)* ([`e7583bb`](https://github.com/MadAppGang/claudish/commit/e7583bb42c5ee62cea4ca4b9f3cddef213449b1f))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.2([`a079d31`](https://github.com/MadAppGang/claudish/commit/a079d31dd677b269b7dcba0c33e1fb72044b81bb))
+
+### Other Changes
+
+- update hono, undici, zod, the MCP SDK and the prompts *(deps)* ([`89d784f`](https://github.com/MadAppGang/claudish/commit/89d784f850b30c15462259d07113e540947b98ec))
+
 ## [15.7.2] - 2026-12-29
 
 ### Bug Fixes
