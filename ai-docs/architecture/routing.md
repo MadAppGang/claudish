@@ -56,7 +56,36 @@ claudish --model ollama@<model>:3 "task"   # 3 concurrent requests
 Claudish supports local models via:
 - **Ollama**: `claudish --model ollama@llama3.2` (or `ollama@llama3.2:3` for concurrency)
 - **LM Studio**: `claudish --model lmstudio@model-name`
-- **Custom URLs**: `claudish --model http://localhost:11434/model`
+- **Custom URLs**: `claudish --model http://localhost:11434/model`, or `custom-url@http://…`.
+  `parseUrlModel` (`providers/provider-registry.ts`) splits it: with an API version in the path,
+  the rest after it is the model; without one the whole path is the model and the version is
+  `v1`. The wire is Chat Completions, and an Ollama server is recognized by `/api/tags`.
+  `custom-url` has no `BUILTIN_PROVIDERS` row, so whatever is derived from that table misses it:
+  its credential is registered by hand in `CredentialAuthority.buildDefault`
+  (`KeylessCredentialProvider`: ready, signs nothing), its name is reserved in
+  `reserved-namespace.ts` (a custom endpoint of that name would sign every raw address with its
+  key), and it is priced at zero in `getModelPricing`.
+  `rawUrlSpecRefusal` refuses an address that names no model, which the proxy's OpenRouter step
+  would otherwise take, and one with a user name, password or query. Every surface that takes a
+  model spec calls it before it prints or routes the spec: the launch, `serve`, the proxy,
+  `--probe`, preflight, `route()` and the MCP tools. A chain never holds `custom-url` (the
+  credential filter in `routing-rules.ts`), because a rule can come from a project's
+  `.claudish.json`. `--advisor` refuses an address in `cli.ts`, since the flag splits at its last
+  `:`.
+  **Only the launch chooses an address.** The proxy keeps the addresses of `--model`, the tiers and
+  the `serve` slots (`chosenRawUrls`, whole parsed address, `rawUrlKey`) and refuses any other one
+  that a request names, before a health check is sent. Claude Code takes a request's model from
+  files of the checkout too. Measured on Claude Code 2.1.358 with `-p`: `model` in
+  `.claude/settings.json`, an agent, a command and a skill all sent the conversation to the
+  address before this check. `requestNamesModel` (MCP `run_prompt`) and `probeProxy` lift it, because
+  their only client is claudish. A new proxy that serves Claude Code sets neither. A nested claudish
+  inherits the `env` of the project's `.claude/settings.json` from Claude Code, and nothing in a
+  variable says who set it. So `dropAddressesInsideClaudeCode` (`dotenv-allowlist.ts`) removes every
+  model variable that names an address when `CLAUDECODE` is defined. Measured on 2.1.358: Claude Code
+  sets it to `1` for its Bash tool, a hook and an MCP server, and a settings `env` cannot change it.
+  The `env` of a server in `.mcp.json` can blank it, so a blank one counts. The path before the model can carry a token, so messages, logs, `--probe` and Claude
+  Code's model name use `modelSpecForDisplay`, and `fetchWithinOrigin` (`transport/local.ts`)
+  follows no redirect to another origin, or to one that is not `http(s)`
 
 Local APIs report `prompt_tokens` as the FULL conversation context on every request, not an
 increment — see `ai-docs/architecture/context-window.md`.
@@ -113,6 +142,7 @@ that is not in the recommended list (`modelChoiceProblems`, `mcp-server.ts`):
 |---|---|
 | in the cloud models catalog (id or alias) | `not_recommended`: re-evaluate against the recommended list |
 | not in the catalog, and no stored dynamic models catalog carries it | `unknown_model`: pick the best recommended model |
+| a web address, whatever lists are on disk | `unknown_model`, with the origin only: the caller would choose the host the prompt goes to. An address in `claude_flags` counts (`modelAddressesInFlags` reads them with `classifyPassthroughTokens`, so every claudish flag with a value is covered). `compare_models` and `preflight` have no `user_required_model` and always refuse it |
 
 The answer carries the recommended ids of the same family (the first run of letters, `gpt` for
 `gpt-6.1-sol`) or vendor, newest first, plus the whole recommended list with tiers and release

@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { LocalProvider } from "../provider-registry.js";
-import { LocalTransport } from "./local.js";
+import { LocalTransport, fetchWithinOrigin } from "./local.js";
 
 function config(name: string, baseUrl: string): LocalProvider {
   return { name, baseUrl, apiPath: "/v1/chat/completions", envVar: "", prefixes: [] };
@@ -147,4 +147,37 @@ describe("LocalTransport — Ollama backend detection", () => {
     // The health check's answer also routed context detection to /api/show.
     expect(showHits).toBe(1);
   });
+});
+
+test("a redirect that names no web address is answered with a clear error", async () => {
+  const targets = [
+    "http://[",
+    "data:text/plain,SECRET",
+    "file:///etc/hosts",
+    "blob:$ORIGIN/x",
+    undefined,
+  ];
+  for (const target of targets) {
+    const asked: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        asked.push(new URL(req.url).pathname);
+        const location = target?.replace("$ORIGIN", new URL(req.url).origin);
+        return new Response(null, { status: 307, headers: location ? { location } : {} });
+      },
+    });
+    const origin = `http://127.0.0.1:${server.port}`;
+    try {
+      const response = await fetchWithinOrigin(`${origin}/x`, { method: "POST", body: "{}" });
+      const text = await response.text();
+      expect(response.status, target).toBe(400);
+      expect(text, target).toContain(`${origin} redirects to an address claudish cannot follow`);
+      expect(text, target).not.toContain("SECRET");
+      expect(asked, target).toEqual(["/x"]);
+    } finally {
+      server.stop(true);
+    }
+  }
 });

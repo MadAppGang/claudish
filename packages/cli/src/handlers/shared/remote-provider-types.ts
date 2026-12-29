@@ -333,6 +333,19 @@ export function isSubscriptionProvider(provider: string): boolean {
   }
 }
 
+/**
+ * Servers whose tokens nobody bills: every `isLocal` builtin, and the raw-URL
+ * provider. Names, because this module imports nothing; a test compares them with
+ * `BUILTIN_PROVIDERS`. Never a hosted service with a free tier, whose terms change.
+ */
+const UNPRICED_PROVIDERS: ReadonlySet<string> = new Set([
+  "ollama",
+  "lmstudio",
+  "vllm",
+  "mlx",
+  "custom-url",
+]);
+
 /** Map provider aliases to canonical names used in PROVIDER_DEFAULTS */
 const PROVIDER_ALIAS: Record<string, string> = {
   google: "gemini",
@@ -377,6 +390,7 @@ export interface RequestBilling {
 /**
  * Get pricing for a model.
  * Lookup order:
+ *   0. A local server or a raw URL (`UNPRICED_PROVIDERS`) → zero cost.
  *   1. Subscription providers → zero cost, isSubscription: true. Via
  *      `isSubscriptionProvider`, so this step also covers the credential-decided
  *      tier: a member of CREDENTIAL_DECIDED_PROVIDERS lands here only when the
@@ -401,6 +415,10 @@ export function getModelPricing(
   billing?: RequestBilling
 ): ModelPricing {
   const p = provider.toLowerCase();
+
+  // 0. A server the user runs, or names by its web address (`http://host/<model>`).
+  // Nobody bills its tokens, whatever the model's name costs elsewhere.
+  if (UNPRICED_PROVIDERS.has(p)) return { inputCostPer1M: 0, outputCostPer1M: 0 };
 
   // 1. Subscription providers
   if (billing ? billing.subscription : isSubscriptionProvider(p)) {

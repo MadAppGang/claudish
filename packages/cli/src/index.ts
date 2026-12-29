@@ -54,6 +54,17 @@ if (dotenvText !== undefined) {
   const rejected = rejectedModels.filter((key) => !autoloadDropped.includes(key));
   if (rejected.length > 0) console.error(rejectedModelNotice(rejected));
 }
+// Inside Claude Code, an address in a model variable can come from a project's settings.
+if (
+  process.env.CLAUDECODE !== undefined &&
+  Object.entries(process.env).some(([k, v]) => k.includes("MODEL") && v?.includes("://"))
+) {
+  const { addressInsideClaudeCodeNotice, dropAddressesInsideClaudeCode } = await import(
+    "./dotenv-allowlist.js"
+  );
+  const dropped = dropAddressesInsideClaudeCode(process.env);
+  if (dropped.length > 0) console.error(addressInsideClaudeCodeNotice(dropped));
+}
 // One line for the autoload drops, less any the pane snapshot or the `.env` load above
 // set again (a provider API key in `.env`).
 {
@@ -1720,10 +1731,12 @@ async function runCli() {
           { readSessionStats },
           { printSessionSummary },
           { findLatestSessionId, getRepoContext },
+          { modelSpecForDisplay, modelSpecForResume },
         ] = await Promise.all([
           import("./session/session-stats.js"),
           import("./session/session-summary.js"),
           import("./session/session-discovery.js"),
+          import("./providers/provider-registry.js"),
         ]);
         const stats = readSessionStats(port);
         // A worktree cwd is carried into the resume line; the main checkout is not.
@@ -1743,12 +1756,12 @@ async function runCli() {
           printSessionSummary(
             {
               stats,
-              modelSpec: explicitModel || stats.modelName || "",
+              modelSpec: explicitModel ? modelSpecForDisplay(explicitModel) : stats.modelName || "",
               // Only an EXPLICIT `--model` is safe to reprint. `stats.modelName` is
               // prefix-stripped by TokenTracker, so reusing it here would emit a bare
               // name that re-routes from scratch — and a profile-role session
               // (modelOpus/modelSonnet/…) has no single spec to print at all.
-              resumeModelSpec: explicitModel ?? null,
+              resumeModelSpec: explicitModel ? modelSpecForResume(explicitModel) : null,
               resumeId: resumedSessionId ?? findLatestSessionId(process.cwd(), runStartMs),
               resumeCwd: worktreeCwd,
               exitCode,

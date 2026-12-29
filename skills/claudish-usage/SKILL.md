@@ -174,7 +174,7 @@ Claudish (Claude-ish) is a proxy tool that:
 | `oai/` `openai/` | OpenAI | `oai/gpt-4o` |
 | `ollama/` | Ollama | `ollama/llama3.2` |
 | `lmstudio/` | LM Studio | `lmstudio/model` |
-| `http://...` | Custom | `http://localhost:8000/model` |
+| `http://...` | Server at that address (Chat Completions, no key sent) | `http://localhost:8000/v1/model` |
 
 **Use Cases:**
 - Run tasks with different AI models (Grok for speed, GPT-5.3 for reasoning, Gemini for large context)
