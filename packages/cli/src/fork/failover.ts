@@ -3268,8 +3268,12 @@ export interface ServedStepRecord {
    * `triggerStatus` is the HTTP status the nominal answered this request with
    * (529, an exhausted 429/503, a 400 connection_error, a 1302 concurrency
    * refusal): the walk notice states THAT and nothing beyond it — a walk proves
-   * one request was not served, never that a plan is exhausted. */
-  walk?: { triggerStatus: number };
+   * one request was not served, never that a plan is exhausted.
+   * `hold` (#2075) marks the serve as a WALK HOLD — the same substitution,
+   * but one a session keeps for a short window while the nominal stays
+   * contended. The notice then says so instead of "for this request only":
+   * the text states facts, and the hold's scope IS a fact about it. */
+  walk?: { triggerStatus: number; hold?: boolean };
 }
 
 /**
@@ -3300,7 +3304,7 @@ export function recordServedStepForNotices(
    * says so, which is what lets the notice builders announce a substitution
    * that wrote no failure state — nothing else changes. `triggerStatus` is the
    * status the nominal answered with (see `ServedStepRecord.walk`). */
-  opts?: { walk: { triggerStatus: number } }
+  opts?: { walk: { triggerStatus: number; hold?: boolean } }
 ): void {
   // No step, no via: the plain nominal produced this response. That is the
   // normal path of every unarmed request — nothing to announce, silent on
@@ -3878,11 +3882,16 @@ export function buildWalkNoticeText(
     stepIndex > 0
       ? ` The ${aheadOrdinals} ${stepIndex === 1 ? "fallback" : "fallbacks"} did not serve this request either.`
       : "";
+  // #2075 — a WALK HOLD is the same substitution with a longer scope: the
+  // session keeps the step while the nominal stays contended. The walk's
+  // wording ("for this request only", "beyond this request") would be FALSE
+  // for it, and a notice states facts — so the two phrases follow the mark.
+  const heldByWalkHold = walk.hold === true;
   const head =
-    `[claudish] You are serving this session as ${step.label} (\`${step.target}\`) — ${rank}, for this request only. ` +
+    `[claudish] You are serving this session as ${step.label} (\`${step.target}\`) — ${rank}, ${heldByWalkHold ? "while the nominal stays contended" : "for this request only"}. ` +
     `The nominal ${cascadeLabel} model did not serve this request (HTTP ${walk.triggerStatus} on the nominal attempt).` +
     ahead +
-    ` This substitution recorded no failure state; it says nothing about the availability of any model beyond this request. `;
+    ` This substitution recorded no failure state; it says nothing about the availability of any model beyond ${heldByWalkHold ? "this session's hold" : "this request"}. `;
   // The degraded / improved sentences are the armed banner's verbatim (the
   // strip anchors on them); only the equivalent tail differs — no instruction.
   const tail =

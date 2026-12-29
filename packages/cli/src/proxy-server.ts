@@ -164,6 +164,16 @@ import {
   type FailoverStep,
 } from "./fork/failover.js";
 import {
+  readWalkHoldMs,
+  readWalkHoldFreshMs,
+  walkHoldLastRungAllowed,
+  noteNominalOverload,
+  nominalBucketContended,
+  writeWalkHold,
+  readWalkHold,
+  dropWalkHold,
+} from "./fork/walk-hold.js";
+import {
   admitSessionBudget,
   openSessionBudgetAttempt,
   sessionBudgetRefusalAnthropic,
@@ -2413,6 +2423,377 @@ export async function createProxyServer(
     // records no cascade rung; without this the recorder no-ops and the banner
     // names the refusing origin step).
     let jumpNominal: string | undefined;
+    const attemptStepForSession = async (
+      target: { step: FailoverStep; stepIndex: number; concrete: string },
+      serveOpts: {
+        /** #2075 — the role under which this serve is recorded and announced. */
+        role: FailoverRole;
+        /** #1515 — the status the NOMINAL attempt ended with: the one fact a
+         *  notice may state about why the walk opened. */
+        triggerStatus: number;
+        /** #2075 — write the walk hold when this attempt SERVES (the walk's
+         *  case). A held request never writes a hold of its own. */
+        holdOnServe?: boolean;
+        /** #2075 — this serve is a WALK HOLD (the session is being kept on
+         *  the step), not a one-shot walk: the notice says so. */
+        hold?: boolean;
+      }
+    ): Promise<
+      | { served: Response }
+      | { served: null; status: number; errBody: string }
+      | { served: null; budgetRefused: true }
+      | { served: null; unroutable: true }
+    > => {
+      const serveRole = serveOpts.role;
+      const triggerStatus = serveOpts.triggerStatus;
+      const modelBeforeAttempt = body.model;
+      // #654 r1 — the walk serves through the SAME endpoint budget as
+      // the loop. A walk target carrying knobs is evaluated BEFORE the
+      // call (on the hub, the budgeted vLLM endpoint is the haiku
+      // cascade's step 0 — the first servable target of a haiku
+      // overload walk, the exact traffic the budget exists to bound),
+      // a refusal is a SKIP (zero calls, no state, advance to the next
+      // servable step), and a served attempt commits its lease and
+      // wraps its response — a walk-served request holding no lease
+      // is the module's own "Σ lies low" failure.
+      const walkBudgetPrefix = endpointPrefixOf(target.concrete);
+      const walkBudget = walkBudgetPrefix
+        ? evaluateEndpointTokenBudget(
+            walkBudgetPrefix,
+            body,
+            { machine: machineHeader ?? undefined, session: sessionKey ?? undefined },
+            process.env,
+            Date.now(),
+            (info) => logStderr(info)
+          )
+        : null;
+      if (walkBudget?.refused) {
+        log(
+          `[Failover] WALK-SKIP ${serveRole} → ${target.concrete} reason=busy ${formatBudgetFacts(
+            walkBudget.facts,
+            true,
+            walkBudget.reason
+          )} — endpoint token budget (#654)`,
+          true
+        );
+        return { served: null, budgetRefused: true };
+      }
+      let walkRelease: (() => void) | undefined;
+      // #628 review (bloquant, classe #331): the delegation owner is
+      // STATE-DEPENDENT — resolveRoleStep reads the target nominal's
+      // bucket wall, and can arm it. Resolved AFTER the attempt, a wall
+      // moved by another request during the round-trip would credit a
+      // step that never served (a false recovery that brings a benched
+      // step back). Resolve BEFORE the call, as `main` did, and credit
+      // only when the resolved concrete is still the one attempted —
+      // the guard also closes `main`'s residual window between
+      // resolution and the call.
+      const targetDelegation = target.step.roleRef
+        ? resolveDelegationOwner(serveRole, target.step)
+        : null;
+      // #747 (b) / #1515: the walk's substitute gets the request-side
+      // serving note like any substitute. The banner that announces it
+      // is stripped from assistant history before the next upstream
+      // call, so without this note the model that served a walk lost
+      // the capability facts the #747 split promises (review of #1522,
+      // blocking finding 2). Same mutate-before / restore-after pattern
+      // as the loop's own attempt, scoped to THIS attempt: restored in
+      // the `finally` unless the step served — a first target that
+      // fails must not leave its note for the advance to stack a second
+      // one on. The text is the banner's own (`buildWalkNoticeText`), so
+      // the client and the serving model read the same facts.
+      // #2004: the request-side note is OPT-IN
+      // (`CLAUDISH_FAILOVER_REQUEST_NOTE=1`), default off.
+      const systemBeforeNote = body.system;
+      const walkServingNote = buildRequestWalkNote(
+        clientRole ?? serveRole,
+        target.step,
+        target.stepIndex,
+        { triggerStatus: triggerStatus },
+        cascadeRoleJumped ? serveRole : undefined
+      );
+      if (walkServingNote) appendSystemNote(body, walkServingNote);
+      // #1751: the persistence note on the walk's target too — the
+      // concrete that serves is the walk's, and it is compared like
+      // any other. Same lifetime as the walk's serving note: restored
+      // below unless this step served. Gate off or an unlisted target
+      // ⇒ nothing is appended (`applyPersistenceNote` reads the gate).
+      const walkPersistenceApplied = applyPersistenceNote(body, target.concrete);
+      // #2030: the compaction note on the walk's target too — same key
+      // (the walk's concrete), same trigger (a condensation request),
+      // same lifetime: restored below unless this step served.
+      const messagesBeforeNote = body.messages;
+      const walkAttemptStartedAtMs = Date.now();
+      const walkCompactionNote = applyCompactionNote(body, target.concrete);
+      let walkNoteServed = false;
+      try {
+        const targetHandler = await getHandlerForRequest(
+          target.concrete,
+          0,
+          sessionKey,
+          bucket,
+          target.concrete
+        );
+        if (walkBudget) walkRelease = walkBudget.commit();
+        // #317: the walk is a paid upstream attempt too — fresh token.
+        openSessionBudgetAttempt(c.req.raw, machineHeader, sessionKey, process.env);
+        // #1055 g2 — the walk feeds the lane ledger too. CR B1: keyed
+        // on `requestedModel` (the admission's spelling), same reason
+        // as the loop-site open above. CR3 B5: on the #654 budget-skip
+        // → walk path this is the ONLY open — the loop-site open lives
+        // in the `else` of `budgetSynthResponse`, and a budget-skipped
+        // nominal never reaches it (pinned by route L10: without this
+        // open, a lane behind a saturated endpoint budget would spend
+        // through the walk with no ledger at all).
+        openLaneBudgetAttempt(c.req.raw, c.req.header("x-claudish-lane") ?? null, requestedModel, process.env);
+        // #1697 — the walk is a paid upstream attempt: the ledger's
+        // routing hook, same publication as the loop's own attempt.
+        beginAttempt(keyedRequestNumberFor(c.req), {
+          role: serveRole ?? clientRole ?? null,
+          step: target.stepIndex + 1,
+          direction: target.step.direction ?? null,
+        });
+        const targetResp = await targetHandler.handle(c, body);
+        // #1697 — the served object is recorded on the very Response the
+        // route may hand back (after the budget wrap, which rebuilds it).
+        const walkServed = (served: Response): Response => {
+          const out = walkRelease ? withBudgetRelease(served, walkRelease) : served;
+          producedResponse(keyedRequestNumberFor(c.req), out);
+          return out;
+        };
+        // #1209 (2/2): the client left mid-attempt — the marked answer is
+        // a NON-state. Mirror the served return's shape (the lease is
+        // carried, so it is released with the bytes) but skip the success
+        // bookkeeping: a step that answered nobody proved nothing.
+        if (isClientGoneResponse(targetResp)) {
+          return { served: walkServed(targetResp) };
+        }
+        if (targetResp.ok) {
+          // #2075 (review, blocking): a HELD step that answers a step-skip is
+          // NOT serving this request — the 200 shapes are refusals (the
+          // context recovery turn, the content-refusal labeled turn) — and
+          // the caller hands the request back to today's path, where the
+          // NOMINAL serves it. Nothing of this attempt may survive that
+          // hand-off:
+          //  • no notice record — the nominal's own record is a no-op by
+          //    design (`!step && !via` returns early), so a record written
+          //    here would be the one the banner reads, naming a step that
+          //    refused while the nominal served;
+          //  • no notes on the body — the `finally` restores them only while
+          //    `walkNoteServed` is false, so the nominal reads the request the
+          //    client sent, not one annotated for the held step;
+          //  • no success bookkeeping — a refusal is not a step's success.
+          // The answer itself is still returned: the caller cancels it (it
+          // carries the skip header the give-up line reports) and follows
+          // today's path.
+          const heldSkip = serveOpts.hold === true ? readStepSkip(targetResp) : null;
+          if (heldSkip !== null) return { served: walkServed(targetResp) };
+          walkNoteServed = true;
+          // #1515: this request WAS substituted — the WALK served it —
+          // and a substitution is announced (doctrine). The loop's own
+          // record site sits below it; the walk mirrors it here so the
+          // notice builders name the step that actually answered, and
+          // the `walk` mark lets the notice builders announce a serve
+          // that by #299 B's no-state contract left nothing armed —
+          // with the status the nominal attempt ended with, the one
+          // fact the text states about why. Role = the client's, as
+          // everywhere: a post-jump walk records under the role the
+          // client asked for, `via` naming the cascade that served.
+          recordServedStepForNotices(
+            c,
+            clientRole ?? serveRole,
+            target.step,
+            target.stepIndex,
+            cascadeRoleJumped ? serveRole : undefined,
+            undefined,
+            { walk: { triggerStatus: triggerStatus, hold: serveOpts.hold === true } }
+          );
+          // #2075 — the WALK HOLD: this session was served by a step, and
+          // while the nominal bucket stays contended its next requests go
+          // straight there — no nominal round-trip, no model switch, no
+          // re-read of the conversation by a plan that just refused it.
+          // The hold writes NO failure state of its own (no arm, no mark, no
+          // wall, no dwell pin): it is a memory of where the session was
+          // served, not a verdict on a provider. The expiry is fixed here,
+          // at the walk — a later read never extends it. A step-skip answer
+          // (`busy`, `context`, `media`, `content`) is the step REFUSING this
+          // request — the 200 shapes arrive here as `ok` — so it writes no
+          // hold either: a session is only ever held on a step that answered.
+          if (serveOpts.holdOnServe && readStepSkip(targetResp) === null) {
+            writeWalkHold({
+              role: serveRole,
+              bucket: bucket ?? "",
+              session: sessionKey,
+              stepIndex: target.stepIndex,
+              concrete: target.concrete,
+              triggerStatus,
+              ttlMs: readWalkHoldMs(process.env),
+              isLastRung: rule ? target.stepIndex === rule.steps.length - 1 : false,
+              allowLastRung: walkHoldLastRungAllowed(process.env),
+            });
+          }
+          // The step proved itself — mirror the loop's success
+          // bookkeeping (a success resets a step's failure count; it
+          // never arms).
+          if (!target.step.roleRef) resetStepSuccess(serveRole, target.stepIndex);
+          // #2064: a real answer only, as at the loop's own site.
+          if (readStepSkip(targetResp) === null) {
+            noteConcreteServed(target.concrete, walkAttemptStartedAtMs);
+          }
+          // Only credit the owner that actually served: a delegation
+          // resolved to a different concrete (or to null ⇒ cannot
+          // serve) during the round-trip must not lift a wall or reset
+          // a step on a success it did not produce.
+          if (targetDelegation && targetDelegation.concrete === target.concrete) {
+            if (targetDelegation.owner.nominal) {
+              // #367 (same class as the W19 bucketer): the walk's
+              // delegated concrete is already concrete — classify, no
+              // request-side re-mapping.
+              const ownerBucket = await concreteStepBucketOf(targetDelegation.concrete);
+              onNominalSuccess(targetDelegation.owner.role, ownerBucket);
+            } else {
+              resetStepSuccess(
+                targetDelegation.owner.role,
+                targetDelegation.owner.stepIndex
+              );
+            }
+          }
+          return { served: walkServed(targetResp) };
+        }
+        // Not ok: the step's own incident must not become the client's
+        // answer, and its unread body is a connection held open for
+        // nothing. READ it rather than cancelling it — the body is both
+        // the classifier's input (#598) and the drain; the drained
+        // bytes end the lease.
+        const targetErrBody = await targetResp.text().catch(() => "");
+        walkRelease?.();
+        return { served: null, status: targetResp.status, errBody: targetErrBody };
+      } catch (err) {
+        // The attempt itself threw — no class, so no advance: the
+        // original overload stands. The lease (if committed) ends here.
+        walkRelease?.();
+        // #769 — a RoutingError is NOT an attempt failure: the target
+        // was unroutable at construction (no credential for its
+        // provider on this host), zero upstream calls were paid.
+        // Returned labelled so the caller advances like a budget
+        // refusal instead of pinning the walk on a dead step.
+        if (err instanceof RoutingError) {
+          log(
+            `[Failover] WALK-SKIP ${serveRole} → ${target.concrete} reason=unroutable — ${err.message} (#769)`,
+            true // forceConsole — operational event, countable marker
+          );
+          return { served: null, unroutable: true };
+        }
+        return { served: null, status: 0, errBody: "" };
+      } finally {
+        body.model = modelBeforeAttempt;
+        // #747 (b) / #1515: the note never outlives the attempt that
+        // earned it — unless that attempt served. #1751: the
+        // persistence note shares the lifetime (and the restore).
+        if ((walkServingNote || walkPersistenceApplied) && !walkNoteServed) {
+          body.system = systemBeforeNote;
+        }
+        // #2030: the compaction note shares that lifetime.
+        if (walkCompactionNote && !walkNoteServed) body.messages = messagesBeforeNote;
+      }
+    };
+
+    // ── #2075 — the WALK HOLD ────────────────────────────────────────────────
+    // A session the walk served keeps that step while the nominal bucket is
+    // still contended: its next requests go straight there, so the whole
+    // conversation is not re-read by a model that just refused it (the
+    // measured cost of a model change is ~4× the fresh tokens of a request
+    // that stays — 18 407 against 564 on the hub's ledger).
+    //
+    // OFF by default: `CLAUDISH_FAILOVER_WALK_HOLD_MS` unset, empty, `0` or
+    // not all digits ⇒ nothing differs from today, and the path below is
+    // never entered. The hold writes NO failure state (no arm, no mark, no
+    // wall, no dwell pin) — it is a memory of where the session was served,
+    // not a verdict on a provider.
+    //
+    // It is read only while the contention is REAL: the nominal bucket must
+    // have been refused for overload within the freshness window, by ANY
+    // session. When the contention is over, the session goes back to the
+    // nominal and the hold is dropped.
+    const walkHoldMs = readWalkHoldMs(process.env);
+    if (
+      walkHoldMs > 0 &&
+      role &&
+      sessionKey &&
+      bucket &&
+      !noFailover &&
+      !keylessNative &&
+      !isLivenessProbe(c) &&
+      // A session under an ARMED cascade never reads the hold: the cascade
+      // is already substituting for that role, and the hold would compete
+      // with it for the same request.
+      !isFailoverActive(role, bucket)
+    ) {
+      const hold = readWalkHold(role, bucket, sessionKey);
+      if (hold) {
+        if (!nominalBucketContended(role, bucket, readWalkHoldFreshMs(process.env))) {
+          // The contention is over — the next request goes back to the nominal.
+          dropWalkHold(role, bucket, sessionKey);
+        } else {
+          // The held step must still be servable FOR THIS REQUEST: not
+          // excluded for this machine, not benched, not walled, and not the
+          // nominal's own bucket. The read-only resolver answers that; a step
+          // that moved (a delegation re-pointed, a step skipped) is not the
+          // held step any more, so the hold is dropped rather than serving a
+          // stale target.
+          const held = await resolveTransientStep(role, {
+            bucketOf: concreteStepBucketOf,
+            nominalBucket: bucket,
+            afterStepIndex: hold.stepIndex - 1,
+            machine: machineHeader,
+          }).catch(() => null);
+          if (!held || held.stepIndex !== hold.stepIndex) {
+            dropWalkHold(role, bucket, sessionKey);
+          } else {
+            const heldServe = await attemptStepForSession(held, {
+              role,
+              triggerStatus: hold.triggerStatus,
+              hold: true,
+            });
+            if (heldServe.served) {
+              // #2075 point 5 — a step-skip answer (`busy`, `context`, `media`,
+              // `content`) is the step REFUSING this request, and its 200
+              // shapes (the context recovery turn, the content-refusal labeled
+              // turn) reach here as `ok`: the skip header is the only mark that
+              // tells them apart. The hold is dropped and the request follows
+              // TODAY'S path (the loop re-attempts, nominal first) instead of
+              // sitting on a step that just said no to it.
+              const skip = readStepSkip(heldServe.served);
+              if (skip === null) {
+                log(
+                  `[Failover] WALK-HOLD ${role} → ${held.concrete} (step ${held.stepIndex}) — served; the nominal bucket ${bucket} is still contended (HTTP ${hold.triggerStatus})`,
+                  true // forceConsole — operational event, countable marker
+                );
+                return heldServe.served;
+              }
+              try {
+                heldServe.served.body?.cancel();
+              } catch {}
+              dropWalkHold(role, bucket, sessionKey);
+              log(
+                `[Failover] WALK-HOLD-GIVE-UP ${role} → ${held.concrete} (step ${held.stepIndex}) — the step refused (skip ${skip.reason}); the request follows today's path`,
+                true
+              );
+            } else {
+              // The held step refused (it failed): the hold is dropped and the
+              // request follows TODAY'S path — nominal first — with no state
+              // written by the hold.
+              dropWalkHold(role, bucket, sessionKey);
+              const refused = "status" in heldServe ? `HTTP ${heldServe.status}` : "refused";
+              log(
+                `[Failover] WALK-HOLD-GIVE-UP ${role} → ${held.concrete} (step ${held.stepIndex}) — the step refused (${refused}); the request follows today's path`,
+                true
+              );
+            }
+          }
+        }
+      }
+    }
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       // #1905 (review P2): each attempt starts with no announced-reset note. The
       // native handler of THIS attempt writes it and the arm of THIS attempt's
@@ -3501,6 +3882,27 @@ export async function createProxyServer(
         // WITHOUT a notice would contradict "every substitution is
         // announced", on the one model the client picked deliberately, while
         // Claude Code already retries its 529s on its own.
+        // #2075 — the CONTENTION SIGNAL: this nominal bucket was refused for
+        // overload. Recorded for EVERY session that hits it (the contention is
+        // collective: 83 % of the departures measured on the hub had another
+        // session leaving within the 30 seconds before), and it carries no
+        // state of ours — a signal, not a verdict. The walk hold is read
+        // against it: a session that was served elsewhere keeps its step only
+        // while this signal is fresh.
+        //
+        // It is noted BEFORE the walk's own guards, so a refusal that never
+        // walks (no servable step, the walk switched off, the client opted
+        // out) still says the bucket is contended. The native lane is
+        // excluded — its meter is the client's own credential, and a native
+        // 529 says nothing about a plan being contended.
+        if (
+          stepIndex === -1 &&
+          !keylessNative &&
+          !(attemptBucket ?? "").startsWith(`${NATIVE_BUCKET}/`) &&
+          (isOverloadWalkClass(response.status, errBody) || isConcurrencyRefusalWalk(response))
+        ) {
+          noteNominalOverload(role, bucket ?? "");
+        }
         const walkDisabled = (process.env.CLAUDISH_FAILOVER_OVERLOAD_WALK || "").trim() === "0";
         if (
           !isIntermediateStep &&
@@ -3705,223 +4107,7 @@ export async function createProxyServer(
             // here, before any step is tried: it is the nominal's answer, never
             // a walk step's.
             const walkTriggerStatus = response.status;
-            const attemptWalkStep = async (
-              target: NonNullable<typeof walk>
-            ): Promise<
-              | { served: Response }
-              | { served: null; status: number; errBody: string }
-              | { served: null; budgetRefused: true }
-              | { served: null; unroutable: true }
-            > => {
-              const modelBeforeAttempt = body.model;
-              // #654 r1 — the walk serves through the SAME endpoint budget as
-              // the loop. A walk target carrying knobs is evaluated BEFORE the
-              // call (on the hub, the budgeted vLLM endpoint is the haiku
-              // cascade's step 0 — the first servable target of a haiku
-              // overload walk, the exact traffic the budget exists to bound),
-              // a refusal is a SKIP (zero calls, no state, advance to the next
-              // servable step), and a served attempt commits its lease and
-              // wraps its response — a walk-served request holding no lease
-              // is the module's own "Σ lies low" failure.
-              const walkBudgetPrefix = endpointPrefixOf(target.concrete);
-              const walkBudget = walkBudgetPrefix
-                ? evaluateEndpointTokenBudget(
-                    walkBudgetPrefix,
-                    body,
-                    { machine: machineHeader ?? undefined, session: sessionKey ?? undefined },
-                    process.env,
-                    Date.now(),
-                    (info) => logStderr(info)
-                  )
-                : null;
-              if (walkBudget?.refused) {
-                log(
-                  `[Failover] WALK-SKIP ${role} → ${target.concrete} reason=busy ${formatBudgetFacts(
-                    walkBudget.facts,
-                    true,
-                    walkBudget.reason
-                  )} — endpoint token budget (#654)`,
-                  true
-                );
-                return { served: null, budgetRefused: true };
-              }
-              let walkRelease: (() => void) | undefined;
-              // #628 review (bloquant, classe #331): the delegation owner is
-              // STATE-DEPENDENT — resolveRoleStep reads the target nominal's
-              // bucket wall, and can arm it. Resolved AFTER the attempt, a wall
-              // moved by another request during the round-trip would credit a
-              // step that never served (a false recovery that brings a benched
-              // step back). Resolve BEFORE the call, as `main` did, and credit
-              // only when the resolved concrete is still the one attempted —
-              // the guard also closes `main`'s residual window between
-              // resolution and the call.
-              const targetDelegation = target.step.roleRef
-                ? resolveDelegationOwner(walkRole, target.step)
-                : null;
-              // #747 (b) / #1515: the walk's substitute gets the request-side
-              // serving note like any substitute. The banner that announces it
-              // is stripped from assistant history before the next upstream
-              // call, so without this note the model that served a walk lost
-              // the capability facts the #747 split promises (review of #1522,
-              // blocking finding 2). Same mutate-before / restore-after pattern
-              // as the loop's own attempt, scoped to THIS attempt: restored in
-              // the `finally` unless the step served — a first target that
-              // fails must not leave its note for the advance to stack a second
-              // one on. The text is the banner's own (`buildWalkNoticeText`), so
-              // the client and the serving model read the same facts.
-              // #2004: the request-side note is OPT-IN
-              // (`CLAUDISH_FAILOVER_REQUEST_NOTE=1`), default off.
-              const systemBeforeNote = body.system;
-              const walkServingNote = buildRequestWalkNote(
-                clientRole ?? walkRole,
-                target.step,
-                target.stepIndex,
-                { triggerStatus: walkTriggerStatus },
-                cascadeRoleJumped ? walkRole : undefined
-              );
-              if (walkServingNote) appendSystemNote(body, walkServingNote);
-              // #1751: the persistence note on the walk's target too — the
-              // concrete that serves is the walk's, and it is compared like
-              // any other. Same lifetime as the walk's serving note: restored
-              // below unless this step served. Gate off or an unlisted target
-              // ⇒ nothing is appended (`applyPersistenceNote` reads the gate).
-              const walkPersistenceApplied = applyPersistenceNote(body, target.concrete);
-              // #2030: the compaction note on the walk's target too — same key
-              // (the walk's concrete), same trigger (a condensation request),
-              // same lifetime: restored below unless this step served.
-              const messagesBeforeNote = body.messages;
-              const walkAttemptStartedAtMs = Date.now();
-              const walkCompactionNote = applyCompactionNote(body, target.concrete);
-              let walkNoteServed = false;
-              try {
-                const targetHandler = await getHandlerForRequest(
-                  target.concrete,
-                  0,
-                  sessionKey,
-                  bucket,
-                  target.concrete
-                );
-                if (walkBudget) walkRelease = walkBudget.commit();
-                // #317: the walk is a paid upstream attempt too — fresh token.
-                openSessionBudgetAttempt(c.req.raw, machineHeader, sessionKey, process.env);
-                // #1055 g2 — the walk feeds the lane ledger too. CR B1: keyed
-                // on `requestedModel` (the admission's spelling), same reason
-                // as the loop-site open above. CR3 B5: on the #654 budget-skip
-                // → walk path this is the ONLY open — the loop-site open lives
-                // in the `else` of `budgetSynthResponse`, and a budget-skipped
-                // nominal never reaches it (pinned by route L10: without this
-                // open, a lane behind a saturated endpoint budget would spend
-                // through the walk with no ledger at all).
-                openLaneBudgetAttempt(c.req.raw, c.req.header("x-claudish-lane") ?? null, requestedModel, process.env);
-                // #1697 — the walk is a paid upstream attempt: the ledger's
-                // routing hook, same publication as the loop's own attempt.
-                beginAttempt(keyedRequestNumberFor(c.req), {
-                  role: walkRole ?? clientRole ?? null,
-                  step: target.stepIndex + 1,
-                  direction: target.step.direction ?? null,
-                });
-                const targetResp = await targetHandler.handle(c, body);
-                // #1697 — the served object is recorded on the very Response the
-                // route may hand back (after the budget wrap, which rebuilds it).
-                const walkServed = (served: Response): Response => {
-                  const out = walkRelease ? withBudgetRelease(served, walkRelease) : served;
-                  producedResponse(keyedRequestNumberFor(c.req), out);
-                  return out;
-                };
-                // #1209 (2/2): the client left mid-attempt — the marked answer is
-                // a NON-state. Mirror the served return's shape (the lease is
-                // carried, so it is released with the bytes) but skip the success
-                // bookkeeping: a step that answered nobody proved nothing.
-                if (isClientGoneResponse(targetResp)) {
-                  return { served: walkServed(targetResp) };
-                }
-                if (targetResp.ok) {
-                  walkNoteServed = true;
-                  // #1515: this request WAS substituted — the WALK served it —
-                  // and a substitution is announced (doctrine). The loop's own
-                  // record site sits below it; the walk mirrors it here so the
-                  // notice builders name the step that actually answered, and
-                  // the `walk` mark lets the notice builders announce a serve
-                  // that by #299 B's no-state contract left nothing armed —
-                  // with the status the nominal attempt ended with, the one
-                  // fact the text states about why. Role = the client's, as
-                  // everywhere: a post-jump walk records under the role the
-                  // client asked for, `via` naming the cascade that served.
-                  recordServedStepForNotices(
-                    c,
-                    clientRole ?? walkRole,
-                    target.step,
-                    target.stepIndex,
-                    cascadeRoleJumped ? walkRole : undefined,
-                    undefined,
-                    { walk: { triggerStatus: walkTriggerStatus } }
-                  );
-                  // The step proved itself — mirror the loop's success
-                  // bookkeeping (a success resets a step's failure count; it
-                  // never arms).
-                  if (!target.step.roleRef) resetStepSuccess(walkRole, target.stepIndex);
-                  // #2064: a real answer only, as at the loop's own site.
-                  if (readStepSkip(targetResp) === null) {
-                    noteConcreteServed(target.concrete, walkAttemptStartedAtMs);
-                  }
-                  // Only credit the owner that actually served: a delegation
-                  // resolved to a different concrete (or to null ⇒ cannot
-                  // serve) during the round-trip must not lift a wall or reset
-                  // a step on a success it did not produce.
-                  if (targetDelegation && targetDelegation.concrete === target.concrete) {
-                    if (targetDelegation.owner.nominal) {
-                      // #367 (same class as the W19 bucketer): the walk's
-                      // delegated concrete is already concrete — classify, no
-                      // request-side re-mapping.
-                      const ownerBucket = await concreteStepBucketOf(targetDelegation.concrete);
-                      onNominalSuccess(targetDelegation.owner.role, ownerBucket);
-                    } else {
-                      resetStepSuccess(
-                        targetDelegation.owner.role,
-                        targetDelegation.owner.stepIndex
-                      );
-                    }
-                  }
-                  return { served: walkServed(targetResp) };
-                }
-                // Not ok: the step's own incident must not become the client's
-                // answer, and its unread body is a connection held open for
-                // nothing. READ it rather than cancelling it — the body is both
-                // the classifier's input (#598) and the drain; the drained
-                // bytes end the lease.
-                const targetErrBody = await targetResp.text().catch(() => "");
-                walkRelease?.();
-                return { served: null, status: targetResp.status, errBody: targetErrBody };
-              } catch (err) {
-                // The attempt itself threw — no class, so no advance: the
-                // original overload stands. The lease (if committed) ends here.
-                walkRelease?.();
-                // #769 — a RoutingError is NOT an attempt failure: the target
-                // was unroutable at construction (no credential for its
-                // provider on this host), zero upstream calls were paid.
-                // Returned labelled so the caller advances like a budget
-                // refusal instead of pinning the walk on a dead step.
-                if (err instanceof RoutingError) {
-                  log(
-                    `[Failover] WALK-SKIP ${role} → ${target.concrete} reason=unroutable — ${err.message} (#769)`,
-                    true // forceConsole — operational event, countable marker
-                  );
-                  return { served: null, unroutable: true };
-                }
-                return { served: null, status: 0, errBody: "" };
-              } finally {
-                body.model = modelBeforeAttempt;
-                // #747 (b) / #1515: the note never outlives the attempt that
-                // earned it — unless that attempt served. #1751: the
-                // persistence note shares the lifetime (and the restore).
-                if ((walkServingNote || walkPersistenceApplied) && !walkNoteServed) {
-                  body.system = systemBeforeNote;
-                }
-                // #2030: the compaction note shares that lifetime.
-                if (walkCompactionNote && !walkNoteServed) body.messages = messagesBeforeNote;
-              }
-            };
-            const firstAttempt = await attemptWalkStep(walk);
+            const firstAttempt = await attemptStepForSession(walk, { role: walkRole, triggerStatus: walkTriggerStatus, holdOnServe: true });
             if (firstAttempt.served) return firstAttempt.served;
             // #654 r1 — a budget-refused target was never called: the
             // admission gate fired before the engine, so the walk advances to
@@ -3938,7 +4124,7 @@ export async function createProxyServer(
                 machine: machineHeader,
               }).catch(() => null);
               if (budgetSkip) {
-                const skipped = await attemptWalkStep(budgetSkip);
+                const skipped = await attemptStepForSession(budgetSkip, { role: walkRole, triggerStatus: walkTriggerStatus, holdOnServe: true });
                 if (skipped.served) return skipped.served;
               }
               return response;
@@ -3956,7 +4142,7 @@ export async function createProxyServer(
                 machine: machineHeader,
               }).catch(() => null);
               if (unroutableSkip) {
-                const skipped = await attemptWalkStep(unroutableSkip);
+                const skipped = await attemptStepForSession(unroutableSkip, { role: walkRole, triggerStatus: walkTriggerStatus, holdOnServe: true });
                 if (skipped.served) return skipped.served;
               }
               return response;
@@ -4006,7 +4192,7 @@ export async function createProxyServer(
                   `[Failover] WALK-ADVANCE ${role} — step ${walk.stepIndex} (${walk.concrete}) died connection-class; one extra attempt at ${nextWalk.concrete} (step ${nextWalk.stepIndex})`,
                   true
                 );
-                const advanced = await attemptWalkStep(nextWalk);
+                const advanced = await attemptStepForSession(nextWalk, { role: walkRole, triggerStatus: walkTriggerStatus, holdOnServe: true });
                 if (advanced.served) return advanced.served;
               }
             }

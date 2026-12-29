@@ -371,6 +371,14 @@ services:
       # #1124 — a walk step's QUOTA-class death benches that step (WALK-MARK);
       # "0" restores the fully stateless walk. Read per request.
       - CLAUDISH_FAILOVER_WALK_MARK=${CLAUDISH_FAILOVER_WALK_MARK:-}
+      # #2075 — the walk HOLD: a session the walk served keeps that step while
+      # the nominal bucket stays contended. OFF by default (unset/empty/0/not
+      # all digits = off); the duration in ms, the freshness window of the
+      # contention signal (default 30000) and the last-rung switch. Read per
+      # request, same container rule.
+      - CLAUDISH_FAILOVER_WALK_HOLD_MS=${CLAUDISH_FAILOVER_WALK_HOLD_MS:-}
+      - CLAUDISH_FAILOVER_WALK_HOLD_FRESH_MS=${CLAUDISH_FAILOVER_WALK_HOLD_FRESH_MS:-}
+      - CLAUDISH_FAILOVER_WALK_HOLD_LAST=${CLAUDISH_FAILOVER_WALK_HOLD_LAST:-}
       # #348 — overload-walk time budget (ms). Default 300000; 0 = off. Same
       # read-per-request class as the switch above, same container rule.
       - CLAUDISH_FAILOVER_WALK_BUDGET_MS=${CLAUDISH_FAILOVER_WALK_BUDGET_MS:-}
