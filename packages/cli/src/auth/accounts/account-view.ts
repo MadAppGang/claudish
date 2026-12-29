@@ -89,11 +89,24 @@ export interface AccountView {
   loginCommand: string;
   /** Who holds a Claude account claudish does not, and what settles an unknown holder. */
   ownership?: { text: string; command?: string };
+  /** Set from {@link LOGIN_ENDS_SOON_MS} before the login ends, while the account is enabled. */
+  loginEnds?: LoginEndsView;
   /** `last used 5 min ago`, or `not used yet`. */
   lastSeen: string;
   /** The account's own maximum, percent per window; absent when it has none. */
   maximum?: AccountMaximum;
 }
+
+/** When a login ends, and how the views say it. */
+export interface LoginEndsView {
+  /** Epoch ms. */
+  at: number;
+  /** `Login ends Thu 20:00`, or `Login ended`. */
+  text: string;
+}
+
+/** How long before a login ends the views say so. */
+export const LOGIN_ENDS_SOON_MS = 3 * 24 * 3_600_000;
 
 /** An account's own maximum as percentages; undefined when it has none. */
 export function accountMaximumOf(
@@ -173,6 +186,17 @@ export function formatResetClock(resetAt: number, now: number, timeZone?: string
     return `${when.weekday} ${when.clock}`;
   }
   return when.dayMonth;
+}
+
+/** The end of a login, once it is near or past; undefined before that and without a date. */
+export function loginEndsView(
+  at: number | undefined,
+  now: number,
+  timeZone?: string
+): LoginEndsView | undefined {
+  if (at === undefined || !Number.isFinite(at) || at - now > LOGIN_ENDS_SOON_MS) return undefined;
+  if (at <= now) return { at, text: "Login ended" };
+  return { at, text: `Login ends ${formatResetClock(at, now, timeZone)}` };
 }
 
 /**
@@ -313,6 +337,7 @@ export function accountView(
   const blocker = row.blocker;
   const ownership = ownershipOf(row, pool);
   const maximum = accountMaximumOf(record.maxUsageByWindow);
+  const loginEnds = record.enabled ? loginEndsView(row.state.loginEndsAt, now) : undefined;
   const minutes = row.state.lastSeenAt
     ? Math.max(0, Math.round((now - row.state.lastSeenAt) / 60_000))
     : null;
@@ -338,6 +363,7 @@ export function accountView(
       blocker?.kind === "needs-reauth" ? (row.state.needsReauth?.lastReason ?? null) : null,
     loginCommand: `claudish login ${accountVendorOf(row.ref.provider)} ${shellWord(record.label)}`,
     ...(ownership ? { ownership } : {}),
+    ...(loginEnds ? { loginEnds } : {}),
     lastSeen: minutes !== null ? `last used ${minutes} min ago` : "not used yet",
     ...(maximum ? { maximum } : {}),
   };

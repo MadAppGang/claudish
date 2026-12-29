@@ -336,7 +336,7 @@ const KNOWN_SECURITY_SUBCOMMANDS = new Set([
 const SECURITY_RETURNED_LINE = /^([\w-]+): returned -?\d+$/;
 const SECURITY_FIXED_LINES = [
   /^security: Sec\w+( \([^)]*\))?: .+$/,
-  /^security (killed by \w+|terminated without an exit code)$/,
+  /^security (killed by (signal )?\w+|terminated without an exit code)$/,
   /^Unable to convert password data .+$/,
   /^User interaction is not allowed\.?$/,
 ];
@@ -391,12 +391,14 @@ function decode(buf: Uint8Array | null | undefined): string {
  */
 function normalizeResult(
   exitCode: number | null,
-  signalCode: string | null | undefined,
+  signalCode: string | number | null | undefined,
   stdout: string,
   stderr: string
 ): KeychainRunResult {
   if (typeof exitCode === "number") return { code: exitCode, stdout, stderr };
-  const detail = signalCode ? `killed by ${signalCode}` : "terminated without an exit code";
+  // A signal with no name in Bun's table is reported as its number.
+  const signal = typeof signalCode === "number" ? `signal ${signalCode}` : signalCode;
+  const detail = signal ? `killed by ${signal}` : "terminated without an exit code";
   return { code: -1, stdout, stderr: stderr.trim() || `security ${detail}` };
 }
 

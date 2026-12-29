@@ -228,7 +228,8 @@ export class ClaudeHarnessLogin {
     return new ClaudeAccountImport({ ...this.deps, print: () => {} });
   }
 
-  async run(opts: { label?: string } = {}): Promise<string[]> {
+  /** `note`: a line shown before Claude Code's own output. */
+  async run(opts: { label?: string; note?: string } = {}): Promise<string[]> {
     if (!this.deps.interactive) throw new ClaudeHarnessLoginError(NEEDS_TERMINAL, 2);
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeHarnessLoginError(ACCOUNT_LABEL_RULE);
@@ -263,12 +264,14 @@ export class ClaudeHarnessLogin {
     // Step 2. Only the note is printed before Claude Code's own output.
     let code: number;
     let watch: Promise<void> | undefined;
+    const notes = [opts.note, saved === "not-saved" ? CURRENT_LOGIN_NOT_SAVED : undefined];
+    const note = notes.filter((line) => line !== undefined).join(" ");
     try {
       const login = (this.deps.runLogin ?? runLoginDefault)(
         binary,
         CLAUDE_CODE_LOGIN_ARGS,
         this.env,
-        saved === "not-saved" ? CURRENT_LOGIN_NOT_SAVED : undefined
+        note === "" ? undefined : note
       );
       if (held && before) watch = this.keepRefreshed(held, before, login);
       code = await login;

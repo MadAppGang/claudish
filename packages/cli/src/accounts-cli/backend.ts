@@ -5,6 +5,7 @@
  */
 
 import type { AllowanceView } from "../allowance-panel/view.js";
+import type { LoginEndsView } from "../auth/accounts/account-view.js";
 import type { SwitchAlert } from "../auth/accounts/switch-alert.js";
 import type { HistorySpan, SwitchHistory } from "../auth/accounts/switch-history.js";
 import type { AccountMaximum, AccountMaximumChange } from "../auth/accounts/types.js";
@@ -23,6 +24,8 @@ export interface AccountRow {
   table: TableRow;
   /** What the user must do about the account, when anything: `Log in again: …`. */
   problem?: string;
+  /** Set when the account's login ends soon or has ended. */
+  loginEnds?: LoginEndsView;
   /** Set when `switch claude` cannot take this row, with the reason. */
   notSwitchable?: string;
   enabled?: boolean;
@@ -103,6 +106,8 @@ export interface AutoSwitchFrame {
   alert?: SwitchAlert;
   /** Why the panel could not be drawn. */
   panelFailure?: string;
+  /** Some login ends soon or has ended: the `l` key renews them. */
+  loginsEnding?: true;
   /** Built from the stored readings while the usage reads run; the full refresh follows at once. */
   early?: true;
   /**
@@ -132,6 +137,8 @@ export type AutoSwitchChoice =
   | { kind: "use"; id: string }
   /** `a`, offered when a login decides the account: log in to an account; the screen opens again. */
   | { kind: "add" }
+  /** `l`, offered while logins end soon: renew them one after another; the screen opens again. */
+  | { kind: "renew" }
   /** `t` answered: the switch-at for all accounts. */
   | { kind: "switch-at"; scope: "all"; change: SwitchAtAnswer }
   /** `s` answered: the selected account's own switch-at. */
@@ -284,7 +291,13 @@ export interface AccountBackend {
   loginDecidesAccount?: true;
   signIn(
     target: SignInTarget,
-    o: { fromHarness: boolean; firstLogin?: boolean; runLogin?: LoginRunner }
+    o: {
+      fromHarness: boolean;
+      firstLogin?: boolean;
+      runLogin?: LoginRunner;
+      /** A line shown before the browser opens, such as which account to sign in to. */
+      note?: string;
+    }
   ): Promise<string[]>;
   edit?(ref: AccountRef, change: { enable: true } | { rename: string }): Promise<string[]>;
   remove(
