@@ -217,7 +217,7 @@ class PlaceReader {
         if (endOf(/<function=/iy, text, start)) {
           isInOther = true;
           const last = places[places.length - 1];
-          if (last?.end === start) last.isBeforeOther = true;
+          if (last?.openValue !== undefined && last.end === start) last.isBeforeOther = true;
         } else if (!isInOther && endOf(PARAMETER, text, start)) strays.function = start;
         continue;
       }
@@ -569,6 +569,12 @@ class OpenMarks<T> {
     for (; parts[this.next]?.end <= place; this.next++) this.inPart = new Map();
     return parts[this.next]?.start <= place ? this.inPart : this.outside;
   }
+
+  /** Whether a mark from the last place to this end is in one part, or outside of all. */
+  isWhole(place: number, end: number): boolean {
+    const part = this.parts[this.next];
+    return part === undefined || end <= (part.start <= place ? part.end : part.start);
+  }
 }
 
 function addTo<T>(open: Map<string, T[]>, kind: string, one: T): void {
@@ -585,14 +591,15 @@ function addTo<T>(open: Map<string, T[]>, kind: string, one: T): void {
 function endsOfBrackets(text: string, parts: Part[]): Map<number, number | undefined> {
   const ends = new Map<number, number | undefined>();
   const openMarks = new OpenMarks<number>(parts);
-  const marks = /\\.|["{}[\]]/g;
+  // A bracket alone in quotes is a word.
+  const marks = /\\.|"[{[]"|["{}[\]]/g;
   for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
     const { 0: found, index } = mark;
     const open = openMarks.at(index);
     if (found === "{" || found === "[") {
       addTo(open, found === "{" ? "}" : "]", index);
       ends.set(index, undefined);
-    } else if (found === '"') {
+    } else if (found[0] === '"') {
       if (open.get("}")?.length || open.get("]")?.length)
         marks.lastIndex = endOf(STRING, text, index) ?? index + 1;
     } else {
@@ -642,7 +649,13 @@ class Tags {
       /<(\/?[\p{L}_｜][\p{L}\p{N}_:.｜-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->|\[(?:END_)?TOOL_REQUEST\]/giu;
     const isWrapper = new RegExp(`^(?:${WRAPPER})$`);
     const isCallEnd = new RegExp(`^/(?:function|parameter|${WRAPPER})$`);
-    for (const { 0: found, 1: word = found, 2: name, index: start } of text.matchAll(all)) {
+    for (let mark = all.exec(text); mark; mark = all.exec(text)) {
+      const { 0: found, 1: word = found, 2: name, index: start } = mark;
+      const open = openMarks.at(start);
+      if (!openMarks.isWhole(start, start + found.length)) {
+        all.lastIndex = start + 1;
+        continue;
+      }
       const kind = word.toLowerCase();
       // A control token.
       if (kind === "s" || kind === "/s") continue;
@@ -656,7 +669,6 @@ class Tags {
         end,
         isWrapper: (isBare && isWrapper.test(kind)) || kind === "[tool_request]",
       };
-      const open = openMarks.at(start);
       const isOfFunction = /^(?:function|parameter)$/.test(kind) && name !== undefined;
       const isEnd = isBare && isCallEnd.test(kind);
       if (isOfFunction || tag.isWrapper || isEnd) {

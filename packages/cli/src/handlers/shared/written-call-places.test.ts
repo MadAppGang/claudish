@@ -820,6 +820,19 @@ describe("the words around a call that runs reach the client, in their order", (
     ]);
   });
 
+  it("when a call behind them does not run", async () => {
+    const other = '[{"step":1}].';
+    expect(await blocks([{ content: `<tool_call>${J}\n\n${other}` }])).toEqual([
+      ls,
+      text(`\n\n${other}`),
+    ]);
+    const nope = inTag(json("pwd")).replace("Bash", "nope");
+    expect(await blocks([{ content: `${T}${nope}` }])).toEqual([text(`${T}${nope}`)]);
+    expect(await blocks([{ content: `${T}<function=nope>` }])).toEqual([
+      text(`${T}<function=nope>`),
+    ]);
+  });
+
   it("with thinking behind a call, before the next one", async () => {
     expect(
       await blocks([
@@ -912,6 +925,12 @@ describe("a call or a block does not end what began before it", () => {
     ],
     ["an opening tag in a block", `${block("<div>", "html")}\n\n${T}\n\nThen </div>.`, [LS]],
     ["an opening bracket in a block", `${block("if (a) {", "js")}\n\n${T}\n\nThen }.`, [LS]],
+    [
+      "a word that begins like a tag",
+      `A Map<Key here.\n\n${json("a --> b")}`,
+      [["Bash", { command: "a --> b" }]],
+    ],
+    ["a bracket in quotes", `See "{" there. ${T}`, [LS]],
     ["one odd quote before tags", `It is 5" wide. ${T}`, [LS]],
     ["an attribute that has no end", `I set width="100. ${T}`, [LS]],
   ]);
