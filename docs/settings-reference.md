@@ -956,9 +956,8 @@ A web address is accepted directly as a model spec. The server must speak OpenAI
   password or a query is refused: declare a server that needs a key under `customEndpoints`.
 - An address that names no model is refused.
 - A `:N` at the end is part of the model name, not a concurrency limit.
-- Claude Code compacts by the context window the server states (Ollama, vLLM). For a server that
-  states none, claudish counts with 32,768 tokens, which is tight for Claude Code: set the real
-  size with `--context-window 128k`.
+- Known limit: Claude Code is not told the context window of a local server, because an exact
+  small one makes it compact until it stops.
 - Only your launch can choose an address: `--model`, `--model-<tier>`, your environment, your own
   `~/.claudish/config.json`, or a slot in the `--models` file of `claudish serve`. A project's
   `.claudish.json` (a profile or a routing rule), its `.env` and the `env` of its

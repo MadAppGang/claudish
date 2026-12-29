@@ -303,28 +303,13 @@ export class LocalTransport implements ProviderTransport {
    * Throws on failure so ComposedHandler can return an error response.
    */
   async refreshAuth(): Promise<void> {
-    await this.underProbeLease(() => this.refreshAuthUnderLease());
-  }
-
-  /**
-   * Asks the server for the model's context window, for a launch that sizes the session
-   * before its first request. `getContextWindow()` then answers the server's value, or
-   * the one this transport counts with when the server states none or is off.
-   */
-  async detectContextWindow(): Promise<void> {
-    await this.underProbeLease(() => this.fetchContextWindow());
-  }
-
-  /**
-   * The probes sign with the key, and what they log is written before the
-   * request's own lease registers it. Each probe adds the key it signs with to
-   * this lease (see `probeHeaders`), so every line it logs is masked.
-   */
-  private async underProbeLease(work: () => Promise<void>): Promise<void> {
+    // The probes sign with the key, and what they log is written before the
+    // request's own lease registers it. Each probe adds the key it signs with to
+    // this lease (see `probeHeaders`), so every line it logs is masked.
     const lease = acquireSigningLease();
     this.probeLeases.add(lease);
     try {
-      await work();
+      await this.refreshAuthUnderLease();
     } finally {
       this.probeLeases.delete(lease);
       lease.release();
@@ -636,29 +621,10 @@ export class LocalTransport implements ProviderTransport {
     } else if (this.config.name === "lmstudio") {
       await this.fetchLMStudioContextWindow();
     } else {
-      await this.fetchListedContextWindow();
+      log(
+        `[${this.displayName}] No context window fetch for this provider, using default: ${this._contextWindow}`
+      );
     }
-  }
-
-  /** `max_model_len` of the model's row in the OpenAI models list, which vLLM states. */
-  private async fetchListedContextWindow(): Promise<void> {
-    try {
-      const response = await this.probe(this.modelsUrl(), {
-        method: "GET",
-        headers: await this.probeHeaders(),
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.ok) {
-        const list = (await response.json()) as {
-          data?: Array<{ id?: string; max_model_len?: number }>;
-        };
-        const served = list.data?.find((row) => row.id === this.modelName)?.max_model_len;
-        if (typeof served === "number" && served > 0) this._contextWindow = served;
-      }
-    } catch {
-      // The server lists no models: the default stays.
-    }
-    log(`[${this.displayName}] Context window: ${this._contextWindow}`);
   }
 
   private async fetchOllamaContextWindow(): Promise<void> {
