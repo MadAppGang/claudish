@@ -199,6 +199,8 @@ interface TurnState {
   apiError: TurnView["apiError"];
   compactions: number;
   read: ReadState | null;
+  /** the user stopped the turn before the task file was read, and asked for something else since */
+  taskLeft: boolean;
   lastChatOffset: number | null;
   localOutput: { text: string; offset: number } | null;
   /** at most RECENT_STEP_LIMIT, oldest dropped first */
@@ -274,6 +276,12 @@ interface UserFacts {
   inputs: number;
   /** offsets of those that are records of their own, oldest first */
   prompts: number[];
+  /** the latest prompt, whoever sent it, while neither an answer nor an interrupt followed it */
+  asked: { at: number; parent: string | null | undefined } | null;
+  /** the latest prompt was stopped, and nothing followed it yet */
+  stopped: boolean;
+  /** prompts taken back before the model's first word, less those of claudish's he sent again */
+  takenBack: number;
 }
 
 export function initialFollowerState(
@@ -294,7 +302,18 @@ export function initialFollowerState(
     held: false,
     departed: null,
     ledger: new SubagentLedger(),
-    user: { turnDir, typing: false, readTo: 0, queued: 0, queueMoves: 0, inputs: 0, prompts: [] },
+    user: {
+      turnDir,
+      typing: false,
+      readTo: 0,
+      queued: 0,
+      queueMoves: 0,
+      inputs: 0,
+      prompts: [],
+      asked: null,
+      stopped: false,
+      takenBack: 0,
+    },
   };
 }
 
@@ -769,7 +788,27 @@ function applyQueuedNotification(t: TurnState, r: Rec): void {
   if (text) applyNotification(t, text);
 }
 
-function applyUser(state: FollowerState, t: TurnState, r: Rec, offset: number): void {
+/**
+ * The user's next prompt after the one he stopped. Unless it names the task file again, a task that
+ * was not read by then is no longer what the turn answers, and what was said before it no answer.
+ */
+function runOnFrom(t: TurnState, r: Rec, offset: number): void {
+  t.interrupt = null;
+  t.lastChatOffset = offset;
+  if (!t.read || isComplete(t.read)) return;
+  t.taskLeft = countOccurrences(userText(r), turnFileToken(t.read.delivery.file)) === 0;
+  if (!t.taskLeft) return;
+  t.texts = [];
+  t.writes = [];
+}
+
+function applyUser(
+  state: FollowerState,
+  t: TurnState,
+  r: Rec,
+  offset: number,
+  replaces: boolean
+): void {
   const c = contentOf(r);
   if (Array.isArray(c) && c.some((b) => b?.type === "tool_result")) {
     applyToolResults(t, r, c as Rec[], offset);
@@ -791,10 +830,7 @@ function applyUser(state: FollowerState, t: TurnState, r: Rec, offset: number): 
     return;
   }
   if (isTaskNotification(r)) applyNotification(t, text);
-  if (t.interrupt && state.user.typing && isHumanPrompt(r)) {
-    t.interrupt = null;
-    t.lastChatOffset = offset;
-  }
+  if ((t.interrupt || replaces) && state.user.typing && isHumanPrompt(r)) runOnFrom(t, r, offset);
   if (t.lastAssistant && !t.interrupt) {
     t.waking = true;
     t.lastChatOffset = offset;
@@ -902,10 +938,52 @@ function noteUser(state: FollowerState, r: Rec, offset: number, own: boolean): v
     return;
   }
   const line = queuedUserLine(r);
+  const pointer = u.turnDir !== null && pointsInto(line ?? userText(r), u.turnDir);
+  // claudish's own prompt, sent again by the user in place of the one he stopped
+  if (line === null && pointer && !own && u.stopped && isHumanPrompt(r)) u.takenBack--;
+  noteAsked(u, r);
   const typed = line !== null || (isHumanPrompt(r) && !own);
-  if (!typed || (u.turnDir && pointsInto(line ?? userText(r), u.turnDir))) return;
+  if (!typed || pointer) return;
   u.inputs++;
   if (line === null) u.prompts.push(offset);
+}
+
+/** Which prompt still waits for the model's first word, and whether the latest one was stopped. */
+function noteAsked(u: UserFacts, r: Rec): void {
+  if (isHumanPrompt(r)) {
+    u.asked = { at: Date.parse(isoOf(r)), parent: parentOf(r) };
+    u.stopped = false;
+  } else if (r.type === "assistant" || localOutputOf(r)) {
+    u.asked = null;
+    u.stopped = false;
+  } else if (isMainUser(r) && userText(r).startsWith(INTERRUPT_PREFIX)) {
+    u.asked = null;
+    u.stopped = true;
+  }
+}
+
+/** The record `r` follows; null for the first of a conversation, undefined when it does not say. */
+function parentOf(r: Rec): string | null | undefined {
+  return typeof r.parentUuid === "string" || r.parentUuid === null ? r.parentUuid : undefined;
+}
+
+function localOutputOf(r: Rec): boolean {
+  return STDOUT_RE.test(isLocalCommandSystem(r) ? String(r.content ?? "") : userText(r));
+}
+
+/**
+ * A prompt that follows the same record as the one still waiting for its first word: Claude Code
+ * gave that one back to the user, without a record, before he sent this one.
+ */
+function replacesAsked(u: UserFacts, r: Rec): boolean {
+  if (!u.asked || u.asked.parent === undefined || !isHumanPrompt(r)) return false;
+  return parentOf(r) === u.asked.parent;
+}
+
+function takeBack(u: UserFacts): void {
+  u.asked = null;
+  u.stopped = true;
+  u.takenBack++;
 }
 
 /** A record of the open turn's own prompt: its witness, or the command's second record. */
@@ -938,6 +1016,8 @@ export function applyRecord(
   const copySeen = state.copy?.seen;
   if (!departed) noteCopyRecord(state, r, offset);
   const t = turnFor(state, offset);
+  const replaces = offset > state.user.readTo && replacesAsked(state.user, r);
+  if (replaces) takeBack(state.user);
   noteUser(state, r, offset, departed || state.copy?.seen !== copySeen || isOwnPrompt(t, r));
   if (!t) return state;
 
@@ -951,14 +1031,20 @@ export function applyRecord(
     if (t.shadow) foldTurnRecord(state, t.shadow, r, offset);
     return state;
   }
-  foldTurnRecord(state, t, r, offset);
+  foldTurnRecord(state, t, r, offset, replaces);
   return state;
 }
 
 /** Fold one main-chain record into an accepted turn (or an unwitnessed turn's shadow). */
-function foldTurnRecord(state: FollowerState, t: TurnState, r: Rec, offset: number): void {
+function foldTurnRecord(
+  state: FollowerState,
+  t: TurnState,
+  r: Rec,
+  offset: number,
+  replaces = false
+): void {
   if (r.type === "assistant") applyAssistant(state, t, r, offset);
-  else if (r.type === "user") applyUser(state, t, r, offset);
+  else if (r.type === "user") applyUser(state, t, r, offset, replaces);
   else if (isLocalCommandSystem(r)) applyLocalCommandRecord(t, String(r.content ?? ""), offset);
   else if (r.type === "system" && r.subtype === "stop_hook_summary") {
     if (t.lastAssistant) t.stopHookAfterLast = true;
@@ -1081,6 +1167,7 @@ function newTurnState(t: {
     apiError: null,
     compactions: 0,
     read: t.delivery ? newReadState(t.delivery) : null,
+    taskLeft: false,
     lastChatOffset: null,
     localOutput: null,
     steps: [],
@@ -1099,7 +1186,7 @@ function lastResponseEndOf(t: TurnState): TurnView["lastResponseEnd"] {
 }
 
 export function turnView(t: TurnState): TurnView {
-  const rs = t.read;
+  const rs = t.taskLeft ? null : t.read;
   let texts = t.texts;
   let writes = t.writes;
   let preambleBytes = 0;
@@ -1368,9 +1455,25 @@ export class TranscriptFollower {
     return this.state.user.inputs;
   }
 
-  /** How many of those are prompts of their own, each running a turn. */
+  /** How many of those are prompts of their own, each running a turn; a withdrawn prompt runs none. */
   get userPrompts(): number {
-    return this.state.user.prompts.length;
+    return this.state.user.prompts.length - this.state.user.takenBack;
+  }
+
+  /** When the latest prompt was sent (ms), while the model has said no word after it; else null. */
+  get askedAt(): number | null {
+    return this.state.user.asked?.at ?? null;
+  }
+
+  /**
+   * Claude Code gave the latest prompt back to the user before the model's first word. It writes no
+   * record of that; the open turn reads as one he interrupted.
+   */
+  withdrawPrompt(): void {
+    const t = this.state.turns.at(-1);
+    if (!t || !this.state.user.asked) return;
+    takeBack(this.state.user);
+    t.interrupt = { forToolUse: false };
   }
 
   /** Claude Code's own queue: the entries waiting in it, and how often it has changed. */

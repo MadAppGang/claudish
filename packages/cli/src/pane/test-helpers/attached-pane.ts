@@ -1,13 +1,24 @@
 /**
  * A `PaneSessionImpl` that is never started, against a small stand-in for Claude Code in its pane:
  * an input box, a panel, a dialog, a transcript on disk and the session record. claudish's gated
- * sends and the user's keys reach the same box, so a test sees whose text is where.
+ * sends and the user's keys reach the same box, so a test sees whose text is where. What the gate and
+ * the session record say about a panel, a question and a permission dialog is what Claude Code 2.1.358
+ * and magmux were measured to say.
  *
  * The stand-in is honest about the box: a gated send into a box that holds text types nothing, a
- * ctrl-u empties it, and Enter submits what it holds as a prompt a person typed.
+ * ctrl-u empties it, and Enter submits what it holds as a prompt a person typed. Escape before the
+ * model's first word takes the prompt back into an empty box and writes no record; with text in the
+ * box, or once the model spoke, it writes the interrupt marker.
  */
 
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { MagmuxReply } from "../magmux-client.js";
 import { PaneSessionImpl, type PaneSessionOptions } from "../pane-session.js";
@@ -68,6 +79,8 @@ export interface AttachedPaneOptions {
   shape?: PaneSessionOptions["shape"];
   onBlocked?: PaneSessionOptions["onBlocked"];
   timings?: PaneSessionOptions["timings"];
+  /** true: the prompt is delivered as a task file the model has to read */
+  readAvailable?: boolean;
 }
 
 export class AttachedPane {
@@ -76,8 +89,14 @@ export class AttachedPane {
   /** what the user's keys wrote, in order */
   typed = "";
   box = "";
+  /** a panel the user opened (`/config`, `/model`, `/help`, the list of `/resume`) */
   panel = false;
+  /** a question a tool of the running turn asks */
+  question = false;
+  /** a permission dialog of the running turn */
   dialog = false;
+  /** a background shell of an earlier turn still runs */
+  shell = false;
   /** false: the published view still says what it said before the last key */
   viewFollows = true;
   /** false: no new gate reading arrives */
@@ -90,6 +109,17 @@ export class AttachedPane {
   private readonly root: string;
   private readonly transcript: string;
   private readonly sessionId = crypto.randomUUID();
+  /** the conversation Claude Code is in: this session's until the user leaves it */
+  private conversation = this.sessionId;
+  private recordText = "";
+  private statusText = "";
+  private statusAt = 0;
+  /** the model works on a prompt */
+  private busy = false;
+  /** the prompt being worked on, until the model's first word */
+  private unanswered: { text: string; parent: string | null } | null = null;
+  /** the record the next one follows */
+  private leaf: string | null = null;
   private readonly timer: ReturnType<typeof setInterval>;
   private published: Json | null = null;
   private messages = 0;
@@ -102,7 +132,7 @@ export class AttachedPane {
     const dirs = { ctlDir: join(this.root, "ctl"), turnDir: join(this.root, "turns") };
     for (const d of [dirs.ctlDir, dirs.turnDir, join(this.root, "config", "sessions")])
       mkdirSync(d, { recursive: true });
-    this.record(this.sessionId);
+    this.record();
     this.session = new PaneSessionImpl(
       {
         kind: "s",
@@ -115,8 +145,8 @@ export class AttachedPane {
         slotEnv: {},
         shape: o.shape ?? "one-shot",
         ...(o.prompt ? { initialPrompt: o.prompt } : {}),
-        // the prompt is typed as it is, so a record's text is the prompt's
-        readAvailable: false,
+        // by default the prompt is typed as it is, so a record's text is the prompt's
+        readAvailable: o.readAvailable ?? false,
         parentEnv: { HOME: this.root, CLAUDE_CONFIG_DIR: join(this.root, "config") },
         decide: (turn) => {
           this.turns.push(turn);
@@ -204,18 +234,47 @@ export class AttachedPane {
   /* what Claude Code writes */
 
   append(...records: Json[]): void {
-    const at = new Date().toISOString();
-    appendFileSync(
-      this.transcript,
-      records.map((r) => `${JSON.stringify({ timestamp: at, ...r })}\n`).join("")
-    );
+    const timestamp = new Date().toISOString();
+    for (const r of records) {
+      const uuid = crypto.randomUUID();
+      const line = { timestamp, uuid, parentUuid: this.leaf, ...r };
+      appendFileSync(this.transcript, `${JSON.stringify(line)}\n`);
+      this.leaf = uuid;
+    }
   }
 
   prompt(text: string): void {
+    this.unanswered = { text, parent: this.leaf };
+    this.work(true);
     this.append({ type: "user", message: { content: text }, origin: { kind: "human" } });
   }
 
+  /** Claude Code stops before the model's first word: the prompt is in the box again. */
+  withdraw(): void {
+    if (!this.unanswered) throw new Error("no prompt to withdraw");
+    this.box = this.unanswered.text;
+    this.leaf = this.unanswered.parent;
+    this.unanswered = null;
+    this.work(false);
+  }
+
+  private work(busy: boolean): void {
+    this.busy = busy;
+    this.record();
+  }
+
+  /** The model reads the whole task file its prompt names. */
+  readTask(): void {
+    const file = /`([^`]+\/turn-\d+\.md)`/.exec(this.prompts.at(-1) ?? "")?.[1] ?? "";
+    const content = readFileSync(file, "utf8");
+    this.tool("Read", { file_path: file });
+    this.toolDone({
+      file: { filePath: file, content, startLine: 1, numLines: content.split("\n").length },
+    });
+  }
+
   answer(text: string): void {
+    this.unanswered = null;
     this.append({
       type: "assistant",
       message: {
@@ -226,19 +285,32 @@ export class AttachedPane {
     });
   }
 
-  tool(name: string): void {
+  tool(name: string, input: Json = {}): void {
+    this.unanswered = null;
     this.append({
       type: "assistant",
       message: {
         id: `m${++this.messages}`,
         stop_reason: "tool_use",
-        content: [{ type: "tool_use", id: `t${this.messages}`, name, input: {} }],
+        content: [{ type: "tool_use", id: `t${this.messages}`, name, input }],
+      },
+    });
+  }
+
+  /** The latest tool call has its result. */
+  toolDone(toolUseResult?: Json): void {
+    this.append({
+      type: "user",
+      ...(toolUseResult ? { toolUseResult } : {}),
+      message: {
+        content: [{ type: "tool_result", tool_use_id: `t${this.messages}`, content: "done" }],
       },
     });
   }
 
   endTurn(): void {
     this.append({ type: "system", subtype: "turn_duration", durationMs: 10 });
+    this.work(false);
   }
 
   interrupt(): void {
@@ -246,6 +318,8 @@ export class AttachedPane {
       type: "user",
       message: { content: [{ type: "text", text: "[Request interrupted by user]" }] },
     });
+    this.unanswered = null;
+    this.work(false);
   }
 
   queue(operation: "enqueue" | "dequeue" | "remove" | "popAll"): void {
@@ -253,28 +327,47 @@ export class AttachedPane {
   }
 
   /** The session record Claude Code keeps for its own process. */
-  record(sessionId: string): void {
-    writeFileSync(
-      join(this.root, "config", "sessions", `${process.pid}.json`),
-      JSON.stringify({ pid: process.pid, sessionId, status: "idle" })
-    );
+  record(sessionId = this.conversation): void {
+    this.conversation = sessionId;
+    const waitingFor = this.waitingFor();
+    const status = waitingFor ? "waiting" : this.busy ? "busy" : this.shell ? "shell" : "idle";
+    if (status !== this.statusText) this.statusAt = Date.now();
+    this.statusText = status;
+    const state = { status, statusUpdatedAt: this.statusAt, ...(waitingFor ? { waitingFor } : {}) };
+    const text = JSON.stringify({ pid: process.pid, sessionId, ...state });
+    if (text === this.recordText) return;
+    this.recordText = text;
+    writeFileSync(join(this.root, "config", "sessions", `${process.pid}.json`), text);
+  }
+
+  private waitingFor(): string | null {
+    if (this.dialog) return "permission prompt";
+    if (this.question) return "input needed";
+    return this.panel ? "dialog open" : null;
   }
 
   private view(): Json {
     if (this.dialog)
       return { ready: false, reason: "dialog:permission", dialog: "permission", detail: null };
-    if (this.panel) return { ready: false, reason: "no_input_box", dialog: null, detail: null };
+    if (this.question || this.panel)
+      return {
+        ready: false,
+        reason: "dialog:question",
+        dialog: "question",
+        detail: `Claude's session registry says waiting (${this.waitingFor()})`,
+      };
     if (this.box) return { ready: false, reason: "box_not_empty", dialog: null, detail: null };
     return { ready: true, reason: null, dialog: null, detail: null };
   }
 
   private tick(): void {
     const any = this.inside;
+    this.record();
     if (this.viewFollows || !this.published) this.published = this.view();
     if (this.gateReads) any.gate = { ...this.published, receivedAt: Date.now() };
     const drawn = this.dialog
       ? permissionScreen()
-      : this.panel
+      : this.panel || this.question
         ? panelScreen()
         : boxScreen(this.box);
     if (any.screen.lines.join() !== drawn.lines.join()) any.screen = drawn;
@@ -303,7 +396,7 @@ export class AttachedPane {
       await new Promise<void>((resolve) => {
         this.release = resolve;
       });
-    if (this.box || this.panel || this.dialog) {
+    if (this.box || this.panel || this.question || this.dialog) {
       const v = this.view();
       return { ok: false, code: "busy", reason: String(v.reason), error: "not ready" };
     }
@@ -313,6 +406,11 @@ export class AttachedPane {
 
   private keysIn(text: string): void {
     this.typed += text;
+    if (text === "\x1b" && this.busy) {
+      if (this.unanswered && !this.box) this.withdraw();
+      else this.interrupt();
+      return;
+    }
     for (const c of text) {
       if (c === "\x15") this.box = "";
       else if (c === "\r") {

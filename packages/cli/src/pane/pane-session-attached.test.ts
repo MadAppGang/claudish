@@ -8,6 +8,8 @@ import { AttachedPane, type AttachedPaneOptions } from "./test-helpers/attached-
 
 const T = 30_000;
 const WAITING = "waiting: the user has a draft in the box";
+const PANEL = "panel open in the pane";
+const PANEL_WAITING = "waiting: the user has a panel open";
 const panes: AttachedPane[] = [];
 afterEach(async () => {
   for (const p of panes.splice(0)) await p.stop();
@@ -160,9 +162,87 @@ describe("the end of a one-shot", () => {
       p.panel = true;
       p.endTurn();
       await settled(p);
-      expect(p.activity).toBe("panel open in the pane");
+      expect(p.activity).toBe(PANEL);
       p.panel = false;
       await finished(p);
+    },
+    T
+  );
+
+  test(
+    "a panel opened while a tool runs is no question, and the turn's end is seen under it",
+    async () => {
+      const p = await answering({
+        onBlocked: () => ({ state: "FAILED", reason: "blocked" }),
+        // an end the gate has to confirm would come after the test
+        timings: { gateGraceMs: 60_000 },
+      });
+      p.tool("Bash");
+      await p.until(() => p.activity === "Bash", "the tool");
+      p.panel = true;
+      await Bun.sleep(1_000);
+      expect([p.state, p.activity]).toEqual(["RUNNING", "Bash"]);
+      p.toolDone();
+      p.answer("PLUM");
+      p.endTurn();
+      await settled(p);
+      expect(p.activity).toBe(PANEL);
+      expect(p.recorded.at(-1)?.answer).toContain("PLUM");
+      p.panel = false;
+      await finished(p);
+    },
+    T
+  );
+
+  test(
+    "a panel just closed is no question while the gate still names it",
+    async () => {
+      const p = await answering();
+      p.tool("Bash");
+      p.panel = true;
+      await p.until(() => p.activity === "Bash", "the tool");
+      p.viewFollows = false;
+      p.panel = false;
+      await Bun.sleep(500);
+      p.viewFollows = true;
+      await Bun.sleep(300);
+      expect([p.state, p.activity]).toEqual(["RUNNING", "Bash"]);
+    },
+    T
+  );
+
+  test(
+    "a panel left open by a pane that closed is no question either",
+    async () => {
+      const p = await answering({
+        onBlocked: () => ({ state: "FAILED", reason: "blocked" }),
+        timings: { gateGraceMs: 500 },
+      });
+      p.tool("Bash");
+      p.panel = true;
+      await p.until(() => p.activity === "Bash", "the tool");
+      p.attach(false);
+      await Bun.sleep(500);
+      expect([p.state, p.activity]).toEqual(["RUNNING", "Bash"]);
+      p.toolDone();
+      p.answer("PLUM");
+      p.endTurn();
+      await finished(p);
+    },
+    T
+  );
+
+  test(
+    "a question a running tool asks is a question, not a panel",
+    async () => {
+      const p = await answering({ onBlocked: () => ({ state: "FAILED", reason: "blocked" }) });
+      p.tool("mcp__shop__order");
+      p.question = true;
+      await p.until(() => p.state === "AWAITING_INPUT", "the question");
+      expect(p.activity).toBe("AskUserQuestion");
+      expect(await p.type("1")).toEqual({ accepted: true });
+      p.attach(false);
+      await p.until(() => p.state === "FAILED", "the hidden rule");
     },
     T
   );
@@ -215,6 +295,214 @@ describe("the end of a one-shot", () => {
   );
 });
 
+describe("Esc before the first word, which puts the prompt back into the box", () => {
+  const ESC = "\x1b";
+  const INTERRUPTED = "interrupted in the pane";
+  const turnsOf = (p: AttachedPane) => p.session.snapshot().turnsCompleted;
+
+  /** claudish's prompt is accepted and the model has said nothing yet. */
+  async function asked(o: AttachedPaneOptions = {}): Promise<AttachedPane> {
+    const p = pane({ prompt: "the task", ...o });
+    p.attach();
+    p.boot();
+    await p.until(() => p.state === "RUNNING", "the accepted prompt");
+    return p;
+  }
+
+  /** The user presses Esc, and what he sent is in his box again. */
+  async function withdrawn(p: AttachedPane): Promise<string> {
+    await p.type(ESC);
+    await p.until(() => p.box !== "", "the returned text");
+    return p.box;
+  }
+
+  test(
+    "holds a one-shot open, whose text stays his; another prompt of his ends it with that answer",
+    async () => {
+      const p = await asked({ readAvailable: true });
+      const text = await withdrawn(p);
+      expect(text).toContain("turn-1.md");
+      await settled(p);
+      expect(p.activity).toBe(INTERRUPTED);
+      expect(turnsOf(p)).toBe(0);
+      await Bun.sleep(1_500);
+      expect([p.state, p.box, p.cleared, p.prompts.length]).toEqual(["AWAITING_INPUT", text, 0, 1]);
+      await p.type("\x15");
+      await Bun.sleep(1_800);
+      expect([p.state, p.activity]).toEqual(["AWAITING_INPUT", INTERRUPTED]);
+      await p.type("Reply with LIME\r");
+      await p.until(() => p.state === "RUNNING", "his prompt");
+      p.answer("LIME");
+      p.endTurn();
+      await finished(p);
+      expect(p.turns.map((t) => t.answer)).toEqual(["LIME"]);
+      expect(p.turns[0]?.delivery.complete).not.toBe(false);
+      expect(turnsOf(p)).toBe(1);
+      expect(p.session.snapshot().humanInputs).toBe(1);
+    },
+    T
+  );
+
+  test(
+    "the returned text sent again runs the task, which has to be read as before",
+    async () => {
+      const p = await asked({ readAvailable: true });
+      await withdrawn(p);
+      await settled(p);
+      await p.type(" please\r");
+      await p.until(() => p.state === "RUNNING", "the prompt sent again");
+      p.readTask();
+      p.answer("PEAR");
+      p.endTurn();
+      await finished(p);
+      expect(p.turns.map((t) => [t.answer, t.delivery.complete])).toEqual([["PEAR", true]]);
+      expect(turnsOf(p)).toBe(1);
+    },
+    T
+  );
+
+  test(
+    "the returned text sent again and not read is still a task that was not read",
+    async () => {
+      const p = await asked({ readAvailable: true });
+      await withdrawn(p);
+      await settled(p);
+      await p.type("\r");
+      await p.until(() => p.state === "RUNNING", "the prompt sent again");
+      p.answer("a guess");
+      p.endTurn();
+      await finished(p);
+      expect(p.turns.map((t) => [t.answer, t.delivery.complete])).toEqual([["", false]]);
+    },
+    T
+  );
+
+  test(
+    "a prompt he sends at once, before the withdrawal was noticed, takes the first one's place",
+    async () => {
+      const p = await asked({ readAvailable: true });
+      await withdrawn(p);
+      await p.type("\x15Reply with LIME\r");
+      p.answer("LIME");
+      p.endTurn();
+      await finished(p);
+      expect(p.turns.map((t) => t.answer)).toEqual(["LIME"]);
+      expect(p.turns[0]?.delivery.complete).not.toBe(false);
+      expect(turnsOf(p)).toBe(1);
+    },
+    T
+  );
+
+  test(
+    "send_input waits while the text is there and runs once the box is empty",
+    async () => {
+      const p = await idle();
+      p.session.send("PEAR");
+      await p.until(() => p.state === "RUNNING", "the turn");
+      await withdrawn(p);
+      await settled(p);
+      p.session.send("PLUM");
+      await p.until(() => p.activity === WAITING, "the wait");
+      await Bun.sleep(1_800);
+      expect([p.activity, p.box, p.cleared]).toEqual([WAITING, "PEAR", 0]);
+      await p.type("\x15");
+      await p.until(() => p.state === "RUNNING", "the next turn");
+      expect(p.prompts).toEqual(["PEAR", "PLUM"]);
+      p.answer("PLUM");
+      p.endTurn();
+      await settled(p);
+      expect([turnsOf(p), p.activity]).toEqual([1, null]);
+      expect(p.turns.at(-1)?.answer).toBe("PLUM");
+    },
+    T
+  );
+
+  test(
+    "a prompt of his own is the same, also with a background shell running",
+    async () => {
+      const p = await idle();
+      p.shell = true;
+      await p.type("LIME\r");
+      await p.until(() => p.state === "RUNNING", "his turn");
+      await withdrawn(p);
+      await settled(p);
+      expect([p.activity, turnsOf(p)]).toEqual([INTERRUPTED, 0]);
+      await p.type("\x15FIG\r");
+      await p.until(() => p.state === "RUNNING", "his next turn");
+      p.answer("FIG");
+      p.endTurn();
+      await settled(p);
+      expect([p.activity, turnsOf(p)]).toEqual([null, 1]);
+      expect(p.turns.at(-1)?.answer).toBe("FIG");
+    },
+    T
+  );
+
+  test(
+    "one that follows an answer leaves that answer and its count",
+    async () => {
+      const p = await answering();
+      await p.type("a draft");
+      p.endTurn();
+      await settled(p);
+      await p.type("\r");
+      await p.until(() => p.state === "RUNNING", "his prompt");
+      await withdrawn(p);
+      await settled(p);
+      expect([p.activity, turnsOf(p)]).toEqual([INTERRUPTED, 1]);
+      await p.type("\x15FIG\r");
+      await p.until(() => p.state === "RUNNING", "his next prompt");
+      p.answer("FIG");
+      p.endTurn();
+      await finished(p);
+      expect(p.turns.map((t) => t.answer)).toEqual(["PEAR\n\nFIG"]);
+      expect(turnsOf(p)).toBe(2);
+    },
+    T
+  );
+
+  test(
+    "a slow first word is a running turn, with a draft typed meanwhile too",
+    async () => {
+      const p = await asked();
+      await p.type("a draft");
+      await Bun.sleep(2_000);
+      expect([p.state, p.activity]).toEqual(["RUNNING", "thinking"]);
+    },
+    T
+  );
+
+  test(
+    "an answer that arrives decides against it",
+    async () => {
+      const p = await asked();
+      await withdrawn(p);
+      // the record was read at rest once by now
+      await Bun.sleep(330);
+      p.answer("PEAR");
+      await Bun.sleep(1_500);
+      expect([p.state, p.recorded]).toEqual(["RUNNING", []]);
+    },
+    T
+  );
+
+  test(
+    "nothing is concluded without a key of the user's, or in a session no pane ever showed",
+    async () => {
+      const keyless = await asked();
+      keyless.withdraw();
+      const hidden = pane({ prompt: "the task" });
+      hidden.boot();
+      await hidden.until(() => hidden.state === "RUNNING", "the accepted prompt");
+      await hidden.type(ESC);
+      hidden.withdraw();
+      await Bun.sleep(1_800);
+      expect([keyless.state, hidden.state]).toEqual(["RUNNING", "RUNNING"]);
+    },
+    T
+  );
+});
+
 describe("the user's box", () => {
   test(
     "a prompt waits for a draft however long it stays, and is never typed over it",
@@ -233,6 +521,49 @@ describe("the user's box", () => {
       await p.until(() => p.state === "RUNNING", "the turn");
       expect(p.cleared).toBe(0);
       expect(p.session.snapshot().humanInputs).toBe(0);
+    },
+    T
+  );
+
+  test(
+    "a prompt waits for an open panel however long it stays; its time starts once it is closed",
+    async () => {
+      const p = await idle();
+      p.panel = true;
+      await p.until(() => p.activity === PANEL, "the panel");
+      p.session.send("PLUM");
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      await Bun.sleep(2_000);
+      expect([p.state, p.activity]).toEqual(["AWAITING_INPUT", PANEL_WAITING]);
+      expect(p.sends).toEqual([]);
+      p.holdSends = true;
+      const closed = Date.now();
+      p.panel = false;
+      await p.until(() => p.release !== null, "the send");
+      expect(p.deadline).toBeGreaterThanOrEqual(closed + 30_000);
+      p.release?.();
+      await p.until(() => p.activity === "thinking", "the turn");
+      expect(p.prompts).toEqual(["PLUM"]);
+    },
+    T
+  );
+
+  test(
+    "a panel met only at the send is waited out and costs the send none of its time",
+    async () => {
+      const p = await idle();
+      p.viewFollows = false;
+      p.panel = true;
+      p.session.send("PLUM");
+      await p.until(() => p.sends.length > 0, "the refused send");
+      p.viewFollows = true;
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      const before = p.deadline;
+      await Bun.sleep(2_000);
+      p.panel = false;
+      await p.until(() => p.deadline > before + 1_500, "the time given back");
+      await p.until(() => p.activity === "thinking", "the turn");
+      expect(p.cleared).toBe(0);
     },
     T
   );
@@ -401,6 +732,24 @@ describe("keys while claudish has the box", () => {
       expect(await p.type("2")).toEqual({ accepted: true });
       expect(p.typed).toBe("2");
       expect(p.session.snapshot().paneKeys).toBeNull();
+    },
+    T
+  );
+
+  test(
+    "held keys are dropped once a panel opened; the keys typed into the panel go in",
+    async () => {
+      const p = await sending();
+      await p.type("1\r");
+      p.panel = true;
+      await p.until(() => p.session.snapshot().paneKeys === "dropped", "the note");
+      p.holdSends = false;
+      p.release?.();
+      expect(await p.type("\x1b[B")).toEqual({ accepted: true });
+      expect(p.typed).toBe("\x1b[B");
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      expect(await p.type("\x1b[A")).toEqual({ accepted: true });
+      expect(p.typed).toBe("\x1b[B\x1b[A");
     },
     T
   );

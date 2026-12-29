@@ -215,19 +215,21 @@ counts come from the subagent file, whose offsets only grow, so the main chain r
 `rewindTo` leaves the rows as they were. `subagentsVersion` moves with every change and feeds the
 status stream's stage-1 key.
 
-## The session registry: a second reader, telemetry only
+## The session registry: a second reader
 
 Every interactive Claude Code writes `<CLAUDE_CONFIG_DIR or $HOME/.claude>/sessions/<pid>.json` and
 rewrites it on each state change: `status` is `idle`, `busy`, `waiting` (with `waitingFor`:
-`permission prompt`, `input needed`) or `shell` (a background Bash still running after the turn); the
+`permission prompt`, `input needed`, `dialog open`) or `shell` (a background Bash still running after the turn); the
 first record has no `status` for 100–440 ms. Its `sessionId` is the `--session-id` claudish mints, so
 `pane/session-registry.ts` finds the pane's record by that uuid (11/11 measured), never by a bare
 pid, and drops a record whose pid is dead. It reads the raw file because `claude agents --json`, the
 documented reader, refuses under a user's `disableAgentView` and omits fields; the file itself is
 undocumented, and a torn write can leave a trailing `}` (#96438), which the parser tolerates.
 
-It is TELEMETRY in claudish: no claudish decision reads it. (magmux's gate does read it, by the
-bound session id, for its own readiness.) Each evaluation compares it with the input gate and
+For a session that was never shown in a pane it is TELEMETRY: no claudish decision reads it. For one
+that was, three do: whether a `question` gate is a panel the user opened, whether he withdrew his prompt,
+and whether Claude Code left the conversation (§ The user in the pane). (magmux's gate reads it too, by the bound session id, for its own
+readiness.) Each evaluation compares it with the input gate and
 counts the onset of a disagreement held for 2 s as an anomaly — `registry_record_missing` (no live
 record 5 s after boot was ready), `registry_idle_gate_starting` (registry idle while the gate still
 says `starting`/`no_input_box`, held 5 s because the gate legitimately says `starting` for up to
@@ -631,13 +633,34 @@ is not, every rule of the other sections holds again, for the draft left in the 
 sees never reaches any of it.
 
 **The box is the user's.** claudish sends no ctrl-u and clears nothing, not even text of its own that a
-lost or partly written send may have left: that text and a draft look the same on the screen. A prompt of
-claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes, and
-the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity` says
-`waiting: the user has a draft in the box`. When the user sends a prompt meanwhile, his turn runs first
-and claudish's prompt goes back to the head of the queue. An empty box counts only from a gate reading
-taken at least 1500 ms after the user's last key (`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text
-0.45 s later and an emptied box 1.1 s later (measured, 2.1.358).
+lost or partly written send may have left: that text and a draft look the same on the screen. A prompt
+of claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes,
+and the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity`
+says `waiting: the user has a draft in the box`, or `waiting: the user has a panel open`. When the user
+sends a prompt meanwhile, his turn runs first and claudish's prompt goes back to the head of the queue.
+An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
+(`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text 0.45 s later and an emptied box 1.1 s later
+(measured, 2.1.358).
+
+**What a panel looks like.** Measured on Claude Code 2.1.358 with `/config`, `/model`, `/help` and the
+list of `/resume` open and no turn running, and with `/config` opened during a turn (the same values).
+The record's word for a permission dialog was measured on 2.1.293:
+
+| open in the pane | magmux's gate | the session record |
+|---|---|---|
+| a panel | `ready: false`, `dialog:question`, `Claude's session registry says waiting (dialog open)` | `waiting`, `waitingFor: "dialog open"` |
+| an AskUserQuestion | `ready: false`, `dialog:question`, `Claude's session registry says waiting (input needed)` | `waiting`, `waitingFor: "input needed"` |
+| a permission dialog | `ready: false`, `dialog:permission` | `waiting`, `waitingFor: "permission prompt"` |
+
+The gate's reason is the same for a panel and a question, so `panelOpen` (`pane/user-pane.ts`) asks the
+record: a `question` gate is a panel when the record says `waiting` and `dialog open`. `no_input_box` and
+`dialog:select` are panels too. The record is read again after each gate reading that names a question,
+so an older one is never matched with it. A gate can still name a panel for a moment after it closed;
+for 1 s after a panel was last seen, a `question` gate whose record is not `waiting` is no question.
+A panel never makes a turn a QUESTION, and the turn's end is confirmed under it. That rule stays after
+the viewer detached, because a panel may be left open; with no viewer the end is then confirmed only
+after the settle rule's 32 s grace. Boot dialogs have gate reasons of their own and are never panels.
+While a panel is open the user's keys go in; keys that were held when it opened are dropped.
 
 **When a one-shot session finishes.** The settle rule decides, as without a pane, when a turn ended. A
 settled turn is then published through `onTurnRecorded`, so `get_output` and the slot's response file have
@@ -654,6 +677,35 @@ Otherwise the session is AWAITING_INPUT, and `activity` says why: `draft in the 
 always. An interrupted turn is not a verdict here because the user is about to type what he wants instead;
 that prompt runs a normal turn, judged by the same rule. A settled turn whose queue is still open stays
 RUNNING for the settle rule's 32 s grace, then waits as AWAITING_INPUT; it does not finish.
+
+**Esc before the model's first word** gives the prompt back: Claude Code puts its text into the empty
+input box and writes no record at all, no interrupt marker and no `turn_duration`. With text already in
+the box the same Esc writes the usual marker and leaves that text. Measured on Claude Code 2.1.358:
+
+| | session record | gate |
+|---|---|---|
+| Enter | `busy` 12 to 48 ms after it | `ready` once drawn |
+| a slow first word, 16 s, a draft typed meanwhile | `busy` all the time | `box_not_empty` |
+| Esc 0.1 to 1 s after Enter | `idle` 102 to 241 ms after the Esc, and it stays so | `box_not_empty` 0.13 to 0.33 s after the Esc |
+| the same with a background shell running | `shell`, as before the prompt | the same |
+| the box emptied | `idle` | `ready` |
+
+A slash command that prompts the model comes back in the same way. The next prompt's record has the same
+`parentUuid` as the withdrawn one, which is a dead branch from then on.
+
+`promptWithdrawn` takes it for an interrupt when all of this holds for 500 ms and over two readings of the
+record: the latest prompt has no assistant record, marker or command output after it; the record says
+`idle` or `shell` since a moment after that prompt; and the user pressed a key after it. The transcript is
+read once more before it is concluded, and any word in it wins. The turn is then AWAITING_INPUT,
+`interrupted in the pane`, with no answer, and `turns_completed` does not count it. The text in the box is
+the user's draft like any other. A prompt he sends before the 500 ms are over is recognised by its
+`parentUuid`, and the turn goes on with it.
+
+A task delivered as a file and not read when he stopped it, by either Esc, is no longer what the turn
+answers once he sends another prompt: his prompt's answer is the session's, and `prompt_not_read` does not
+fail it. When the prompt he sends names the task file again, the file has to be read as before
+(`runOnFrom`). When the viewer detaches while the withdrawn prompt is the last one, the hidden rules
+judge the turn, and a one-shot with a task file fails `prompt_not_read`.
 
 **A prompt the user sends** after or during a turn of claudish's runs that turn on, so its answer is part
 of the session's answer, a team slot's too. It shares that turn's index, which owners read an answer by

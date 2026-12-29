@@ -208,12 +208,14 @@ import {
 import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
 import { type KeyAnswer, type KeyRoute, UserKeys } from "./user-keys.js";
 import {
+  type GateAndRecord,
   QUEUE_REST_MS,
   type UserAtPane,
   boxActivity,
   boxHolder,
   onlyBoxInUse,
   paneHold,
+  panelOpen,
 } from "./user-pane.js";
 import { type ControlCapabilities, verifyViewSocket } from "./view-socket.js";
 
@@ -367,7 +369,7 @@ const RUNTIME_DIALOG_KINDS: ReadonlySet<GateDialogKind> = new Set<GateDialogKind
   "plan",
   "select",
 ]);
-/** The session registry is re-read at most this often (telemetry only). */
+/** The session registry is compared with the gate and the screen at most this often. */
 const REGISTRY_READ_MS = 250;
 /** A registry/screen disagreement must hold this long before it is counted. */
 const REGISTRY_DISAGREE_MS = 2_000;
@@ -386,7 +388,10 @@ const KEPT_ANSWERS = 4;
 const USER_KEYS_REPLY_MS = 10_000;
 /** Page up, the wheel and ctrl-Home: after one of these the view may not be at the live bottom. */
 const SCROLLING_KEYS = ["\x1b[5~", "\x1b[<64;", "\x1b[<65;", "\x1b[1;5H"];
+/** How long Claude Code has to rest on an unanswered prompt before it counts as withdrawn. */
+const WITHDRAWN_HOLD_MS = 500;
 const WAITS_FOR_DRAFT = "waiting: the user has a draft in the box";
+const WAITS_FOR_PANEL = "waiting: the user has a panel open";
 /** `hooks.injection.maxConsecutive` when the binding does not say (§4.7 rule 5). */
 const DEFAULT_MAX_CONSECUTIVE = 3;
 
@@ -503,7 +508,7 @@ export type SendResult =
 export interface PaneDiagnostics {
   /** the head of magmux's own stderr (≤ 8 KB) */
   magmuxStderr: string;
-  /** the child's session-registry record as last read (telemetry); null when none matched */
+  /** the child's session-registry record as last read; null when none matched */
   registry: { status: string | null; waitingFor: string | null; version: string | null } | null;
   /** assistant text before a file-delivered turn's task file was read (X-H4) */
   preambleBytes: number;
@@ -904,6 +909,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private registryRec: RegistryRecord | null = null;
   private registryEverSeen = false;
   private lastRegistryReadAt = 0;
+  private registryReadAt = 0;
+  /** when a panel the user opened was last seen over the input box */
+  private panelSeenAt = 0;
+  /** since when, and which reading of the record, Claude Code rests on an unanswered prompt */
+  private restingSince: { at: number; reads: number } | null = null;
   private bootReadyAtMs: number | null = null;
   /** registry/screen disagreements now holding, with when each began; counted once at onset */
   private disagreeSince = new Map<string, number>();
@@ -1813,17 +1823,16 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * Telemetry only (pane-session.md, "The session registry"; architecture-v2 §6.4): compare
    * Claude Code's own session record with magmux's input gate (and, for working, the
    * screen), and the gate with the screen readers it is replacing; count each disagreement
-   * once at its onset. No decision reads the registry; these counts decide, later, whether
-   * the screen cross-checks can go.
+   * once at its onset. The counts decide nothing in the session itself. Three decisions read the
+   * record, all only for a session shown in a pane: whether a panel covers the box (`panelOpen`),
+   * whether the user withdrew his prompt (`promptWithdrawn`) and whether Claude Code left the
+   * conversation (`checkConversation`).
    */
   private checkRegistry(): void {
     const now = Date.now();
     if (now - this.lastRegistryReadAt < REGISTRY_READ_MS) return;
     this.lastRegistryReadAt = now;
-    const rec = this.registry.read();
-    this.registryReads++;
-    this.registryRec = rec;
-    if (rec) this.registryEverSeen = true;
+    const rec = this.readRegistry();
     if (
       !this.registryEverSeen &&
       this.bootReadyAtMs !== null &&
@@ -1862,9 +1871,18 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.disagree(
       "gate_dialog_screen_unrecognised",
       (g.dialog === "permission" || g.dialog === "plan" || g.dialog === "question") &&
-        choiceDialog(this.screen) === null,
+        choiceDialog(this.screen) === null &&
+        !this.panelCovers(),
       now
     );
+  }
+
+  private readRegistry(): RegistryRecord | null {
+    this.registryReadAt = Date.now();
+    this.registryReads++;
+    this.registryRec = this.registry.read();
+    if (this.registryRec) this.registryEverSeen = true;
+    return this.registryRec;
   }
 
   private disagree(key: string, holds: boolean, now: number, forMs = REGISTRY_DISAGREE_MS): void {
@@ -3979,7 +3997,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (!this.client) return null;
     const g = this.gateNow();
     // the user's draft or panel is in the gate's way, not the turn's work
-    const usersBox = g !== null && this.paneAttached && onlyBoxInUse(g);
+    const usersBox = this.paneAttached && onlyBoxInUse(this.gateAndRecord());
     const gate = usersBox ? { ready: true, dialog: null, reason: null } : g;
     return {
       gate: gate ? { ready: gate.ready, dialog: gate.dialog, reason: gate.reason } : null,
@@ -4049,6 +4067,16 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (this.detectBlocked(t)) return;
     const now = Date.now();
     const transcriptQuietMs = now - (view.lastAppendAt ?? this.startedAtMs);
+    if (this.promptWithdrawn()) {
+      this.follower.withdrawPrompt();
+      const w = this.follower.view().current ?? t;
+      this.settle(
+        w,
+        { settled: true, by: "interrupt", stopReason: "interrupted", anomalies: [] },
+        null
+      );
+      return;
+    }
     if (this.interruptedUnanswered(t) && transcriptQuietMs >= this.corroborationMs) {
       this.settle(
         t,
@@ -4123,8 +4151,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /**
    * Blocked detection (architecture-v2 §6.3): a pending AskUserQuestion from the transcript
    * alone; any other pending tool blocks only when magmux's input gate names the dialog
-   * (`dialog:permission`/`dialog:plan`, or `dialog:question`). Anything else, an unknown
-   * gate included, stays RUNNING: an honest unknown, never `blocked`.
+   * (`dialog:permission`/`dialog:plan`, or `dialog:question` that is no panel of the user's).
+   * Anything else, an unknown gate included, stays RUNNING: an honest unknown, never `blocked`.
    */
   private detectBlocked(t: TurnView): boolean {
     const pending = t.pendingTool;
@@ -4134,7 +4162,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     else {
       const dialog = this.gateNow()?.dialog ?? null;
       if (dialog === "permission" || dialog === "plan") kind = "permission";
-      else if (dialog === "question") kind = "question";
+      else if (dialog === "question" && !this.panelCovers()) kind = "question";
     }
     if (!kind) return false;
     this.blockedToolId = pending.id;
@@ -4273,9 +4301,32 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return r.ok;
   }
 
+  private gateAndRecord(): GateAndRecord {
+    const gate = this.gateNow();
+    // an older record may be from before the panel or the question opened
+    if (gate?.dialog === "question" && this.registryReadAt <= gate.receivedAt) this.readRegistry();
+    return { gate, record: this.registryRec };
+  }
+
+  /** The gate's dialog is a panel the user opened, or one closed since the gate last looked. */
+  private panelCovers(): boolean {
+    if (!this.paneEverAttached) return false;
+    const seen = this.gateAndRecord();
+    if (panelOpen(seen)) {
+      this.panelSeenAt = Date.now();
+      return true;
+    }
+    return seen.record?.status !== "waiting" && Date.now() - this.panelSeenAt < GATE_STALE_MS;
+  }
+
+  /** What a prompt of claudish's waits for. */
+  private waitActivity(): string {
+    return panelOpen(this.gateAndRecord()) ? WAITS_FOR_PANEL : WAITS_FOR_DRAFT;
+  }
+
   private userAtPane(): UserAtPane {
     return {
-      gate: this.gateNow(),
+      ...this.gateAndRecord(),
       lastKeyAt: this.userKeys.lastKeyAt,
       keysPending: this.userKeys.pending,
     };
@@ -4333,6 +4384,32 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       t.lastAssistant === null &&
       t.interruptAfterLast !== null
     );
+  }
+
+  /**
+   * Esc before the model's first word gives the prompt back to the user's box, and the transcript
+   * says nothing of it. Claude Code's record does: it rests although the prompt has no answer. That
+   * has to hold over two readings, after a key of the user's, with no newer word in the transcript.
+   */
+  private promptWithdrawn(): boolean {
+    if (!this.restsUnanswered()) {
+      this.restingSince = null;
+      return false;
+    }
+    const now = Date.now();
+    this.restingSince ??= { at: now, reads: this.registryReads };
+    const { at, reads } = this.restingSince;
+    if (now - at < WITHDRAWN_HOLD_MS || this.registryReads === reads) return false;
+    this.pollFollower(true);
+    return this.restsUnanswered();
+  }
+
+  private restsUnanswered(): boolean {
+    const asked = this.paneEverAttached ? this.follower.askedAt : null;
+    const rec = this.registryRec;
+    if (asked === null || rec === null || rec.statusUpdatedAt === null) return false;
+    const rests = rec.status === "idle" || rec.status === "shell";
+    return rests && rec.statusUpdatedAt >= asked && this.userKeys.lastKeyAt > asked;
   }
 
   /** The verdict of a turn that waited for the user, once he no longer keeps it. */
@@ -4482,9 +4559,10 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private idleActivity(): string | null {
     if (!this.paneAttached) return null;
     const box = boxHolder(this.userAtPane());
-    if (this.controlBoxWait || (callerCount(this.q) > 0 && box === "user")) return WAITS_FOR_DRAFT;
+    if (this.controlBoxWait || (callerCount(this.q) > 0 && box === "user"))
+      return this.waitActivity();
     if (this.turnInterrupted()) return "interrupted in the pane";
-    return boxActivity(this.gateNow());
+    return boxActivity(this.gateAndRecord());
   }
 
   /**
@@ -5312,7 +5390,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       case "DIALOG":
         return "dialog";
       case "ADMITTING":
-        return this.admission?.waitsForUser ? WAITS_FOR_DRAFT : null;
+        return this.admission?.waitsForUser ? this.waitActivity() : null;
       case "IDLE":
         return this.idleActivity();
       case "BOOTING":

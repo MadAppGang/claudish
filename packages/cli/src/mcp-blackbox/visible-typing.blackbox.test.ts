@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { TERMINAL_STATES, type SessionRow } from "../pane/contract.js";
+import { type SessionRow, TERMINAL_STATES } from "../pane/contract.js";
 import type { ViewErrorBody, ViewListResult } from "../pane/view-contract.js";
 import { useBlackboxEnv } from "../test-helpers/blackbox-env.js";
 import {
@@ -12,17 +12,17 @@ import {
   McpServer,
   NO_MAGMUX_MESSAGE,
   SERVER_ENTRY,
+  type ToolResult,
   paneOrphans,
   paneRootOf,
   serverEnv,
-  type ToolResult,
 } from "../test-helpers/contract-mcp.js";
 import {
+  type TempLayout,
   entries,
   makeTempLayout,
   readJson,
   sanitisedProjectName,
-  type TempLayout,
   waitFor,
 } from "../test-helpers/contract-records.js";
 import { HOLD, OTHER_ANSWER, typingAnswer } from "./visible-typing-standin.js";

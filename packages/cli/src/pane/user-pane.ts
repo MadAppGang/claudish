@@ -1,9 +1,10 @@
 /**
- * What magmux's input gate says about a pane the user types in: who has the input box, and what of
- * his keeps a one-shot from ending. Pure.
+ * What magmux's input gate and Claude Code's session record say about a pane the user types in: who
+ * has the input box, and what of his keeps a one-shot from ending. Pure.
  */
 
 import type { GateInput } from "./input-gate.js";
+import type { RegistryRecord } from "./session-registry.js";
 
 /**
  * A reading of an empty box counts only this long after the user's last key: Claude Code draws a
@@ -16,18 +17,32 @@ export const BOX_READ_AFTER_KEY_MS = 1_500;
  */
 export const QUEUE_REST_MS = 1_000;
 
-export interface UserAtPane {
+export interface GateAndRecord {
   gate: GateInput | null;
+  /** Claude Code's own record of the session, read no earlier than a gate that names a question */
+  record: RegistryRecord | null;
+}
+
+export interface UserAtPane extends GateAndRecord {
   lastKeyAt: number;
   /** his keys are being written, or wait to be */
   keysPending: boolean;
 }
 
-const isPanel = (g: GateInput): boolean => g.reason === "no_input_box" || g.dialog === "select";
+/**
+ * A panel the user opened covers the box: `/config`, `/model`, `/help`, the list of `/resume`.
+ * magmux names it `question`, as it does a question the model asks; Claude Code's record tells them
+ * apart: `dialog open` for a panel, `input needed` for a question.
+ */
+export function panelOpen({ gate, record }: GateAndRecord): boolean {
+  if (gate?.dialog === "question")
+    return record?.status === "waiting" && record.waitingFor === "dialog open";
+  return gate?.reason === "no_input_box" || gate?.dialog === "select";
+}
 
 /** The box, or a panel over it, is all that keeps the gate from `ready`: no work, no dialog. */
-export function onlyBoxInUse(g: GateInput): boolean {
-  return g.ready || g.reason === "box_not_empty" || isPanel(g);
+export function onlyBoxInUse(p: GateAndRecord): boolean {
+  return p.gate?.ready === true || p.gate?.reason === "box_not_empty" || panelOpen(p);
 }
 
 /** A reading of now, not of the moment before the last key. */
@@ -42,15 +57,14 @@ function afterLastKey(u: UserAtPane): boolean {
 export function boxHolder(u: UserAtPane): "user" | "free" | "unknown" {
   if (u.keysPending) return "user";
   if (!u.gate) return "unknown";
-  if (!u.gate.ready) return onlyBoxInUse(u.gate) ? "user" : "unknown";
+  if (!u.gate.ready) return onlyBoxInUse(u) ? "user" : "unknown";
   return afterLastKey(u) ? "free" : "user";
 }
 
 /** Text or a panel seen in the pane now, as `activity` words it; null when neither is. */
-export function boxActivity(g: GateInput | null): string | null {
-  if (!g || g.ready) return null;
-  if (g.reason === "box_not_empty") return "draft in the pane";
-  return isPanel(g) ? "panel open in the pane" : null;
+export function boxActivity(p: GateAndRecord): string | null {
+  if (p.gate?.reason === "box_not_empty") return "draft in the pane";
+  return panelOpen(p) ? "panel open in the pane" : null;
 }
 
 /**
@@ -64,6 +78,6 @@ export function paneHold(
 ): PaneHold | null {
   if (u.interrupted) return "interrupted";
   if (u.queueOpen) return "queued";
-  if (boxActivity(u.gate) !== null) return "box";
+  if (boxActivity(u) !== null) return "box";
   return u.gate?.ready && u.gate.dialog === null && afterLastKey(u) ? null : "unsure";
 }
