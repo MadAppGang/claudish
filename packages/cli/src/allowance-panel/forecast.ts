@@ -156,8 +156,6 @@ export const FORECAST_TEXT = {
   usedWeek: "USED/WK",
   /** the same beside a pool pace every device adds to: these tokens are this machine's */
   usedWeekHere: "THIS MAC/WK",
-  /** what SPEED's tokens are, beside a pool other devices spend too */
-  speedHere: "This Mac's tokens. Safe leaves your other devices their usual share.",
   /** SPEED while this machine's transcripts are not read: it has no rate to show */
   speedUnread: "this Mac's use is not read yet",
   /** under SPEED: the pool ran over its safe pace in the last day and this machine did not */
@@ -2014,10 +2012,6 @@ type SpeedRow = readonly [label: string, rate: number, week: boolean];
 type Speed = {
   rows: SpeedRow[];
   safe: number | null;
-  /** what the values are, beside the heading where no scale is drawn there */
-  said: string;
-  /** `said` must be read somewhere: under the rows where it is not beside the heading */
-  explain: boolean;
   /** the last 2 hours, under rows they are not judged with */
   recent: number | null;
   notes: string[];
@@ -2051,8 +2045,6 @@ function tokenSpeed(view: AllowanceView, now: number, withWeek: boolean): Speed 
       ...weekRow,
     ],
     safe: safePaceOf(view),
-    said: "per hour",
-    explain: false,
     recent: null,
     notes: missing === null ? [] : [missing],
   };
@@ -2094,8 +2086,6 @@ function sharedSpeed(
   return {
     rows: [...(known(long) ? [[SPEED_LABELS.long, long, false] as const] : []), ...weekRow],
     safe,
-    said: FORECAST_TEXT.speedHere,
-    explain: true,
     recent: known(short) ? short : null,
     notes,
   };
@@ -2119,11 +2109,11 @@ function recentLine(rate: number | null, c: AllowanceColors): PaneLine[] {
  * is blue, and in the warn colour since unused allowance is lost; `fine` from there to safe; `a bit
  * fast` over safe; `too fast` over TOO_FAST_OVER × safe), the week row ending with how many accounts
  * to add to keep the pace (weekPaceTag), when any. Under the rows, dim, each only when it applies:
- * whose tokens they are, whether the accounts emptied at another speed, how much the week may be
+ * whether the accounts emptied at another speed, how much the week may be
  * short of, and the days left out for want of data (noDataText). The bar is the graphic: it is SPEED_CELLS wide at most and keeps at least
  * SPEED_MIN, and where it would be narrower the rows drop the verdict, then `safe …`, then the unit
  * (SPEED_TAILS); the header drops `slow` and `fast` where they do not fit. Without a safe pace, or with
- * no use at a safe pace of 0, the values alone, their unit beside the heading. [] with no rate at all.
+ * no use at a safe pace of 0, the values alone. [] with no rate at all.
  */
 export function speedLines(
   given: AllowanceView,
@@ -2163,13 +2153,10 @@ export function speedLines(
   const safe = known(s.safe) ? s.safe : null;
   // No use at a safe pace of 0 leaves nothing to judge.
   if (safe === null || !rows.some(([, rate]) => safe > 0 || rate > 0)) {
-    const head: PaneLine = [...padTo([heading("SPEED", c)], LABEL_CELLS), dim(s.said, c)];
-    const beside = rows.length > 0 && (!s.explain || cells(head) <= columns);
     return [
-      beside ? head : [heading("SPEED", c)],
+      [heading("SPEED", c)],
       ...rows.map(([label, rate]): PaneLine => [...rowLabel(label), ...value(rate, true)]),
       ...last,
-      ...(rows.length > 0 && !beside ? note(s.said) : []),
       ...notes,
     ];
   }
@@ -2219,7 +2206,7 @@ export function speedLines(
       tagged([...rowLabel(label), ...speedBar(rate, safe, bar, c), ...tailOf(rate, tail)], week)
     );
   }
-  return [...out, ...last, ...(s.explain ? note(s.said) : []), ...notes];
+  return [...out, ...last, ...notes];
 }
 
 /**
