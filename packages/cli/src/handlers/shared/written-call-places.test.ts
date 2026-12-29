@@ -372,6 +372,27 @@ describe("JSON without marks has its lines to itself", () => {
     ],
     ["a sentence before tool_input", `Send {"tool":"Bash","tool_input":{"command":"ls"}}`],
   ]);
+  describe("control tokens and a closing bracket too many are no words", () => {
+    const python = `<|python_tag|>${J}`;
+    eachRuns([
+      ["im_end behind tags", `${T}<|im_end|>`, [LS]],
+      ["im_end behind JSON", `${J} <|im_end|>\nBye`, [LS]],
+      ["the end of a sequence", `<s>${T}</s>`, [LS]],
+      ["python_tag before JSON", python, [LS]],
+      ["TOOL_CALLS before a list", `[TOOL_CALLS][${J}]`, [LS]],
+      ["TOOL_CALLS and a space", `[TOOL_CALLS] [${J}]</s>`, [LS]],
+      ["between two calls", `${T}<|im_end|>\n<|im_start|>${inTag(json("pwd"))}`, [LS, PWD]],
+      ["before a block", `<|x|>${block(J)}<|im_end|>`, [LS]],
+      ["a closing bracket too many", `${J}}`, [LS]],
+      ["a closing bracket too many in tags", inTag(`\n${J}}\n`), [LS]],
+    ]);
+    eachIsText([
+      ["a semicolon", `${python}; ${json("pwd")}`],
+      ["two closing brackets too many", `${J}}}`],
+      ["words before a token", `Not <|x|>${J}`],
+      ["words behind a token", `${T}<|im_end|> no`],
+    ]);
+  });
   eachRuns([
     ["alone", J, [LS]],
     ["over many lines", pretty, [LS]],

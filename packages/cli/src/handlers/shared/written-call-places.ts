@@ -50,11 +50,16 @@ type ToolOf = (name: string) => string | undefined;
 
 /** Tags that only say that calls follow. */
 const WRAPPER = "tool_calls?|function_calls?|tools";
-const LINE_START = /(?<=^[^\S\n]*)/my;
-/** A closing tag too many is no word. */
-const LINE_END = new RegExp(`(?:[^\\S\\n]|</(?:function|parameter|${WRAPPER})>)*(?:\\n|$)`, "iy");
-const BETWEEN_CALLS = /[\s,]*/y;
-const WRAPPER_END = new RegExp(`\\s*</(?:${WRAPPER})>`, "iy");
+/** What a chat template puts around calls is no word. */
+const TOKEN = "<\\|[^|<>\\n]{1,64}\\|>|</?s>|\\[TOOL_CALLS\\]";
+const LINE_START = new RegExp(`(?<=^(?:[^\\S\\n]|${TOKEN})*)`, "my");
+/** A closing tag or a closing bracket too many is no word either. */
+const LINE_END = new RegExp(
+  `[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|</(?:function|parameter|${WRAPPER})>|${TOKEN})*(?:\\n|$)`,
+  "iy"
+);
+const BETWEEN_CALLS = new RegExp(`(?:[\\s,]|${TOKEN})*`, "y");
+const WRAPPER_END = new RegExp(`\\s*[}\\]]?\\s*</(?:${WRAPPER})>`, "iy");
 const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
 const PARAMETER = /<parameter=/iy;
 const SPACES = /\s*/y;
@@ -65,7 +70,7 @@ const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
 /** A fence with a language in front of the end begins another block. */
 const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
 /** Where a block can begin: a mark of a list or a quote makes it a part of that. */
-const BLOCK_LINE = /(?<=^(?:[^\S\n]|[-*+>]|\d+[.)])*)/my;
+const BLOCK_LINE = /(?<=^(?:[^\S\n]|<\|[^|<>\n]{1,64}\|>|[-*+>]|\d+[.)])*)/my;
 /** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
 const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
@@ -503,6 +508,8 @@ class Tags {
     const isCallEnd = new RegExp(`^/(?:function|parameter|${WRAPPER})$`);
     for (const { 0: found, 1: word = found, 2: name, index: start } of text.matchAll(all)) {
       const kind = word.toLowerCase();
+      // A control token.
+      if (kind === "s" || kind === "/s") continue;
       const isBare = found.length === kind.length + 2;
       const end = start + found.length;
       const tag: Tag = { kind, name, start, end, isWrapper: isBare && isWrapper.test(kind) };
