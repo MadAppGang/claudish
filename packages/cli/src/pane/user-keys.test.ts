@@ -18,14 +18,18 @@ function rig() {
     changed: () => {},
   });
   const type = (s: string | Uint8Array) => keys.input(typeof s === "string" ? Buffer.from(s) : s);
-  return { keys, state, written, type, text: () => written.join("") };
+  /** Until every key that was let in is written. */
+  const done = async () => {
+    while (keys.pending) await Bun.sleep(1);
+  };
+  return { keys, state, written, type, done, text: () => written.join("") };
 }
 
 test("bytes go in unchanged and in order, a character split over two pieces whole", async () => {
   const r = rig();
   const euro = Buffer.from("a€😀b\x1b[A\r");
   await Promise.all(Array.from(euro, (byte) => r.type(Uint8Array.of(byte))));
-  await Bun.sleep(80);
+  await r.done();
   expect(r.text()).toBe("a€😀b\x1b[A\r");
 });
 
@@ -43,7 +47,7 @@ test("no spelling of ctrl-z goes in, whole or in pieces; the bytes around it do"
 test("a lone Escape goes in after a moment, and before the key that follows it", async () => {
   const r = rig();
   await r.type("\x1b");
-  await Bun.sleep(80);
+  await r.done();
   expect(r.written).toEqual(["\x1b"]);
   await r.type("\x1b");
   await r.type("x");
@@ -87,7 +91,7 @@ test("at most 64 KiB is held; the piece past it is refused and nothing held is l
   expect(await r.type("y")).toEqual({ accepted: false, reason: "busy" });
   r.state.route = "pass";
   r.keys.release();
-  await Bun.sleep(60);
+  await r.done();
   expect(r.text()).toBe("x".repeat(MAX_HELD_BYTES));
 });
 
@@ -162,7 +166,7 @@ test("a long paste goes in writes of bounded length, no character cut in two", a
   const paste = `\x1b[200~${"😀\r".repeat(4_000)}\x1b[201~`;
   await r.type(Buffer.from(paste).subarray(0, 16_000));
   await r.type(Buffer.from(paste).subarray(16_000));
-  await Bun.sleep(20);
+  await r.done();
   expect(r.text()).toBe(paste);
   expect(Math.max(...r.written.map((w) => w.length))).toBeLessThanOrEqual(8_192);
   expect(r.written.length).toBeLessThan(6);
