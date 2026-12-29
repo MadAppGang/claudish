@@ -346,6 +346,36 @@ describe("the arguments of a function in tags are its values, whatever stands ar
     ["a tag behind a value without a closing tag", `${first}ls ${T}`],
     ["a parameter without a name", "Hi\n<function=Bash><parameter=>ls</parameter></function>"],
   ]);
+  describe("are the JSON in it, when it has no parameters", () => {
+    const [LS_JSON, schema] = ['{"command":"ls"}', '{"type":"object","properties":{}}'];
+    const around = (body: string) => `<function=Bash>${body}</function>`;
+    const nested = { command: "a }} </b>", o: { a: { b: [1, {}] } } };
+    eachRuns([
+      ["alone", around(LS_JSON), [LS]],
+      ["words around it", `I look. ${around(LS_JSON)}\nBye`, [LS]],
+      ["on lines of its own", around(`\n${LS_JSON}\n`), [LS]],
+      ["in tool_call tags", inTag(around(LS_JSON)), [LS]],
+      ["tool_call tags, no end of the function", inTag(`<function=Bash>${LS_JSON}`), [LS]],
+      ["two calls", `${around(LS_JSON)}\n${around('{"command":"pwd"}')}`, [LS, PWD]],
+      ["a nested object", around(JSON.stringify(nested)), [["Bash", nested]]],
+      ["an empty object", around("{}"), [["Bash", {}]]],
+      ["an id first", around('{"id":"5"}'), [["Bash", { id: "5" }]]],
+      ["a name", around('{"name":"a","command":"ls"}'), [["Bash", { name: "a", command: "ls" }]]],
+    ]);
+    eachIsText([
+      ["JSON that cannot be read", around('{"command":ls}')],
+      ["JSON with a comma too many", around('{"command":"ls",}')],
+      ["JSON without its end", around('{"command":"ls"')],
+      ["no JSON", around("{command}")],
+      ["words behind it", around(`${LS_JSON} no`)],
+      ["no end of the function", `<function=Bash>${LS_JSON}`],
+      ["no end of the function, on the next line", `<function=Bash>\n${LS_JSON}`],
+      ["a list", around(`[${LS_JSON}]`)],
+      ["a schema", around(schema)],
+      ["a definition without a name", around(`{"description":"x","parameters":${schema}}`)],
+      ["a call to an unknown tool", around(`{"id":"1","function":${J.replace("Bash", "nope")}}`)],
+    ]);
+  });
   it("have the types of the schema, with words around it too", () => {
     const schemas = [tool("Wait", { seconds: { type: "number" } })];
     const call = "<function=Wait><parameter=seconds>5</parameter></function>";
