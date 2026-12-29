@@ -17,16 +17,22 @@ mutant, on a copy of the tree:
 Run:  python scripts/tests/test_walk_hold_sim_mutants.py
 """
 import hashlib
+import importlib.util
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 PINS = os.path.join("tests", "test_walk_hold_sim.py")
+
+# the shared machinery of the mutation benches (#2096): stage a tree, purge the
+# bytecode cache, run a pin with `-B`. One helper, not one copy per bench.
+_BENCH_SPEC = importlib.util.spec_from_file_location(
+    "mutant_bench", os.path.join(HERE, "mutant_bench.py"))
+mutant_bench = importlib.util.module_from_spec(_BENCH_SPEC)
+_BENCH_SPEC.loader.exec_module(mutant_bench)
 
 # what the copy needs to run the pins, nothing else
 TREE = ("walk-hold-sim.py", PINS)
@@ -139,37 +145,15 @@ def _write(path, data):
         fh.write(data)
 
 
-def _purge_bytecode(tree):
-    """Drop every `__pycache__` of the copy.
-
-    A stale `.pyc` can shadow the mutation and make it INVISIBLE: the bytecode
-    cache is keyed on the source's mtime (second) and its size. The mutation
-    below swaps `ts` and `ts_req` - the two blocks are the same length - so a
-    copy written and mutated inside the SAME second keeps the size AND the
-    mtime-second of the control run, and Python then reuses the CONTROL's
-    bytecode: the mutated code never runs and the pin stays green. Measured on
-    CI (Python 3.12, fast runner) the `window-on-write-time` mutant SURVIVED
-    that way; on the seat (the copy and the mutation a second apart) it was
-    killed. The race decided a verdict.
-    """
-    for root, dirs, _files in os.walk(tree):
-        for name in list(dirs):
-            if name == "__pycache__":
-                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-                dirs.remove(name)
-
-
 def _run_pin(tree, pin):
     """Run one pin of the copy: `Class.test_name`.
 
-    `-B` (no bytecode cache) plus the purge above: the pin must always
-    compile the CURRENT bytes of the copy, never a cache of the previous run.
+    `-B` (no bytecode cache) plus the purge the shared helper does: the pin
+    must always compile the CURRENT bytes of the copy, never a cache of the
+    previous run. The race that decided a verdict on CI is documented in
+    `mutant_bench.py`.
     """
-    _purge_bytecode(tree)
-    done = subprocess.run([sys.executable, "-B", os.path.join(tree, *PINS.split(os.sep)), pin],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=180)
-    return done.returncode, done.stderr
+    return mutant_bench.run_pin(tree, PINS, pin, timeout=180)
 
 
 class MutationShow(unittest.TestCase):
@@ -178,10 +162,7 @@ class MutationShow(unittest.TestCase):
         tree = os.path.join(tmp, "scripts")
         shown = []
         try:
-            for rel in TREE:
-                dst = os.path.join(tree, rel)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(SCRIPTS, rel), dst)
+            mutant_bench.stage_tree(tree, SCRIPTS, TREE)
             for ident, what, rel, old, new, pin in MUTANTS:
                 with self.subTest(mutant=ident):
                     path = os.path.join(tree, rel)
@@ -224,10 +205,7 @@ class MutationShow(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="walk-hold-sim-cache-")
         tree = os.path.join(tmp, "scripts")
         try:
-            for r in TREE:
-                dst = os.path.join(tree, r)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(SCRIPTS, r), dst)
+            mutant_bench.stage_tree(tree, SCRIPTS, TREE)
             path = os.path.join(tree, rel)
             source = _read(path)
             stamp = os.stat(path).st_mtime

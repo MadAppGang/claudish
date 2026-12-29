@@ -17,16 +17,22 @@ copy of the tree:
 Run:  python scripts/tests/test_usage_store_mutants.py
 """
 import hashlib
+import importlib.util
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 PINS = os.path.join("tests", "test_usage_store.py")
+
+# the shared machinery of the mutation benches (#2096): stage a tree, purge the
+# bytecode cache, run a pin with `-B`. One helper, not one copy per bench.
+_BENCH_SPEC = importlib.util.spec_from_file_location(
+    "mutant_bench", os.path.join(HERE, "mutant_bench.py"))
+mutant_bench = importlib.util.module_from_spec(_BENCH_SPEC)
+_BENCH_SPEC.loader.exec_module(mutant_bench)
 
 # what the copy needs to run the pins, nothing else.  `lib/blind_spot.py` is NOT
 # here: the ledger states its own BLIND sentence (scripts/usage_store.py), so a
@@ -203,11 +209,15 @@ def _write(path, data):
 
 
 def _run_pin(tree, pin):
-    """Run one pin of the copy: `test_name` (of UsageStorePins) or `Class.test_name`."""
+    """Run one pin of the copy: `test_name` (of UsageStorePins) or `Class.test_name`.
+
+    `-B` (no bytecode cache) plus the purge the shared helper does: the pin
+    must always compile the CURRENT bytes of the copy, never a cache of the
+    previous run. The race that decided a verdict on CI is documented in
+    `mutant_bench.py`.
+    """
     name = pin if "." in pin else "UsageStorePins." + pin
-    done = subprocess.run([sys.executable, os.path.join(tree, *PINS.split(os.sep)), name],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
-    return done.returncode, done.stderr
+    return mutant_bench.run_pin(tree, PINS, name, timeout=900)
 
 
 class MutationShow(unittest.TestCase):
@@ -216,10 +226,7 @@ class MutationShow(unittest.TestCase):
         tree = os.path.join(tmp, "scripts")
         shown = []
         try:
-            for rel in TREE:
-                dst = os.path.join(tree, rel)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(SCRIPTS, rel), dst)
+            mutant_bench.stage_tree(tree, SCRIPTS, TREE)
             for ident, what, rel, old, new, pin in MUTANTS:
                 with self.subTest(mutant=ident):
                     path = os.path.join(tree, rel)
