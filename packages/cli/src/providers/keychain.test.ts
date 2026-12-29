@@ -120,6 +120,15 @@ describe("readKeychainSecret", () => {
     expect(error.message).not.toContain("exited 1");
   });
 
+  it("names a signal that has only a number", () => {
+    runImpl = () => result(-1, "", "security killed by signal 9");
+
+    const error = thrownKeychainError(() => readKeychainSecret("GEMINI_API_KEY"));
+    expect(error.exitCode).toBe(-1);
+    expect(error.message).toContain("killed by signal 9");
+    expect(error.message).not.toContain("exited 1");
+  });
+
   it("returns null without running security on a non-darwin platform", () => {
     fakePlatform = "linux";
 

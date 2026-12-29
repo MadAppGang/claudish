@@ -104,7 +104,7 @@ interface ChildOpts {
 
 interface ChildResult {
   readonly code: number | null;
-  readonly signal: string | null;
+  readonly signal: string | number | null;
   /** Teardown steps in the order the child actually performed them. */
   readonly log: string[];
   readonly stderr: string;
