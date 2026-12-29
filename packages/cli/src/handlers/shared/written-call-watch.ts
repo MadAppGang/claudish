@@ -142,7 +142,7 @@ export class CallWatch {
     if (length >= seen.next) {
       seen.next = (length * 9) / 8;
       const lines = text.slice(0, text.lastIndexOf("\n", this.find(end, () => false) - 1) + 1);
-      seen.starts = new Set(placesOfCalls(lines, this.toolOf).map(({ start }) => start));
+      seen.starts = new Set(placesOfCalls(lines, this.toolOf, false).map(({ start }) => start));
       seen.length = lines.length;
     }
     return (

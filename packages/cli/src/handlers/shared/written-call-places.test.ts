@@ -989,6 +989,64 @@ describe("a function that goes on behind its closing tags is not clear", () => {
   ]);
 });
 
+describe("a value that ends in a code block that is still open is not clear", () => {
+  const end = "</parameter>\n</function>";
+  const write = (content: string) =>
+    `<function=Write>\n<parameter=file_path>/a.md</parameter>\n<parameter=content>\n${content}`;
+  const doc = (content: string): Call => ["Write", { file_path: "/a.md", content }];
+  const example = `See:\n${block(end, "xml")}`;
+  const open = "<function=Write><parameter=content>";
+  eachIsText([
+    ["when the block ends behind it", `${write(example)}\nEnd\n${end}`],
+    ["when the value ends with the block", `${write(example)}\n${end}`],
+    ["when no closing tag follows", `${write(example)}\nEnd`],
+    ["in a wrapper", inTag(`${write(example)}\nEnd\n${end}`)],
+    ["with waves", write(`~~~\n${end}\n~~~\nEnd\n${end}`)],
+    ["with a block at the tag", `${open}${block(end, "xml")}\nEnd\n${end}`],
+    ["with a call in between", `${write(example)}\n${T}\nEnd\n${end}`],
+    ["without closing tags, when a call follows", `${open}\n${FENCE}js\nx()\n${T}`],
+    ["and also with the block at the tag", `${open}${FENCE}js\nx()\n${T}\n${FENCE}\nEnd`],
+  ]);
+  eachRuns([
+    ["nothing behind it", write(`${FENCE}js\nx()\n${end}`), [doc(`${FENCE}js\nx()`)]],
+    [
+      "nothing, and no closing tags",
+      `${open}Doc\n${FENCE}js\nx()`,
+      [["Write", { content: `Doc\n${FENCE}js\nx()` }]],
+    ],
+    [
+      "nothing, when a value without closing tags has more blocks",
+      `${open}${block("x", "js")}\nand\n${FENCE}\ny`,
+      [["Write", { content: `${block("x", "js")}\nand\n${FENCE}\ny` }]],
+    ],
+    [
+      "nothing, when the example is only the end of the function",
+      write(`${block("</function>", "xml")}\nEnd\n${end}`),
+      [doc(`${block("</function>", "xml")}\nEnd`)],
+    ],
+    ["words behind it", `${write(`${FENCE}js\nx()\n${end}`)}\nDone.`, [doc(`${FENCE}js\nx()`)]],
+    ["a call behind it", `${write(`${FENCE}js\nx()\n${end}`)}\n${T}`, [doc(`${FENCE}js\nx()`), LS]],
+    [
+      "another block behind it",
+      `${write(`${FENCE}js\nx()\n${end}`)}\n${block("y", "js")}`,
+      [doc(`${FENCE}js\nx()`)],
+    ],
+    [
+      "a closed block, and one behind it",
+      `${write(`${block("x", "js")}\n${end}`)}\n${block("y", "")}`,
+      [doc(block("x", "js"))],
+    ],
+    [
+      "two without closing tags, with a closed block each",
+      `${open}${block("x", "js")}\n${open}${block("y", "js")}`,
+      [
+        ["Write", { content: block("x", "js") }],
+        ["Write", { content: block("y", "js") }],
+      ],
+    ],
+  ]);
+});
+
 describe("a value that has no closing tag", () => {
   const open = "<function=Write><parameter=file_path>/a.md\n<parameter=content>Doc";
   const doc: Call = ["Write", { file_path: "/a.md", content: "Doc" }];

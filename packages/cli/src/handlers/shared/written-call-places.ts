@@ -92,7 +92,12 @@ const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
 /** A fence with a language in front of the end begins another block. */
 export const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
 /** Where a block can begin: a mark of a list or a quote makes it a part of that. */
-const BLOCK_LINE = /(?<=^(?:[^\S\n]|<[|｜][^|｜<>\n]{1,64}[|｜]>|[-*+>]|\d+[.)])*)/my;
+const BLOCK_LINE =
+  /(?<=(?:^|<parameter=[^<>\s]*>)(?:[^\S\n]|<[|｜][^|｜<>\n]{1,64}[|｜]>|[-*+>]|\d+[.)])*)/imy;
+/** A fence in the text of a call, with what stands behind it on the line. */
+const FENCE_LINE = /(?:^|>)[^\S\n]*(`{3,}|~{3,})([^\n]*)/gm;
+/** A fence that can end a block. */
+const BARE_FENCE = /(?:`{3,}|~{3,})[^\S\n]*(?:\n|$)/y;
 /** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
 const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
@@ -117,10 +122,13 @@ export function endOf(pattern: RegExp, text: string, at: number): number | undef
   return pattern.test(text) ? pattern.lastIndex : undefined;
 }
 
-/** The places of the calls that run, in their order. */
-export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
+/**
+ * The places of the calls that run, in their order. While more of the text can follow, a call stays
+ * in it that only a fence behind it makes unclear: its real end may still come.
+ */
+export function placesOfCalls(text: string, toolOf: ToolOf, isComplete = true): Place[] {
   const parts = new PlaceReader(text, (name) => name).findParts();
-  return standingApart(text, new PlaceReader(text, toolOf, parts).readAll());
+  return standingApart(text, new PlaceReader(text, toolOf, parts).readAll(isComplete));
 }
 
 /** Whether the text has the tag of a function, or complete JSON, with the name of a tool. */
@@ -217,11 +225,11 @@ class PlaceReader {
     return parts;
   }
 
-  readAll(): Place[] {
+  readAll(isComplete: boolean): Place[] {
     const { text, places } = this;
     const marks = /[<{[`~]/g;
     /** The last sign of each kind that a value goes on up to there. */
-    const strays = { tag: -1, function: -1 };
+    const strays = { tag: -1, function: -1, fence: -1 };
     /** Whether the parameters that follow belong to a function that is no call. */
     let isInOther = false;
     for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
@@ -229,6 +237,7 @@ class PlaceReader {
       const found = this.read(start);
       if (typeof found === "number") {
         marks.lastIndex = found;
+        if (endOf(BARE_FENCE, text, start) && isFirstOnLine(text, start)) strays.fence = start;
         if (endOf(/<\/(?:parameter|function)>/iy, text, start)) strays.tag = start;
         if (endOf(/<\/parameter>\s*<\/function>/iy, text, start)) strays.function = start;
         if (endOf(/<function=/iy, text, start)) {
@@ -252,8 +261,11 @@ class PlaceReader {
     }
     // A place before such a tag can be a part of the value that ends there.
     let unclear = -1;
-    return places.filter(({ start, endsAt }) => {
+    return places.filter(({ start, end, endsAt }) => {
       if (endsAt) unclear = Math.max(unclear, strays[endsAt]);
+      // The tag that ends the value can be an example in a block that ends behind it.
+      if (isComplete && endsAt && strays.fence >= end && endsInBlock(text.slice(start, end)))
+        unclear = Math.max(unclear, strays.fence);
       return start > unclear;
     });
   }
@@ -548,6 +560,16 @@ function endOfOtherBlock(text: string, start: number, marksEnd: number): number 
     if (found[1].length >= marksEnd - start) return closing.lastIndex;
   }
   return text.length;
+}
+
+/** Whether a block is still open where the text of a call ends. */
+function endsInBlock(call: string): boolean {
+  let open: string | undefined;
+  for (const [, marks, rest] of call.matchAll(FENCE_LINE)) {
+    if (open === undefined) open = rest.includes("`") ? undefined : marks;
+    else if (marks.startsWith(open) && /^\s*(?:<\/|$)/.test(rest)) open = undefined;
+  }
+  return open !== undefined;
 }
 
 /** Behind the next marks of this length on the line. */
