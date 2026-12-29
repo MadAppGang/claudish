@@ -868,6 +868,51 @@ describe("other marks of vendors that say that calls follow", () => {
   ]);
 });
 
+describe("a call or a block does not end what began before it", () => {
+  const edit = (old: string) =>
+    inTag(JSON.stringify({ name: "Write", arguments: { file_path: "/a.html", content: old } }));
+  const write = (content: string): Call => ["Write", { file_path: "/a.html", content }];
+  const item = "two</li>\n<li>three</li>\n</ul>";
+  eachRuns([
+    ["a closing tag in JSON", `I add one more <li> to the list.\n\n${edit(item)}`, [write(item)]],
+    [
+      "a component",
+      `I render a <Button> here.\n\n${edit("Send</Button>")}`,
+      [write("Send</Button>")],
+    ],
+    [
+      "a closing tag in a function",
+      `One more <li>.\n\n${tags("echo '</li>'")}`,
+      [["Bash", { command: "echo '</li>'" }]],
+    ],
+    [
+      "a bracket in a function",
+      `A range [0, 10).\n\n${tags("echo ]]")}`,
+      [["Bash", { command: "echo ]]" }]],
+    ],
+    [
+      "a closing tag in a block",
+      `The <div> is closed here:\n${block("</div>", "html")}\n\nNow.\n${T}`,
+      [LS],
+    ],
+    [
+      "a bracket in a block",
+      `It opens with { on line 3.\n\n${block("  foo()\n}", "js")}\n\nNow.\n${T}`,
+      [LS],
+    ],
+    ["an opening tag in a block", `${block("<div>", "html")}\n\n${T}\n\nThen </div>.`, [LS]],
+    ["an opening bracket in a block", `${block("if (a) {", "js")}\n\n${T}\n\nThen }.`, [LS]],
+    ["one odd quote before tags", `It is 5" wide. ${T}`, [LS]],
+    ["an attribute that has no end", `I set width="100. ${T}`, [LS]],
+  ]);
+  eachIsText([
+    ["an example in a block", `I close the <div> here.\n${block(`</div>\n${J}`, "html")}`],
+    ["an element around a call with its closing tag", `<li>\n${edit(item)}\n</li>`],
+    ["a bracket around a call with a bracket too many", `[1,\n${tags("echo ]]")}\n]`],
+    ["a plan that holds a closing tag", `One <li>.\n\n{"plan":["</li>",\n${J}\n]}`],
+  ]);
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));

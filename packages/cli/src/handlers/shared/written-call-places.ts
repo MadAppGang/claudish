@@ -42,6 +42,12 @@ export interface Place {
   openValue?: number;
 }
 
+/** A complete call, complete JSON or a code block. Nothing in it is the partner of a mark outside. */
+interface Part {
+  start: number;
+  end: number;
+}
+
 /** What begins at a mark: a place of calls, or else where the text goes on behind it. */
 type Reading = Place | number;
 
@@ -65,6 +71,7 @@ const PARAMETER = /<parameter=/iy;
 /** In front of a list this word says that calls follow. */
 const LIST_NAME = /(?<=\bfunctools)(?=\[)/y;
 const SPACES = /\s*/y;
+const STRING = /"(?:[^"\\\n]|\\.)*"/y;
 /** What makes a function tag something else than a call without arguments. */
 const OTHER_BODY = /[{[]|<(?!function=|tool_call>)/iy;
 
@@ -77,6 +84,8 @@ const BLOCK_LINE = /(?<=^(?:[^\S\n]|<\|[^|<>\n]{1,64}\|>|[-*+>]|\d+[.)])*)/my;
 const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
 const ARGUMENT_KEYS = ["arguments", "input", "parameters", "tool_input"];
+/** In more brackets than this that hold no JSON, none is looked for. It keeps the time linear. */
+const MOST_BROKEN = 4;
 const CALL_KEYS = new Set([
   ...["name", "tool", "type", "id", "call_id", "index", "function", "tool_call"],
   ...ARGUMENT_KEYS,
@@ -91,7 +100,8 @@ function endOf(pattern: RegExp, text: string, at: number): number | undefined {
 
 /** The places of the calls that run, in their order. */
 export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
-  return standingApart(text, new PlaceReader(text, toolOf).readAll());
+  const parts = new PlaceReader(text, (name) => name).findParts();
+  return standingApart(text, new PlaceReader(text, toolOf, parts).readAll());
 }
 
 /** Whether this text between calls says nothing. */
@@ -138,10 +148,41 @@ class PlaceReader {
 
   constructor(
     private readonly text: string,
-    private readonly toolOf: ToolOf
+    private readonly toolOf: ToolOf,
+    parts: Part[] = []
   ) {
-    this.brackets = endsOfBrackets(text);
-    this.tags = new Tags(text);
+    this.brackets = endsOfBrackets(text, parts);
+    this.tags = new Tags(text, parts);
+  }
+
+  /** The parts of the text, whatever they stand in. */
+  findParts(): Part[] {
+    const { text, brackets } = this;
+    const parts: Part[] = [];
+    const marks = /[{[]|<function=|`{3,}|~{3,}/gi;
+    /** The ends of the brackets around this place that hold no JSON. */
+    const broken: number[] = [];
+    for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
+      const start = mark.index;
+      const isBracket = mark[0] === "{" || mark[0] === "[";
+      while (broken[broken.length - 1] <= start) broken.pop();
+      const isTooDeep = broken.length >= MOST_BROKEN;
+      let end: number | undefined;
+      if (isBracket) {
+        const closedAt = isTooDeep ? undefined : brackets.get(start);
+        if (closedAt !== undefined && parseJson(text.slice(start, closedAt)) === undefined)
+          broken.push(closedAt);
+        else end = closedAt;
+      } else if (mark[0][0] === "<") {
+        const tag = isTooDeep ? undefined : this.tags.at(start);
+        const call = tag && this.readFunction(tag);
+        if (typeof call === "object" && call.openValue === undefined) end = call.end;
+      } else end = endOfOtherBlock(text, start, marks.lastIndex);
+      if (end === undefined) continue;
+      parts.push({ start, end });
+      marks.lastIndex = end;
+    }
+    return parts;
   }
 
   readAll(): Place[] {
@@ -200,13 +241,14 @@ class PlaceReader {
     this.moveInline(start);
 
     const isBacktick = mark === "`";
-    const lineEnd = endOf(isBacktick ? /[^\n`]*/y : /[^\n]*/y, text, end) ?? end;
+    const lineEnd = endOf(/[^\n`]*/y, text, end) ?? end;
     const endsInline = isBacktick && inline.has(length) && !LANGUAGE.test(text.slice(end, lineEnd));
-    if (length >= 3 && !endsInline && endOf(BLOCK_LINE, text, start) !== undefined) {
+    if (length >= 3 && !endsInline) {
       const block = isFirstOnLine(text, start) ? this.readBlock(start) : undefined;
-      if (block || text[lineEnd] !== "`") {
+      const blockEnd = block ?? endOfOtherBlock(text, start, end);
+      if (blockEnd !== undefined) {
         inline.clear();
-        return block ?? endOfOtherBlock(text, mark, length, lineEnd);
+        return blockEnd;
       }
     }
     if (!isBacktick) return end;
@@ -315,7 +357,8 @@ class PlaceReader {
     // The call behind a value whose end is not clear can be a part of it.
     if (tag.closedAt !== undefined && endOf(PARAMETER, text, body))
       return endOfLine(text, tag.closedAt);
-    if (text[body] === "{") return this.readJsonFunction(tag, call, body);
+    if (text[body] === "{" && this.brackets.get(body) !== undefined)
+      return this.readJsonFunction(tag, call, body);
     const end = endOf(FUNCTION_END, text, tag.end);
     if (end !== undefined) return { start, end, calls: [call], hasTags: true };
     // Without anything in it the tag can as well be a word, so it has its line to itself.
@@ -447,12 +490,19 @@ function isSchema(value: unknown): boolean {
   return isMarked || Object.keys(value).length === 1;
 }
 
-/** Behind a block that is no call: at a line with nothing but marks, not fewer than in front. */
-function endOfOtherBlock(text: string, mark: string, length: number, from: number): number {
+/**
+ * Behind a block that is no call: at a line with nothing but marks, not fewer than in front, or at
+ * the end of the text. undefined: these marks open no block.
+ */
+function endOfOtherBlock(text: string, start: number, marksEnd: number): number | undefined {
+  const mark = text[start];
+  if (endOf(BLOCK_LINE, text, start) === undefined) return undefined;
+  const lineEnd = endOfLine(text, marksEnd);
+  if (mark === "`" && text.slice(marksEnd, lineEnd).includes(mark)) return undefined;
   const closing = new RegExp(`\\n(?:[^\\S\\n]|>)*(${mark}+)[^\\S\\n]*(?=\\n|$)`, "g");
-  closing.lastIndex = from;
+  closing.lastIndex = lineEnd;
   for (let found = closing.exec(text); found; found = closing.exec(text)) {
-    if (found[1].length >= length) return closing.lastIndex;
+    if (found[1].length >= marksEnd - start) return closing.lastIndex;
   }
   return text.length;
 }
@@ -479,19 +529,48 @@ function endOfParagraph(text: string, from: number): number {
   return empty.exec(text)?.index ?? text.length;
 }
 
+/** What is open at a place, for each part and for the text outside of all parts. */
+class OpenMarks<T> {
+  private readonly outside = new Map<string, T[]>();
+  private inPart = new Map<string, T[]>();
+  private next = 0;
+
+  constructor(private readonly parts: Part[]) {}
+
+  /** What is open where this place is. The places come in their order. */
+  at(place: number): Map<string, T[]> {
+    const { parts } = this;
+    for (; parts[this.next]?.end <= place; this.next++) this.inPart = new Map();
+    return parts[this.next]?.start <= place ? this.inPart : this.outside;
+  }
+}
+
+function addTo<T>(open: Map<string, T[]>, kind: string, one: T): void {
+  const same = open.get(kind);
+  if (same) same.push(one);
+  else open.set(kind, [one]);
+}
+
 /**
  * Behind the partner of each opening bracket, or undefined when it has none. Each kind is counted
- * for itself, so a bracket too many of one kind does not end the other. A string ends on its line.
+ * for itself, so a bracket too many of one kind does not end the other. A quote begins a string only
+ * in an open bracket, and the string ends on its line.
  */
-function endsOfBrackets(text: string): Map<number, number | undefined> {
+function endsOfBrackets(text: string, parts: Part[]): Map<number, number | undefined> {
   const ends = new Map<number, number | undefined>();
-  const open: Record<string, number[]> = { "}": [], "]": [] };
-  for (const { 0: found, index } of text.matchAll(/\\.|"(?:[^"\\\n]|\\.)*"|[{}[\]]/g)) {
+  const openMarks = new OpenMarks<number>(parts);
+  const marks = /\\.|["{}[\]]/g;
+  for (let mark = marks.exec(text); mark; mark = marks.exec(text)) {
+    const { 0: found, index } = mark;
+    const open = openMarks.at(index);
     if (found === "{" || found === "[") {
-      open[found === "{" ? "}" : "]"].push(index);
+      addTo(open, found === "{" ? "}" : "]", index);
       ends.set(index, undefined);
+    } else if (found === '"') {
+      if (open.get("}")?.length || open.get("]")?.length)
+        marks.lastIndex = endOf(STRING, text, index) ?? index + 1;
     } else {
-      const start = open[found]?.pop();
+      const start = open.get(found)?.pop();
       if (start !== undefined) ends.set(start, index + 1);
     }
   }
@@ -528,8 +607,11 @@ class Tags {
   private readonly ofCalls: Tag[] = [];
   private readonly indexAt = new Map<number, number>();
 
-  constructor(private readonly text: string) {
-    const open = new Map<string, Tag[]>([["<!--", []]]);
+  constructor(
+    private readonly text: string,
+    parts: Part[]
+  ) {
+    const openMarks = new OpenMarks<Tag>(parts);
     const all =
       /<(\/?[a-z][\w:.-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->|\[(?:END_)?TOOL_REQUEST\]/gi;
     const isWrapper = new RegExp(`^(?:${WRAPPER})$`);
@@ -548,6 +630,7 @@ class Tags {
         end,
         isWrapper: (isBare && isWrapper.test(kind)) || kind === "[tool_request]",
       };
+      const open = openMarks.at(start);
       const isOfFunction = /^(?:function|parameter)$/.test(kind) && name !== undefined;
       const isEnd = isBare && isCallEnd.test(kind);
       if (isOfFunction || tag.isWrapper || isEnd) {
@@ -559,9 +642,7 @@ class Tags {
         if (opener) opener.closedAt = end;
       } else {
         this.openers.set(start, tag);
-        const same = open.get(kind);
-        if (same) same.push(tag);
-        else open.set(kind, [tag]);
+        addTo(open, kind, tag);
       }
     }
   }
