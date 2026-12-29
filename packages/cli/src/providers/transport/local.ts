@@ -86,27 +86,27 @@ export async function fetchWithinOrigin(url: string, init: RequestInit): Promise
   let current = url;
   for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
     const response = await fetch(current, { ...init, redirect: "manual" });
-    const location = response.headers.get("location");
-    if (response.status < 300 || response.status > 399 || !location) return response;
-    if (!URL.canParse(location, current)) return response;
-    const next = new URL(location, current);
+    if (response.status < 300 || response.status > 399) return response;
+    const location = response.headers.get("location") ?? "";
     await response.body?.cancel();
+    const next = location && URL.canParse(location, current) ? new URL(location, current) : null;
+    if (next?.protocol !== "http:" && next?.protocol !== "https:") {
+      return redirectRefusal(
+        `${origin} redirects to an address claudish cannot follow, so nothing was sent there.`
+      );
+    }
     if (next.origin !== origin) {
-      return Response.json(
-        {
-          error: {
-            message: `${origin} redirects to ${next.origin}, another server, so nothing was sent there. If you trust it, name it in --model.`,
-          },
-        },
-        { status: 400 }
+      return redirectRefusal(
+        `${origin} redirects to ${next.origin}, another server, so nothing was sent there. If you trust it, name it in --model.`
       );
     }
     current = next.href;
   }
-  return Response.json(
-    { error: { message: `${origin} redirected more than ${MAX_REDIRECTS} times.` } },
-    { status: 400 }
-  );
+  return redirectRefusal(`${origin} redirected more than ${MAX_REDIRECTS} times.`);
+}
+
+function redirectRefusal(message: string): Response {
+  return Response.json({ error: { message } }, { status: 400 });
 }
 
 /** How long a placement is trusted before LM Studio is asked again (one `lms ps` costs about 250 ms). */
