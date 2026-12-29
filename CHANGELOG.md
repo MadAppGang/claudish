@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.6.2] - 2026-12-29
+
+### Bug Fixes
+
+- send a tool call written as text once, not twice *(adapters)* ([`717d790`](https://github.com/MadAppGang/claudish/commit/717d7901ae6a5997078744afd3fee98313fdcdb9))
+
+### Documentation
+
+- update CHANGELOG.md for v15.6.1([`e662864`](https://github.com/MadAppGang/claudish/commit/e6628649dea34404da05f03c69ad50c9139edeb7))
+
 ## [15.6.1] - 2026-12-29
 
 ### Bug Fixes
