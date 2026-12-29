@@ -313,7 +313,7 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
       );
       localProviderHandlers.set(targetModel, handler);
       log(
-        `[Proxy] Created URL-based local provider handler: ${urlParsed.baseUrl}/${urlParsed.modelName}`
+        `[Proxy] Created URL-based local provider handler: ${urlParsed.baseUrl}${urlParsed.apiPath}, model ${urlParsed.modelName}`
       );
       return handler;
     }

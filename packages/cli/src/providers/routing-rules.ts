@@ -36,8 +36,8 @@ import {
 } from "./gateway-wire-lists.js";
 import { type AvailabilityNetwork, providerServesModel } from "./model-availability.js";
 import { discoverProviderServedIds } from "./model-discovery.js";
-import { AUTO_ROUTE_PROVIDER, PROVIDER_SHORTCUTS } from "./model-parser.js";
-import { parseModelSpec } from "./model-parser.js";
+import { AUTO_ROUTE_PROVIDER, CUSTOM_URL_PROVIDER, PROVIDER_SHORTCUTS } from "./model-parser.js";
+import { modelSpecForMessage, modelSpecNamesRawUrl, parseModelSpec } from "./model-parser.js";
 import {
   type NativeRoute,
   claudeSubscriptionSpecRefusal,
@@ -46,6 +46,7 @@ import {
 } from "./native-route.js";
 import { PREDEFINED_ENDPOINTS } from "./predefined-catalog.js";
 import { type RouteTier, getAllProviders, getProviderByName } from "./provider-definitions.js";
+import { rawUrlSpecRefusal } from "./provider-registry.js";
 import {
   type RouteCandidate,
   catalogDeniesProvider,
@@ -214,6 +215,7 @@ function ruleTableProblems(rules: RoutingRules, scope: RuleScope): RoutingRulePr
  * resolves it.
  */
 function ruleEntryProvider(entry: RoutingEntry): string {
+  if (modelSpecNamesRawUrl(entry)) return CUSTOM_URL_PROVIDER;
   const atIdx = entry.indexOf("@");
   const providerRaw = atIdx === -1 ? entry : entry.slice(0, atIdx);
   return PROVIDER_SHORTCUTS[providerRaw.toLowerCase()] ?? providerRaw.toLowerCase();
@@ -243,6 +245,13 @@ export function describeRoutingRuleProblem(problem: RoutingRuleProblem): string 
       );
     case "unknown-provider": {
       const entry = problem.entry ?? "";
+      if (ruleEntryProvider(entry) === CUSTOM_URL_PROVIDER) {
+        return (
+          `routing rule "${problem.pattern}" (${problem.scope}) names ${modelSpecForMessage(entry)}. ` +
+          "A rule cannot route to a web address, so that entry never routes: declare the server " +
+          "under customEndpoints and name it <name>@<model>."
+        );
+      }
       return (
         `routing rule "${problem.pattern}" (${problem.scope}) names "${entry}", but no ` +
         `provider "${ruleEntryProvider(entry)}" exists, so that entry never routes.`
@@ -945,7 +954,10 @@ async function explainExplicitSpec(
   // The one candidate is built whatever the credential says, so a display can
   // name what the spec asks for. Built AFTER the credential read, the order
   // route() has always used; building it is a catalog lookup and nothing else.
-  const [resolved] = resolveRoutingEntries([modelSpec], model, cachePath);
+  // An address is named with its provider: an entry with no "@" is read as a
+  // provider name alone.
+  const entry = provider === CUSTOM_URL_PROVIDER ? `${provider}@${model}` : modelSpec;
+  const [resolved] = resolveRoutingEntries([entry], model, cachePath);
   const candidate = explainCandidate(resolved.route, "candidate", entryOutcome(resolved));
   candidate.credentialReadiness = readiness;
   const explanation: RouteExplanation = {
@@ -1784,6 +1796,10 @@ async function applyCandidateFilters(
   // even if the process's last signed-arm record currently predicts metered.
   const verdicts = await Promise.all(
     candidates.map(async (candidate): Promise<ReadinessResult> => {
+      // A chain never holds a raw URL, although it needs no credential: a rule can come
+      // from a project's `.claudish.json`, and a checkout must not choose the host a
+      // conversation goes to. Only a spec that names the address itself routes there.
+      if (candidate.provider === CUSTOM_URL_PROVIDER) return { readiness: "absent" };
       // Codex needs typed readiness even if an earlier request recorded metered.
       if (candidate.provider === "openai-codex" || isSubscriptionProvider(candidate.provider)) {
         return credentials.describeReadiness(candidate.provider);
@@ -2072,8 +2088,8 @@ async function explainRoutePlan(
   const parsed = parseModelSpec(modelSpec);
 
   if (parsed.isExplicitProvider) {
-    const shadowed = shadowedEndpointRefusal([modelSpec]);
-    if (shadowed) return refusedExplanation(requestedModel, shadowed);
+    const refusal = shadowedEndpointRefusal([modelSpec]) ?? rawUrlSpecRefusal([modelSpec]);
+    if (refusal) return refusedExplanation(requestedModel, refusal);
     // Not normalized here — see normalizeGlmSlug's note on explicit specs.
     return explainExplicitSpec(
       requestedModel,
@@ -2373,10 +2389,12 @@ export const TIER_LABEL: Record<RouteTier, string> = {
  * "… first" with it, and `--probe` and the config TUI label their rows with it.
  */
 export function hopLabel(candidate: {
+  provider?: string;
   position?: ExplainedCandidate["position"];
   tier?: RouteTier;
 }): string {
   if (candidate.position === "fallback") return TIER_LABEL.fallback;
+  if (candidate.provider === CUSTOM_URL_PROVIDER) return "web address";
   return candidate.tier ? TIER_LABEL[candidate.tier] : "unregistered provider";
 }
 

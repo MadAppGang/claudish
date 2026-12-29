@@ -9,7 +9,13 @@
  */
 
 import { getApiKey, getEndpoint as getConfigEndpoint } from "../profile-config.js";
-import { isLocalProviderName, parseModelSpec } from "./model-parser.js";
+import {
+  CUSTOM_URL_PROVIDER,
+  isLocalProviderName,
+  parseModelChain,
+  parseModelSpec,
+  rawUrlForMessage,
+} from "./model-parser.js";
 
 /**
  * Config-first URL resolution. ~/.claudish/config.json's `endpoints` map
@@ -53,7 +59,10 @@ export interface ResolvedProvider {
 }
 
 export interface UrlParsedModel {
+  /** The server's address, without the API version. */
   baseUrl: string;
+  /** `/<version>/chat/completions`, on `baseUrl`. */
+  apiPath: string;
   modelName: string;
 }
 
@@ -175,40 +184,44 @@ export function isLocalProvider(modelId: string): boolean {
   return false;
 }
 
+/** A path segment that names an API version: `v1`, `v3`, `v1beta`. */
+const API_VERSION_SEGMENT = /^v\d+(?:(?:alpha|beta)\d*)?$/i;
+
 /**
- * Parse a URL-style model specification
- * Supports: http://localhost:11434/modelname or http://host:port/v1/modelname
+ * Split a model named by its web address into the server and the model.
+ *
+ * With an API version in the path, everything before it is the server's address
+ * and everything after it the model: `http://host/gw/v1/org/model`. Without one,
+ * the whole path is the model, so a name with a slash works as typed
+ * (`http://host:8000/org/model`) and the version is `v1`. A server behind a path
+ * prefix is therefore named with its version.
+ *
+ * Null for a spec that is no address, and for an address that names no model
+ * (`http://host/`, `http://host/v1`). User name, password and query are not in the
+ * answer: {@link rawUrlSpecRefusal} refuses an address that carries them.
  */
 export function parseUrlModel(modelId: string): UrlParsedModel | null {
-  // Check for http:// or https:// prefix
-  if (!modelId.startsWith("http://") && !modelId.startsWith("https://")) {
-    return null;
-  }
+  const parsed = parseModelSpec(modelId);
+  if (parsed.provider !== CUSTOM_URL_PROVIDER) return null;
 
   try {
-    const url = new URL(modelId);
-    const pathParts = url.pathname.split("/").filter(Boolean);
+    const url = new URL(parsed.model);
+    const segments = url.pathname.split("/").filter(Boolean);
+    const versionAt = segments.findIndex((segment) => API_VERSION_SEGMENT.test(segment));
+    const modelName = segments
+      .slice(versionAt + 1)
+      .map(decodeURIComponent)
+      .join("/");
+    if (!modelName) return null;
 
-    if (pathParts.length === 0) {
-      return null;
-    }
-
-    // Model name is the last path segment
-    const modelName = pathParts[pathParts.length - 1];
-
-    // Base URL is everything except the model name
-    // Handle cases like /v1/modelname or just /modelname
-    let basePath = "";
-    if (pathParts.length > 1) {
-      // Check if second-to-last is "v1" or similar API version
-      const prefix = pathParts.slice(0, -1).join("/");
-      if (prefix) basePath = `/${prefix}`;
-    }
-
-    const baseUrl = `${url.protocol}//${url.host}${basePath}`;
-
+    const prefix = segments
+      .slice(0, Math.max(versionAt, 0))
+      .map((segment) => `/${segment}`)
+      .join("");
+    const version = segments[versionAt] ?? "v1";
     return {
-      baseUrl,
+      baseUrl: `${url.protocol}//${url.host}${prefix}`,
+      apiPath: `/${version}/chat/completions`,
       modelName,
     };
   } catch {
@@ -217,13 +230,40 @@ export function parseUrlModel(modelId: string): UrlParsedModel | null {
 }
 
 /**
+ * Why a raw-URL spec among `specs` (each may be a `+` chain) cannot be served, or
+ * null. The one check of every surface that takes a model spec, so an address
+ * that names no model never reaches another provider.
+ *
+ * An address with a user name, password or query is refused rather than sent
+ * without them: claudish sends no credential to a raw URL, and the server's own
+ * refusal would not say why. The message shows the address by its origin only.
+ */
+export function rawUrlSpecRefusal(specs: readonly string[]): string | null {
+  for (const spec of specs) {
+    for (const element of parseModelChain(spec)) {
+      const parsed = parseModelSpec(element);
+      if (parsed.provider !== CUSTOM_URL_PROVIDER) continue;
+      const shown = rawUrlForMessage(parsed.model);
+      if (parseUrlModel(element) === null) {
+        return `${shown} names no model. Write the model after the address: http://host:port/<model>, or http://host:port/v1/<model>.`;
+      }
+      const url = new URL(parsed.model);
+      if (url.username || url.password || url.search) {
+        return `${shown} carries a user name, a password or a query, which claudish never sends to a raw URL. Remove it, or declare the server under customEndpoints in ~/.claudish/config.json with its apiKey or headers, and use <name>@<model>.`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Create an ad-hoc provider config for URL-based models
  */
 export function createUrlProvider(parsed: UrlParsedModel): LocalProvider {
   return {
-    name: "custom-url",
+    name: CUSTOM_URL_PROVIDER,
     baseUrl: parsed.baseUrl,
-    apiPath: "/v1/chat/completions",
+    apiPath: parsed.apiPath,
     envVar: "",
     prefixes: [],
   };

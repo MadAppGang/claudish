@@ -35,6 +35,7 @@
  * accurately because a wrong justification is how a correct guard gets deleted.
  */
 
+import { CUSTOM_URL_PROVIDER } from "./model-parser.js";
 import { PROVIDER_FILTER_ALIAS_EXTRA } from "./picker-alias-extra.js";
 import { BUILTIN_PROVIDERS } from "./provider-definitions.js";
 
@@ -52,7 +53,10 @@ import { BUILTIN_PROVIDERS } from "./provider-definitions.js";
  * degrades correctly in CI and incorrectly in the field.
  */
 export function reservedNamespace(): Map<string, string> {
-  const reserved = new Map<string, string>();
+  // The raw-URL provider has no definition. Its credential entry signs nothing, and
+  // an endpoint of this name would replace it: that endpoint's key would then go to
+  // every address named as a model.
+  const reserved = new Map<string, string>([[CUSTOM_URL_PROVIDER, CUSTOM_URL_PROVIDER]]);
   for (const def of BUILTIN_PROVIDERS) {
     reserved.set(def.name.toLowerCase(), def.name);
     for (const shortcut of def.shortcuts) {

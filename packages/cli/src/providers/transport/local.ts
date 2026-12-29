@@ -22,6 +22,7 @@ import {
   ensureLMStudioInstance,
   splitLMStudioDevice,
 } from "../../providers/lmstudio-devices.js";
+import { CUSTOM_URL_PROVIDER } from "../../providers/model-parser.js";
 import { getProviderByName } from "../../providers/provider-definitions.js";
 import type { LocalProvider as LocalProviderConfig } from "../../providers/provider-registry.js";
 import { type SigningLease, acquireSigningLease } from "../../redact.js";
@@ -51,7 +52,11 @@ const DISPLAY_NAMES: Record<string, string> = {
   vllm: "vLLM",
   mlx: "MLX",
   custom: "Custom",
+  [CUSTOM_URL_PROVIDER]: "Custom URL",
 };
+
+/** Names of endpoints whose backend is not known from the name, so it is probed. */
+const UNNAMED_BACKENDS: ReadonlySet<string> = new Set(["custom", CUSTOM_URL_PROVIDER]);
 
 /**
  * Whether an `/api/tags` response has Ollama's `{models: [...]}` shape. A
@@ -144,12 +149,18 @@ export class LocalTransport implements ProviderTransport {
     return `${this.config.baseUrl}${this.config.apiPath}`;
   }
 
+  /** The server's models list, beside its chat path. */
+  private modelsUrl(): string {
+    return `${this.config.baseUrl}${this.config.apiPath.replace(/\/chat\/completions$/, "/models")}`;
+  }
+
   async getHeaders(): Promise<Record<string, string>> {
     // Local providers default to no auth. When the deployment requires it
     // (LM Studio "Reachable on local network", vLLM --api-key, remote Ollama
     // behind a reverse proxy), the user sets <PROVIDER>_API_KEY. For the four
     // known local providers the bearer token resolves through the credential
-    // authority (env → config → op://) — the single source of truth. A "custom"
+    // authority (env → config → op://) — the single source of truth. For a model
+    // named by its web address the authority answers no headers, always. A "custom"
     // local endpoint (not registered in the authority) keeps its config.apiKey.
     if (this.config.name && this.config.name !== "custom") {
       const auth = await credentials.getRequestAuth(this.config.name, { model: "" });
@@ -187,11 +198,7 @@ export class LocalTransport implements ProviderTransport {
     if (this.config.name === "lmstudio") {
       return discoverViaLMStudio(this.config.baseUrl, await this.getHeaders(), cacheKey);
     }
-    return discoverViaOpenAIModels(
-      `${this.config.baseUrl}/v1/models`,
-      await this.getHeaders(),
-      cacheKey
-    );
+    return discoverViaOpenAIModels(this.modelsUrl(), await this.getHeaders(), cacheKey);
   }
 
   getRequestInit(): Record<string, any> {
@@ -413,7 +420,7 @@ export class LocalTransport implements ProviderTransport {
    *
    * The literal "ollama" provider is authoritative and answers without a probe;
    * any other recognized local provider (LM Studio, vLLM, MLX) names its own
-   * backend and is never Ollama. Only a "custom"/unrecognized endpoint is probed
+   * backend and is never Ollama. Only an endpoint named by its address is probed
    * once against Ollama's /api/tags, whose {models:[...]} shape a generic
    * OpenAI-compatible server does not return. The result is cached, and a
    * network failure is treated as "not Ollama" rather than thrown.
@@ -423,7 +430,7 @@ export class LocalTransport implements ProviderTransport {
    */
   private async isOllamaBackend(): Promise<boolean> {
     if (this.config.name === "ollama") return true;
-    if (this.config.name !== "custom" && this.config.name in DISPLAY_NAMES) return false;
+    if (!UNNAMED_BACKENDS.has(this.config.name) && this.config.name in DISPLAY_NAMES) return false;
     if (this._isOllamaBackend !== undefined) return this._isOllamaBackend;
 
     try {
@@ -499,7 +506,7 @@ export class LocalTransport implements ProviderTransport {
     }
 
     // Try generic OpenAI-compatible health check
-    const modelsUrl = `${this.config.baseUrl}/v1/models`;
+    const modelsUrl = this.modelsUrl();
     try {
       log(`[${this.displayName}] Trying health check: ${modelsUrl}`);
       const response = await fetch(modelsUrl, {
@@ -514,6 +521,14 @@ export class LocalTransport implements ProviderTransport {
         return true;
       }
       log(`[${this.displayName}] /v1/models returned ${response.status}`);
+      // Nothing is known about a server named by its address except that it speaks
+      // Chat Completions: it may list no models. It answered, so it is running, and
+      // the request itself reports anything else.
+      if (this.config.name === CUSTOM_URL_PROVIDER) {
+        this.isHealthy = true;
+        this.healthChecked = true;
+        return true;
+      }
     } catch (e: any) {
       // Tagged for the same reason as the /api/tags probe above.
       this.lastProbeError = markOwnTimeout(e);
@@ -654,7 +669,7 @@ export class LocalTransport implements ProviderTransport {
       case "vllm":
         return `Cannot connect to vLLM at ${this.config.baseUrl}. Make sure vLLM server is running.`;
       default:
-        return `Cannot connect to ${this.config.name} at ${this.config.baseUrl}. Make sure the server is running.`;
+        return `Cannot connect to ${this.displayName} at ${this.config.baseUrl}. Make sure the server is running.`;
     }
   }
 }

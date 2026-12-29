@@ -77,7 +77,7 @@ import { killStillLiveMembers, snapshotDescendants, waitForExit } from "./proces
 import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
-import { parseModelSpec } from "./providers/model-parser.js";
+import { CUSTOM_URL_PROVIDER, parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
 import { getProviderByName } from "./providers/provider-definitions.js";
 import { route } from "./providers/routing-rules.js";
@@ -3024,8 +3024,7 @@ export async function runClaudeWithProxy(
       modelId.startsWith("vllm:") ||
       modelId.startsWith("mlx/") ||
       modelId.startsWith("mlx:") ||
-      modelId.startsWith("http://") ||
-      modelId.startsWith("https://")
+      parseModelSpec(modelId).provider === CUSTOM_URL_PROVIDER
     : false;
 
   // Environment variables for Claude Code
