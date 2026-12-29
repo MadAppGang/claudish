@@ -59,6 +59,7 @@ const LINE_END = new RegExp(
   "iy"
 );
 const BETWEEN_CALLS = new RegExp(`(?:[\\s,]|${TOKEN})*`, "y");
+const WORDLESS = new RegExp(`^(?:[\\s,}\\]]|</(?:function|parameter|${WRAPPER})>|${TOKEN})*$`, "i");
 const WRAPPER_END = new RegExp(`\\s*[}\\]]?\\s*</(?:${WRAPPER})>`, "iy");
 const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
 const PARAMETER = /<parameter=/iy;
@@ -90,6 +91,11 @@ function endOf(pattern: RegExp, text: string, at: number): number | undefined {
 /** The places of the calls that run, in their order. */
 export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
   return standingApart(text, new PlaceReader(text, toolOf).readAll());
+}
+
+/** Whether this text between calls says nothing. */
+export function isWordless(text: string): boolean {
+  return WORDLESS.test(text);
 }
 
 /** The places that share their lines only with each other, but for words before a tag. */

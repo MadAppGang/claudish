@@ -733,6 +733,108 @@ describe("the definition of a tool is no call", () => {
   ]);
 });
 
+describe("the words around a call that runs reach the client, in their order", () => {
+  type Piece = { content?: string; reasoning_content?: string };
+  type Block = [kind: string, value: string];
+
+  /** The blocks of the answer. Each one has an index of its own. */
+  async function blocks(pieces: Piece[], finish: string | null = "stop"): Promise<Block[]> {
+    const upstream = [
+      ...pieces.map((delta) => frame({ choices: [{ delta, finish_reason: null }] })),
+      finish ? frame({ choices: [{ delta: {}, finish_reason: finish }] }) : "",
+      "data: [DONE]\n\n",
+    ].join("");
+    const all: Block[] = [];
+    for (const event of await eventsOf(upstream)) {
+      const { index, content_block: start, delta } = event;
+      if (event.type === "content_block_start") {
+        expect(index).toBe(all.length);
+        all.push([start.name ?? start.type, ""]);
+      }
+      const value = delta?.text ?? delta?.thinking ?? delta?.partial_json;
+      if (value) {
+        expect(index).toBe(all.length - 1);
+        all[index][1] += value;
+      }
+    }
+    return all;
+  }
+
+  const [ls, pwd]: Block[] = [
+    ["Bash", '{"command":"ls"}'],
+    ["Bash", '{"command":"pwd"}'],
+  ];
+  const text = (value: string): Block => ["text", value];
+  const forms: [form: string, answer: string, blocks: Block[]][] = [
+    ["words on both sides", `I look.\n${T}\nDone.`, [text("I look.\n"), ls, text("\nDone.")]],
+    ["words before a tag on its line", `I look: ${X}`, [text("I look: "), ls]],
+    ["words between two calls", `${T}\nThen:\n${tags("pwd")}`, [ls, text("\nThen:\n"), pwd]],
+    ["a second call that does not run", `${T}\n${json("pwd")}.`, [ls, text(`\n${json("pwd")}.`)]],
+    [
+      "a warning before the call",
+      `Never ${json("rm")}!\n${T}`,
+      [text(`Never ${json("rm")}!\n`), ls],
+    ],
+    ["a list of calls", `Hi\n[${J}, ${json("pwd")}]\nBye`, [text("Hi\n"), ls, pwd, text("\nBye")]],
+    ["a block", `Hi\n${block(J)}\nBye`, [text("Hi\n"), ls, text("\nBye")]],
+    ["spaces and commas between calls", `\n${T},\n ${inTag(json("pwd"))}\n\n`, [ls, pwd]],
+    ["control tokens around calls", `<|x|>${T}<|y|>\n${inTag(`${json("pwd")}}`)}</s>`, [ls, pwd]],
+    ["closing tags and a bracket too many", `${X}</function>\n${json("pwd")}}`, [ls, pwd]],
+  ];
+  for (const [form, answer, expected] of forms) {
+    it(`in one piece: ${form}`, async () =>
+      expect(await blocks([{ content: answer }])).toEqual(expected));
+    it(`letter by letter: ${form}`, async () => {
+      const got = await blocks(answer.split("").map((content) => ({ content })));
+      const isTool = ([kind]: Block) => kind === "Bash";
+      expect(got.filter(isTool)).toEqual(expected.filter(isTool));
+      // The first letters of a call are out before they can be known as one.
+      const start = answer.search(/<[tf]|\{"n|\[\{|`/);
+      const [first, ...others] = got[0][0] === "text" ? got : [text(""), ...got];
+      expect(first[1].startsWith(answer.slice(0, start))).toBe(true);
+      expect(others).toEqual(expected[0][0] === "text" ? expected.slice(1) : expected);
+    });
+  }
+
+  it("with thinking between them", async () => {
+    const [before, after] = [`I look.\n<tool_call>`, `${J}</tool_call>\nI wait.`];
+    const [one, two, three] = ["First.", "Second.", "Third."];
+    expect(
+      await blocks([
+        { reasoning_content: one },
+        { content: before },
+        { reasoning_content: two },
+        { content: after },
+        { reasoning_content: three },
+        { content: `\n${tags("pwd")}\nBye` },
+      ])
+    ).toEqual([
+      ["thinking", one],
+      text("I look.\n"),
+      ["thinking", two],
+      ls,
+      text("\nI wait."),
+      ["thinking", three],
+      pwd,
+      text("\nBye"),
+    ]);
+  });
+
+  it("when the answer is so long that its text is out before its end", async () => {
+    const long = `${"word ".repeat(300)}\n`;
+    expect(await blocks([{ content: long }, { content: `${T}\nBye` }])).toEqual([
+      text(`${long}${T}\nBye`),
+      ls,
+    ]);
+  });
+
+  it("when the stream breaks, without the call", async () => {
+    expect(await blocks([{ content: `I look.\n${T}\nDone.` }], null)).toEqual([
+      text("I look.\n\nDone."),
+    ]);
+  });
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));

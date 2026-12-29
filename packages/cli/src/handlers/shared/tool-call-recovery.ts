@@ -28,7 +28,7 @@ import {
   missingRequired,
   renameToDeclaredKeys,
 } from "./schema-validate.js";
-import { placesOfCalls } from "./written-call-places.js";
+import { isWordless, placesOfCalls } from "./written-call-places.js";
 
 export interface ExtractedToolCall {
   name: string;
@@ -154,14 +154,87 @@ export function extractToolCallsFromText(
   toolSchemas?: ToolSchema[],
   decodeToolName?: (name: string) => string
 ): ExtractedToolCall[] {
+  return recoverCalls(text, knownToolNames, toolSchemas, decodeToolName).flatMap(
+    ({ calls }) => calls
+  );
+}
+
+/** Calls that a model wrote into its text, and the part of the text that they take. */
+export interface RecoveredCalls {
+  start: number;
+  end: number;
+  calls: ExtractedToolCall[];
+}
+
+/** As `extractToolCallsFromText`, with the place of the calls. */
+export function recoverCalls(
+  text: string,
+  knownToolNames?: string[],
+  toolSchemas?: ToolSchema[],
+  decodeToolName?: (name: string) => string
+): RecoveredCalls[] {
   const toolOf = (name: string) => realToolName(name, knownToolNames, decodeToolName);
-  return placesOfCalls(text, toolOf).flatMap(({ calls }) =>
-    calls.map(({ form, ...call }) =>
+  return placesOfCalls(text, toolOf).map(({ start, end, calls }) => ({
+    start,
+    end,
+    calls: calls.map(({ form, ...call }) =>
       form === "function"
         ? normalizeAgainstSchema({ ...call, source: "xml_text" }, toolSchemas)
         : { ...call, source: form === "json" ? "json_text" : "xml_text" }
-    )
-  );
+    ),
+  }));
+}
+
+/** A piece of an answer that the client has not got yet. */
+export interface HeldPiece {
+  kind: "text" | "thinking";
+  payload: string;
+}
+
+/**
+ * The held pieces of an answer with its calls in the place of their text, in the order of the
+ * model. The held text is the end of the text that the calls were read from, which has this length.
+ * What stands between calls and says nothing is left out.
+ */
+export function putCallsInPlace(
+  held: HeldPiece[],
+  places: RecoveredCalls[],
+  textLength: number
+): (HeldPiece | { kind: "call"; call: ExtractedToolCall })[] {
+  const pieces: ReturnType<typeof putCallsInPlace> = [];
+  const waiting = [...places];
+  let words = "";
+  const endWords = () => {
+    if (!isWordless(words)) pieces.push({ kind: "text", payload: words });
+    words = "";
+  };
+  const addCallsBefore = (at: number) => {
+    while (waiting[0]?.end <= at) {
+      endWords();
+      for (const call of waiting.shift()?.calls ?? []) pieces.push({ kind: "call", call });
+    }
+  };
+
+  const isText = ({ kind }: HeldPiece) => kind === "text";
+  let at = textLength - held.filter(isText).reduce((sum, { payload }) => sum + payload.length, 0);
+  for (const piece of held) {
+    if (!isText(piece)) {
+      endWords();
+      pieces.push(piece);
+      continue;
+    }
+    for (let rest = piece.payload; rest !== ""; ) {
+      addCallsBefore(at);
+      const { start, end } = waiting[0] ?? { start: textLength, end: textLength };
+      const part = rest.slice(0, (at < start ? start : end) - at);
+      if (at < start) words += part;
+      rest = rest.slice(part.length);
+      at += part.length;
+    }
+  }
+  addCallsBefore(textLength);
+  endWords();
+  return pieces;
 }
 
 /**

@@ -12,9 +12,11 @@ import type { RawStreamTap } from "../../../hooks/raw.js";
 import { log } from "../../../logger.js";
 import { redactForClient } from "../../../redact.js";
 import {
+  type HeldPiece,
   type ToolSchema,
-  extractToolCallsFromText,
   hasExtractableFunctionTag,
+  putCallsInPlace,
+  recoverCalls,
   validateAndRepairToolCall,
 } from "../tool-call-recovery.js";
 import { isWebSearchToolCall, warnWebSearchUnsupported } from "../web-search-detector.js";
@@ -326,7 +328,7 @@ export function createStreamingResponseHandler(
            * too, because the held text may still have to go out in front of it. Always
            * empty once the provider has sent a call of its own.
            */
-          let held: { kind: "text" | "thinking"; payload: string }[] = [];
+          let held: HeldPiece[] = [];
 
           /** Send what is held. Without `withText` its text is (part of) a call, and is dropped. */
           const releaseHeld = (withText: boolean): void => {
@@ -523,10 +525,10 @@ export function createStreamingResponseHandler(
               // just did, it can only ADD calls, never repair one. Ungated, a turn
               // holding one real call plus prose mentioning a function tag dispatched
               // two tool_use blocks, and both were recorded.
-              const textToolCalls =
+              const written =
                 state.tools.size > 0
                   ? []
-                  : extractToolCallsFromText(
+                  : recoverCalls(
                       state.accumulatedText,
                       toolSchemas?.map((t: any) => t?.name).filter((n: any): n is string => !!n),
                       // The `<function=NAME><parameter=P>` envelope carries no
@@ -538,6 +540,7 @@ export function createStreamingResponseHandler(
                       // originals, so an undecoded name is dropped in silence.
                       toolNameMap ? (name: string) => toolNameMap.get(name) ?? name : undefined
                     );
+              const textToolCalls = written.flatMap(({ calls }) => calls);
               if (state.tools.size > 0 && state.accumulatedText.length > 0) {
                 log(
                   `[Streaming] Skipping text-based tool extraction: ${state.tools.size} structured tool call(s) already present`
@@ -607,10 +610,10 @@ export function createStreamingResponseHandler(
               // measurement covers.
               const emitToolCalls = ending !== "failure";
 
-              // No call came of the held text, so it is the model's words, also in
-              // front of an error. The text of a call is not, even when the call
-              // itself is suppressed.
-              releaseHeld(textToolCalls.length === 0);
+              // Held text that no call came of is the model's words, also in front of
+              // an error. The text of a call is not, even when the call itself is
+              // suppressed: then only the words around it go out.
+              if (textToolCalls.length === 0) releaseHeld(true);
 
               if (textToolCalls.length > 0 && !emitToolCalls) {
                 log(
@@ -620,16 +623,28 @@ export function createStreamingResponseHandler(
                 log(
                   `[Streaming] Found ${textToolCalls.length} text-based tool call(s), converting to structured format`
                 );
+              }
 
-                // Send each extracted tool call as a proper tool_use block.
-                // `openTool` closes whatever is open first, which is where the
-                // hand-written "close any open text block" used to live.
-                for (const tc of textToolCalls) {
+              // Send each extracted tool call as a proper tool_use block, between the
+              // words and the thinking around it. Every `open…` closes whatever is
+              // open first, and takes the next index.
+              const pieces =
+                textToolCalls.length > 0
+                  ? putCallsInPlace(held, written, state.accumulatedText.length)
+                  : [];
+              held = [];
+              for (const piece of pieces) {
+                if (piece.kind === "call") {
+                  if (!emitToolCalls) continue;
+                  const { name, arguments: args } = piece.call;
                   const toolIdx = writer.reserve();
                   const toolId = `tool_${Date.now()}_${toolIdx}`;
-                  const ref = writer.openTool({ id: toolId, name: tc.name, index: toolIdx });
-                  writer.append(ref, JSON.stringify(tc.arguments));
+                  const ref = writer.openTool({ id: toolId, name, index: toolIdx });
+                  writer.append(ref, JSON.stringify(args));
                   writer.close(ref);
+                } else {
+                  const isText = piece.kind === "text";
+                  writer.append(isText ? writer.openText() : writer.openThinking(), piece.payload);
                 }
               }
 
