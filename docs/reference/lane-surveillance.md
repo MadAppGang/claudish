@@ -22,6 +22,7 @@ The user reasons by seat (`machine:workspace`). An aggregate by machine or by pr
 | Condensations and saturation | `python scripts/lane-saturation.py` — always up to date, answers in a second ([Saturation organ](#saturation-organ)). `scripts/compaction-census.py --per-session <captures> <since> <until>` stays the capture-side reference, for a verdict that is contested (dates as `2026-12-05T16-00-00`, hyphens in the time) | `boucle` or `session pleine` in the organ, never a rate; in the census, a session flagged **THRASH** (at least two condensations, at least one per hour, at least 30 priced requests) or **SAT**, since #1467 (its floor is at least 75 % of its peak) |
 | Who pays | `scripts/payg-by-role.py --hours 2`, and the `[Failover] WALK` lines of the hub log | the PAYG share of a role moving up; walks landing on the PAYG rung |
 | Hub health | `/health` and the coordinator skill's checks | as in the skill |
+| WAN ingress (#1666, proposed; not yet deployed) | `scripts/iis-seat-watch.py` on the IIS host; coordinator cycle once the hub-probe join is available | per-seat HTTP-port and volume flags; input coverage must be verified |
 
 Instrument notes:
 
