@@ -644,10 +644,12 @@ that to 3/3.
 
 `openai-sse.ts` calls `extractToolCallsFromText` (`handlers/shared/tool-call-recovery.ts`)
 at finalization. That function reads tags and JSON calls out of assistant TEXT, for local models
-that cannot emit structured `tool_calls` at all. It is the only production caller, so this
-path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen, OpenRouter, LiteLLM.
+that cannot emit structured `tool_calls` at all. The parser calls it from one other place too:
+`validateAndRepairToolCall` looks in the text for the arguments of a structured call that came
+broken. So this path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen,
+OpenRouter, LiteLLM.
 
-Five properties are not obvious from the source and each one shipped as a defect
+Six properties are not obvious from the source and each one shipped as a defect
 (1 to 3 in v7.68.0, `ai-docs/reports/grok-tool-name-mangling-20260827.md`):
 
 1. **It must not run when the model already emitted a structured call.** Recovery can only
@@ -668,11 +670,47 @@ Five properties are not obvious from the source and each one shipped as a defect
    because a model may write the same call twice on purpose. Of two readings of one place the
    more exact stays: one with arguments before one without, then the outer one. It runs after the
    allowlist, so an unadvertised reading cannot hide a real call. A new pattern must record its
-   span (`placeOf`).
+   span and where the call in it begins (`placeOf`).
 5. **A sentence that names a tool is never a call.** Only a tag or a JSON object is. A rule that
    read "use the X tool with a=b" as a call ran `Bash {"command":"reboot"}` for "Do not use the
    Bash tool with command=reboot because it is dangerous.": the words of a warning and of an
    intent are the same. No narrower sentence rule separates them, so there is none.
+6. **A tag or a JSON object is a call only when it stands apart.** "Never send
+   `{"name":"Bash","arguments":{"command":"reboot"}}`, it restarts the machine." ran `Bash`, and so
+   did a call in a JSON plan and an example in a `js` block. See the next section.
+
+### Where a call may stand (`written-call-places.ts`)
+
+`placesOfCalls` reads the text once and returns where a call may begin. It reads no call: the
+extractor reads as before, and `keepCallsApart` drops what begins at no such place. In doubt it is
+text, and the client gets all of it.
+
+| Form | A call when |
+|---|---|
+| JSON without tags | it has its lines to itself, or shares them only with other calls. A comma also joins over a line end |
+| `<tool_call>` or `<function=NAME>` | nothing but closing tags stands behind it on its line. Words may stand before it |
+| a function whose value has no closing tag | it also begins its line, because the value takes all that follows |
+| `<function=NAME>` with no parameters and no closing tag | it has its line to itself |
+| a code block | its fence begins a line, its language is `json` or missing, and it holds nothing but calls |
+| anything in inline code | never. A mark without a partner in its paragraph is no code |
+| anything in other JSON, or in the block of an unknown function | never, also when the JSON is not well formed. A list of nothing but calls is still calls |
+| the definition of a tool (a schema as `parameters`, or a `description`) | never |
+
+**The filter runs last**, after the allowlist and `keepOneCallPerPlace`. Then its result is always a
+part of what the extractor gave without it. Before them, a dropped JSON call would let the looser
+reading of the tag around it through, with empty arguments.
+
+**What it does not catch.** The words alone cannot settle these:
+
+- A warning on one line and the call alone on the next line is a call.
+- A function on its own line whose value has no closing tag runs, with the words behind it in the
+  value.
+- `<function=other>` without its closing tag is a word when a word follows it, so a call on a later
+  line runs.
+- Three backticks behind words open no block. A call on the next line runs when no other three
+  backticks follow in the paragraph.
+- Unknown keys beside a call are allowed in `<tool_call>`, and make text of the same JSON in a code
+  block or without tags.
 
 **The hold-back (`emitSplitContent`, `releaseHeld` in `openai-sse.ts`).** From the chunk in which
 the text so far matches the start of a call (`<function=NAME>`, `<tool_call>`, `{"name":"Bash"` and
