@@ -377,6 +377,7 @@ export interface RequestBilling {
 /**
  * Get pricing for a model.
  * Lookup order:
+ *   0. A raw URL → zero cost: its requests carry no credential.
  *   1. Subscription providers → zero cost, isSubscription: true. Via
  *      `isSubscriptionProvider`, so this step also covers the credential-decided
  *      tier: a member of CREDENTIAL_DECIDED_PROVIDERS lands here only when the
@@ -401,6 +402,11 @@ export function getModelPricing(
   billing?: RequestBilling
 ): ModelPricing {
   const p = provider.toLowerCase();
+
+  // 0. A model named by its web address (`http://host/<model>`). claudish sends no
+  // credential there, so nobody can be billed for it, whatever the model's name
+  // costs elsewhere.
+  if (p === "custom-url") return { inputCostPer1M: 0, outputCostPer1M: 0 };
 
   // 1. Subscription providers
   if (billing ? billing.subscription : isSubscriptionProvider(p)) {
