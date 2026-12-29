@@ -532,6 +532,11 @@ services:
       # cutting. Read once per shutdown; must stay under stop_grace_period or
       # the runtime kill answers first. Empty = 30000.
       - CLAUDISH_SHUTDOWN_GRACE_MS=${CLAUDISH_SHUTDOWN_GRACE_MS:-}
+      # #2076 — kill switch for the shutdown admission refusal: from the first
+      # instruction of shutdown(), a request received on an inference route is
+      # answered 503 + Retry-After instead of being served and then cut. Read
+      # once per shutdown. "0" restores today's behaviour. Empty = armed.
+      - CLAUDISH_SHUTDOWN_REFUSE=${CLAUDISH_SHUTDOWN_REFUSE:-}
       # #1209 (2/2) — boot capability probe: does THIS runtime surface a
       # stream:false client's departure before the first write? Published as
       # /health clientGoneDetect (bun 1.3.14: no — the cancellation is inert

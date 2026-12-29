@@ -74,6 +74,12 @@ import { configShapeOf, configShapeStartupLine } from "./handlers/shared/config-
 import { codexUsageHealth } from "./providers/transport/codex-usage-watch.js";
 import { storedKeyProbeHealth } from "./fork/server/stored-key-probe.js";
 import {
+  emitShutdownRefusalCount,
+  isShutdownRefusedRequest,
+  refuseAfterStop,
+  shutdownRefuseEnabled,
+} from "./fork/server/shutdown-refusal.js";
+import {
   announcedWallResetFor,
   anthropicUsageHealth,
   clearAnnouncedWallReset,
@@ -5543,8 +5549,26 @@ export async function createProxyServer(
     }
   });
 
+  // #2076 — the shutdown admission gate. `refusingAfterStop` flips on the
+  // FIRST instruction of `shutdown()` (below), and every request the server
+  // still receives on an inference route from then on is answered by the gate
+  // in `fetch` — before Hono runs, so before any capture, any routing, any
+  // relay forward and any provider call. The listening socket is already
+  // closed at that point; what still arrives rides a connection that was busy
+  // at the signal (a relay keeps its keep-alive pool). Measured 28/12: 18
+  // requests in 30 s of grace, 10 of them cut mid-answer at the exit. The
+  // rule, its bounds and its wording live in fork/server/shutdown-refusal.ts.
+  let refusingAfterStop = false;
+  let refusedAfterStop = 0;
+
   const server = serve({
     fetch(req: Request, env: any, ctx?: { remoteAddress?: { address?: string } }): Response | Promise<Response> {
+      // #2076 — the first thing a request meets once the stop signal has
+      // landed. Only this branch is async: the serving path is untouched.
+      if (refusingAfterStop && isShutdownRefusedRequest(req)) {
+        refusedAfterStop++;
+        return refuseAfterStop(req);
+      }
       if (!req.headers.get("x-forwarded-for") && !req.headers.get("x-real-ip")) {
         const addr = ctx?.remoteAddress?.address;
         if (addr) hostnameConfig.remoteAddrMap.set(req, addr);
@@ -5622,6 +5646,29 @@ export async function createProxyServer(
     // this closure, and /health stops answering once close() drops the socket.
     getActiveStreams: () => streamTracker.getActiveStreams(),
     shutdown: async () => {
+      // #2076 — the FIRST instruction, so that "received after the stop
+      // signal" has an exact meaning: everything the server receives from
+      // here on is refused (the gate in `fetch` above). Read once per
+      // shutdown; `CLAUDISH_SHUTDOWN_REFUSE=0` keeps today's behaviour, where
+      // such a request is served and then cut.
+      const refusing = shutdownRefuseEnabled();
+      if (refusing) {
+        refusingAfterStop = true;
+        // #2076 (4) — a response still in progress whose headers have NOT left
+        // yet says `Connection: close` when they do: the process is going
+        // away and a client must not read that connection as reusable. The
+        // responses whose headers left long ago (an SSE stream mid-answer) are
+        // untouched — they finish under the same bound as before.
+        for (const { res } of inFlight) {
+          if (!res.headersSent) {
+            try {
+              res.setHeader("connection", "close");
+            } catch {
+              // The response left between the two reads — nothing left to mark.
+            }
+          }
+        }
+      }
       clearInterval(lagTimer);
       // #630: `server.close()` drops the listening socket immediately, then
       // waits for EVERY connection to end — including one whose client died
@@ -5663,6 +5710,10 @@ export async function createProxyServer(
         consumable = consumableInFlight();
       }
       (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+      // #2076 (6) — one line at the end: how many requests the gate refused.
+      // After the cut, since nothing can arrive past it. A zero is written
+      // too: the line's presence says the gate was armed and counted.
+      if (refusing) emitShutdownRefusalCount(refusedAfterStop);
       // The cut above does not reach a connection still being PARSED — Bun's
       // compat leaves a half-written request out of the connection registry, so
       // the close callback would wait for that client forever (measured: still
