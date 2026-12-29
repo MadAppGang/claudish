@@ -238,6 +238,19 @@ export function modelSpecForResume(spec: string): string {
 }
 
 /**
+ * The refusal for a request that names an address the launch did not choose. The
+ * request's model can come from a file of the working directory, and a model typed in
+ * `/model` arrives the same way.
+ */
+export function unchosenRawUrlRefusal(spec: string): string {
+  return (
+    `the request names a model at ${splitRawUrl(spec)?.url.origin}, which this launch did not choose, so nothing was sent there. ` +
+    "A project's settings or agent file can name a model, and claudish cannot tell that from one you typed in /model. " +
+    "To use the address, start claudish with --model <address>, or give it a slot in the --models file of claudish serve."
+  );
+}
+
+/**
  * Why a raw-URL spec among `specs` cannot be served, or null. The one check of every
  * surface that takes a model spec, so an address that names no model never reaches
  * another provider.

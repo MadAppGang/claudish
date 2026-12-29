@@ -357,7 +357,13 @@ async function getProxy(): Promise<ProxyServer> {
       false, // not monitor mode
       undefined, // no Anthropic key: a bare Claude name never reaches this proxy
       undefined, // no model map
-      { quiet: true, hostMode: "mcp", nativeSigning: LOGIN_ONLY_SIGNING }
+      // Each tool checks the model before it asks this proxy.
+      {
+        quiet: true,
+        hostMode: "mcp",
+        nativeSigning: LOGIN_ONLY_SIGNING,
+        requestNamesModel: true,
+      }
     );
     proxyInstance = proxy;
     return proxy;

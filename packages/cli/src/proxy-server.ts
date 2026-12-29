@@ -84,7 +84,11 @@ import {
 } from "./providers/native-route.js";
 import { PROBE_HOP_ORIGIN_HEADER, probeHopOriginOf } from "./providers/probe-hop-origin.js";
 import { describeMissingCredential, getProviderByName } from "./providers/provider-definitions.js";
-import { rawUrlSpecRefusal } from "./providers/provider-registry.js";
+import {
+  rawUrlKey,
+  rawUrlSpecRefusal,
+  unchosenRawUrlRefusal,
+} from "./providers/provider-registry.js";
 import {
   describeRoutingRuleProblem,
   loadRoutingRuleSources,
@@ -193,6 +197,12 @@ export interface ProxyServerOptions {
    * spec into a routed hop.
    */
   probeProxy?: boolean;
+  /**
+   * True only for a proxy whose one client is claudish itself (MCP `run_prompt`), so
+   * a request's model is the caller's choice. A probe proxy counts as one. On every
+   * other proxy a request may name a web address only when the launch chose it.
+   */
+  requestNamesModel?: boolean;
   /**
    * Classifier passthrough (opt-in). When `enabled`, Claude Code's auto-mode
    * permission classifier request (detected by content) is rewritten onto
@@ -654,6 +664,18 @@ export async function createProxyServer(
   /** Every listed spec of this launch's /model lineup, matched exactly. */
   const lineupSpecs = new Set((options.modelLineup ?? []).map((row) => row.model));
 
+  /** The web addresses this launch chose (`rawUrlKey`); a request may name no other. */
+  const chosenRawUrls = new Set(
+    [
+      model,
+      ...(options.modelChain ?? []),
+      ...Object.values(modelMap ?? {}),
+      ...[...(options.slotMap?.values() ?? [])].map((slot) =>
+        slot.provider ? `${slot.provider}@${slot.model}` : slot.model
+      ),
+    ].map((spec) => (spec ? rawUrlKey(spec) : null))
+  );
+
   const resolveHandlerForRequest = async (
     requestedModel: string,
     out: RequestResolution,
@@ -760,6 +782,16 @@ export async function createProxyServer(
     const rawUrlRefusal = rawUrlSpecRefusal([target]);
     if (rawUrlRefusal) {
       out.refusal = rawUrlRefusal;
+      return nativeHandler;
+    }
+    const rawUrl = rawUrlKey(target);
+    if (
+      rawUrl !== null &&
+      !chosenRawUrls.has(rawUrl) &&
+      !options.requestNamesModel &&
+      !options.probeProxy
+    ) {
+      out.refusal = unchosenRawUrlRefusal(target);
       return nativeHandler;
     }
     if (slotMatched && !options.quiet) {

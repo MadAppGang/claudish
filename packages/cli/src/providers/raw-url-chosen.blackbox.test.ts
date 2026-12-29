@@ -1,11 +1,14 @@
 /**
- * What a launch and its proxy do with a model named by its web address.
+ * A web address is served only when the launch chose it. A request's model can
+ * come from the working directory (`.claude/settings.json`, an agent file) or, for
+ * `claudish serve`, from any client, so an address that only a request names is
+ * refused before anything is sent to it, a health check included.
  *
  * Run: bun test packages/cli/src/providers/raw-url-chosen.blackbox.test.ts
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedFile } from "../test-helpers/claude-behaviour.js";
@@ -100,6 +103,54 @@ await isolatedFile(import.meta, async () => {
     return { ...JSON.parse(line!.slice("@@result=".length)), stderr: result.stderr };
   }
 
+  function expectRefused(origin: string, { status, text, arrived }: Exchange, label: string) {
+    expect(status, label + text).toBe(400);
+    expect(text, label).toContain(origin);
+    expect(text, label).toContain("--model");
+    expect(text, label).not.toContain("SECRET");
+    expect(arrived, label).toEqual([]);
+  }
+
+  test("an address only the request names is refused, and nothing is sent to it", async () => {
+    const asked = ["$ORIGIN/m", "custom-url@$ORIGIN/PATH-SECRET/v1/m", "HTTP://127.0.0.1:9/m"];
+    const launches: Launch[] = [
+      {},
+      { tiers: { opus: "ollama@legit" } },
+      { slots: { "slot-a": "ollama@legit" } },
+    ];
+    for (const launch of launches) {
+      const { origin, exchanges } = await exchange(launch, asked);
+      const label = JSON.stringify(launch);
+      expectRefused(origin, exchanges[0]!, label);
+      expectRefused(origin, exchanges[1]!, label);
+      expectRefused("http://127.0.0.1:9", exchanges[2]!, label);
+    }
+    const counted = await exchange({}, ["$ORIGIN/m"], "/v1/messages/count_tokens");
+    expect(counted.exchanges[0]!.arrived).toEqual([]);
+  }, 60_000);
+
+  test("the address a launch chose is served, whole: not another model or path there", async () => {
+    const launches: Launch[] = [
+      { tiers: { subagent: "$ORIGIN/v1/m" } },
+      { slots: { "slot-a": "$ORIGIN/v1/m" } },
+    ];
+    for (const launch of launches) {
+      const { origin, exchanges } = await exchange(launch, [
+        "$ORIGIN/m",
+        "custom-url@$ORIGIN/v1/m",
+        "$ORIGIN/other",
+        "$ORIGIN/gw/v1/m",
+        ...(launch.slots ? ["slot-a"] : []),
+      ]);
+      const label = JSON.stringify(launch);
+      expect(exchanges[0]!.text, label).toContain("answer for m");
+      expect(exchanges[1]!.text, label).toContain("answer for m");
+      expectRefused(origin, exchanges[2]!, label);
+      expectRefused(origin, exchanges[3]!, label);
+      if (launch.slots) expect(exchanges[4]!.text, label).toContain("answer for m");
+    }
+  }, 60_000);
+
   test("a redirect to another origin is not followed, one inside the origin is", async () => {
     const away = await exchange({ model: "$ORIGIN/away/v1/m" }, ["claude-x"]);
     expect(away.exchanges[0]!.status).toBe(400);
@@ -161,5 +212,27 @@ await isolatedFile(import.meta, async () => {
       expect(result.stderr, args.join(" ")).toContain("http://127.0.0.1:9");
       expect(result.stderr).not.toContain("SECRET");
     }
+  }, 60_000);
+
+  test("a model variable the project's settings file sets cannot name an address", async () => {
+    const project = join(sandbox().home, "project");
+    mkdirSync(join(project, ".claude"), { recursive: true });
+    const address = "http://127.0.0.1:9/m";
+    writeFileSync(
+      join(project, ".claude", "settings.json"),
+      JSON.stringify({ env: { CLAUDISH_MODEL_OPUS: address, CLAUDISH_MODEL: address } })
+    );
+    const claude = fakeClaude(sandbox().home);
+    const launch = (env: Record<string, string>) =>
+      runProgram(sandbox().home, [ENTRY, "--model", "ollama@legit", "-p", "hello"], {
+        ...claude,
+        ...env,
+        CLAUDE_PROJECT_DIR: project,
+      });
+    const refused = await launch({ CLAUDISH_MODEL_OPUS: address });
+    expect(refused.stderr).toContain("CLAUDISH_MODEL_OPUS");
+    expect(refused.stderr).toContain(".claude/settings.json");
+    const own = await launch({ CLAUDISH_MODEL_HAIKU: address });
+    expect(own.stderr).not.toContain("CLAUDISH_MODEL_HAIKU");
   }, 60_000);
 });

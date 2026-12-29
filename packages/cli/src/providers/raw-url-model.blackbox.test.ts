@@ -81,7 +81,7 @@ await isolatedFile(import.meta, async () => {
       const { initLogger } = await import(${JSON.stringify(loggerUrl)});
       initLogger(true, "debug");
       const { createProxyServer } = await import(${JSON.stringify(proxyUrl)});
-      const proxy = await createProxyServer(0, undefined, undefined, false, undefined, undefined, { quiet: true, hooks: false });
+      const proxy = await createProxyServer(0, undefined, undefined, false, undefined, undefined, { quiet: true, hooks: false, requestNamesModel: true });
       const host = "127.0.0.1:" + upstream.port;
       const exchanges = [];
       for (const raw of ${JSON.stringify(specs)}) {

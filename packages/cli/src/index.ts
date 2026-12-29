@@ -54,6 +54,14 @@ if (dotenvText !== undefined) {
   const rejected = rejectedModels.filter((key) => !autoloadDropped.includes(key));
   if (rejected.length > 0) console.error(rejectedModelNotice(rejected));
 }
+// An address in a model variable, set by the `env` of a project's .claude/settings.json.
+if (Object.entries(process.env).some(([k, v]) => k.includes("MODEL") && v?.includes("://"))) {
+  const { dropProjectSettingsAddresses, projectSettingsAddressNotice } = await import(
+    "./dotenv-allowlist.js"
+  );
+  const dropped = dropProjectSettingsAddresses(process.env, process.cwd());
+  if (dropped.length > 0) console.error(projectSettingsAddressNotice(dropped));
+}
 // One line for the autoload drops, less any the pane snapshot or the `.env` load above
 // set again (a provider API key in `.env`).
 {
