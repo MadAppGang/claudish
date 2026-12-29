@@ -53,6 +53,8 @@ export const RESIZE_DEBOUNCE_MS = 100;
 const VIEW_RETRY_MS = 500;
 /** An answer can take as long as magmux takes to confirm the keys it wrote. */
 const INPUT_ANSWER_MS = 25_000;
+/** The keys of a pane depend on this one answer, so a busy server gets longer than for a row. */
+const ATTACH_ANSWER_MS = 25_000;
 
 /**
  * What this viewer tells the terminal it runs in, beyond painting. A plain terminal is told
@@ -370,13 +372,16 @@ export class Viewer {
     throw new Error(`no claudish MCP server opened this pane for ${this.target}`);
   }
 
-  /** Spends the token this viewer holds, and keeps the one it is answered. */
+  /**
+   * Spends the token this viewer holds, and keeps the one it is answered. Without an answer it
+   * still holds the spent one, which the server takes again from the next connection.
+   */
   private async attachTo(client: ViewClient): Promise<void> {
-    const r = await client.request<{ token?: string }>("pane.attach", {
-      target: this.target,
-      token: this.paneToken,
-      ...this.pictureSize(),
-    });
+    const r = await client.request<{ token?: string }>(
+      "pane.attach",
+      { target: this.target, token: this.paneToken, ...this.pictureSize() },
+      ATTACH_ANSWER_MS
+    );
     this.paneToken = r.token ?? "";
   }
 
@@ -597,8 +602,8 @@ export class Viewer {
     if (this.client) await this.joinReplay(this.client).catch(() => {});
     if (this.client && this.typing)
       await this.attachTo(this.client).then(
-        () => this.typing?.attached(true),
-        () => this.typing?.attached(false)
+        () => this.typing?.attached(null),
+        (e) => this.typing?.attached(e)
       );
     await this.subscribe().catch(() => {});
   }

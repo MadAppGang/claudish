@@ -81,6 +81,23 @@ describe("ViewClient", () => {
     await expect(client.request("list")).rejects.toThrow("the connection is closed");
   });
 
+  test("a server that goes as a request is written is seen as gone", async () => {
+    const conns: Socket[] = [];
+    const s = await rawServer((sock) => conns.push(sock));
+    const client = await ViewClient.connect(s.path);
+    let why = "open";
+    client.on("closed", (reason) => {
+      why = reason;
+    });
+    void client.request("list").catch(() => {});
+    const deadline = Date.now() + 5_000;
+    while (conns.length === 0 && Date.now() < deadline) await Bun.sleep(5);
+    conns[0]?.destroy();
+    // written before the end of the connection was read
+    await expect(client.request("list", {}, 20_000)).rejects.toThrow("closed before the answer");
+    expect(why).toBe("server_gone");
+  });
+
   test("a server at its connection cap gets one reconnect loop, and close() ends every socket", async () => {
     dir = mkdtempSync(join(tmpdir(), "vc-"));
     // named for this process, so the reconnect loop judges the owner alive

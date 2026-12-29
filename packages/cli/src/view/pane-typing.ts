@@ -29,6 +29,10 @@ const REFUSED: Readonly<Record<string, string>> = {
   server_gone: "keys may be lost: claudish did not answer",
 };
 
+function reasonOf(e: unknown): string {
+  return e instanceof ViewError && e.code === "forbidden" ? e.code : "server_gone";
+}
+
 export class PaneTyping {
   private waiting: Uint8Array[] = [];
   private inFlight = false;
@@ -43,9 +47,9 @@ export class PaneTyping {
     void this.pump();
   }
 
-  /** The new connection took the token this viewer held, or refused it. */
-  attached(ok: boolean): void {
-    this.refuse(ok ? null : "forbidden");
+  /** The new connection took the token this viewer held (null), refused it or never answered. */
+  attached(failure: unknown): void {
+    this.refuse(failure === null ? null : reasonOf(failure));
   }
 
   /** What the status row says about the keys of this pane now; null when they simply go in. */
@@ -79,7 +83,7 @@ export class PaneTyping {
           this.refuse(r?.accepted === false ? (r.reason ?? null) : null);
         } catch (e) {
           this.waiting = [];
-          this.refuse(e instanceof ViewError && e.code === "forbidden" ? e.code : "server_gone");
+          this.refuse(reasonOf(e));
         }
       }
     } finally {

@@ -57,7 +57,7 @@ async function rig(o: { attachTimeoutMs?: number; viewerGoneMs?: number } = {}) 
   const sizes: Array<[string, number, number]> = [];
   const attached: Array<[string, boolean]> = [];
   const typed: Array<[string, string]> = [];
-  const answer: { now: KeyAnswer } = { now: { accepted: true } };
+  const answer: { now: KeyAnswer | Promise<KeyAnswer> } = { now: { accepted: true } };
   let now = Date.now();
   const feed = new ViewFeed({ debounceMs: 5 });
   const claims = new ViewClaims({ now: () => now, notify: (t) => panes.follow(t) });
@@ -374,6 +374,53 @@ describe("a viewer that lost its connection", () => {
     expect(r.attached.map(([, on]) => on)).not.toContain(false);
     d.close();
     await eventually(() => expect(r.attached.at(-1)).toEqual(["s:a", false]));
+  });
+
+  test("attaches again with the token it spent, when the answer to it was lost", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const c = await r.client();
+    // the answers are thrown away: a viewer that never read them still holds its first token
+    await c.request("pane.attach", at("s:a", a.token));
+    await c.request("pane.attach", at("s:a", a.token));
+    c.close();
+    await eventually(async () =>
+      expect(await codeOf((await r.client()).request("pane.attach", at("s:a", a.token)))).toBe("ok")
+    );
+    // that viewer is attached, so nobody else gets in with a token it spent
+    const d = await r.client();
+    expect(await codeOf(d.request("pane.attach", at("s:a", a.token)))).toBe("forbidden");
+    expect(r.attached.map(([, on]) => on)).not.toContain(false);
+  });
+
+  test("a token is good for nothing once the next one was used", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const c = await r.client();
+    const { token } = await c.request<{ token: string }>("pane.attach", at("s:a", a.token));
+    await c.request("pane.attach", at("s:a", token));
+    expect(await codeOf(c.request("pane.attach", at("s:a", a.token)))).toBe("forbidden");
+    c.close();
+    await Bun.sleep(100);
+    expect(await codeOf((await r.client()).request("pane.attach", at("s:a", a.token)))).toBe(
+      "forbidden"
+    );
+  });
+
+  test("a viewer that goes as an answer is written to it is seen as gone", async () => {
+    const r = await rig({ viewerGoneMs: 50 });
+    const a = await r.start("a");
+    const c = await r.client();
+    await c.request("pane.attach", at("s:a", a.token));
+    let settle: (k: KeyAnswer) => void = () => {};
+    r.answer.now = new Promise((resolve) => {
+      settle = resolve;
+    });
+    void c.request("input.bytes", { data: "eA==" }).catch(() => {});
+    await until(() => r.typed.length === 1, "the key");
+    c.close();
+    settle({ accepted: true });
+    await until(() => r.attached.at(-1)?.[1] === false, "the detach");
   });
 
   test("a pane that closes detaches at once", async () => {

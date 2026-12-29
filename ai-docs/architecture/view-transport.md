@@ -127,7 +127,7 @@ the control sockets.
 
 There is no `claim`, `renew`, `release` or `resize` op: they answer `unknown_op`. A local viewer
 only watches (below), except the one in a session's own pane, which also types. `pane.attach` with a
-wrong or used token or for another target, and `pane.size` and `input.bytes` on any other connection,
+wrong or used token (one exception, § Visible panes) or for another target, and `pane.size` and `input.bytes` on any other connection,
 answer `forbidden`. A log line names the op and the error code, never the bytes.
 
 A peer waits `PEER_RESIZE_MS` (24 s) for the answer to `replay.resize`: the owner's resize worker
@@ -161,7 +161,11 @@ A local error is never a `ContractError`, and every message goes through `redact
 bounds are 64 connections per server, a 64 KiB request line and a 4 MiB outbound queue. A client
 past the queue is dropped, and the server logs `slow_consumer`. `server_gone` is the client's own:
 `ViewClient` ends with it when the endpoint's owner is dead. It reconnects with backoff only while
-that owner may live.
+that owner may live. Both ends of a connection count `end` as its end, not only `close`: Bun 1.3.10
+emits no `close` when something was written after the other side had gone and before that was read
+(measured 80 of 80 runs; Bun 1.4.0 and 1.5.0 emit it), and one key typed at that moment then left the
+pane on a dead connection for good. The owner's start time is read against the moment `ps` took the
+table, not its spawn: at load 70 a `ps` took 3 s, and a live owner read as dead.
 
 ## The status stream: nothing runs while nothing changes
 
@@ -365,7 +369,10 @@ file's path reaches the viewer in `CLAUDISH_VIEW_PANE_TOKEN_FILE` and the socket
 `CLAUDISH_VIEW_PANE_ENDPOINT`; the token itself is in no argv, environment, log or row. The viewer
 reads it once, and the server deletes the file at the attach, at a failed open, when the pane ends and
 at shutdown. An attach spends its token and answers a fresh one, held in memory on both sides, which
-attaches the viewer's next connection once. A connection attaches to one session.
+attaches the viewer's next connection once. The answer can be lost with its connection, and then the
+viewer still holds the spent token: the server takes the token spent last again, from the connection
+that spent it or while no connection is attached, and no older one. The viewer waits 25 s for the
+answer. A connection attaches to one session.
 
 **Attached, and gone.** The session is told while its pane's viewer is attached
 (`PaneSession.setPaneAttached`), since other rules hold then ([`pane-session.md`](pane-session.md)

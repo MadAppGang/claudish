@@ -287,6 +287,9 @@ export class ViewServer {
       this.pump(conn);
     });
     sock.on("error", () => {});
+    // Bun 1.3 emits no `close` when an answer or event was written after the client had gone and
+    // before that was read: only `end` comes
+    sock.on("end", () => this.onClose(conn));
     sock.on("close", () => this.onClose(conn));
   }
 

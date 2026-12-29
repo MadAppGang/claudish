@@ -188,6 +188,50 @@ test(
 );
 
 test(
+  "an attach whose answer was lost is made again with the same token",
+  async () => {
+    const r = await rig();
+    r.ep.answerAttach = (token) => {
+      r.ep.answerAttach = (next) => ({ token: next });
+      r.ep.drop();
+      return { token };
+    };
+    r.ep.drop();
+    await until(() => r.attaches().length === 3, "the third attach", 10_000);
+    expect(r.attaches()).toEqual(["first-token", "token-1", "token-1"]);
+    await until(() => r.ep.ops().filter((op) => op === "subscribe").length === 2, "the rows");
+    r.press("back");
+    await until(() => r.typed().length > 0, "the keys");
+    expect(r.typed().map(String)).toEqual(["back"]);
+    expect(r.text()).not.toContain("this pane lost its session");
+  },
+  T
+);
+
+test(
+  "a slow answer to the attach does not cost the pane its session",
+  async () => {
+    const r = await rig();
+    r.ep.answerAttach = async (token) => {
+      await Bun.sleep(2_300);
+      return { token };
+    };
+    r.clear();
+    r.ep.drop();
+    await until(
+      () => r.ep.ops().filter((op) => op === "subscribe").length === 2,
+      "the rows",
+      10_000
+    );
+    expect(r.text()).not.toContain("this pane lost its session");
+    r.ep.drop();
+    await until(() => r.attaches().length === 3, "the third attach", 10_000);
+    expect(r.attaches()).toEqual(["first-token", "token-1", "token-2"]);
+  },
+  T
+);
+
+test(
   "after the end no key is sent: any key keeps the last screen, q closes it",
   async () => {
     const r = await rig();

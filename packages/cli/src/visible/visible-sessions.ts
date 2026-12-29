@@ -5,9 +5,11 @@
  *
  * The first token's path is all that travels to the pane; the token itself is in no argv,
  * environment, log line or row. An attach spends its token and is answered the next one, which the
- * viewer keeps in memory for a connection it has to make again. The pane never holds the view.
- * While Claude Code does, the pane's size is only remembered, and it is applied again when that
- * claim ends.
+ * viewer keeps in memory for a connection it has to make again. The answer can be lost with its
+ * connection, so the token spent last is taken again while no other connection is attached.
+ *
+ * The pane never holds the view. While Claude Code does, the pane's size is only remembered, and it
+ * is applied again when that claim ends.
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -58,6 +60,13 @@ export interface VisibleSessionsOptions {
 /** What the owners of sessions and team runs need of their panes. */
 export type SessionPanes = Pick<VisibleSessions, "open" | "close" | "current" | "follow">;
 
+interface HeldToken {
+  token: string;
+  path: string | null;
+  /** the token the last attach spent; its viewer still holds it when the answer was lost */
+  spent: string | null;
+}
+
 interface Attached {
   /** null while its viewer has lost its connection */
   connId: string | null;
@@ -69,7 +78,7 @@ interface Attached {
 export class VisibleSessions {
   private readonly panes: VisiblePanes;
   /** the unused token of each target, and the file it is in until it was used once */
-  private readonly tokens = new Map<string, { token: string; path: string | null }>();
+  private readonly tokens = new Map<string, HeldToken>();
   /** the attached viewer of each target */
   private readonly attachments = new Map<string, Attached>();
   /** targets whose resize is running, and whether another one is due after it */
@@ -127,19 +136,26 @@ export class VisibleSessions {
    */
   attach(connId: string, target: string, token: string, size: PaneSize): string {
     const held = this.tokens.get(target);
-    if (!held || !sameToken(held.token, token))
+    if (!held || !this.opens(held, connId, target, token))
       throw new ViewError("forbidden", "this token does not open that session's pane");
     if ([...this.attachments].some(([t, a]) => t !== target && a.connId === connId))
       throw new ViewError("forbidden", "this connection already shows another session's pane");
     this.revoke(target);
     const next = freshToken();
-    this.tokens.set(target, { token: next, path: null });
+    this.tokens.set(target, { token: next, path: null, spent: token });
     const before = this.attachments.get(target);
     if (before?.goneTimer) clearTimeout(before.goneTimer);
     this.attachments.set(target, { connId, size, goneTimer: null });
     this.panes.attached(target);
     this.follow(target);
     return next;
+  }
+
+  private opens(held: HeldToken, connId: string, target: string, token: string): boolean {
+    if (sameToken(held.token, token)) return true;
+    if (held.spent === null || !sameToken(held.spent, token)) return false;
+    const other = this.attachments.get(target)?.connId ?? null;
+    return other === null || other === connId;
   }
 
   /** Keys typed in the pane of the session this connection attached to. */
@@ -229,7 +245,7 @@ export class VisibleSessions {
     } finally {
       closeSync(fd);
     }
-    this.tokens.set(target, { token, path });
+    this.tokens.set(target, { token, path, spent: null });
     return path;
   }
 

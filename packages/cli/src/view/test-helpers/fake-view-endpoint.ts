@@ -73,6 +73,8 @@ export class FakeViewEndpoint {
   private attaches = 0;
   /** what `input.bytes` answers, given its base64; a promise keeps the op in flight */
   answerInput: (data: string) => unknown = () => ({ accepted: true });
+  /** what `pane.attach` answers, given the next token; a promise keeps the op in flight */
+  answerAttach: (next: string) => unknown = (token) => ({ token });
 
   private constructor(private readonly o: FakeEndpointOptions) {
     this.item = o.item;
@@ -167,7 +169,8 @@ export class FakeViewEndpoint {
         this.event(sock, { event: "snapshot", items: [this.item] });
         return;
       case "pane.attach":
-        if (this.o.ownsPane) ok({ token: `token-${++this.attaches}` });
+        if (this.o.ownsPane)
+          void Promise.resolve(this.answerAttach(`token-${++this.attaches}`)).then(ok);
         else fail("forbidden");
         return;
       case "pane.size":
