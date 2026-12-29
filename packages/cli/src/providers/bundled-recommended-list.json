@@ -2099,7 +2099,7 @@
         }
       }
     },
-    "fetchedAt": "2026-12-29T13:21:41.029Z",
+    "fetchedAt": "2026-12-29T17:13:22.893Z",
     "format": 1,
     "recommendations": {
       "contractVersion": 3,
@@ -2205,11 +2205,11 @@
           "tier": "luxury"
         }
       ],
-      "generationId": "g-20261229130459279-6ed7cab6"
+      "generationId": "g-20261229144717330-26e6321e"
     },
     "source": "https://us-central1-claudish-6da10.cloudfunctions.net"
   },
-  "catalogGenerationId": "g-20261229130459279-6ed7cab6",
+  "catalogGenerationId": "g-20261229144717330-26e6321e",
   "entries": [
     {
       "aggregators": [
@@ -3251,8 +3251,8 @@
       "aliases": [
         "google/gemini-4-carbon",
         "gemini-4-carbon-high",
-        "gemini-4-carbon-medium",
-        "gemini-4-carbon-low"
+        "gemini-4-carbon-low",
+        "gemini-4-carbon-medium"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3408,10 +3408,10 @@
       ],
       "aliases": [
         "google/gemini-4-hydrogen",
-        "gemini-4-hydrogen-high",
         "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-xhigh",
-        "gemini-4-hydrogen-medium"
+        "gemini-4-hydrogen-high"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -3561,10 +3561,10 @@
       ],
       "aliases": [
         "google/gemini-4-neon",
-        "gemini-4-neon-low",
         "gemini-4-neon-medium",
         "gemini-4-neon-high",
-        "gemini-4-neon-xhigh"
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-low"
       ],
       "contextWindow": 1048576,
       "contractVersion": 3,
@@ -6211,7 +6211,7 @@
       "videoOutput": false
     }
   ],
-  "lastUpdated": "2026-12-29T13:04:59.279Z",
+  "lastUpdated": "2026-12-29T14:47:17.330Z",
   "models": [],
   "plans": [
     {
@@ -6842,14 +6842,14 @@
       "id": "google-antigravity",
       "inclusions": [
         {
-          "externalModelId": "gemini-4-hydrogen-high",
+          "externalModelId": "gemini-4-neon-medium",
           "kind": "provider_model",
           "provider": "antigravity",
           "resolution": {
-            "modelId": "gemini-4-hydrogen",
+            "modelId": "gemini-4-neon",
             "status": "mapped"
           },
-          "sourceText": "gemini-4-hydrogen-high"
+          "sourceText": "gemini-4-neon-medium"
         },
         {
           "externalModelId": "gemini-4-carbon-high",
@@ -6862,46 +6862,6 @@
           "sourceText": "gemini-4-carbon-high"
         },
         {
-          "externalModelId": "gemini-4-neon-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-neon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-neon-low"
-        },
-        {
-          "externalModelId": "gemini-4-neon-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-neon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-neon-medium"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-medium",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-medium"
-        },
-        {
-          "externalModelId": "gemini-4-carbon-low",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-carbon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-carbon-low"
-        },
-        {
           "externalModelId": "gemini-4-hydrogen-low",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -6910,26 +6870,6 @@
             "status": "mapped"
           },
           "sourceText": "gemini-4-hydrogen-low"
-        },
-        {
-          "externalModelId": "gemini-4-hydrogen-xhigh",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-hydrogen",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-hydrogen-xhigh"
-        },
-        {
-          "externalModelId": "gemini-4-neon-high",
-          "kind": "provider_model",
-          "provider": "antigravity",
-          "resolution": {
-            "modelId": "gemini-4-neon",
-            "status": "mapped"
-          },
-          "sourceText": "gemini-4-neon-high"
         },
         {
           "externalModelId": "gemini-4-hydrogen-medium",
@@ -6942,6 +6882,36 @@
           "sourceText": "gemini-4-hydrogen-medium"
         },
         {
+          "externalModelId": "gemini-4-hydrogen-xhigh",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-low"
+        },
+        {
+          "externalModelId": "gemini-4-neon-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-neon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-neon-high"
+        },
+        {
           "externalModelId": "gemini-4-neon-xhigh",
           "kind": "provider_model",
           "provider": "antigravity",
@@ -6950,6 +6920,36 @@
             "status": "mapped"
           },
           "sourceText": "gemini-4-neon-xhigh"
+        },
+        {
+          "externalModelId": "gemini-4-hydrogen-high",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-hydrogen",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-hydrogen-high"
+        },
+        {
+          "externalModelId": "gemini-4-neon-low",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-neon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-neon-low"
+        },
+        {
+          "externalModelId": "gemini-4-carbon-medium",
+          "kind": "provider_model",
+          "provider": "antigravity",
+          "resolution": {
+            "modelId": "gemini-4-carbon",
+            "status": "mapped"
+          },
+          "sourceText": "gemini-4-carbon-medium"
         }
       ],
       "modelDiscovery": "client",
@@ -7293,26 +7293,6 @@
       "id": "ollama-cloud",
       "inclusions": [
         {
-          "externalModelId": "mimo-v2.6-flash",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "mimo-v2.6-flash",
-            "status": "mapped"
-          },
-          "sourceText": "mimo-v2.6-flash"
-        },
-        {
-          "externalModelId": "kimi-k3.1-pro",
-          "kind": "provider_model",
-          "provider": "ollamacloud",
-          "resolution": {
-            "modelId": "kimi-k3.1-pro",
-            "status": "mapped"
-          },
-          "sourceText": "kimi-k3.1-pro"
-        },
-        {
           "externalModelId": "mimo-v2.6-pro",
           "kind": "provider_model",
           "provider": "ollamacloud",
@@ -7341,6 +7321,26 @@
             "status": "mapped"
           },
           "sourceText": "glm-5.4"
+        },
+        {
+          "externalModelId": "kimi-k3.1-pro",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "kimi-k3.1-pro",
+            "status": "mapped"
+          },
+          "sourceText": "kimi-k3.1-pro"
+        },
+        {
+          "externalModelId": "mimo-v2.6-flash",
+          "kind": "provider_model",
+          "provider": "ollamacloud",
+          "resolution": {
+            "modelId": "mimo-v2.6-flash",
+            "status": "mapped"
+          },
+          "sourceText": "mimo-v2.6-flash"
         },
         {
           "externalModelId": "deepseek-v4.1-flash",
@@ -7595,7 +7595,7 @@
     }
   ],
   "routeRegistry": {
-    "generationId": "g-20261229130459279-6ed7cab6",
+    "generationId": "g-20261229144717330-26e6321e",
     "registry": {
       "contractVersion": 3,
       "registryVersion": "3.7.0",
