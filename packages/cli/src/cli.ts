@@ -75,6 +75,7 @@ import {
   parseModelChain,
   parseModelFlags,
   parseModelSpec,
+  rawUrlForMessage,
 } from "./providers/model-parser.js";
 import { NATIVE_NOT_PROBED } from "./providers/native-route.js";
 import { fetchOllamaModels } from "./providers/ollama-discovery.js";
@@ -627,6 +628,12 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
       // Code — then behaves exactly as it does for an ordinary `--model`, and
       // only the proxy needs to know a chain exists. A plain value yields a
       // one-element chain, so this costs nothing in the common case.
+      // Read before the split: an address inside a chain is refused, not cut.
+      const addressRefusal = rawUrlSpecRefusal([modelArg]);
+      if (addressRefusal) {
+        console.error(`[claudish] Error: --model: ${addressRefusal}`);
+        process.exit(1);
+      }
       // Native SELECTORS (`internal`, `default`) are normalized to the tier they
       // select before anything downstream sees them — Claude Code exits 1 on the
       // selector and 0 on the tier. See normalizeNativeModelSpec.
@@ -755,6 +762,14 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
       if (!modelsArg) {
         console.error(
           "--advisor requires a comma-separated list of models (e.g., 'gemini-3-pro,grok-3')"
+        );
+        process.exit(1);
+      }
+      // The flag splits at its last ":", which every address holds.
+      const address = /https?:\/\/[^\s,]+/i.exec(modelsArg)?.[0];
+      if (address) {
+        console.error(
+          `[claudish] Error: --advisor takes no web address (${rawUrlForMessage(address)}). Declare the server under customEndpoints in ~/.claudish/config.json and use <name>@<model>.`
         );
         process.exit(1);
       }

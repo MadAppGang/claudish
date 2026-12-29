@@ -79,13 +79,27 @@ describe("refusals", () => {
   });
 
   test.each([
-    "http://h.test/",
-    "custom-url@http://h.test/v1",
-    "or@x+http://h.test/",
-    "custom-url@m",
-    "http://user:a+b@h.test/",
-  ])("%s is refused", (spec) => {
-    expect(rawUrlSpecRefusal([spec])).toContain("names no model");
+    ["http://h.test/", "names no model"],
+    ["custom-url@http://h.test/v1", "names no model"],
+    ["custom-url@m", "names no model"],
+    ["http://h.test/v1/chat/completions", "names no model"],
+    ["http://h.test/org/v3", "/v1/org/v3"],
+    ["or@x+http://h.test/m", "stands alone"],
+    ["http://h.test/a+b", "%2B"],
+    ["http://h.test/m+pro", "%2B"],
+    ["http://h.test/bad%zz", "%25"],
+    ["http://h.test/m@x", "an @"],
+    ["http://h.test/m#FRAGMENT-SECRET", "a # part"],
+    ["http://h.test/m#fast", "a # part"],
+  ])("%s is refused: %s", (spec, says) => {
+    const refusal = rawUrlSpecRefusal([spec]);
+    expect(refusal).toContain(says);
+    expect(refusal).not.toContain("SECRET");
+  });
+
+  test("a + written as %2B is part of the model", () => {
+    expect(rawUrlSpecRefusal(["http://h.test/a%2Bb"])).toBeNull();
+    expect(parseUrlModel("http://h.test/a%2Bb")?.modelName).toBe("a+b");
   });
 
   test("a secret in the address is refused on every surface and never repeated", async () => {

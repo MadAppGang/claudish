@@ -476,6 +476,31 @@ export function rawUrlForMessage(rawUrl: string): string {
   }
 }
 
+/** A path segment that names an API version: `v1`, `v3`, `v1beta`. */
+const API_VERSION_SEGMENT = /^v\d+(?:(?:alpha|beta)\d*)?$/i;
+
+/** A web address split at its API version, path segments as written, or null for no address. */
+export function splitRawUrl(
+  modelSpec: string
+): { url: URL; prefix: string[]; version: string | undefined; model: string[] } | null {
+  const parsed = parseModelSpec(modelSpec);
+  if (parsed.provider !== CUSTOM_URL_PROVIDER) return null;
+  let url: URL;
+  try {
+    url = new URL(parsed.model);
+  } catch {
+    return null;
+  }
+  const segments = url.pathname.split("/").filter(Boolean);
+  const versionAt = segments.findIndex((segment) => API_VERSION_SEGMENT.test(segment));
+  return {
+    url,
+    prefix: segments.slice(0, Math.max(versionAt, 0)),
+    version: segments[versionAt],
+    model: segments.slice(versionAt + 1),
+  };
+}
+
 /** A model spec as a message or a log line may show it: each URL element by its origin only. */
 export function modelSpecForMessage(value: string): string {
   return parseModelChain(value)

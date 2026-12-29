@@ -11,10 +11,13 @@
 import { getApiKey, getEndpoint as getConfigEndpoint } from "../profile-config.js";
 import {
   CUSTOM_URL_PROVIDER,
+  hasProviderPrefix,
   isLocalProviderName,
+  modelSpecNamesRawUrl,
   parseModelChain,
   parseModelSpec,
   rawUrlForMessage,
+  splitRawUrl,
 } from "./model-parser.js";
 
 /**
@@ -184,9 +187,6 @@ export function isLocalProvider(modelId: string): boolean {
   return false;
 }
 
-/** A path segment that names an API version: `v1`, `v3`, `v1beta`. */
-const API_VERSION_SEGMENT = /^v\d+(?:(?:alpha|beta)\d*)?$/i;
-
 /**
  * Split a model named by its web address into the server and the model.
  *
@@ -201,57 +201,70 @@ const API_VERSION_SEGMENT = /^v\d+(?:(?:alpha|beta)\d*)?$/i;
  * answer: {@link rawUrlSpecRefusal} refuses an address that carries them.
  */
 export function parseUrlModel(modelId: string): UrlParsedModel | null {
-  const parsed = parseModelSpec(modelId);
-  if (parsed.provider !== CUSTOM_URL_PROVIDER) return null;
-
+  const parts = splitRawUrl(modelId);
+  if (parts === null) return null;
+  const { url, prefix, version = "v1", model } = parts;
+  let modelName: string;
   try {
-    const url = new URL(parsed.model);
-    const segments = url.pathname.split("/").filter(Boolean);
-    const versionAt = segments.findIndex((segment) => API_VERSION_SEGMENT.test(segment));
-    const modelName = segments
-      .slice(versionAt + 1)
-      .map(decodeURIComponent)
-      .join("/");
-    if (!modelName) return null;
-
-    const prefix = segments
-      .slice(0, Math.max(versionAt, 0))
-      .map((segment) => `/${segment}`)
-      .join("");
-    const version = segments[versionAt] ?? "v1";
-    return {
-      baseUrl: `${url.protocol}//${url.host}${prefix}`,
-      apiPath: `/${version}/chat/completions`,
-      modelName,
-    };
+    modelName = model.map(decodeURIComponent).join("/");
   } catch {
     return null;
   }
+  // The address of the chat endpoint itself names no model.
+  if (!modelName || modelName === "chat/completions") return null;
+  return {
+    baseUrl: [url.origin, ...prefix].join("/"),
+    apiPath: `/${version}/chat/completions`,
+    modelName,
+  };
 }
 
 /**
- * Why a raw-URL spec among `specs` (each may be a `+` chain) cannot be served, or
- * null. The one check of every surface that takes a model spec, so an address
- * that names no model never reaches another provider.
+ * Why a raw-URL spec among `specs` cannot be served, or null. The one check of every
+ * surface that takes a model spec, so an address that names no model never reaches
+ * another provider.
  *
  * An address with a user name, password or query is refused rather than sent
  * without them: claudish sends no credential to a raw URL, and the server's own
- * refusal would not say why. The message shows the address by its origin only.
+ * refusal would not say why. An address in a `+` chain is refused, so a plus sign in
+ * a model's name never starts another provider. The message shows the address by its
+ * origin only.
  */
 export function rawUrlSpecRefusal(specs: readonly string[]): string | null {
   for (const spec of specs) {
-    for (const element of parseModelChain(spec)) {
-      const parsed = parseModelSpec(element);
-      if (parsed.provider !== CUSTOM_URL_PROVIDER) continue;
-      const shown = rawUrlForMessage(parsed.model);
-      if (parseUrlModel(element) === null) {
-        return `${shown} names no model. Write the model after the address: http://host:port/<model>, or http://host:port/v1/<model>.`;
-      }
-      const url = new URL(parsed.model);
-      if (url.username || url.password || url.search) {
-        return `${shown} carries a user name, a password or a query, which claudish never sends to a raw URL. Remove it, or declare the server under customEndpoints in ~/.claudish/config.json with its apiKey or headers, and use <name>@<model>.`;
-      }
-    }
+    const address = parseModelChain(spec).find(modelSpecNamesRawUrl);
+    if (address === undefined) continue;
+    const reason = rawUrlProblem(spec, address);
+    if (reason) return `${rawUrlForMessage(parseModelSpec(address).model)} ${reason}`;
+  }
+  return null;
+}
+
+function rawUrlProblem(spec: string, address: string): string | null {
+  if (spec.includes("+")) {
+    return "has a + beside it. A web address stands alone, never in a + chain. Write a + in the model's own name as %2B.";
+  }
+  const parts = splitRawUrl(address);
+  if (parts && /%(?![0-9a-f]{2})/i.test(parts.url.pathname)) {
+    return "has a % that starts no escape. Write a % in the model's name as %25.";
+  }
+  const parsed = parseUrlModel(address);
+  if (!parts || !parsed) {
+    const org = parts?.model.length === 0 && parts.prefix.length > 0;
+    return (
+      "names no model. Write the model after the address: http://host:port/<model>, or http://host:port/v1/<model>." +
+      (org
+        ? ` A model named like an API version needs the version before it: /v1/org/${parts.version}.`
+        : "")
+    );
+  }
+  const { url } = parts;
+  if (url.username || url.password || url.search) {
+    return "carries a user name, a password or a query, which claudish never sends to a raw URL. Remove it, or declare the server under customEndpoints in ~/.claudish/config.json with its apiKey or headers, and use <name>@<model>.";
+  }
+  if (url.hash || address.includes("#")) return "has a # part, which a web address cannot carry.";
+  if (hasProviderPrefix(parsed.modelName)) {
+    return "names a model with an @ inside, which claudish cannot send.";
   }
   return null;
 }
