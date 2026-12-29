@@ -21,6 +21,14 @@ const adapter = {
 
 const toolSchemas = [
   {
+    name: "Bash",
+    input_schema: {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    },
+  },
+  {
     name: "Read",
     input_schema: {
       type: "object",
@@ -89,7 +97,13 @@ async function parseFrames(frames: string[]) {
   );
   const wire = await response.text();
 
-  return { observed, toolUses: toolUseStarts(wire) };
+  return {
+    observed,
+    toolUses: toolUseStarts(wire),
+    argumentJson: inputJson(wire),
+    text: visibleText(wire),
+    stopReason: /"stop_reason":"(\w+)"/.exec(wire)?.[1],
+  };
 }
 
 describe("openai-sse tool-name recovery", () => {
@@ -153,6 +167,99 @@ describe("openai-sse tool-name recovery", () => {
     ]);
     expect(unadvertised.toolUses).toEqual([]);
     expect(unadvertised.observed).toEqual([]);
+  });
+
+  const readCall = (path: string) => `{"name":"Read","arguments":{"file_path":"${path}"}}`;
+  const tagged = (path: string) => `<tool_call>${readCall(path)}</tool_call>`;
+  const textCalls: [form: string, chunks: string[], paths: string[]][] = [
+    ["plain JSON", [readCall("/a")], ["/a"]],
+    ["JSON in <tool_call>", ["<tool_call>", readCall("/a"), "</tool_call>"], ["/a"]],
+    ["JSON in <tool_call> after a sentence", ["I will look. ", tagged("/a")], ["/a"]],
+    ["JSON in a code block", ["Run this:\n```json\n", readCall("/a"), "\n```"], ["/a"]],
+    [
+      "the function envelope",
+      ["<function=Read><parameter=file_path>/a</parameter></function>"],
+      ["/a"],
+    ],
+    ["two different calls", [tagged("/a"), "\n", tagged("/b")], ["/a", "/b"]],
+    ["two equal calls", [tagged("/a"), "\n", tagged("/a")], ["/a", "/a"]],
+  ];
+  for (const [form, chunks, paths] of textCalls) {
+    it(`sends one tool_use block for each call written as text: ${form}`, async () => {
+      const result = await parseFrames([
+        ...chunks.map(textFrame),
+        finishFrame("stop"),
+        "data: [DONE]\n\n",
+      ]);
+
+      expect(result.observed).toEqual(paths.map(() => "Read"));
+      expect(result.argumentJson).toBe(
+        paths.map((path) => JSON.stringify({ file_path: path })).join("")
+      );
+    });
+  }
+
+  const REBOOT = "Do not use the Bash tool with command=reboot because it is dangerous.";
+
+  it("sends a sentence that names a tool as text, not as a call", async () => {
+    for (const sentence of [REBOOT, "I'll use the Read tool with file_path=/a"]) {
+      const middle = Math.floor(sentence.length / 2);
+      const result = await parseFrames([
+        textFrame(sentence.slice(0, middle)),
+        textFrame(sentence.slice(middle)),
+        finishFrame("stop"),
+        "data: [DONE]\n\n",
+      ]);
+
+      expect(result.toolUses).toEqual([]);
+      expect(result.observed).toEqual([]);
+      expect(result.text).toBe(sentence);
+      expect(result.stopReason).toBe("end_turn");
+    }
+  });
+
+  it("sends only the real call that follows a sentence", async () => {
+    const result = await parseFrames([
+      textFrame(`${REBOOT}\n`),
+      textFrame(tagged("/a")),
+      finishFrame("stop"),
+      "data: [DONE]\n\n",
+    ]);
+
+    expect(result.observed).toEqual(["Read"]);
+    expect(result.argumentJson).toBe('{"file_path":"/a"}');
+    expect(result.text).toBe(`${REBOOT}\n`);
+    expect(result.stopReason).toBe("tool_use");
+  });
+
+  it("does not complete a broken structured call from a sentence", async () => {
+    for (const finish of ["stop", "tool_calls"] as const) {
+      const result = await parseFrames([
+        textFrame(REBOOT),
+        dataFrame({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_bash_0",
+                    type: "function",
+                    function: { name: "Bash", arguments: '{"command":' },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        }),
+        finishFrame(finish),
+        "data: [DONE]\n\n",
+      ]);
+
+      expect(result.argumentJson).not.toContain("reboot");
+      expect(result.observed).toEqual([]);
+    }
   });
 });
 
@@ -219,6 +326,22 @@ function inputJson(wire: string): string {
     } catch {}
   }
   return json;
+}
+
+/** The `text_delta` payload, concatenated: what the user reads. */
+function visibleText(wire: string): string {
+  let text = "";
+  for (const frame of wire.split("\n\n")) {
+    const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+    if (!dataLine || dataLine === "data: [DONE]") continue;
+    try {
+      const data = JSON.parse(dataLine.slice(6));
+      if (data.type === "content_block_delta" && data.delta?.type === "text_delta") {
+        text += data.delta.text ?? "";
+      }
+    } catch {}
+  }
+  return text;
 }
 
 describe("openai-sse: the 64-char tool-name codec, decoded", () => {
