@@ -335,7 +335,7 @@ test("the stored switch history drops a missing-day span after the day is read a
   s.seed(recent);
   s.writeCursor({ [item]: { from: recent + day, to: now } });
   s.writeTranscript(recent);
-  const history = () => readSwitchHistory(process.env, { now, days: 7, weights: null });
+  const history = () => readSwitchHistory(process.env, { now, days: 7 });
 
   expect(history()?.unknown).toEqual([{ from: recent, to: recent + day }]);
   expect(await s.reread()).toEqual([dateOf(recent)]);

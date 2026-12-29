@@ -1500,11 +1500,9 @@ function liveAccounts(deps: ClaudeBackendDeps): LiveAccounts {
     },
     async history(days) {
       const { readSwitchHistory } = await import("../../auth/accounts/switch-history.js");
-      const { claudeTokenWeights } = await import("../../auth/accounts/claude-token-weights.js");
       return readSwitchHistory(deps.env ?? process.env, {
         now: Date.now(),
         days,
-        weights: claudeTokenWeights(),
       });
     },
     async settle() {

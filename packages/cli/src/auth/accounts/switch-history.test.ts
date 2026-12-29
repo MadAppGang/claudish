@@ -4,12 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utcDay } from "./ledger/ledger-row.js";
 import { usageRawPath } from "./paths.js";
-import {
-  historyStart,
-  readSwitchHistory,
-  switchHistoryOf,
-  weightedTokens,
-} from "./switch-history.js";
+import { historyStart, readSwitchHistory, switchHistoryOf, tokensOf } from "./switch-history.js";
 import { _closeUsageStoresForTests } from "./usage-store/usage-store.js";
 
 const A = "aaaaaaaaaaaa";
@@ -18,7 +13,6 @@ const C = "cccccccccccc";
 const ITEM = "0123abcd";
 const NOW = new Date(2026, 11, 6, 15, 30).getTime();
 const HOUR = 3_600_000;
-const W = { input: 1, cacheRead: 0.1, cacheWrite: 1.25, cacheWrite1h: 2, output: 5 };
 
 const usage = (accountId: string, hour: number, source: "proxy" | "harness" = "proxy") => ({
   provider: "native-anthropic",
@@ -64,10 +58,9 @@ describe("the switch history", () => {
     expect(historyStart(NOW, 14)).toBe(new Date(2026, 10, 23).getTime());
   });
 
-  test("an hour's tokens are weighted as the model weighs them, once each without weights", () => {
+  test("an hour's tokens are counted once each, cache reads and writes too", () => {
     const u = usage(A, 0);
-    expect(weightedTokens(u, W)).toBe(100 + 100 + 30 * 1.25 + 10 * 2 + 100);
-    expect(weightedTokens(u, null)).toBe(100 + 1000 + 40 + 20);
+    expect(tokensOf(u)).toBe(100 + 1000 + 40 + 20);
   });
 
   test("both sources of one hour are one served cell; hours outside the span are left out", () => {
@@ -79,7 +72,6 @@ describe("the switch history", () => {
       outcomes: [],
       refusals: [],
       logins: [],
-      weights: null,
     });
     expect(out.served).toEqual([{ accountId: A, hour: h, tokens: 2 * 1160 }]);
   });
@@ -114,7 +106,6 @@ describe("the switch history", () => {
         login(t2, C, "switch"),
         login(t3, A),
       ],
-      weights: null,
     });
     expect(out.switches.map((s) => [s.at, s.from, s.to, s.cause])).toEqual([
       [t1 + 60_000, A, B, "limit"],
@@ -135,7 +126,6 @@ describe("the switch history", () => {
       outcomes: [],
       refusals: [],
       logins: [login(start - 2 * HOUR, A), login(start - HOUR, B), login(start + HOUR, B)],
-      weights: null,
     });
     expect(out.switches).toEqual([]);
   });
@@ -191,7 +181,7 @@ describe("read from the usage store", () => {
       cause: "switch",
     });
     append(t, outcome(t, A, B, { why: "threshold" }));
-    const h = readSwitchHistory(env, { now: NOW, days: 7, weights: null });
+    const h = readSwitchHistory(env, { now: NOW, days: 7 });
     expect(h?.served).toEqual([
       { accountId: A, hour: Math.floor((t - HOUR) / HOUR) * HOUR, tokens: 2 },
     ]);
