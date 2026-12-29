@@ -9,9 +9,11 @@
 import {
   BETWEEN_CALLS,
   BLOCK_END,
+  BLOCK_LINE,
   CALL_KEYS,
   CALL_TYPES,
   FUNCTION_END,
+  LANGUAGE,
   LINE_END,
   LINE_REST,
   SPACES,
@@ -21,6 +23,7 @@ import {
   WRAPPERS,
   WRAPPER_END,
   endOf,
+  endOfInline,
   endOfLine,
   isFirstOnLine,
   isWordless,
@@ -64,8 +67,89 @@ const SCALAR = /[^\s,{}[\]"]+/y;
 const INNER_KEYS = new Set(["function", "tool_call", "function_call"]);
 const MESSAGE_KEYS = new Set(["role", "content", "tool_calls", "function_call"]);
 
+const OTHER_LANGUAGE = /^[^\S\n]*(?!json\b|functools\[)[a-z]/i;
+
+/**
+ * The code in the text, where the reader passes over all calls: blocks of another language, and
+ * inline code that has its end on its line. The text is read once, as far as it is asked.
+ */
+class Code {
+  /** Up to here the marks are read. */
+  private readTo = 0;
+  /** The marks of the block that is open there, and whether it is one of another language. */
+  private fence = "";
+  private isOther = false;
+  /** The lengths of marks in this paragraph that have no partner yet. */
+  private readonly alone = new Set<number>();
+
+  /** Behind the code around this place, or undefined when there is none, or it is not sure yet. */
+  endAround(place: number, text: string): number | undefined {
+    while (this.readTo < place) {
+      if (this.fence) {
+        const end = this.endOfBlock(text);
+        if (end === undefined || end > place)
+          return this.isOther ? (end ?? text.length) : undefined;
+        this.fence = "";
+        this.readTo = end;
+        continue;
+      }
+      const mark = /`+|~{3,}|\n[^\S\n]*\n/.exec(text.slice(this.readTo, place));
+      if (!mark) this.readTo = place;
+      else if (mark[0][0] === "\n") {
+        this.alone.clear();
+        this.readTo += mark.index + mark[0].length - 1;
+      } else {
+        const end = this.passMark(text, this.readTo + mark.index, mark[0][0]);
+        if (end === undefined || end > place) return end;
+        this.readTo = end;
+      }
+    }
+    return undefined;
+  }
+
+  /** Behind this mark or its inline code. undefined: it needs more text. */
+  private passMark(text: string, start: number, mark: string): number | undefined {
+    let end = start;
+    while (text[end] === mark) end++;
+    if (end === text.length) return undefined;
+    const length = end - start;
+    if (length >= 3 && endOf(BLOCK_LINE, text, start) !== undefined) {
+      const lineEnd = text.indexOf("\n", end);
+      const rest = text.slice(end, lineEnd < 0 ? text.length : lineEnd);
+      const isInline = mark === "`" && rest.includes(mark);
+      const endsInline = this.alone.has(length) && !LANGUAGE.test(rest);
+      if (!isInline && lineEnd < 0) return undefined;
+      if (!isInline && !endsInline) {
+        this.fence = text.slice(start, end);
+        this.isOther = OTHER_LANGUAGE.test(rest);
+        return lineEnd;
+      }
+    }
+    if (mark !== "`") return end;
+    if (this.alone.has(length)) {
+      if (length < 3) this.alone.delete(length);
+      return end;
+    }
+    const inlineEnd = endOfInline(text, end, length);
+    if (inlineEnd === undefined && text.indexOf("\n", end) < 0) return undefined;
+    if (inlineEnd === text.length) return undefined;
+    if (inlineEnd === undefined) this.alone.add(length);
+    return inlineEnd ?? end;
+  }
+
+  /** Behind the line that ends the block, once that line has its own end. */
+  private endOfBlock(text: string): number | undefined {
+    const closing = new RegExp(`\\n(?:[^\\S\\n]|>)*${this.fence}+[^\\S\\n]*(?=\\n)`, "g");
+    closing.lastIndex = this.readTo;
+    if (closing.test(text)) return closing.lastIndex;
+    this.readTo = Math.max(this.readTo, text.lastIndexOf("\n"));
+    return undefined;
+  }
+}
+
 export class CallWatch {
   private text = "";
+  private readonly code = new Code();
   /** Up to here the client may get the text. */
   private sent = 0;
   /** Shorter than this it is not worth looking again. That keeps the time linear. */
@@ -86,11 +170,17 @@ export class CallWatch {
     if (text.length < this.nextLook) return this.sent;
     this.text = text;
     this.parameters = { from: 0, end: 0 };
-    const from = this.find(this.sent, (at, end) => {
+    const isCall = (at: number, end: number): boolean => {
       if (this.canRun(at, end)) return true;
       this.complete = end;
       return false;
-    });
+    };
+    let from = this.find(this.sent, isCall);
+    while (from < text.length) {
+      const codeEnd = this.code.endAround(from, text);
+      if (codeEnd === undefined) break;
+      from = this.find(codeEnd, isCall);
+    }
     // Spaces and control tokens before the first word may as well stand before a call.
     if (this.sent > 0 || !isWordless(text.slice(0, from))) this.sent = from;
     const waiting = text.length - this.sent;

@@ -799,7 +799,9 @@ the reader learns there is held too. It looks at one place after the other:
 - **It can still become a call:** it waits. This holds for one character (`<`, `{` at the start of a
   line) and for a call of any length.
 - **It can not:** it goes out at once. JSON at its first key that no call has, or at a name that is no
-  tool; a tag at the first word in it; a block at its language; words behind the call on its line.
+  tool; a tag at the first word in it; a block at its language; words behind the call on its line. The
+  same at a place in code (`Code`): inline code that has its end on its line, and a block of another
+  language, also while that is still open. In a JSON block, or one without a language, it waits.
 - **It is a complete call with its line:** the reader is asked. When it sees no call there, for
   example inside `<li>`, the text goes out. The reader gets only the text in front of the next
   beginning, because the first half of a call says nothing yet.

@@ -92,14 +92,14 @@ const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
 /** A fence with a language in front of the end begins another block. */
 export const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
 /** Where a block can begin: a mark of a list or a quote makes it a part of that. */
-const BLOCK_LINE =
+export const BLOCK_LINE =
   /(?<=(?:^|<parameter=[^<>\s]*>)(?:[^\S\n]|<[|｜][^|｜<>\n]{1,64}[|｜]>|[-*+>]|\d+[.)])*)/imy;
 /** A fence in the text of a call, with what stands behind it on the line. */
 const FENCE_LINE = /(?:^|>)[^\S\n]*(`{3,}|~{3,})([^\n]*)/gm;
 /** A fence that can end a block. */
 const BARE_FENCE = /(?:`{3,}|~{3,})[^\S\n]*(?:\n|$)/y;
 /** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
-const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
+export const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
 const ARGUMENT_KEYS = ["arguments", "input", "parameters", "tool_input"];
 /** In more brackets than this that hold no JSON, none is looked for. It keeps the time linear. */
@@ -586,7 +586,7 @@ function endsInBlock(call: string): boolean {
 }
 
 /** Behind the next marks of this length on the line. */
-function endOfInline(text: string, from: number, length: number): number | undefined {
+export function endOfInline(text: string, from: number, length: number): number | undefined {
   const marks = /`+|\n/g;
   marks.lastIndex = from;
   for (let found = marks.exec(text); found && found[0] !== "\n"; found = marks.exec(text)) {

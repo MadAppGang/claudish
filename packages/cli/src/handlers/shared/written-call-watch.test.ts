@@ -113,6 +113,39 @@ describe("text that can be no call goes out", () => {
       expect(waiting(`Hi\n${text}`, 1000)).toBe("");
     });
 
+  describe("the beginning of a call in code", () => {
+    const open = "<function=Bash><parameter=command>ls";
+    const P = "The timeout is 5 s, not 50 s. ".repeat(4);
+    const codes: [form: string, text: string][] = [
+      ["inline code", `The form is \`${open}\`. I`],
+      ["inline code, then prose", `The form is \`${open}\`.\n\n${P}`],
+      ["inline code with two marks", `The form is \`\`a \` ${open}\`\`. ${P}`],
+      ["inline code with JSON", `The form is \`<tool_call>{"name":\`.\n\n${P}`],
+      ["a table", `| Qwen | \`${open}\` |\n| x | \`<tool_call>\` |\n`],
+      ["inline code behind an odd mark", `A \` alone.\n\nThe form is \`${open}\`. ${P}`],
+      ["a block that is open", `${FENCE}ts\nconst re = /${open}`],
+      ["a block that has an end", `${FENCE}ts\nconst re = /${open}/;\n${FENCE}\n${P}`],
+      ["a call in a block", `${FENCE}ts\n${open}\n${FENCE}\n${P}`],
+      ["waves", `~~~py\n${open}\n${FENCE}\n~~~\n${P}`],
+      ["two blocks", `${FENCE}ts\n${open}\n${FENCE}\n\n${FENCE}js\n${open}\n`],
+    ];
+    for (const [form, text] of codes)
+      it(`goes out: ${form}`, () => {
+        for (const length of [1, 7, 1000]) expect(waiting(`Hi\n${text}`, length)).toBe("");
+      });
+    it("waits while the code can still be something else", () => {
+      const texts: [before: string, waits: string][] = [
+        ["The form is `", `${open} and`],
+        ["The form is `", `${open}\nand`],
+        [`${FENCE}ts\n${open}\n${FENCE}\n`, `${open}\n${P}`],
+        [`${FENCE}json\n${J}\n${FENCE}: `, `${T}\n${P}`],
+        ["The mark is ` here.\n`", `${open}\`${P}`],
+      ];
+      for (const [before, waits] of texts)
+        for (const length of [1, 7, 1000]) expect(waiting(before + waits, length)).toBe(waits);
+    });
+  });
+
   it("a call that turns out to be a part of something else", () => {
     expect(waiting(`<li>\n${T}\n`)).toBe(`${T}\n`);
     expect(waiting(`<li>\n${T}\n</li>${" x\n".repeat(20)}`)).toBe("");
