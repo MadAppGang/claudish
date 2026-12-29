@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.1] - 2026-12-29
+
+### Bug Fixes
+
+- return an error when a foreign model calls WebSearch *(adapters)* ([`3692a20`](https://github.com/MadAppGang/claudish/commit/3692a20db0249dfa74234fd020ccebad42381168))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.0([`b41209f`](https://github.com/MadAppGang/claudish/commit/b41209fab79351fc677d35a53c286f7e5c64a29e))
+
 ## [15.7.0] - 2026-12-29
 
 ### Documentation
