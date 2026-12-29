@@ -913,6 +913,20 @@ describe("a call or a block does not end what began before it", () => {
   ]);
 });
 
+describe("tags in any script enclose too", () => {
+  const dsml = (name: string, text: string) =>
+    `<｜DSML｜${name}>\n${text}\n</｜DSML｜${name.split(" ")[0]}>`;
+  eachIsText([
+    [
+      "DSML",
+      dsml('invoke name="Write"', dsml('parameter name="content" string="true"', `Example:\n${T}`)),
+    ],
+    ["DSML around JSON", dsml('parameter name="content"', `Example:\n${J}`)],
+    ["other letters", `<пример>\n${J}\n</пример>`],
+  ]);
+  eachRuns([["tokens with the wide bar", `<｜tool▁call▁begin｜>${J}<｜tool▁call▁end｜>`, [LS]]]);
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));

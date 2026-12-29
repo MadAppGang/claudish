@@ -59,7 +59,7 @@ const WRAPPER = "tool_calls?|function_calls?|tools|toolcall";
 /** The end of these, or of a part of a function. */
 const CLOSING = `</(?:function|parameter|${WRAPPER})>|\\[END_TOOL_REQUEST\\]`;
 /** What a chat template puts around calls is no word. */
-const TOKEN = "<\\|[^|<>\\n]{1,64}\\|>|</?s>|\\[TOOL_CALLS\\]";
+const TOKEN = "<[|｜][^|｜<>\\n]{1,64}[|｜]>|</?s>|\\[TOOL_CALLS\\]";
 const LINE_START = new RegExp(`(?<=^(?:[^\\S\\n]|${TOKEN})*)`, "my");
 /** A closing tag or a closing bracket too many is no word either. */
 const LINE_END = new RegExp(`[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|${CLOSING}|${TOKEN})*(?:\\n|$)`, "iy");
@@ -79,7 +79,7 @@ const BLOCK_START = /(`{3,}|~{3,})[^\S\n]*(?:json)?\s*/iy;
 /** A fence with a language in front of the end begins another block. */
 const BLOCK_END = /(`{3,}|~{3,})(?![`~]|[^\S\n]*[a-z])/iy;
 /** Where a block can begin: a mark of a list or a quote makes it a part of that. */
-const BLOCK_LINE = /(?<=^(?:[^\S\n]|<\|[^|<>\n]{1,64}\|>|[-*+>]|\d+[.)])*)/my;
+const BLOCK_LINE = /(?<=^(?:[^\S\n]|<[|｜][^|｜<>\n]{1,64}[|｜]>|[-*+>]|\d+[.)])*)/my;
 /** What stands behind a fence that opens a block. Behind one that ends it, words can follow. */
 const LANGUAGE = /^(?:\w[\w+-]*|\s*json)\s*$/i;
 
@@ -613,7 +613,7 @@ class Tags {
   ) {
     const openMarks = new OpenMarks<Tag>(parts);
     const all =
-      /<(\/?[a-z][\w:.-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->|\[(?:END_)?TOOL_REQUEST\]/gi;
+      /<(\/?[\p{L}_｜][\p{L}\p{N}_:.｜-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->|\[(?:END_)?TOOL_REQUEST\]/giu;
     const isWrapper = new RegExp(`^(?:${WRAPPER})$`);
     const isCallEnd = new RegExp(`^/(?:function|parameter|${WRAPPER})$`);
     for (const { 0: found, 1: word = found, 2: name, index: start } of text.matchAll(all)) {
