@@ -23,6 +23,7 @@ import type {
 } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
+import { endingRows } from "./login-renewal.js";
 import {
   type CellStyle,
   LOG_IN_AGAIN,
@@ -250,10 +251,10 @@ export async function selectAccount(
 
 /** An account as the auto-switch screen's prompts name it: the table's account name. */
 /**
- * The panel's view with each account whose row says `log in again` marked, as the selector
- * marks it: the view's accounts are in the order of `ids`.
+ * The panel's view with each account's login as its row has it: `log in again`, or when it ends
+ * while that is near. The view's accounts are in the order of `ids`.
  */
-function withRelogin(
+function withLogins(
   view: AllowanceView,
   ids: readonly string[],
   rows: ReadonlyMap<string, AccountRow>
@@ -261,11 +262,11 @@ function withRelogin(
   return {
     ...view,
     accounts: view.accounts.map((a, i) => {
-      const { relogin: _, ...rest } = a;
+      const { relogin: _relogin, loginEndsAt: _loginEndsAt, ...rest } = a;
       const id = ids[i];
-      return id !== undefined && rows.get(id)?.table.status === LOG_IN_AGAIN
-        ? { ...rest, relogin: true }
-        : rest;
+      const row = id === undefined ? undefined : rows.get(id);
+      if (row?.table.status === LOG_IN_AGAIN) return { ...rest, relogin: true };
+      return row?.loginEnds ? { ...rest, loginEndsAt: row.loginEnds.at } : rest;
     }),
   };
 }
@@ -321,15 +322,17 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           })
         : refreshed.rows.map(screenAccountOf);
       const event = refreshed.events[refreshed.events.length - 1];
+      const loginsEnding = endingRows(refreshed.rows).length > 0;
       return {
         kind: "frame",
         frame: {
-          view: lastView && lastIds ? withRelogin(lastView, lastIds, byId) : lastView,
+          view: lastView && lastIds ? withLogins(lastView, lastIds, byId) : lastView,
           accounts,
           follow: refreshed.follow,
           ...(event === undefined ? {} : { event }),
           ...(refreshed.alert ? { alert: refreshed.alert } : {}),
           ...(panel?.kind === "failed" ? { panelFailure: panel.reason } : {}),
+          ...(loginsEnding ? { loginsEnding: true as const } : {}),
           ...(refreshed.early ? { early: true as const } : {}),
           ...(refreshed.forecastWanted ? { forecastWanted: true as const } : {}),
           ...(lastView && lastAt !== null ? { forecastAt: lastAt } : {}),
@@ -383,6 +386,7 @@ export async function openAutoSwitch(input: {
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.pending === undefined ? {} : { pending: input.pending }),
     ...(input.add === true ? { add: true } : {}),
+    ...(endingRows(input.rows).length > 0 ? { loginsEnding: true } : {}),
   });
 }
 

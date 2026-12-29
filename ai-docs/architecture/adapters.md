@@ -519,6 +519,38 @@ same: `429 RESOURCE_EXHAUSTED` with no reason on the main request while a side r
   accepts the proxy with `HTTPS_PROXY` plus `SSL_CERT_FILE` pointing at the mitmproxy CA, and
   claudish with `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and `NO_PROXY=127.0.0.1,localhost`.
 
+## WebSearch is refused where nobody runs it (`handlers/web-search-refusal.ts`)
+
+The first step of `ComposedHandler.handle`, before the allowance flight, signing, hooks and stats.
+
+Claude Code does not run WebSearch itself. It sends a nested `POST /v1/messages` on the main model
+whose only tool is Anthropic's server tool `{type: "web_search_20250305", name: "web_search"}`.
+Anthropic's servers run it. A foreign upstream sees a function, answers with a call nobody executes,
+and the main model reads an empty result. What the main model got for each answer to that request,
+measured on Claude Code 2.1.358:
+
+| Answer to the nested request | What the main model reads | Marked as an error |
+|---|---|---|
+| `web_search_tool_result` with links | `Links: [...]` | no |
+| error block, code `unavailable` | `Web search error: unavailable`, "You MUST include the sources above" | no |
+| empty list | `No links found.` | no |
+| function call `web_search` (a foreign model) | a header with nothing under it | no |
+| HTTP 400 | `API Error: 400 <message>` | yes |
+| HTTP 500 | the message, "usually temporary — try again" | yes |
+
+- **Why 400.** It is the only answer marked as an error that does not invite a retry.
+- **What is refused.** A request whose ONLY tool is `web_search_<date>`, unless the route is native
+  (`isNativeRoute`) AND the request format is `anthropic-sse`. A Claude model behind an OpenAI-format
+  provider is refused, because its converter turns the server tool into a function. A foreign model
+  behind an Anthropic-format provider (Kimi) is refused: 11 of 11 recorded calls came back empty.
+  `NativeHandler` never reaches this step.
+- **What is not.** A request with `web_search` beside other tools is a client's main conversation,
+  and a 400 there would end it.
+- **Why the wording matters.** The hop decision and `TryInTurnHandler` read a 400 by its text. The
+  message must not match `isProtocolMismatch` (the word "endpoint" is enough), `isRetryableError`
+  or `hasQuotaExhaustionWording`, or a routing chain walks every hop and answers with a combined
+  error. `web-search-refusal.test.ts` runs the message through all of them.
+
 ## Stream Parsers
 Located in `handlers/shared/stream-parsers/`:
 - `openai-sse.ts` — OpenAI SSE → Claude SSE (used by most providers)

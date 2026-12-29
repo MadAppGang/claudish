@@ -3,8 +3,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AllowanceReport } from "../auth/accounts/allowance-report-schema.js";
+import { setKeychainTestDeps } from "../providers/keychain.js";
+
+function forbidden(): never {
+  throw new Error("unexpected Keychain access");
+}
 
 beforeEach(() => {
+  setKeychainTestDeps({
+    platform: () => "darwin",
+    run: forbidden,
+    runAsync: forbidden,
+    spawnAsync: forbidden,
+  });
   const home = mkdtempSync(join(tmpdir(), "claudish-reported-home-"));
   const accounts = mkdtempSync(join(tmpdir(), "claudish-reported-accounts-"));
   const keys = ["HOME", "CLAUDISH_ACCOUNTS_DIR", "CLAUDE_CONFIG_DIR", "USER", "TZ"] as const;
@@ -17,6 +28,7 @@ beforeEach(() => {
   delete process.env.USER;
   process.env.TZ = "UTC";
   onTestFinished(() => {
+    setKeychainTestDeps(null);
     for (const [index, key] of keys.entries()) {
       const value = previous[index];
       if (value === undefined) delete process.env[key];
@@ -141,7 +153,8 @@ test("pool rows display this Mac's tokens against a safe pace in them, the last 
   expect(lines.join("\n")).not.toContain("%");
   expect(week).toContain(TAG); // This report calls for two additional accounts.
   expect(day).not.toContain("pace needs");
-  expect(text.split(UNIT)).toHaveLength(2); // One legend produces two substrings.
+  expect(text).not.toContain(UNIT);
+  expect(lines.join("\n")).not.toContain(UNIT);
   expect(mac).toContain("8.2M tok/h"); // 8,200,000 / 1,000,000 = 8.2.
   expect(mac).not.toMatch(/[█░]|\bsafe\b/u);
   expect(mac).not.toMatch(VERDICT);
@@ -150,6 +163,13 @@ test("pool rows display this Mac's tokens against a safe pace in them, the last 
     (segment) => (typeof segment === "string" ? segment : segment.text).trim() !== ""
   );
   expect(ink.every((segment) => typeof segment !== "string" && segment.color === c.dim)).toBe(true);
+});
+
+test("without a safe pace the heading is SPEED alone and the legend is absent", async () => {
+  const { lines, all, pages, lineText } = await draw({ pool: { safe: null } });
+  expect(lines[0]).toBe("SPEED");
+  const rendered = [...all, ...pages.flatMap((page) => [...page.lines, ...(page.short ?? [])])];
+  expect(rendered.map(lineText).join("\n")).not.toContain(UNIT);
 });
 
 test("the last 2 hours' row is omitted when there is no short token rate", async () => {

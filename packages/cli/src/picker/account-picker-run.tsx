@@ -164,11 +164,11 @@ function selectorOpensScreen(choice: AccountPickerChoice): boolean {
 
 /**
  * The screen's answers that open the selector or the screen again at once. Ctrl+C leaves, and
- * `use` runs a switch first, which may run Claude Code's login in this terminal: keys are not
- * held across either.
+ * `use` runs a switch first, which may run Claude Code's login in this terminal, as `renew` does:
+ * keys are not held across any of them.
  */
 function screenOpensScreen(choice: AutoSwitchChoice): boolean {
-  return choice.kind !== "cancel" && choice.kind !== "use";
+  return choice.kind !== "cancel" && choice.kind !== "use" && choice.kind !== "renew";
 }
 
 export function runAccountPicker(

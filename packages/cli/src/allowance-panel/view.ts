@@ -39,6 +39,8 @@ export type AllowanceViewAccount = {
   binding?: AllowanceSpan | null;
   /** true when the account's login must be renewed before claudish can use it; absent when not known */
   relogin?: true;
+  /** when its login ends, epoch ms; set only once that is near or past */
+  loginEndsAt?: number;
   /**
    * how its size is known: its own readings, a same-plan account's, or assumed (the pool's typical
    * size; the screen says `size assumed`); absent when the forecast is in account fractions

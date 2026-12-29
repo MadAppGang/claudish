@@ -205,16 +205,17 @@ export function selectedFields(
 
 /**
  * The key hints, in order; `f` names what it does in the current state. `⏎` is left out while the
- * selected account is the one in use (`inUse`); `a` is offered with `add`.
+ * selected account is the one in use (`inUse`); `a` is offered with `add`, `l` with `loginsEnding`.
  */
 export function autoSwitchHints(
   follow: LiveFollowState | undefined,
   pinned = false,
   history = false,
-  o: { inUse?: boolean; add?: boolean } = {}
+  o: { inUse?: boolean; add?: boolean; loginsEnding?: boolean } = {}
 ) {
   return [
     { key: "↑↓", label: "account" },
+    ...(o.loginsEnding === true ? [{ key: "l", label: "log in again" }] : []),
     ...(o.inUse === true ? [] : [{ key: "⏎", label: "use now" }]),
     ...(o.add === true ? [{ key: "a", label: "add" }] : []),
     { key: "s", label: "usage threshold" },
@@ -371,6 +372,8 @@ export interface AutoSwitchScreenProps {
   noticeMs?: number;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
   add?: boolean;
+  /** Some login ends soon, before the first refresh: offers the `l` key (`{ kind: "renew" }`). */
+  loginsEnding?: boolean;
   onDone: (choice: AutoSwitchChoice) => void;
 }
 
@@ -481,6 +484,7 @@ export function AutoSwitchScreen({
   copy,
   noticeMs = NOTICE_MS,
   add = false,
+  loginsEnding: openingLoginsEnding,
   onDone: done,
 }: AutoSwitchScreenProps): ReactNode {
   const { width: termWidth, height: fullHeight } = useTerminalDimensions();
@@ -640,6 +644,7 @@ export function AutoSwitchScreen({
     return () => clearInterval(timer);
   }, [animating, animationMs]);
   const follow = frame ? frame.follow : openingFollow;
+  const loginsEnding = frame ? frame.loginsEnding : openingLoginsEnding;
   const [cursor, setCursor] = useState(() =>
     Math.max(
       0,
@@ -878,6 +883,10 @@ export function AutoSwitchScreen({
       onDone({ kind: "add" });
       return;
     }
+    if (name === "l" && plain(key) && loginsEnding === true) {
+      onDone({ kind: "renew" });
+      return;
+    }
     if (name === "t" && plain(key)) {
       setQuestion({ target: { scope: "all" }, window: "5h", draft: "" });
       return;
@@ -1022,6 +1031,7 @@ export function AutoSwitchScreen({
       : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined, {
           inUse: inUseAt(cursor),
           add,
+          loginsEnding: loginsEnding === true,
         });
   // The dialog keeps the width of the whole forecast, so switching tabs does not narrow it.
   const widest = Math.max(

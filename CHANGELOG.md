@@ -2,6 +2,41 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.2] - 2026-12-29
+
+### Bug Fixes
+
+- show "ends in 2d" in the row of each Claude login to renew *(accounts)* ([`b78ed48`](https://github.com/MadAppGang/claudish/commit/b78ed489f447400be3de22ca54ffccb7224a5620))
+- remove the "This Mac's tokens" line under SPEED *(allowance)* ([`5062280`](https://github.com/MadAppGang/claudish/commit/5062280decc75db49eadecf130a97a932886a719))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.1([`3aacd63`](https://github.com/MadAppGang/claudish/commit/3aacd6302bfd69a5c45901125ae8c23b3a835f3c))
+
+## [15.7.1] - 2026-12-29
+
+### Bug Fixes
+
+- return an error when a foreign model calls WebSearch *(adapters)* ([`3692a20`](https://github.com/MadAppGang/claudish/commit/3692a20db0249dfa74234fd020ccebad42381168))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.0([`b41209f`](https://github.com/MadAppGang/claudish/commit/b41209fab79351fc677d35a53c286f7e5c64a29e))
+
+## [15.7.0] - 2026-12-29
+
+### Documentation
+
+- update CHANGELOG.md for v15.6.3([`4af84ab`](https://github.com/MadAppGang/claudish/commit/4af84ab5e7f02b111b2c83e3f519c4f4afe46217))
+
+### New Features
+
+- warn before Claude logins end, renew them with --ending *(accounts)* ([`ce97a55`](https://github.com/MadAppGang/claudish/commit/ce97a55c621b0b76babb2afd61eb48d7d6ac19d4))
+
+### Refactoring
+
+- shorten the login end and login again texts *(accounts)* ([`c71020d`](https://github.com/MadAppGang/claudish/commit/c71020d87382bce9752b4ce4a7e7d5ac8e5db4a0))
+
 ## [15.6.3] - 2026-12-29
 
 ### Bug Fixes

@@ -17,6 +17,7 @@
  * | `usage` | newest `observedAt` wins |
  * | `exhaustedUntil` | `max(existing, incoming)` — a later reset is never walked back; a clear removes only marks it had SEEN |
  * | `loginAt` | `max(existing, incoming)`; evidence observed at or before it (`usage.observedAt`, a quota observation's `at`, an exhaustion mark's decision time `exhaustedAt`) is ignored, and a usage snapshot or exhaustion mark at or before it is removed, whichever reaches the file first |
+ * | `loginEndsAt` | `max(existing, incoming)`: a refresh never moves it, a new login makes it later; {@link StateStore.commitOwnership} replaces it when a login is adopted |
  * | `needsReauth` | set by the gate holder only, self-healing against its recorded baseline; a clear after a rotation removes only a failure recorded BELOW the new generation, and a self-heal clear only a mark about the material it saw replaced |
  * | `owner`, `heldItem`, `boundAccess`, `storedLoginVerified`, `handoff` | only {@link StateStore.commitOwnership}, never the overlay |
  * | `follow`, `lastFollow`, `followSuspended`, `followRefusals`, `switchCompletedAt`, `loginSavedAt`, `manualPick` | only {@link StateStore.commitFollow}, never the overlay |
@@ -150,6 +151,12 @@ export interface AccountState {
    * brings it back.
    */
   loginAt?: number;
+  /**
+   * Epoch ms the stored login ends: the vendor's end of its refresh token. A
+   * refresh keeps it; only a new browser login gives a later one. A date, never
+   * a secret, so the views read it here and not from the token store.
+   */
+  loginEndsAt?: number;
 }
 
 export interface ProviderState {
@@ -763,6 +770,7 @@ interface PendingAccount {
   exhausted?: { resetAt: number; estimated: boolean; at?: number };
   /** A login: see {@link AccountState.loginAt}. Applied BEFORE every other field. */
   loginAt?: number;
+  loginEndsAt?: number;
   quota?: Map<string, QuotaObservation>;
   successfulUsageAt?: number;
   needsReauth?:
@@ -813,6 +821,7 @@ function accountNode(
 /** Merge one account's pending marks into a document node, by the table in the header. */
 function mergeAccount(node: Record<string, unknown>, p: PendingAccount): void {
   mergeLoginAt(node, p);
+  mergeLoginEnds(node, p);
   mergeUsage(node, p);
   mergeExhaustion(node, p);
   mergeQuotaObservations(node, p);
@@ -853,6 +862,12 @@ function mergeLoginAt(node: Record<string, unknown>, p: PendingAccount): void {
     if (kept.length > 0) node.quotaObservations = Object.fromEntries(kept);
     else delete node.quotaObservations;
   }
+}
+
+/** `loginEndsAt`: the later of the two. */
+function mergeLoginEnds(node: Record<string, unknown>, p: PendingAccount): void {
+  if (p.loginEndsAt === undefined) return;
+  node.loginEndsAt = Math.max(numberOr(node.loginEndsAt, 0), p.loginEndsAt);
 }
 
 /** `usage`: newest `observedAt` wins, never one from before the login. `lastSeenAt`: the later of the two. */
@@ -1627,6 +1642,21 @@ export class StateStore {
       at: this.now(),
     });
     this.installFlushHook();
+  }
+
+  /**
+   * Keep when the account's login ends. `at` comes from a stored or an adopted
+   * login's fields, so anything but a finite number is ignored, and so is a date
+   * no later than the known one. No lock or I/O: the next write carries it.
+   * Returns true when there is something to write.
+   */
+  noteLoginEnds(ref: AccountRef, at: unknown): boolean {
+    if (typeof at !== "number" || !Number.isFinite(at)) return false;
+    if (numberOr(this.stateFor(ref).state.loginEndsAt, 0) >= at) return false;
+    this.pendingFor(ref).loginEndsAt = at;
+    this.touched();
+    this.installFlushHook();
+    return true;
   }
 
   /** A successful usage observation resets estimation only after its known reset. */
