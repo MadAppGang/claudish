@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -362,6 +362,41 @@ describe("start times from etime (timezone-free)", () => {
     expect(startedAt(row as PsRow, at - 95_447_000 + 1500)).toBe(true);
     expect(startedAt(row as PsRow, at - 95_447_000 + 2500)).toBe(false);
     expect(parsePsTable(fx.ps).every((r) => r.startMs === undefined)).toBe(true);
+  });
+
+  test("a ps that reads the table seconds after its spawn moves no start time", async () => {
+    const own = Date.now() - process.uptime() * 1000;
+    const row = (pid: number, startMs: number, nowMs: number): string => {
+      const s = Math.floor((nowMs - startMs) / 1000);
+      const etime = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      return `${pid} 1 ${pid} ${etime} Mon Oct 19 20:34:11 2026 /bin/x\n`;
+    };
+    const real = Date.now;
+    let late = 0;
+    // `own` lies at most seconds back, so the other process is one that started before it
+    const slowPs = (): string => {
+      late += 4_000;
+      return row(process.pid, own, Date.now()) + row(999_999, own - 60_000, Date.now());
+    };
+    const now = spyOn(Date, "now").mockImplementation(() => real() + late);
+    const prev = setPsSpawnForTest({
+      execFileSync: slowPs,
+      execFile: (_f, _a, _o, cb) => void queueMicrotask(() => cb(null, slowPs())),
+    });
+    try {
+      for (const table of [readProcessTable(), await readProcessTableAsync()]) {
+        const self = table?.find((r) => r.pid === process.pid) as PsRow;
+        const other = table?.find((r) => r.pid === 999_999) as PsRow;
+        expect(startedAt(self, own)).toBe(true);
+        expect(startedAt(other, own - 60_000)).toBe(true);
+        // a pid taken over later is still told apart, however slow the read was
+        expect(startedAt(other, own - 60_000 - 3_100)).toBe(false);
+        expect(startedAt(other, own - 60_000 + 3_100)).toBe(false);
+      }
+    } finally {
+      setPsSpawnForTest(prev);
+      now.mockRestore();
+    }
   });
 
   test("a real read carries this process's start within the tolerance", () => {

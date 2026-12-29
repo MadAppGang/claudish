@@ -38,7 +38,7 @@ export interface PsRow {
    */
   lstart: string;
   /**
-   * Start time in epoch ms: when `ps` was spawned minus its `etime` (whole seconds), so
+   * Start time in epoch ms: when `ps` took the table minus its `etime` (whole seconds), so
    * within about 1 s and independent of every timezone. Absent when the read carried no
    * `etime` column.
    */
@@ -191,6 +191,23 @@ export function processTableTrusted(rows: PsRow[]): boolean {
   return rows.some((r) => r.pid === process.pid);
 }
 
+/** When this process started, taken before a clock change or a sleep can part the two clocks. */
+const SELF_START_MS = Date.now() - process.uptime() * 1000;
+
+/**
+ * Moves every `startMs` from the spawn of `ps` to the moment it took the table. On a loaded
+ * machine that is seconds later (measured: 3 s at load 70), and a running process would read as
+ * another one that started earlier. The row of this process, whose start is known, says how much;
+ * it is never more than the whole read took.
+ */
+function correctStarts(rows: PsRow[], spawnedAtMs: number): PsRow[] {
+  const own = rows.find((r) => r.pid === process.pid)?.startMs;
+  if (own === undefined) return rows;
+  const late = Math.min(SELF_START_MS - own, Date.now() - spawnedAtMs);
+  if (late > 0) for (const r of rows) if (r.startMs !== undefined) r.startMs += late;
+  return rows;
+}
+
 /**
  * The table one `ps` run gives: its parsed stdout, or null when the run produced no output
  * or no trusted table (`processTableTrusted`). Both readers end here, so they agree on
@@ -199,7 +216,7 @@ export function processTableTrusted(rows: PsRow[]): boolean {
 function tableOf(stdout: string | null, spawnedAtMs: number): ProcessTable {
   if (stdout === null) return null;
   const rows = parsePsTable(stdout, spawnedAtMs);
-  return processTableTrusted(rows) ? rows : null;
+  return processTableTrusted(rows) ? correctStarts(rows, spawnedAtMs) : null;
 }
 
 /** The whole process table, synchronously (exit hooks, the sweep); null when unavailable. */
