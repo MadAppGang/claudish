@@ -12,12 +12,17 @@ import type { RawStreamTap } from "../../../hooks/raw.js";
 import { log } from "../../../logger.js";
 import { redactForClient } from "../../../redact.js";
 import {
+  type HeldPiece,
+  type RecoveredCalls,
   type ToolSchema,
-  extractToolCallsFromText,
-  hasExtractableFunctionTag,
+  createToolOf,
+  putCallsInPlace,
+  recoverCalls,
   validateAndRepairToolCall,
 } from "../tool-call-recovery.js";
 import { isWebSearchToolCall, warnWebSearchUnsupported } from "../web-search-detector.js";
+import { namesCall } from "../written-call-places.js";
+import { CallWatch } from "../written-call-watch.js";
 import { type BlockRef, createBlockWriter } from "./block-writer.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { sseDataPayload } from "./sse-line.js";
@@ -319,32 +324,109 @@ export function createStreamingResponseHandler(
           // allocates an index.
           const writer = createBlockWriter(send);
           const thinkSplitter = createThinkTagSplitter();
+          const toolOf = createToolOf(
+            toolSchemas?.map((t: any) => t?.name).filter((n: any): n is string => !!n),
+            // The model writes the encoded name. The allowlist is built from the
+            // client's originals, so an undecoded name is dropped in silence.
+            toolNameMap ? (name: string) => toolNameMap.get(name) ?? name : undefined
+          );
 
           /**
            * What the client has not got yet, in the order of the model: text that may
            * be the start of a call, and thinking that came after it. Thinking waits
-           * too, because the held text may still have to go out in front of it. Always
-           * empty once the provider has sent a call of its own.
+           * too, because the held text may still have to go out in front of it.
            */
-          let held: { kind: "text" | "thinking"; payload: string }[] = [];
+          let held: HeldPiece[] = [];
+          /** How much of `accumulatedText` is no longer held. */
+          let sentLength = 0;
+          const callWatch = new CallWatch(toolOf);
 
-          /** Send what is held. Without `withText` its text is (part of) a call, and is dropped. */
-          const releaseHeld = (withText: boolean): void => {
-            const pieces = held;
-            held = [];
-            for (const { kind, payload } of pieces) {
-              if (kind === "thinking") writer.append(writer.openThinking(), payload);
-              else if (withText) writer.append(writer.openText(), payload);
+          const hold = (kind: HeldPiece["kind"], payload: string): void => {
+            const last = held[held.length - 1];
+            if (last?.kind === kind) last.payload += payload;
+            else held.push({ kind, payload });
+          };
+
+          /** Send what is held up to this place in `accumulatedText`. */
+          const releaseHeld = (until: number): void => {
+            for (; held.length > 0; held.shift()) {
+              const { kind, payload } = held[0];
+              const part = kind === "text" ? payload.slice(0, until - sentLength) : payload;
+              if (part === "") return;
+              // Only what goes out counts as activity: while it waits, the client
+              // gets pings instead.
+              state.lastActivity = Date.now();
+              writer.append(kind === "text" ? writer.openText() : writer.openThinking(), part);
+              if (kind === "thinking") continue;
+              sentLength += part.length;
+              if (part.length < payload.length) {
+                held[0] = { kind, payload: payload.slice(part.length) };
+                return;
+              }
             }
+          };
+
+          /**
+           * Send all that is held, with these calls in the place of their text. Every
+           * `open…` closes whatever is open first, and takes the next index.
+           *
+           * Without the calls only the text of a complete call is left out. Words that
+           * follow an open value would be lost with it.
+           */
+          const sendHeld = (written: RecoveredCalls[], withCalls: boolean): void => {
+            const { length } = state.accumulatedText;
+            const places = withCalls ? written : written.filter(({ isOpen }) => !isOpen);
+            if (places.length === 0) {
+              releaseHeld(length);
+              return;
+            }
+            if (!withCalls)
+              log(`[Streaming] Left out the text of ${places.length} written call(s)`);
+            const pieces = putCallsInPlace(held, places, length);
+            held = [];
+            sentLength = length;
+            for (const piece of pieces) {
+              if (piece.kind !== "call") {
+                const isText = piece.kind === "text";
+                writer.append(isText ? writer.openText() : writer.openThinking(), piece.payload);
+              } else if (withCalls) {
+                const { name, arguments: args } = piece.call;
+                const toolIdx = writer.reserve();
+                const toolId = `tool_${Date.now()}_${toolIdx}`;
+                const ref = writer.openTool({ id: toolId, name, index: toolIdx });
+                writer.append(ref, JSON.stringify(args));
+                writer.close(ref);
+              }
+            }
+          };
+
+          /** The calls in the text that is held. Text that the client has is never a call. */
+          const readHeldCalls = (): RecoveredCalls[] =>
+            // The `<function=NAME><parameter=P>` envelope carries no types, so every
+            // value arrives as a string. The schemas are what turn `"5"` back into 5
+            // and `"true"` into true.
+            recoverCalls(
+              state.accumulatedText,
+              toolOf,
+              toolSchemas as ToolSchema[] | undefined
+            ).filter(({ start }) => start >= sentLength);
+
+          /**
+           * What is held when the provider sends a call of its own: all of it goes out,
+           * but for the text of complete calls.
+           */
+          const dropHeldCalls = (): void => {
+            if (held.length === 0) return;
+            sendHeld(readHeldCalls(), false);
+            sentLength = state.accumulatedText.length;
+            callWatch.skip(sentLength);
           };
 
           const emitThinking = (thinking: string): void => {
             if (held.length > 0) {
-              held.push({ kind: "thinking", payload: thinking });
+              hold("thinking", thinking);
               return;
             }
-            // Only thinking that goes out counts as activity: while it waits, the
-            // client gets pings instead.
             state.lastActivity = Date.now();
             writer.append(writer.openThinking(), thinking);
           };
@@ -362,39 +444,11 @@ export function createStreamingResponseHandler(
             if (thinking) emitThinking(thinking);
             if (!text) return;
 
-            // Accumulate text for potential tool call extraction
+            // A call that the model writes into its text is read at the end of the
+            // turn. The text it can begin with waits until then.
             state.accumulatedText += text;
-
-            // Check if text contains STRUCTURED tool call patterns that we should hold back
-            // Only hold back for patterns we can actually parse (XML, JSON)
-            const hasStructuredToolPattern =
-              // Qwen XML-style: <function=ToolName>. Same shape the
-              // extractor accepts, so text does not wait for a call the
-              // extractor could never read.
-              hasExtractableFunctionTag(state.accumulatedText) ||
-              // JSON tool call in text: {"name": "Task", "arguments":
-              /\{\s*"(?:name|tool)"\s*:\s*"(?:Task|Read|Write|Edit|Bash|Grep|Glob)"/i.test(
-                state.accumulatedText
-              ) ||
-              // XML tool_call tags: <tool_call>
-              /<tool_call>/.test(state.accumulatedText);
-
-            // Only hold back if we have a structured pattern AND haven't accumulated too much
-            // (if we've accumulated > 1000 chars without a complete pattern, release the text)
-            const shouldHoldBack = hasStructuredToolPattern && state.accumulatedText.length < 1000;
-
-            if (shouldHoldBack) {
-              log(
-                `[Streaming] Text held back (structured tool pattern): ${state.accumulatedText.length} chars accumulated`
-              );
-              // Beside a call of the provider's own no text is read as a call, and
-              // text that looks like one is dropped.
-              if (state.tools.size === 0) held.push({ kind: "text", payload: text });
-              return;
-            }
-
-            releaseHeld(true);
-            writer.append(writer.openText(), text);
+            hold("text", text);
+            releaseHeld(callWatch.release(state.accumulatedText));
           };
 
           send("message_start", {
@@ -523,21 +577,9 @@ export function createStreamingResponseHandler(
               // just did, it can only ADD calls, never repair one. Ungated, a turn
               // holding one real call plus prose mentioning a function tag dispatched
               // two tool_use blocks, and both were recorded.
+              const written = readHeldCalls();
               const textToolCalls =
-                state.tools.size > 0
-                  ? []
-                  : extractToolCallsFromText(
-                      state.accumulatedText,
-                      toolSchemas?.map((t: any) => t?.name).filter((n: any): n is string => !!n),
-                      // The `<function=NAME><parameter=P>` envelope carries no
-                      // types, so every value arrives as a string. The schemas are
-                      // what turn `"5"` back into 5 and `"true"` into true.
-                      toolSchemas as ToolSchema[] | undefined,
-                      // Recovery reads the name the MODEL wrote, which is the
-                      // encoded one. The allowlist is built from the client's
-                      // originals, so an undecoded name is dropped in silence.
-                      toolNameMap ? (name: string) => toolNameMap.get(name) ?? name : undefined
-                    );
+                state.tools.size > 0 ? [] : written.flatMap(({ calls }) => calls);
               if (state.tools.size > 0 && state.accumulatedText.length > 0) {
                 log(
                   `[Streaming] Skipping text-based tool extraction: ${state.tools.size} structured tool call(s) already present`
@@ -571,7 +613,12 @@ export function createStreamingResponseHandler(
                 Array.from(state.tools.values()).some(
                   (t) => !t.closed && (t.started || t.buffered)
                 ) ||
-                textToolCalls.length > 0;
+                textToolCalls.length > 0 ||
+                // A call that was cut off, or that cannot be read clearly, may as well
+                // be one the model meant.
+                (state.finishReason === null &&
+                  state.tools.size === 0 &&
+                  namesCall(state.accumulatedText, toolOf));
 
               /**
                * `success`  — the provider said how it finished, or produced nothing.
@@ -607,11 +654,6 @@ export function createStreamingResponseHandler(
               // measurement covers.
               const emitToolCalls = ending !== "failure";
 
-              // No call came of the held text, so it is the model's words, also in
-              // front of an error. The text of a call is not, even when the call
-              // itself is suppressed.
-              releaseHeld(textToolCalls.length === 0);
-
               if (textToolCalls.length > 0 && !emitToolCalls) {
                 log(
                   `[Streaming] Suppressing ${textToolCalls.length} text-recovered tool call(s): the turn ended in failure`
@@ -620,18 +662,12 @@ export function createStreamingResponseHandler(
                 log(
                   `[Streaming] Found ${textToolCalls.length} text-based tool call(s), converting to structured format`
                 );
-
-                // Send each extracted tool call as a proper tool_use block.
-                // `openTool` closes whatever is open first, which is where the
-                // hand-written "close any open text block" used to live.
-                for (const tc of textToolCalls) {
-                  const toolIdx = writer.reserve();
-                  const toolId = `tool_${Date.now()}_${toolIdx}`;
-                  const ref = writer.openTool({ id: toolId, name: tc.name, index: toolIdx });
-                  writer.append(ref, JSON.stringify(tc.arguments));
-                  writer.close(ref);
-                }
               }
+
+              // Held text that no call came of is the model's words, also in front of
+              // an error. The text of a call is not, even when the call itself does
+              // not run: then only the words around it go out.
+              sendHeld(written, emitToolCalls && textToolCalls.length > 0);
 
               // Whatever is still open — thinking, text, or a tool — closes here.
               // This replaces the hand-written reasoning-then-text pair, which could
@@ -951,7 +987,6 @@ export function createStreamingResponseHandler(
                       `[Streaming] Text chunk: "${txt.substring(0, 30).replace(/\n/g, "\\n")}" (${txt.length} chars)`
                     );
                     if (txt) {
-                      state.lastActivity = Date.now();
                       // The thinking block is NOT closed here any more: it closes
                       // when `writer.openText()` actually runs below. A chunk that
                       // the adapter empties, or that is held back pending a tool
@@ -964,14 +999,10 @@ export function createStreamingResponseHandler(
 
                       // An adapter emptying a chunk is LEGITIMATE on this path, so
                       // there is deliberately no "non-empty in, non-empty out" guard
-                      // here — unlike gemini-sse.ts, which has one. Two adapters
-                      // return "" by design:
-                      //   • QwenModelDialect — the chunk was entirely chat-template
-                      //     special tokens (`<|im_start|>` &c.); passing the original
-                      //     through would leak them to the user.
-                      //   • GrokModelDialect — it is buffering a `<xai:function_call>`
-                      //     XML block split across chunks; passing the original
-                      //     through would emit half a tool call as visible text.
+                      // here — unlike gemini-sse.ts, which has one. QwenModelDialect
+                      // returns "" by design when the chunk was entirely chat-template
+                      // special tokens (`<|im_start|>` &c.); passing the original
+                      // through would leak them to the user.
                       // Per-chunk emptiness is therefore not evidence of loss here.
                       // What WOULD be a bug is a whole turn arriving empty; that is
                       // caught at the turn level by the probe and by stop_reason.
@@ -1011,7 +1042,7 @@ export function createStreamingResponseHandler(
                           const restoredName = toolNameMap?.get(accumulatedName) || accumulatedName;
                           if (!t) {
                             // Before the index is reserved: held thinking came first.
-                            releaseHeld(false);
+                            dropHeldCalls();
                             // The hand-written "close thinking, then close text"
                             // pair that used to stand here is `openTool`'s job now.
                             t = {

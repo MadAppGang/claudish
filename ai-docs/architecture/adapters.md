@@ -674,54 +674,167 @@ that to 3/3.
 
 ## Text-based tool recovery is a fallback, and it is load-bearing on the busiest wire
 
-`openai-sse.ts` calls `extractToolCallsFromText` (`handlers/shared/tool-call-recovery.ts`)
+`openai-sse.ts` calls `recoverCalls` (`handlers/shared/tool-call-recovery.ts`)
 at finalization. That function reads tags and JSON calls out of assistant TEXT, for local models
-that cannot emit structured `tool_calls` at all. It is the only production caller, so this
-path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen, OpenRouter, LiteLLM.
+that cannot emit structured `tool_calls` at all. `extractToolCallsFromText` is the same without the
+places, and `validateAndRepairToolCall` uses it to look in the text for the arguments of a
+structured call that came broken. So this path is exactly the `openai-sse` provider list: GLM, Kimi, Grok, DeepSeek, Qwen,
+OpenRouter, LiteLLM.
 
-Five properties are not obvious from the source and each one shipped as a defect
+Six properties are not obvious from the source and each one shipped as a defect
 (1 to 3 in v7.68.0, `ai-docs/reports/grok-tool-name-mangling-20260827.md`):
 
 1. **It must not run when the model already emitted a structured call.** Recovery can only
    ADD calls, never repair one. Ungated, a turn holding one real call plus prose mentioning
    a function tag dispatched TWO `tool_use` blocks. The gate is `state.tools.size > 0`.
-2. **Every pattern needs the allowlist.** The function stacks several patterns, and the
-   allowlist is the request's own advertised tool list, applied once to what all of them read.
-   A guard inside one pattern reads like a function-wide filter and leaves the others open.
-3. **A tool name is an identifier, and nothing else may occupy that slot.** Pattern 0 matched
+2. **Every form needs the allowlist.** It is the request's own advertised tool list, and the reader
+   gets it as `toolOf`, the only way from a written name to a tool. There were several patterns once,
+   and a guard inside one of them read like a function-wide filter and left the others open.
+3. **A tool name is an identifier, and nothing else may occupy that slot.** A pattern matched
    `<function=([^>]+)>`, which accepts every character except `>`. A `<function=` opened in
    prose swallowed everything up to the next `>`, so parameter names and ARGUMENT VALUES
    became the tool name. `TOOL_NAME_SHAPE` (`adapters/tool-name-utils.ts`) is the one
-   definition; `hasExtractableFunctionTag` exists so the parser's text hold-back test cannot
-   drift from what the extractor accepts.
-4. **One place in the text is one call, however many patterns match it.** The patterns overlap:
-   JSON in `<tool_call>` or in a code block is also a bare JSON call, so it was sent, and run,
-   twice. `keepOneCallPerPlace` compares the SPANS of the readings and never name and arguments,
-   because a model may write the same call twice on purpose. Of two readings of one place the
-   more exact stays: one with arguments before one without, then the outer one. It runs after the
-   allowlist, so an unadvertised reading cannot hide a real call. A new pattern must record its
-   span (`placeOf`).
+   definition, and the hold-back asks the same `toolOf` as the reader.
+4. **One place in the text is one call.** JSON in `<tool_call>` or in a code block is also a bare JSON
+   call. With one pattern for each form it was sent, and run, twice. One reader now goes through the
+   text once and continues behind each call. Never compare name and arguments instead: a model may
+   write the same call twice on purpose.
 5. **A sentence that names a tool is never a call.** Only a tag or a JSON object is. A rule that
    read "use the X tool with a=b" as a call ran `Bash {"command":"reboot"}` for "Do not use the
    Bash tool with command=reboot because it is dangerous.": the words of a warning and of an
    intent are the same. No narrower sentence rule separates them, so there is none.
+6. **A tag or a JSON object is a call only when it stands apart.** "Never send
+   `{"name":"Bash","arguments":{"command":"reboot"}}`, it restarts the machine." ran `Bash`, and so
+   did a call in a JSON plan and an example in a `js` block. See the next section.
 
-**The hold-back (`emitSplitContent`, `releaseHeld` in `openai-sse.ts`).** From the chunk in which
-the text so far matches the start of a call (`<function=NAME>`, `<tool_call>`, `{"name":"Bash"` and
-the like), text waits, so a call never shows as text and then runs. What became of the wait
-decides what the client gets:
+### Where a call may stand (`written-call-places.ts`)
+
+`placesOfCalls` goes through the text once and returns the calls that run, each with its place and its
+arguments. In doubt it is text, and the client gets all of it.
+
+| Form | A call when |
+|---|---|
+| JSON without tags | it has its lines to itself, or shares them only with other calls. A comma also joins over a line end |
+| `<tool_call>` or `<function=NAME>` | nothing but closing tags stands behind it on its line. Words may stand before it |
+| a function whose value has no closing tag | it also begins its line, because the value goes on over words and line ends. It ends at the next `<tool_call>` or `<function=` that begins a line, whether that one runs or not |
+| `<function=NAME>` with no parameters and no closing tag | it has its line to itself, and no other form follows it |
+| a code block | its fence begins a line, its language is `json` or missing, and it holds nothing but calls. Three or more backticks or `~~~` |
+| anything in inline code | never. A mark without a partner in its paragraph is no code |
+| an object with nothing but `tool_calls` or `function_call`, and at most a `role` and an empty `content` | all in it are calls, and it stands as JSON without tags |
+| the definition of a tool (a schema as `parameters`, or a `description` without `arguments` or `input`) | never. In a block or without tags a `description` always makes text |
+
+**What encloses a call, so that it is a part of that:**
+
+- `{` or `[` with its partner, whatever stands between them: a plan, a list with a comment, code.
+  A list of nothing but calls is still calls.
+- `{` or `[` without a partner: up to the next empty line, for JSON that was cut off. With words
+  before it on its line, like "a range [0, 10)", up to the end of that line.
+- a tag with its closing tag, and `<!-- -->`: `<invoke>`, `<arg_value>`, `<example>`,
+  `<function=other>`. A name can have letters of any script and the wide bar: `<｜DSML｜invoke>`.
+  A tag without its end encloses nothing, but for a `<function…>` or `<tool_call>` that begins its
+  line and is no call: up to the next empty line.
+- a block behind a list or quote mark, or of another language.
+
+**Partners** are looked for in one kind of text only. A complete call, complete JSON and a code block
+are parts of their own (`findParts`), and a mark in one is never the partner of a mark outside. So
+"I add one more <li>" does not reach into an Edit of HTML, and a `</div>` in a block does not hide
+the start of that block. What really stands around a call closes behind it. A quote begins a string
+only in an open bracket: `5"` in front of a call hides nothing.
+
+**What only says that calls follow**, when nothing but calls is in it: `<tool_call>`,
+`<tool_calls>`, `<function_call>`, `<function_calls>`, `<tools>`, `<TOOLCALL>` (Nemotron),
+`[TOOL_REQUEST]…[END_TOOL_REQUEST]` (LM Studio) and `functools[…]` (Phi-4-mini). They stand as tags
+do. `<|…|>`, also with the wide bar, `<s>`, `</s>`, `[TOOL_CALLS]` and one closing bracket too many
+are no words. A ";" is one.
+
+**Arguments.** JSON ends at the partner of its bracket. A value in tags ends at the closing tag that
+the next tag of the function follows, so `</parameter>` in front of words is a part of the value. The
+last value may end at `</function>` when nothing follows on that line. JSON in a function tag is its
+arguments, or a call when it has the form of one. JSON that cannot be read makes the call text, never
+a call with `{}`. When one more `<parameter=` follows `</function>`, the end is not clear, and it is
+text: a command that writes `</parameter></function>` into a file would be cut in half. The same holds
+when a code block is still open where the call ends and a fence follows behind it: the end was an
+example in that block. A block without an end stops where a function ends that began before it.
+
+A value without its own closing tag goes on over a `</tool_call>` that was never opened when words
+follow that, up to the next call or the end of the text. When one more closing tag follows, the end is
+not clear, and it is text. The same holds behind a value that a `</tool_call>` with its partner ends.
+
+**The time is linear** for repeated marks, up to about half a second for 400 KB. Only backticks in runs of
+always another length grow faster, 0.14 s for 400 KB. The partners of all brackets and all tags are
+found twice for the text (`endsOfBrackets`, `Tags`): once to find the parts, once within them. A new
+question about what follows must use these tables: a search from each mark to the end of the text is
+quadratic, and a model that repeats one half call reaches that.
+
+**What it does not catch.** The words alone cannot settle these, or it is too rare to pay for:
+
+- A warning on one line and the call alone on the next line is a call.
+- A function on its own line whose value has no closing tag runs, with the words behind it in the
+  value.
+- Round brackets enclose nothing: `plan(` on the line above a call does not stop it.
+- In a ```` ```md ```` block an inner fence of the same length without a language ends the block, as in
+  CommonMark, so an example behind it runs. And a call behind the whole can count as inside a block,
+  because the last fence opens a new one.
+- Three backticks behind words open no block. A call on the next line runs when no other three
+  backticks follow in the paragraph.
+- Unknown keys beside a call are allowed in `<tool_call>`, `<TOOLCALL>`, `[TOOL_REQUEST]` and
+  `functools`, and make text of the same JSON in a code block or without tags.
+- With a `</tool_call>` in such a value that the tag around the call pairs with, and no more closing
+  tag behind it, the value ends there: the words behind it are shown.
+- An example in the last value of a function without closing tags runs, when it begins a line:
+  `<function=Write><parameter=content>Doc⏎<tool_call>…` is a Write of "Doc" and a call.
+- Calls without closing tags that are text, though their arguments can be guessed: one behind an
+  unknown function (`<function=nope><parameter=x>y⏎<function=Read>…`), two whose values each have
+  an odd backtick, and one with the first value open and the last one closed.
+- A value that writes the tags of its own function where they could end it: with
+  `</parameter>⏎<parameter=x>` in it the call runs with one parameter more, and with one `</function>`
+  too many in front of an example the example runs.
+- An example in the last value of a function that has `</function>` but no `</parameter>` runs when a
+  code block in that value is still open there. With the block closed, none of 24,526 such texts ran
+  one. To count each `</function>` as the end of that function stops complete calls instead.
+- `<tool_use>`, `<tool-call>`, `<tool>`, `<tool_request>` and `[TOOL_CALL]` enclose a call as any
+  other tag does, so it is text.
+- A closing tag or bracket in front of JSON on its line is a word, so `</li>{"name":…}` is text.
+- A call can run when the answer comes in one piece, and be shown and not run when it comes in small
+  pieces, or the other way round: 3 of 116,000 random texts, with fences or `functools[` around broken
+  tags. The client gets the whole text then.
+- A string in JSON ends on its line. JSON with raw line ends in a string counts the brackets in it.
+
+**The hold-back (`CallWatch` in `written-call-watch.ts`, `releaseHeld` in `openai-sse.ts`).** The
+client must never get the text of a call that runs, and all other text soon. For each new piece
+`CallWatch.release` says up to where the text can go out. Its table of beginnings is built from the
+names, keys and marks of the reader (`WRAPPERS`, `CALL_KEYS`, `CALL_TYPES`, `TOKEN`), so a form that
+the reader learns there is held too. It looks at one place after the other:
+
+- **It can still become a call:** it waits. This holds for one character (`<`, `{` at the start of a
+  line) and for a call of any length.
+- **It can not:** it goes out at once. JSON at its first key that no call has, or at a name that is no
+  tool; a tag at the first word in it; a block at its language; words behind the call on its line. The
+  same at a place in code (`Code`): inline code that has its end on its line, and a block of another
+  language, also while that is still open. In a JSON block, or one without a language, it waits.
+- **It is a complete call with its line:** the reader is asked. When it sees no call there, for
+  example inside `<li>`, the text goes out. The reader gets only the text in front of the next
+  beginning, because the first half of a call says nothing yet.
+
+The reader and the watch go again over a text only when it is an eighth longer, so the time stays
+linear. A call whose text the client already has does not run: `readHeldCalls` leaves it out. Without
+that, a gap in the watch would show a call and run it.
 
 | The turn | Held text |
 |---|---|
 | no call read from the text and none from the provider, whatever the ending | sent in front of the ending; for a failure, in front of the `error` event |
-| the text reaches 1000 characters | sent with the new piece, and nothing waits any more. A call that is still read at the end was then also shown as text |
-| a call read from the text, also one that a failed ending suppresses | dropped, with the words around the call |
-| the provider sends a call of its own | dropped |
+| a call read from the text | the words and the thinking around the calls are sent in the order of the model (`putCallsInPlace`), each block with its own index. The text of a call is left out, and so are spaces, commas, closing tags and control tokens between calls. A failed ending sends the words and suppresses the calls |
+| the provider sends a call of its own | all of it is sent in front of that call, but for the text of complete written calls, which is dropped and named in the debug log. A call that has only begun, or whose last value nothing closes, is sent as text: words that follow it would be lost with it. None of them runs |
 
 Held text used to be dropped in every row, so "Models write <tool_call> around JSON." arrived as
-"Models write ". Thinking that arrives while text is held waits behind it: the text may still have
-to go out first, and a block cannot be inserted before one that is already on the wire. It does not
-count as activity, so the client gets pings meanwhile. It is never dropped.
+"Models write ", and a second call that does not run left no trace beside one that does. Thinking
+that arrives while text is held waits behind it: the text may still have to go out first, and a block
+cannot be inserted before one that is already on the wire. Nothing that waits counts as activity, so
+the client gets pings meanwhile. Thinking is never dropped.
+
+**A stream that ends without a `finish_reason`** is an `error` event, on which Claude Code asks again,
+when the text names a tool of the client in `<function=NAME>` or in complete JSON (`namesCall`). The
+call may have been cut off. Other prose ends as `max_tokens`.
 
 `TokenTracker.recordToolUse` re-checks the shape and buckets a failure under `malformed`.
 The map is written to `stats/*.json` and printed in the session summary, neither of which is

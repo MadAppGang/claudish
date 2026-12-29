@@ -101,6 +101,8 @@ async function scratch() {
   const { buildResponseRow, parseLedgerRow } = await import("../ledger/ledger-row.js");
   const { hourlyMark } = await import("../ledger/hourly-mark.js");
   writer._resetLedgerWriterForTests();
+  // A service that another file started in this process can still count a request as running.
+  writer.setLedgerIdleProbe(null);
   rereader._forgetFailedRereadsForTests();
 
   const env = { ...process.env };

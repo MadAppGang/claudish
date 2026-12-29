@@ -23,7 +23,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hourlyMark } from "../ledger/hourly-mark.js";
 import { buildItemLoginRow } from "../ledger/ledger-row.js";
-import { RAW_DAY_MAX_BYTES, compactUsageLedgerAsync } from "../ledger/ledger-writer.js";
+import {
+  RAW_DAY_MAX_BYTES,
+  compactUsageLedgerAsync,
+  setLedgerIdleProbe,
+} from "../ledger/ledger-writer.js";
 import { harnessCursorPath, harnessFeedLockPath, usageRawDir, usageRawPath } from "../paths.js";
 import { _closeUsageStoresForTests } from "../usage-store/usage-store.js";
 import { feedHarnessUsage, harnessFeed, readIntervals } from "./feeder.js";
@@ -39,6 +43,8 @@ let projects: string;
 let env: NodeJS.ProcessEnv;
 
 beforeEach(() => {
+  // A service that another file started in this process can still count a request as running.
+  setLedgerIdleProbe(null);
   scratch = mkdtempSync(join(tmpdir(), "harness-incomplete-"));
   projects = join(scratch, "claude", "projects");
   env = { HOME: scratch, CLAUDISH_ACCOUNTS_DIR: join(scratch, "accounts") };
