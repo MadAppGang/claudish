@@ -108,7 +108,13 @@ import { currentEffortRecommendations } from "./providers/effort-recommendations
 import { ensureEndpointsRegistered } from "./providers/endpoint-registration.js";
 import { OPENROUTER_MODELS_URL, fetchGatewayModels } from "./providers/gateway-models-list.js";
 import { compareByReleaseDateDesc } from "./providers/model-ordering.js";
-import { isLocalProviderName, parseModelChain, parseModelSpec } from "./providers/model-parser.js";
+import {
+  isLocalProviderName,
+  modelSpecForMessage,
+  modelSpecNamesRawUrl,
+  parseModelChain,
+  parseModelSpec,
+} from "./providers/model-parser.js";
 import {
   claudeSubscriptionInner,
   claudeSubscriptionSpecRefusal,
@@ -357,7 +363,7 @@ async function getProxy(): Promise<ProxyServer> {
       false, // not monitor mode
       undefined, // no Anthropic key: a bare Claude name never reaches this proxy
       undefined, // no model map
-      // Each tool checks the model before it asks this proxy.
+      // run_prompt has checked the model before it asks (`modelChoiceProblems`).
       {
         quiet: true,
         hostMode: "mcp",
@@ -1049,6 +1055,8 @@ export interface ModelChoiceProblem {
   kind: "unknown_model" | "not_recommended";
   /** Recommended ids of the same family or vendor, newest first. */
   matching: string[];
+  /** True for a web address; `spec` then shows its origin only. */
+  address?: boolean;
 }
 
 /**
@@ -1084,18 +1092,28 @@ function bareNameVerdict(
  * `pairs` holds each spec as the caller wrote it and as it will run (provider
  * removed). Never refused: a model the user named (`required`), an explicit
  * `provider@`, a chain, a native Claude name, a name a user routing rule routes or
- * an account's dynamic models catalog carries, and anything at all when no
+ * an account's dynamic models catalog carries, and any name at all when no
  * recommended list exists.
+ *
+ * A web address the user did not name is always refused: the caller would choose the
+ * host the prompt goes to. It is shown by its origin only.
  */
 export function modelChoiceProblems(
   pairs: ReadonlyArray<{ given: string; spec: string }>,
   required: ReadonlySet<string>,
   facts: ModelChoiceFacts = liveModelChoiceFacts()
 ): ModelChoiceProblem[] {
+  const problems: ModelChoiceProblem[] = pairs
+    .filter(({ given }) => !required.has(given) && modelSpecNamesRawUrl(given))
+    .map(({ given }) => ({
+      spec: modelSpecForMessage(given),
+      kind: "unknown_model",
+      matching: [],
+      address: true,
+    }));
   const recommended = facts.recommended;
-  if (!recommended) return [];
+  if (!recommended) return problems;
   const ids = new Set(recommended.map((m) => m.id));
-  const problems: ModelChoiceProblem[] = [];
   for (const { given, spec } of pairs) {
     if (required.has(given)) continue;
     const verdict = bareNameVerdict(spec, ids, facts);
@@ -1178,11 +1196,18 @@ function modelChoiceResult(
   recommended: readonly RecommendedModelEntry[],
   how: string
 ): { content: Array<{ type: "text"; text: string }>; isError: true } {
-  const unknown = problems.filter((p) => p.kind === "unknown_model");
+  const addresses = problems.filter((p) => p.address);
+  const unknown = problems.filter((p) => p.kind === "unknown_model" && !p.address);
   const old = problems.filter((p) => p.kind === "not_recommended");
   const lines = [
-    `${unknown.length > 0 ? "unknown_model" : "not_recommended"}: nothing was started.`,
+    `${unknown.length + addresses.length > 0 ? "unknown_model" : "not_recommended"}: nothing was started.`,
   ];
+  if (addresses.length > 0) {
+    lines.push(
+      `A web address, not a model the user is known to have named: ${addresses.map((p) => p.spec).join(", ")}. ` +
+        `Pick a recommended model. If the user named this exact address, call again ${how}.`
+    );
+  }
   if (unknown.length > 0) {
     lines.push(
       `Not a model id: ${unknown.map((p) => JSON.stringify(p.spec)).join(", ")}. ` +
@@ -1197,7 +1222,9 @@ function modelChoiceResult(
         `of them. If the user named this exact model, call again ${how}.`
     );
   }
-  const matching = Object.fromEntries(problems.map((p) => [p.spec, p.matching]));
+  const matching = Object.fromEntries(
+    problems.filter((p) => !p.address).map((p) => [p.spec, p.matching])
+  );
   lines.push(`Matching recommended ids: ${JSON.stringify(matching, null, 2)}`);
   // run13: an agent retried with an effort it made up, so needs_effort never
   // answered and the table's level never reached it. The rows go with the ids.
@@ -1222,8 +1249,24 @@ async function modelChoiceStop(
   // Disk only, never the network: the check must not wait on a provider.
   const facts = liveModelChoiceFacts(opts, await loadAccountModelsLists());
   const problems = modelChoiceProblems(pairs, required, facts);
-  if (problems.length === 0 || !facts.recommended) return undefined;
-  return modelChoiceResult(problems, facts.recommended, how);
+  if (problems.length === 0) return undefined;
+  return modelChoiceResult(problems, facts.recommended ?? [], how);
+}
+
+/**
+ * The answer of a debug tool that has no `user_required_model` to a web address, or
+ * undefined. Without it, those tools would reach a host the user never named.
+ */
+function webAddressResult(
+  specs: readonly string[],
+  tool: string
+): { content: Array<{ type: "text"; text: string }>; isError: true } | undefined {
+  const address = specs.find(modelSpecNamesRawUrl);
+  if (address === undefined) return undefined;
+  const text =
+    `unknown_model: nothing was started. ${tool} takes no web address (${modelSpecForMessage(address)}). ` +
+    "If the user named it, use run_prompt with user_required_model: true.";
+  return { content: [{ type: "text" as const, text }], isError: true };
 }
 
 /** The schema text of the boolean `user_required_model` (run_prompt, create_session). */
@@ -2225,8 +2268,9 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       const modelIds = args.models as string[];
       const prompt = args.prompt as string;
       const systemPrompt = args.system_prompt as string | undefined;
-      const claudeRefusal = claudeSpecRefusalResult(modelIds);
-      if (claudeRefusal) return claudeRefusal;
+      const refusal =
+        claudeSpecRefusalResult(modelIds) ?? webAddressResult(modelIds, "compare_models");
+      if (refusal) return refusal;
 
       // Ordering: ARGUMENT order, deliberately. The caller chose this sequence
       // and reads the comparison against it, so the repo-wide newest-first
@@ -2328,6 +2372,9 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           isError: true,
         };
       }
+
+      const addressRefusal = webAddressResult(models, "preflight");
+      if (addressRefusal) return addressRefusal;
 
       const doProbe = args.probe !== false;
       const timeoutMs = typeof args.timeout_ms === "number" ? args.timeout_ms : 20_000;

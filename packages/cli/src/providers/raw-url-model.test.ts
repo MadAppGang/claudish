@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { CredentialAuthority } from "../auth/credentials/authority.js";
 import { getModelPricing } from "../handlers/shared/remote-provider-types.js";
 import { decideClaudeLaunch } from "../launcher/claude-launch.js";
-import { claudeSpecRefusalResult } from "../mcp-server.js";
+import { claudeSpecRefusalResult, modelChoiceProblems } from "../mcp-server.js";
 import { serveSlotUrlRefusal } from "../serve-command.js";
 import type { ClaudishConfig } from "../types.js";
 import { modelSpecNamesRawUrl, parseModelSpec } from "./model-parser.js";
@@ -100,6 +100,22 @@ describe("refusals", () => {
   test("a + written as %2B is part of the model", () => {
     expect(rawUrlSpecRefusal(["http://h.test/a%2Bb"])).toBeNull();
     expect(parseUrlModel("http://h.test/a%2Bb")?.modelName).toBe("a+b");
+  });
+
+  test("an MCP caller may start an address only when the user named it", () => {
+    const address = "http://h.test/PATH-SECRET/v1/m";
+    const pairs = [{ given: address, spec: address }];
+    const facts = {
+      recommended: null,
+      userRule: () => false,
+      inCatalog: () => false,
+      accountListed: () => false,
+    };
+    const problems = modelChoiceProblems(pairs, new Set(), facts);
+    expect(problems).toMatchObject([{ kind: "unknown_model", matching: [] }]);
+    expect(problems[0]!.spec).toContain("http://h.test");
+    expect(JSON.stringify(problems)).not.toContain("SECRET");
+    expect(modelChoiceProblems(pairs, new Set([address]), facts)).toEqual([]);
   });
 
   test("a secret in the address is refused on every surface and never repeated", async () => {
