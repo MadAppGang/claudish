@@ -57,6 +57,10 @@ const PARAMETERS_END = new RegExp(
 );
 /** A tag that is not complete yet. */
 const HALF_TAG = /<[^<>\n]*$|\[[a-z_]*$/iy;
+const HALF_END = new RegExp(
+  `(?:${anyBegun([...["function", "parameter", ...WRAPPERS].map((name) => `</${name}>`), "[END_TOOL_REQUEST]"])})$`,
+  "i"
+);
 const KEY = /"((?:[^"\\\n]|\\.)*)"\s*:\s*/y;
 const HALF_KEY = /"(?:[^"\\\n]|\\.)*(?:\\?$|"\s*$)/y;
 const HALF_STRING = /"(?:[^"\\\n]|\\.)*\\?$/y;
@@ -183,8 +187,8 @@ export class CallWatch {
       if (codeEnd === undefined) break;
       from = this.find(codeEnd, isCall);
     }
-    // Spaces and control tokens before the first word may as well stand before a call.
-    if (this.sent > 0 || !isWordless(text.slice(0, from))) this.sent = from;
+    // Spaces, closing tags and control tokens before the first word may as well stand before a call.
+    if (this.sent > 0 || !isWordless(text.slice(0, from).replace(HALF_END, ""))) this.sent = from;
     const waiting = text.length - this.sent;
     this.nextLook = waiting < 1000 ? 0 : text.length + waiting / 8;
     return this.sent;

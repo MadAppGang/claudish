@@ -113,6 +113,15 @@ describe("text that can be no call goes out", () => {
       expect(waiting(`Hi\n${text}`, 1000)).toBe("");
     });
 
+  it("keeps closing tags before the first word back with the call behind them", () => {
+    for (const tag of ["</tool_call>", "</function>", "</parameter>", "[END_TOOL_REQUEST]"]) {
+      expect(waiting(`${tag}\n`)).toBe(`${tag}\n`);
+      expect(waiting(`${tag}\nI wait.`)).toBe("");
+    }
+    for (const text of ["</tool", "[END_TOOL"]) expect(waiting(text)).toBe(text);
+    expect(waiting("</toolbox>")).toBe("");
+  });
+
   describe("the beginning of a call in code", () => {
     const open = "<function=Bash><parameter=command>ls";
     const P = "The timeout is 5 s, not 50 s. ".repeat(4);

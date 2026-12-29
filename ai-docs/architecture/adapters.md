@@ -789,11 +789,15 @@ quadratic, and a model that repeats one half call reaches that.
 - A value that writes the tags of its own function where they could end it: with
   `</parameter>⏎<parameter=x>` in it the call runs with one parameter more, and with one `</function>`
   too many in front of an example the example runs.
+- An example in the last value of a function that has `</function>` but no `</parameter>` runs when a
+  code block in that value is still open there. With the block closed, none of 24,526 such texts ran
+  one. To count each `</function>` as the end of that function stops complete calls instead.
 - `<tool_use>`, `<tool-call>`, `<tool>`, `<tool_request>` and `[TOOL_CALL]` enclose a call as any
   other tag does, so it is text.
 - A closing tag or bracket in front of JSON on its line is a word, so `</li>{"name":…}` is text.
-- Behind two fences with nothing between them and a block of broken tags, a call in the next block is
-  shown and does not run when the answer comes in small pieces. In one piece it runs.
+- A call can run when the answer comes in one piece, and be shown and not run when it comes in small
+  pieces, or the other way round: 3 of 116,000 random texts, with fences or `functools[` around broken
+  tags. The client gets the whole text then.
 - A string in JSON ends on its line. JSON with raw line ends in a string counts the brackets in it.
 
 **The hold-back (`CallWatch` in `written-call-watch.ts`, `releaseHeld` in `openai-sse.ts`).** The

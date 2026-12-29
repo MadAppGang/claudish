@@ -1027,6 +1027,7 @@ describe("a value that ends in a code block that is still open is not clear", ()
     ["with a call in between", `${write(example)}\n${T}\nEnd\n${end}`],
     ["without closing tags, when a call follows", `${open}\n${FENCE}js\nx()\n${T}`],
     ["when an open block behind it holds the end", `${write(`${end}\n${FENCE}xml\n${end}`)}`],
+    ["when it has no </parameter> and holds an example", write(`${FENCE}\n\n${X}\n</function>`)],
     [
       "when an open block holds the end around an example",
       write(`Doc\n\n${X}\n${FENCE}js\nx()\n${end}`),
