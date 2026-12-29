@@ -14,12 +14,14 @@ import { redactForClient } from "../../../redact.js";
 import {
   type HeldPiece,
   type ToolSchema,
+  createToolOf,
   hasExtractableFunctionTag,
   putCallsInPlace,
   recoverCalls,
   validateAndRepairToolCall,
 } from "../tool-call-recovery.js";
 import { isWebSearchToolCall, warnWebSearchUnsupported } from "../web-search-detector.js";
+import { namesCall } from "../written-call-places.js";
 import { type BlockRef, createBlockWriter } from "./block-writer.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { sseDataPayload } from "./sse-line.js";
@@ -321,6 +323,12 @@ export function createStreamingResponseHandler(
           // allocates an index.
           const writer = createBlockWriter(send);
           const thinkSplitter = createThinkTagSplitter();
+          const toolOf = createToolOf(
+            toolSchemas?.map((t: any) => t?.name).filter((n: any): n is string => !!n),
+            // The model writes the encoded name. The allowlist is built from the
+            // client's originals, so an undecoded name is dropped in silence.
+            toolNameMap ? (name: string) => toolNameMap.get(name) ?? name : undefined
+          );
 
           /**
            * What the client has not got yet, in the order of the model: text that may
@@ -530,15 +538,11 @@ export function createStreamingResponseHandler(
                   ? []
                   : recoverCalls(
                       state.accumulatedText,
-                      toolSchemas?.map((t: any) => t?.name).filter((n: any): n is string => !!n),
+                      toolOf,
                       // The `<function=NAME><parameter=P>` envelope carries no
                       // types, so every value arrives as a string. The schemas are
                       // what turn `"5"` back into 5 and `"true"` into true.
-                      toolSchemas as ToolSchema[] | undefined,
-                      // Recovery reads the name the MODEL wrote, which is the
-                      // encoded one. The allowlist is built from the client's
-                      // originals, so an undecoded name is dropped in silence.
-                      toolNameMap ? (name: string) => toolNameMap.get(name) ?? name : undefined
+                      toolSchemas as ToolSchema[] | undefined
                     );
               const textToolCalls = written.flatMap(({ calls }) => calls);
               if (state.tools.size > 0 && state.accumulatedText.length > 0) {
@@ -574,7 +578,12 @@ export function createStreamingResponseHandler(
                 Array.from(state.tools.values()).some(
                   (t) => !t.closed && (t.started || t.buffered)
                 ) ||
-                textToolCalls.length > 0;
+                textToolCalls.length > 0 ||
+                // A call that was cut off, or that cannot be read clearly, may as well
+                // be one the model meant.
+                (state.finishReason === null &&
+                  state.tools.size === 0 &&
+                  namesCall(state.accumulatedText, toolOf));
 
               /**
                * `success`  — the provider said how it finished, or produced nothing.

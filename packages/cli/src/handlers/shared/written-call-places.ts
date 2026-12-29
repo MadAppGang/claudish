@@ -54,7 +54,7 @@ interface Part {
 type Reading = Place | number;
 
 /** Takes a name as the model wrote it, and gives the name of the tool when there is one. */
-type ToolOf = (name: string) => string | undefined;
+export type ToolOf = (name: string) => string | undefined;
 
 /** Tags that only say that calls follow. */
 const WRAPPER = "tool_calls?|function_calls?|tools|toolcall";
@@ -104,6 +104,18 @@ function endOf(pattern: RegExp, text: string, at: number): number | undefined {
 export function placesOfCalls(text: string, toolOf: ToolOf): Place[] {
   const parts = new PlaceReader(text, (name) => name).findParts();
   return standingApart(text, new PlaceReader(text, toolOf, parts).readAll());
+}
+
+/** Whether the text has the tag of a function, or complete JSON, with the name of a tool. */
+export function namesCall(text: string, toolOf: ToolOf): boolean {
+  const ends = endsOfBrackets(text, []);
+  const names = /<function=([^<>\s]*)>|"(?:name|tool)"\s*:\s*"([^"\\]*)"|\{/gi;
+  let bracket = -1;
+  for (const { 0: found, 1: inTag, 2: inJson, index } of text.matchAll(names)) {
+    if (found === "{") bracket = index;
+    else if (toolOf(inTag ?? inJson) && (inTag || ends.get(bracket) !== undefined)) return true;
+  }
+  return false;
 }
 
 /** Whether this text between calls says nothing. */

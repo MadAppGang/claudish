@@ -158,6 +158,26 @@ describe("openai-sse: thinking that arrives while text is held", () => {
   });
 });
 
+describe("openai-sse: an answer that ends without a finish_reason", () => {
+  const cut =
+    "I write.\n<function=Bash>\n<parameter=command>\nls\n</parameter>\n<parameter=o>\nhalf";
+  const inTags = "<function=Bash><parameter=command>ls</parameter></function>";
+  for (const [form, content] of [
+    ["a function that was cut off", cut],
+    ["a function in a sentence", `Never send ${inTags} here.`],
+    ["JSON in a sentence", `Never send ${LS} here.`],
+  ]) {
+    it(`is an error behind ${form}, so that the client asks again`, async () => {
+      expect((await answer([text(content)], "none")).at(-1)).toBe("error");
+      expect(await answer([text(content)])).toEqual([`text:${content}`, "end_turn"]);
+    });
+  }
+  it("is cut prose when no tool of the client is named", async () => {
+    const content = 'Look: <function=nope> and {"name":"Alice","age":3} and';
+    expect(await answer([text(content)], "none")).toEqual([`text:${content}`, "max_tokens"]);
+  });
+});
+
 describe("openai-sse: held text that is a call, or stands beside one", () => {
   it("is not sent as text", async () => {
     expect(await answer([text("A "), text(CALL)])).toEqual(["text:A ", LS_BLOCK, "tool_use"]);

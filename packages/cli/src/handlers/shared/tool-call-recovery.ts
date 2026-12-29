@@ -28,7 +28,7 @@ import {
   missingRequired,
   renameToDeclaredKeys,
 } from "./schema-validate.js";
-import { isWordless, placesOfCalls } from "./written-call-places.js";
+import { type ToolOf, isWordless, placesOfCalls } from "./written-call-places.js";
 
 export interface ExtractedToolCall {
   name: string;
@@ -106,6 +106,18 @@ function realToolName(
   return canonical;
 }
 
+/** Asks `realToolName` once for each name, so that a name is logged once. */
+export function createToolOf(
+  knownToolNames?: string[],
+  decodeToolName?: (name: string) => string
+): ToolOf {
+  const known = new Map<string, string | undefined>();
+  return (name) => {
+    if (!known.has(name)) known.set(name, realToolName(name, knownToolNames, decodeToolName));
+    return known.get(name);
+  };
+}
+
 /** Give one extracted call's arguments the shape its own schema declares. */
 function normalizeAgainstSchema(
   call: ExtractedToolCall,
@@ -154,9 +166,8 @@ export function extractToolCallsFromText(
   toolSchemas?: ToolSchema[],
   decodeToolName?: (name: string) => string
 ): ExtractedToolCall[] {
-  return recoverCalls(text, knownToolNames, toolSchemas, decodeToolName).flatMap(
-    ({ calls }) => calls
-  );
+  const toolOf = createToolOf(knownToolNames, decodeToolName);
+  return recoverCalls(text, toolOf, toolSchemas).flatMap(({ calls }) => calls);
 }
 
 /** Calls that a model wrote into its text, and the part of the text that they take. */
@@ -169,11 +180,9 @@ export interface RecoveredCalls {
 /** As `extractToolCallsFromText`, with the place of the calls. */
 export function recoverCalls(
   text: string,
-  knownToolNames?: string[],
-  toolSchemas?: ToolSchema[],
-  decodeToolName?: (name: string) => string
+  toolOf: ToolOf,
+  toolSchemas?: ToolSchema[]
 ): RecoveredCalls[] {
-  const toolOf = (name: string) => realToolName(name, knownToolNames, decodeToolName);
   return placesOfCalls(text, toolOf).map(({ start, end, calls }) => ({
     start,
     end,
