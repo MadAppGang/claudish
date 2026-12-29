@@ -49,20 +49,21 @@ type Reading = Place | number;
 type ToolOf = (name: string) => string | undefined;
 
 /** Tags that only say that calls follow. */
-const WRAPPER = "tool_calls?|function_calls?|tools";
+const WRAPPER = "tool_calls?|function_calls?|tools|toolcall";
+/** The end of these, or of a part of a function. */
+const CLOSING = `</(?:function|parameter|${WRAPPER})>|\\[END_TOOL_REQUEST\\]`;
 /** What a chat template puts around calls is no word. */
 const TOKEN = "<\\|[^|<>\\n]{1,64}\\|>|</?s>|\\[TOOL_CALLS\\]";
 const LINE_START = new RegExp(`(?<=^(?:[^\\S\\n]|${TOKEN})*)`, "my");
 /** A closing tag or a closing bracket too many is no word either. */
-const LINE_END = new RegExp(
-  `[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|</(?:function|parameter|${WRAPPER})>|${TOKEN})*(?:\\n|$)`,
-  "iy"
-);
+const LINE_END = new RegExp(`[^\\S\\n]*[}\\]]?(?:[^\\S\\n]|${CLOSING}|${TOKEN})*(?:\\n|$)`, "iy");
 const BETWEEN_CALLS = new RegExp(`(?:[\\s,]|${TOKEN})*`, "y");
-const WORDLESS = new RegExp(`^(?:[\\s,}\\]]|</(?:function|parameter|${WRAPPER})>|${TOKEN})*$`, "i");
-const WRAPPER_END = new RegExp(`\\s*[}\\]]?\\s*</(?:${WRAPPER})>`, "iy");
+const WORDLESS = new RegExp(`^(?:[\\s,}\\]]|${CLOSING}|${TOKEN})*$`, "i");
+const WRAPPER_END = new RegExp(`\\s*[}\\]]?\\s*(?:</(?:${WRAPPER})>|\\[END_TOOL_REQUEST\\])`, "iy");
 const FUNCTION_END = /\s*(?:<\/function>|(?=<\/tool_call>))/iy;
 const PARAMETER = /<parameter=/iy;
+/** In front of a list this word says that calls follow. */
+const LIST_NAME = /(?<=\bfunctools)(?=\[)/y;
 const SPACES = /\s*/y;
 /** What makes a function tag something else than a call without arguments. */
 const OTHER_BODY = /[{[]|<(?!function=|tool_call>)/iy;
@@ -185,7 +186,7 @@ class PlaceReader {
 
   private read(start: number): Reading {
     const mark = this.text[start];
-    if (mark === "<") return this.readTag(start);
+    if (mark === "<" || this.tags.at(start)) return this.readTag(start);
     if (mark === "{" || mark === "[") return this.readJson(start, false);
     return this.readMarks(start, mark);
   }
@@ -254,7 +255,7 @@ class PlaceReader {
     const all: Place = { start: from, end: from, calls: [], hasTags: true };
     for (let at = endOf(SPACES, text, from) ?? from; all.openValue === undefined; ) {
       let part: Reading | undefined;
-      if (text[at] === "<") part = this.readTag(at);
+      if (text[at] === "<" || this.tags.at(at)) part = this.readTag(at);
       else if (text[at] === "{" || text[at] === "[")
         part = this.readJson(at, wrapper === "tool_call");
       // Behind a call the fence ends a block around the wrapper.
@@ -353,12 +354,14 @@ class PlaceReader {
     }
     const value = parseJson(text.slice(start, end));
     const calls: WrittenCall[] = [];
-    for (const entry of Array.isArray(value) ? value : [value]) {
+    for (const entry of entriesOf(value)) {
       const call = this.callOf(entry, isTagged);
       if (!call) return this.endOfOpened(start, end);
       calls.push(call);
     }
-    return calls.length > 0 ? { start, end, calls, hasTags: false } : end;
+    if (calls.length === 0) return end;
+    const hasTags = endOf(LIST_NAME, text, start) !== undefined;
+    return { start: hasTags ? start - "functools".length : start, end, calls, hasTags };
   }
 
   /** Behind all that opens in this part, also when its end is behind the end of the part. */
@@ -408,6 +411,18 @@ function isArguments(value: unknown): value is Fields {
   if (!isObject(value) || isSchema(value) || hasSchema(value)) return false;
   const all = { ...value, ...innerOf(value) };
   return !("name" in all || "tool" in all) || !ARGUMENT_KEYS.some((key) => key in all);
+}
+
+/** What has to be a call each: also what a message of the model holds, when it holds only calls. */
+function entriesOf(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (!isObject(value)) return [value];
+  const { role, content, ...message } = value;
+  if (Object.keys(message).length === 1 && (content ?? "") === "") {
+    if (Array.isArray(message.tool_calls)) return message.tool_calls;
+    if (message.function_call) return [message.function_call];
+  }
+  return [value];
 }
 
 /** The object that holds the call itself, when this one is only something around it. */
@@ -483,6 +498,12 @@ function endsOfBrackets(text: string): Map<number, number | undefined> {
   return ends;
 }
 
+/** Marks that close another one than their name says. */
+const OPENING = new Map([
+  ["-->", "<!--"],
+  ["[end_tool_request]", "[tool_request]"],
+]);
+
 interface Tag {
   kind: string;
   /** Behind the "=". */
@@ -509,7 +530,8 @@ class Tags {
 
   constructor(private readonly text: string) {
     const open = new Map<string, Tag[]>([["<!--", []]]);
-    const all = /<(\/?[a-z][\w:.-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->/gi;
+    const all =
+      /<(\/?[a-z][\w:.-]*)(?:=([^<>\s]*)|\s[^<>]*)?>|<!--|-->|\[(?:END_)?TOOL_REQUEST\]/gi;
     const isWrapper = new RegExp(`^(?:${WRAPPER})$`);
     const isCallEnd = new RegExp(`^/(?:function|parameter|${WRAPPER})$`);
     for (const { 0: found, 1: word = found, 2: name, index: start } of text.matchAll(all)) {
@@ -517,17 +539,23 @@ class Tags {
       // A control token.
       if (kind === "s" || kind === "/s") continue;
       const isBare = found.length === kind.length + 2;
+      const opening = OPENING.get(kind) ?? (kind[0] === "/" ? kind.slice(1) : undefined);
       const end = start + found.length;
-      const tag: Tag = { kind, name, start, end, isWrapper: isBare && isWrapper.test(kind) };
+      const tag: Tag = {
+        kind,
+        name,
+        start,
+        end,
+        isWrapper: (isBare && isWrapper.test(kind)) || kind === "[tool_request]",
+      };
       const isOfFunction = /^(?:function|parameter)$/.test(kind) && name !== undefined;
-      const isClosing = kind[0] === "/" || kind === "-->";
       const isEnd = isBare && isCallEnd.test(kind);
       if (isOfFunction || tag.isWrapper || isEnd) {
         this.indexAt.set(start, this.ofCalls.length);
         this.ofCalls.push(tag);
       }
-      if (isClosing) {
-        const opener = open.get(kind === "-->" ? "<!--" : kind.slice(1))?.pop();
+      if (opening !== undefined) {
+        const opener = open.get(opening)?.pop();
         if (opener) opener.closedAt = end;
       } else {
         this.openers.set(start, tag);

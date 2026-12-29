@@ -99,7 +99,7 @@ describe("a call inside of something else is a part of it", () => {
     ["in a list over many lines", `[{"step":1},\n${J}\n]`],
     ["in a list that has no end", `[{"step":1},\n${J}\n`],
     ["in a list with a call to an unknown tool", `[${J.replace("Bash", "nope")},${J}]`],
-    ["in the calls of a whole message", `{"tool_calls":[{"function":${J}}]}`],
+    ["in a message with words", `{"content":"no","tool_calls":[{"function":${J}}]}`],
     ["in a list in a list", `[[${J}]]`],
     ["in a plan in a tag", inTag(`{"plan":${J}}`)],
     ["in the arguments of an unknown tool", inTag(`{"name":"nope","arguments":{"step":${J}}}`)],
@@ -833,6 +833,39 @@ describe("the words around a call that runs reach the client, in their order", (
       text("I look.\n\nDone."),
     ]);
   });
+});
+
+describe("other marks of vendors that say that calls follow", () => {
+  const calls = `[${J},${json("pwd")}]`;
+  const message = (rest: object) => JSON.stringify({ role: "assistant", content: null, ...rest });
+  const listed = {
+    id: "1",
+    type: "function",
+    function: { name: "Bash", arguments: '{"command":"ls"}' },
+  };
+  eachRuns([
+    ["[TOOL_REQUEST]", `[TOOL_REQUEST]${J}[END_TOOL_REQUEST]`, [LS]],
+    ["words before it", `I look: [TOOL_REQUEST]\n${J}\n[END_TOOL_REQUEST]\nDone.`, [LS]],
+    ["<TOOLCALL>", `<TOOLCALL>${calls}</TOOLCALL>`, [LS, PWD]],
+    ["functools", `functools${calls}`, [LS, PWD]],
+    ["words before functools", `I look: functools[${J}]`, [LS]],
+    ["an object of tool_calls", `{"tool_calls":${calls}}`, [LS, PWD]],
+    ["a whole message", message({ tool_calls: [listed, listed] }), [LS, LS]],
+    ["a message with empty content", message({ content: "", tool_calls: [listed] }), [LS]],
+    ["an object of function_call", `{"function_call":${J}}`, [LS]],
+    ["such an object in a block", block(message({ tool_calls: [listed] })), [LS]],
+  ]);
+  eachIsText([
+    ["words in [TOOL_REQUEST]", `[TOOL_REQUEST]\nno\n${J}\n[END_TOOL_REQUEST]`],
+    ["words behind [END_TOOL_REQUEST]", `Never [TOOL_REQUEST]${J}[END_TOOL_REQUEST] here.`],
+    ["words behind functools", `functools[${J}] is the form.`],
+    ["something else in functools", `functools[1,\n${J}\n]`],
+    ["another key beside tool_calls", `{"tool_calls":${calls},"note":"x"}`],
+    ["words as content", message({ content: "no", tool_calls: [listed] })],
+    ["another entry in tool_calls", `{"tool_calls":[{"step":1},${J}]}`],
+    ["words before such an object", `The answer was {"tool_calls":${calls}}`],
+    ["both keys", `{"tool_calls":${calls},"function_call":${J}}`],
+  ]);
 });
 
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
