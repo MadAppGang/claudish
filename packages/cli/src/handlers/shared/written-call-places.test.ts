@@ -932,6 +932,16 @@ describe("a call or a block does not end what began before it", () => {
       `A Map<Key here.\n\n${json("a --> b")}`,
       [["Bash", { command: "a --> b" }]],
     ],
+    [
+      "tags in the JSON of two functions in a block",
+      block(
+        '<function=Bash>{"command":"<b>"}</function>\n<function=Bash>{"command":"</b>"}</function>'
+      ),
+      [
+        ["Bash", { command: "<b>" }],
+        ["Bash", { command: "</b>" }],
+      ],
+    ],
     ["a bracket in quotes", `See "{" there. ${T}`, [LS]],
     ["one odd quote before tags", `It is 5" wide. ${T}`, [LS]],
     ["an attribute that has no end", `I set width="100. ${T}`, [LS]],

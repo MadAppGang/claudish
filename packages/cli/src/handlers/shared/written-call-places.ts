@@ -416,7 +416,7 @@ class PlaceReader {
   private readJsonFunction(tag: Tag, call: WrittenCall, body: number): Place | undefined {
     const { text } = this;
     const json = this.readJson(body, true);
-    const jsonEnd = typeof json === "number" ? json : json.end;
+    const jsonEnd = this.brackets.get(body) ?? body;
     const end = endOf(FUNCTION_END, text, jsonEnd);
     const place: Place = { start: tag.start, end: end ?? jsonEnd, calls: [call], hasTags: true };
     const args = parseJson(text.slice(body, jsonEnd));
