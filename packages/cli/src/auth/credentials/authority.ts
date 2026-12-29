@@ -12,6 +12,7 @@
  * instance.
  */
 
+import { CUSTOM_URL_PROVIDER } from "../../providers/model-parser.js";
 import { BUILTIN_PROVIDERS, getProviderByName } from "../../providers/provider-definitions.js";
 import { AccountListInvalidError, AccountListUnavailableError } from "../accounts/errors.js";
 import { AntigravityCredentialProvider } from "./antigravity-credential.js";
@@ -21,6 +22,7 @@ import { makeCodexCredential } from "./codex-credential.js";
 import { DevinCredentialProvider } from "./devin-credential.js";
 import { GrokSubscriptionCredentialProvider } from "./grok-credential.js";
 import { keySourcesSearched } from "./key-sources.js";
+import { KeylessCredentialProvider } from "./keyless-credential.js";
 import { makeKimiCodingCredential, makeKimiCredential } from "./kimi-credential.js";
 import { LocalCredentialProvider } from "./local-credential.js";
 import { MuseCodeCredentialProvider } from "./muse-code-credential.js";
@@ -446,6 +448,9 @@ export class CredentialAuthority {
     for (const name of LOCAL_PROVIDER_NAMES) {
       authority.register(new LocalCredentialProvider(name), [name]);
     }
+    // A model named by its web address. It has no provider definition, so the
+    // loop below never sees it; unregistered, signing its requests throws.
+    authority.register(new KeylessCredentialProvider(CUSTOM_URL_PROVIDER));
 
     // Names already owned by the explicit registrations above — never override
     // them with a generic API-key provider.

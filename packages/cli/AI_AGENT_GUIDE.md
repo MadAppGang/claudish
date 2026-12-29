@@ -47,7 +47,7 @@ Claudish = Claude Code + Any AI Model
 | `oai/` `openai/` | OpenAI | `oai/gpt-4o` |
 | `ollama/` | Ollama | `ollama/llama3.2` |
 | `lmstudio/` | LM Studio | `lmstudio/model` |
-| `http://...` | Custom | `http://localhost:8000/model` |
+| `http://...` | Server at that address (Chat Completions, no key sent) | `http://localhost:8000/v1/model` |
 
 ### Vertex AI Partner Models
 

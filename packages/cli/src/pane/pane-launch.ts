@@ -45,6 +45,7 @@ import { ENV } from "../config.js";
 import { findMagmuxCandidates } from "../launcher/magmux-binary.js";
 import { STRIPPED_CHILD_VARS } from "../launcher/magmux-wrapper.js";
 import { log } from "../logger.js";
+import { modelSpecNamesRawUrl } from "../providers/model-parser.js";
 import { resolveClaudishSpawn } from "../spawn-claudish.js";
 import { isPaneShellManagedKey } from "./child-env.js";
 import { DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS } from "./pane-size.js";
@@ -745,6 +746,21 @@ export function checkChildFlags(flags: string[]): FlagCheck {
       message: `claude_flags: ${stray.flag} takes no value in Claude Code, so ${JSON.stringify(stray.value)} would become the session's first prompt; pass the flag alone`,
     };
   return { ok: true };
+}
+
+/**
+ * The web addresses `flags` name as a model, read as `parseArgs` reads them: any value
+ * claudish itself takes, whichever flag it follows, or a claudish flag's `=value`. The
+ * child counts such an address as chosen by its launch, so the caller must say that the
+ * user named it.
+ */
+export function modelAddressesInFlags(flags: readonly string[]): string[] {
+  const values = classifyPassthroughTokens(flags).tokens.map(({ kind, token }) => {
+    const [name, inline] = splitFlag(token);
+    if (inline !== undefined && Object.hasOwn(CLAUDISH_FLAG_ARITY, name)) return inline;
+    return kind === "claudish-value" ? token : "";
+  });
+  return [...new Set(values.filter((value) => value !== "" && modelSpecNamesRawUrl(value)))];
 }
 
 /** Known claudish flags (exported for the drift test). */

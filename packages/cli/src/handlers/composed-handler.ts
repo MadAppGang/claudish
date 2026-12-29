@@ -104,7 +104,7 @@ import { getCodexModelInfo } from "../providers/codex-models-discovery.js";
 import { CODEX_SERVICE_TIER_POINTER, decideCodexSpeed } from "../providers/codex-service-tier.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { WireHeader } from "../providers/connection-wire.js";
-import { hasProviderPrefix } from "../providers/model-parser.js";
+import { CUSTOM_URL_PROVIDER, hasProviderPrefix } from "../providers/model-parser.js";
 import { describeSiblingKeys, getProviderByName } from "../providers/provider-definitions.js";
 import { isTerminal429 } from "../providers/transport/openai.js";
 import { wireMarkerContext } from "../providers/wire-markers.js";
@@ -706,13 +706,20 @@ export class ComposedHandler implements ModelHandler {
    */
   private connectionEndpointFor(error: unknown, requestEndpoint?: string): string {
     const attached = (error as { claudishEndpoint?: unknown })?.claudishEndpoint;
-    if (typeof attached === "string" && attached.length > 0) return attached;
-    if (requestEndpoint) return requestEndpoint;
+    if (typeof attached === "string" && attached.length > 0) return this.shownEndpoint(attached);
+    if (requestEndpoint) return this.shownEndpoint(requestEndpoint);
     try {
-      return this.provider.getEndpoint(this.targetModel);
+      return this.shownEndpoint(this.provider.getEndpoint(this.targetModel));
     } catch {
       return this.provider.displayName;
     }
+  }
+
+  /** An endpoint for a message or a log: a raw URL by its origin only, since its path can carry a credential. */
+  private shownEndpoint(endpoint: string): string {
+    return this.provider.name === CUSTOM_URL_PROVIDER && URL.canParse(endpoint)
+      ? new URL(endpoint).origin
+      : endpoint;
   }
 
   /**
@@ -915,7 +922,11 @@ export class ComposedHandler implements ModelHandler {
       site?: string;
     }
   ): Response {
-    const msg = buildConnectionErrorMessage(conn.kind, this.provider.displayName, endpoint);
+    const msg = buildConnectionErrorMessage(
+      conn.kind,
+      this.provider.displayName,
+      this.shownEndpoint(endpoint)
+    );
     log(
       `[${this.provider.displayName}] ${msg} (code=${conn.code}${ctx.site ? `, site=${ctx.site}` : ""})`
     );
@@ -2314,7 +2325,7 @@ export class ComposedHandler implements ModelHandler {
     // The endpoint and the headers both come from THIS request's binding, so a
     // concurrent turn cannot move either between these two lines. Every later
     // attempt recomputes its own (`attempt` below), from the binding it signs with.
-    const endpoint = this.provider.getEndpoint(this.targetModel, binding);
+    const endpoint = this.shownEndpoint(this.provider.getEndpoint(this.targetModel, binding));
     // `payload` is the ORIGINAL inbound body, not the normalized `claudeRequest`
     // clone: a header carrying conversation identity must see what Claude Code
     // sent. `binding` is this request's auth. Both are per-request; neither may

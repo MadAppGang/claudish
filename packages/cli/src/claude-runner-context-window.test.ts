@@ -362,6 +362,27 @@ describe("computeMainThreadContextWindow", () => {
     expect(await computeMainThreadContextWindow(config, mockCachePath)).toBe(0);
   });
 
+  test("a window that a local server states is not told to Claude Code", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json({ model_info: { "llama.context_length": 32_768 }, data: [] }),
+    });
+    const origin = `http://127.0.0.1:${server.port}`;
+    const saved = process.env.OLLAMA_BASE_URL;
+    process.env.OLLAMA_BASE_URL = origin;
+    try {
+      for (const model of ["ollama@my-model", `${origin}/my-model`]) {
+        const config = { model } as ClaudishConfig;
+        expect(await computeMainThreadContextWindow(config, mockCachePath), model).toBe(0);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.OLLAMA_BASE_URL;
+      else process.env.OLLAMA_BASE_URL = saved;
+      server.stop(true);
+    }
+  });
+
   test("returns zero when an explicit model is absent from the catalog", async () => {
     const config = { model: "cx@unknown-model" } as unknown as ClaudishConfig;
 

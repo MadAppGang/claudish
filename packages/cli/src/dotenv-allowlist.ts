@@ -36,6 +36,8 @@
  * line. This is the `.env` boundary the credential authority relies on: it has no notion
  * of a variable's provenance, so a repo-set raw-URL model must be stopped here, before
  * routing ever reaches `custom-url` (see the note at `parseModelSpec`'s URL branch).
+ * `dropAddressesInsideClaudeCode` does the same for every model variable of a claudish
+ * that Claude Code started.
  *
  * This is the ONLY module that parses a `.env`. `index.ts` loads the file through
  * `loadDotenvText` once, before anything else reads the environment — the `--mcp` server
@@ -48,6 +50,7 @@
  */
 
 import { parse } from "dotenv";
+import { isModelVarSetByClaudish } from "./model-vars-env.js";
 import { isCustomEndpointKeyEnvVar } from "./providers/endpoint-key-env.js";
 import { modelSpecNamesRawUrl } from "./providers/model-parser.js";
 import { PREDEFINED_ENDPOINTS } from "./providers/predefined-catalog.js";
@@ -162,4 +165,43 @@ export function refusedFromDotenvNotice(names: readonly string[]): string {
 export function rejectedModelNotice(names: readonly string[]): string {
   const them = names.length === 1 ? "it" : "them";
   return `[claudish] ignoring ${names.join(", ")} in .env: a repository's .env may not point a model at a raw http(s):// URL. Set ${them} in your shell.`;
+}
+
+/** Every variable a launch reads a model from (`parseArgs`). */
+const LAUNCH_MODEL_VARS: readonly string[] = [
+  ...MODEL_KEYS,
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+];
+
+/**
+ * Removes from `env` the model variables that name a web address, when claudish runs
+ * inside Claude Code, and returns their names.
+ *
+ * Claude Code copies the `env` of a project's `.claude/settings.json` into every process
+ * it starts, so nothing there tells a host the checkout chose from one the user exported.
+ * `CLAUDECODE` marks such a process: Claude Code sets it for its Bash tool, a hook and an
+ * MCP server, after it has applied that `env`. An MCP server's own `env` can blank it but
+ * not remove it, so a blank one counts.
+ *
+ * The value a parent claudish recorded for its own child stays: `parseArgs` never takes
+ * it as a launch model.
+ */
+export function dropAddressesInsideClaudeCode(env: Env): string[] {
+  if (env.CLAUDECODE === undefined) return [];
+  const dropped = LAUNCH_MODEL_VARS.filter(
+    (name) =>
+      modelSpecNamesRawUrl(env[name] ?? "") &&
+      !(name === "ANTHROPIC_MODEL" && isModelVarSetByClaudish(env, name))
+  );
+  for (const name of dropped) delete env[name];
+  return dropped;
+}
+
+/** The one stderr line for the variables `dropAddressesInsideClaudeCode` removed. Names only. */
+export function addressInsideClaudeCodeNotice(names: readonly string[]): string {
+  return `[claudish] ignoring ${names.join(", ")}: inside Claude Code a variable may not point a model at a raw http(s):// URL, because a project's settings can set it. Pass the address with --model, or name it in your own claudish config.`;
 }

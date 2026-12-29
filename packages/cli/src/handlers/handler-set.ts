@@ -21,7 +21,7 @@ import { log, logStderr } from "../logger.js";
 import { catalogOrigin } from "../providers/catalog-client.js";
 import { type ResolvedConnection, resolveConnection } from "../providers/connection-resolver.js";
 import { declaredConnection, declaredWire } from "../providers/declared-wire.js";
-import { parseModelSpec } from "../providers/model-parser.js";
+import { modelSpecForDisplay, parseModelSpec } from "../providers/model-parser.js";
 import { createHandlerForProvider } from "../providers/provider-profiles.js";
 import {
   createUrlProvider,
@@ -312,9 +312,7 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
         }
       );
       localProviderHandlers.set(targetModel, handler);
-      log(
-        `[Proxy] Created URL-based local provider handler: ${urlParsed.baseUrl}/${urlParsed.modelName}`
-      );
+      log(`[Proxy] Created URL-based local provider handler: ${modelSpecForDisplay(targetModel)}`);
       return handler;
     }
 

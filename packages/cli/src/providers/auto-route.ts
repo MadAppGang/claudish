@@ -13,6 +13,7 @@
  * Kept at the same path for import-stability across the codebase.
  */
 
+import { CUSTOM_URL_PROVIDER } from "./model-parser.js";
 import { getAllProviders } from "./provider-definitions.js";
 import type { Route } from "./routing-rules.js";
 
@@ -30,12 +31,13 @@ export const PROVIDER_TO_PREFIX: Record<string, string> = (() => {
   return map;
 })();
 
-/** Display names — derived from BUILTIN_PROVIDERS. */
+/** Display names — derived from BUILTIN_PROVIDERS, plus the raw-URL provider, which has no definition. */
 export const DISPLAY_NAMES: Record<string, string> = (() => {
   const map: Record<string, string> = {};
   for (const def of getAllProviders()) {
     map[def.name] = def.displayName;
   }
+  map[CUSTOM_URL_PROVIDER] = "Custom URL";
   return map;
 })();
 
