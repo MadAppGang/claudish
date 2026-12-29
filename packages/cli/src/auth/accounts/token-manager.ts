@@ -460,9 +460,14 @@ export class TokenManager {
     const existing = this.inFlight.get(key);
     if (existing) return existing;
 
-    const work = this.resolve(ref, forced, rejectedFp).finally(() => {
-      this.inFlight.delete(key);
-    });
+    const work = this.resolve(ref, forced, rejectedFp)
+      .then((result) => {
+        this.state?.noteLoginEnds(ref, result.record.harness?.refreshTokenExpiresAt);
+        return result;
+      })
+      .finally(() => {
+        this.inFlight.delete(key);
+      });
     this.inFlight.set(key, work);
     return work;
   }

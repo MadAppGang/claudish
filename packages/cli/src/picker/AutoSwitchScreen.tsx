@@ -371,6 +371,8 @@ export interface AutoSwitchScreenProps {
   noticeMs?: number;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
   add?: boolean;
+  /** Logins end soon, before the first refresh: the line, and the `l` key (`{ kind: "renew" }`). */
+  loginsEnding?: string;
   onDone: (choice: AutoSwitchChoice) => void;
 }
 
@@ -481,6 +483,7 @@ export function AutoSwitchScreen({
   copy,
   noticeMs = NOTICE_MS,
   add = false,
+  loginsEnding: openingLoginsEnding,
   onDone: done,
 }: AutoSwitchScreenProps): ReactNode {
   const { width: termWidth, height: fullHeight } = useTerminalDimensions();
@@ -640,6 +643,7 @@ export function AutoSwitchScreen({
     return () => clearInterval(timer);
   }, [animating, animationMs]);
   const follow = frame ? frame.follow : openingFollow;
+  const loginsEnding = frame ? frame.loginsEnding : openingLoginsEnding;
   const [cursor, setCursor] = useState(() =>
     Math.max(
       0,
@@ -878,6 +882,10 @@ export function AutoSwitchScreen({
       onDone({ kind: "add" });
       return;
     }
+    if (name === "l" && plain(key) && loginsEnding !== undefined) {
+      onDone({ kind: "renew" });
+      return;
+    }
     if (name === "t" && plain(key)) {
       setQuestion({ target: { scope: "all" }, window: "5h", draft: "" });
       return;
@@ -1066,6 +1074,7 @@ export function AutoSwitchScreen({
     (frame?.panelFailure ? panelNotDrawn(frame.panelFailure) : undefined) ??
     notice?.text ??
     (follow === "stopped" ? FOLLOW_STOPPED_NOTICE : undefined) ??
+    loginsEnding ??
     (follow === "off" ? FOLLOW_OFF_NOTICE : undefined);
   const fieldsDrawn = fields.slice(0, fieldsShown).map((l) => cutFieldLine(l, columns));
   screenTextRef.current = () =>
