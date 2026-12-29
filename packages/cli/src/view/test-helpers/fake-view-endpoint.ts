@@ -56,7 +56,10 @@ export interface FakeEndpointOptions {
   name?: string;
   /** what `hello` answers as the server's version */
   version?: string;
-  /** take `pane.attach` and `pane.size`, as the server that opened the viewer's pane does */
+  /**
+   * take `pane.attach`, `pane.size` and `input.bytes`, as the server that opened the viewer's pane
+   * does; each attach answers the token of the next
+   */
   ownsPane?: boolean;
 }
 
@@ -67,6 +70,9 @@ export class FakeViewEndpoint {
   private readonly server: Server;
   private readonly conns = new Set<Socket>();
   private seq = 0;
+  private attaches = 0;
+  /** what `input.bytes` answers, given its base64; a promise keeps the op in flight */
+  answerInput: (data: string) => unknown = () => ({ accepted: true });
 
   private constructor(private readonly o: FakeEndpointOptions) {
     this.item = o.item;
@@ -103,6 +109,11 @@ export class FakeViewEndpoint {
   /** Claude Code takes the view: the row names the new holder. */
   steal(view: ViewHolder): void {
     this.upsert({ ...this.item, view } as ViewItem);
+  }
+
+  /** Every connection drops while the endpoint stays: a viewer dials again. */
+  drop(): void {
+    for (const c of this.conns) c.destroy();
   }
 
   async close(): Promise<void> {
@@ -156,10 +167,22 @@ export class FakeViewEndpoint {
         this.event(sock, { event: "snapshot", items: [this.item] });
         return;
       case "pane.attach":
+        if (this.o.ownsPane) ok({ token: `token-${++this.attaches}` });
+        else fail("forbidden");
+        return;
       case "pane.size":
         if (this.o.ownsPane) ok({});
         else fail("forbidden");
         return;
+      case "input.bytes": {
+        if (!this.o.ownsPane) {
+          fail("forbidden");
+          return;
+        }
+        const data = String((m.args as Json).data);
+        void Promise.resolve(this.answerInput(data)).then(ok);
+        return;
+      }
       default:
         fail("unknown_op");
     }

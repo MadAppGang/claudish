@@ -1,0 +1,211 @@
+/**
+ * The keys a user types in a session's own terminal pane, on their way to Claude Code.
+ *
+ * Bytes arrive in pieces cut anywhere. A character split over two pieces is put together again,
+ * and the three spellings of ctrl-z are taken out: Claude Code answers it by suspending itself,
+ * and a headless pane has no shell to bring it back.
+ *
+ * The owner says for each piece whether it goes in now, waits, or is refused (`KeyRoute`). Waiting
+ * keys go in later in the order typed, or are dropped when a dialog opened meanwhile: typed for the
+ * input box, they would answer that dialog. No key is logged.
+ */
+
+import { StringDecoder } from "node:string_decoder";
+
+/** The most decoded bytes one piece may carry. */
+export const MAX_KEY_BYTES = 16_384;
+/** The most bytes held while claudish types. */
+export const MAX_HELD_BYTES = 64 * 1024;
+/**
+ * How long a piece that ends inside a possible ctrl-z sequence waits for its rest. A terminal
+ * writes a key's sequence at once, so the rest is already on its way; a lone Escape is such a
+ * piece too and must not feel late.
+ */
+const SEQUENCE_REST_MS = 40;
+/** The longest text of one write. */
+const WRITE_CHARS = 8_192;
+
+/** ctrl-z as a byte, and as the two escape sequences of an extended keyboard protocol. */
+const SUSPEND_SEQUENCES = ["\x1b[122;5u", "\x1b[27;5;122~"] as const;
+const SUSPEND_KEYS = ["\x1a", ...SUSPEND_SEQUENCES] as const;
+
+export type KeyRefusal = "starting" | "ended" | "busy" | "lost";
+export type KeyAnswer = { accepted: true } | { accepted: false; reason: KeyRefusal };
+/** What happens to a piece that arrives now. */
+export type KeyRoute = "pass" | "hold" | "starting" | "ended" | "busy";
+
+export interface UserKeysOwner {
+  route(): KeyRoute;
+  /** False when the text may not have reached the pane. */
+  write(text: string): Promise<boolean>;
+  /** What `held` or `dropped` say has changed. */
+  changed(): void;
+}
+
+/** The length of the longest end of `text` that a ctrl-z sequence begins with. */
+function openSequence(text: string): number {
+  const longest = Math.max(...SUSPEND_SEQUENCES.map((s) => s.length)) - 1;
+  for (let n = Math.min(longest, text.length); n > 0; n--) {
+    const end = text.slice(-n);
+    if (SUSPEND_SEQUENCES.some((s) => s.length > n && s.startsWith(end))) return n;
+  }
+  return 0;
+}
+
+function withoutSuspend(text: string): string {
+  let out = text;
+  for (const key of SUSPEND_KEYS) out = out.replaceAll(key, "");
+  return out;
+}
+
+/** `text` in writes of bounded length, no surrogate pair cut in two. */
+function writesOf(text: string): string[] {
+  const out: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    let end = Math.min(text.length, at + WRITE_CHARS);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+    out.push(text.slice(at, end));
+    at = end;
+  }
+  return out;
+}
+
+export class UserKeys {
+  private decoder = new StringDecoder("utf8");
+  /** the end of the last piece, while it may still become a ctrl-z sequence */
+  private open = "";
+  private openTimer: ReturnType<typeof setTimeout> | null = null;
+  private held: string[] = [];
+  private heldBytes = 0;
+  private writing = 0;
+  private line: Promise<unknown> = Promise.resolve();
+  private lastKey = 0;
+  private droppedNote = false;
+
+  constructor(private readonly owner: UserKeysOwner) {}
+
+  /** When the user's last key arrived or was written; 0 before the first. */
+  get lastKeyAt(): number {
+    return this.lastKey;
+  }
+
+  /** Keys are on their way to the pane, or wait to go. */
+  get pending(): boolean {
+    return this.writing > 0 || this.held.length > 0 || this.open !== "";
+  }
+
+  get holding(): boolean {
+    return this.held.length > 0;
+  }
+
+  /** Held keys were dropped because a dialog opened, and nothing was typed since. */
+  get dropped(): boolean {
+    return this.droppedNote;
+  }
+
+  async input(bytes: Uint8Array): Promise<KeyAnswer> {
+    const route = this.owner.route();
+    if (route !== "pass" && route !== "hold") {
+      this.restart();
+      return { accepted: false, reason: route };
+    }
+    const waits = route === "hold" || this.held.length > 0;
+    if (waits && this.heldBytes + bytes.byteLength > MAX_HELD_BYTES)
+      return { accepted: false, reason: "busy" };
+    this.lastKey = Date.now();
+    if (this.droppedNote) {
+      this.droppedNote = false;
+      this.owner.changed();
+    }
+    const text = this.take(this.open + this.decoder.write(Buffer.from(bytes)));
+    if (!text) return { accepted: true };
+    if (waits) {
+      this.hold(text);
+      return { accepted: true };
+    }
+    return (await this.send(text)) ? { accepted: true } : { accepted: false, reason: "lost" };
+  }
+
+  /** Send the held keys, in the order typed. */
+  release(): void {
+    if (this.held.length === 0) return;
+    const text = this.held.join("");
+    this.forgetHeld();
+    void this.send(text);
+    this.owner.changed();
+  }
+
+  /** A dialog opened over the box the held keys were typed for. */
+  drop(): void {
+    if (this.held.length === 0) return;
+    this.forgetHeld();
+    this.restart();
+    this.droppedNote = true;
+    this.owner.changed();
+  }
+
+  /** The user's pane is gone, or the session ended: nothing typed there goes in any more. */
+  clear(): void {
+    this.forgetHeld();
+    this.restart();
+    this.droppedNote = false;
+  }
+
+  private forgetHeld(): void {
+    this.held = [];
+    this.heldBytes = 0;
+  }
+
+  /** A refused piece is not the start of the next one. */
+  private restart(): void {
+    this.decoder = new StringDecoder("utf8");
+    this.open = "";
+    if (this.openTimer) clearTimeout(this.openTimer);
+    this.openTimer = null;
+  }
+
+  /** What of `text` may go now; an end that may become a ctrl-z sequence waits for its rest. */
+  private take(text: string): string {
+    if (this.openTimer) clearTimeout(this.openTimer);
+    this.openTimer = null;
+    const n = openSequence(text);
+    this.open = n > 0 ? text.slice(-n) : "";
+    if (this.open) this.openTimer = setTimeout(() => this.closeSequence(), SEQUENCE_REST_MS);
+    return withoutSuspend(n > 0 ? text.slice(0, -n) : text);
+  }
+
+  /** The rest never came: it was no ctrl-z, so it goes in as typed. */
+  private closeSequence(): void {
+    this.openTimer = null;
+    const text = this.open;
+    this.open = "";
+    if (!text) return;
+    const route = this.owner.route();
+    if (route === "hold" || this.held.length > 0) this.hold(text);
+    else if (route === "pass") void this.send(text);
+  }
+
+  private hold(text: string): void {
+    this.held.push(text);
+    this.heldBytes += Buffer.byteLength(text);
+    this.owner.changed();
+  }
+
+  /** One write after another, whoever asked: the pane gets the keys in the order typed. */
+  private send(text: string): Promise<boolean> {
+    this.writing++;
+    const sent = this.line.then(async () => {
+      try {
+        for (const part of writesOf(text)) if (!(await this.owner.write(part))) return false;
+        return true;
+      } finally {
+        this.writing--;
+        this.lastKey = Date.now();
+      }
+    });
+    this.line = sent.catch(() => false);
+    return sent.catch(() => false);
+  }
+}

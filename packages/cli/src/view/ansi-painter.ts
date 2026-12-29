@@ -42,6 +42,8 @@ const SGR_RESET = `${ESC}0m`;
 const REVERSE = `${ESC}7m`;
 const CLEAR = `${ESC}2J`;
 const ERASE_LINE = `${ESC}K`;
+/** What `AnsiPainter.end` writes, for a process that ends without reaching it. */
+export const TERMINAL_BACK = SGR_RESET + CURSOR_SHOW + ALT_OFF;
 
 export const STATUS_ROWS = 1;
 

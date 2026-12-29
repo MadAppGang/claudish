@@ -70,6 +70,7 @@ import {
   FAILURE_REASONS,
   type FailureReason,
   type FinalVerdict,
+  type KeyAnswer,
   type PaneBlock,
   type PaneDiagnostics,
   type PaneSession,
@@ -110,6 +111,7 @@ import {
   requestedAgentOf,
   reservePanes,
   resolveProvider,
+  shownReason,
   slotDialogOf,
   sockRootFor,
   startPaneSession,
@@ -270,6 +272,8 @@ export interface SessionOutput {
   elapsedSeconds: number;
   /** Seconds since the last activity. Null when not live. */
   idleSeconds: number | null;
+  /** SlotRow.human_inputs, under its own name; absent when no pane was asked for. */
+  human_inputs?: number;
 }
 
 /** What `send_input` returns (§4.2). */
@@ -569,7 +573,7 @@ export function sessionRowOf(
     model: info.model,
     provider: info.provider,
     state: info.state,
-    reason: info.state === "COMPLETED" || !terminal ? null : info.reason,
+    reason: terminal ? shownReason(info.state, info.reason) : null,
     reason_detail: reasonDetail(info, upstreamRecords),
     tokens_in: info.tokensIn,
     tokens_out: info.tokensOut,
@@ -587,11 +591,17 @@ export function sessionRowOf(
     view,
     ...dialogFieldsOf({ dialog: info.dialog ?? null, dialogsDriven: info.dialogsDriven }),
     ...(visible ? { visible } : {}),
+    ...humanInputsOf(info),
     session_id: info.sessionId,
     started_at: info.startedAt,
     completed_at: info.completedAt,
     elapsed_seconds: info.elapsedSeconds,
   };
+}
+
+/** The row's `human_inputs`, present exactly when the session was asked for with `visible`. */
+function humanInputsOf(info: SessionInfo): { human_inputs?: number } {
+  return info.humanInputs !== undefined ? { human_inputs: info.humanInputs } : {};
 }
 
 /**
@@ -636,6 +646,7 @@ export function toMetaRecord(info: SessionInfo, cwd: string): Record<string, unk
     agentRequested: info.agentRequested ?? null,
     agent: info.agent ?? null,
     taskType: info.taskType ?? null,
+    ...(info.humanInputs !== undefined ? { humanInputs: info.humanInputs } : {}),
     cwd,
   };
 }
@@ -1324,6 +1335,7 @@ export class SessionManager {
         agentRequested,
         agent: null,
         taskType: opts.taskType ?? null,
+        ...(opts.visible ? { humanInputs: 0 } : {}),
         reason: null,
         detail: null,
         pendingInputs: opts.prompt ? 1 : 0,
@@ -1421,9 +1433,10 @@ export class SessionManager {
       parentEnv: p.parentEnv,
       ...(this.paneTimings ? { timings: this.paneTimings } : {}),
       ...(this.magmuxBinary ? { magmuxBinary: this.magmuxBinary } : {}),
-      ...(binding
+      ...(binding ? { hooks: binding } : {}),
+      ...(opts.visible ? { visible: true } : {}),
+      ...(binding || opts.visible
         ? {
-            hooks: binding,
             onTurnRecorded: (turn: SettledTurn) =>
               this.recordAnswer(entry, turn.index, turn.answer),
           }
@@ -1445,6 +1458,8 @@ export class SessionManager {
     entry.requestedSize = null;
     if (asked && (asked.cols !== launch?.cols || asked.rows !== launch?.rows))
       session.resize(asked.cols, asked.rows).catch(() => undefined);
+    // the viewer attaches while the session still starts: only now is there one to tell
+    if (opts.visible) this.panes?.follow(targetOfSession(info.sessionId));
     // At reap: an owner without a binding checks the inbox once, then the file goes.
     // `final` waits for a VERIFIED reap; a fake without the method never proves it
     void session.reapVerified?.().then(() => {
@@ -1590,7 +1605,7 @@ export class SessionManager {
     const session = entry.session;
     // A turn that ended without a settle (cancel, timeout, child exit) still shows the
     // answer it had produced.
-    const index = snap.turnsCompleted + 1;
+    const index = (snap.settledIndex ?? snap.turnsCompleted) + 1;
     if (session && !entry.answeredTurns.has(index)) {
       const partial = session.turnAnswer(index);
       if (partial) this.appendAnswer(entry, index, partial);
@@ -1679,6 +1694,7 @@ export class SessionManager {
     info.agent = snap.agent ?? info.agent ?? null;
     info.reason = snap.reason;
     info.detail = snap.detail;
+    if (snap.humanInputs !== undefined) info.humanInputs = snap.humanInputs;
     info.pendingInputs = snap.pendingInputs;
     info.captureSource = snap.captureSource;
     info.turnSource = snap.turnSource;
@@ -1804,6 +1820,7 @@ export class SessionManager {
       tokensOut: info.tokensOut,
       elapsedSeconds: info.elapsedSeconds,
       idleSeconds: isTerminalState(info.state) ? null : info.idleSeconds,
+      ...humanInputsOf(info),
     };
   }
 
@@ -1822,7 +1839,7 @@ export class SessionManager {
       sessionId,
       state: info.state,
       event: sessionEventFor(info).event,
-      reason: isTerminalState(info.state) && info.state !== "COMPLETED" ? info.reason : null,
+      reason: isTerminalState(info.state) ? shownReason(info.state, info.reason) : null,
       detail: info.detail,
       // The resolved chain, both halves: what the caller asked for, and the pinned
       // `provider@model` the child was actually spawned with.
@@ -1973,6 +1990,19 @@ export class SessionManager {
     if (!entry || isTerminalState(entry.info.state)) return;
     if (entry.session) await entry.session.resize(size.cols, size.rows);
     else entry.requestedSize = clampPaneSize(size.cols, size.rows);
+  }
+
+  /** The terminal pane that shows a session has its viewer attached, or has lost it. */
+  paneAttached(sessionId: string, on: boolean): void {
+    this.liveEntry(sessionId)?.session?.setPaneAttached(on);
+  }
+
+  /** Bytes the user typed in the pane that shows a session. They reach no record and no log. */
+  async paneInput(sessionId: string, bytes: Uint8Array): Promise<KeyAnswer> {
+    const entry = this.liveEntry(sessionId);
+    if (entry?.session) return entry.session.humanInput(bytes);
+    const ended = !entry || isTerminalState(entry.info.state);
+    return { accepted: false, reason: ended ? "ended" : "starting" };
   }
 
   /**
@@ -2206,6 +2236,7 @@ export class SessionManager {
       pending_inputs: snap?.pendingInputs ?? entry.info.pendingInputs,
       subagents: snap?.subagents ?? [],
       magmux: snap ? { pane_id: snap.paneId, view_socket: snap.viewSockPath ?? null } : null,
+      ...(snap?.paneKeys ? { pane_keys: snap.paneKeys } : {}),
     };
   }
 
@@ -2354,6 +2385,7 @@ export class SessionManager {
       tokensOut: info.tokensOut,
       elapsedSeconds: info.elapsedSeconds,
       idleSeconds: null,
+      ...humanInputsOf(info),
     };
   }
 
@@ -2454,7 +2486,7 @@ export class SessionManager {
   }
 
   /**
-   * `onTurnRecorded` (binding present): the answer reaches the output when the turn is
+   * `onTurnRecorded` (a binding, or a session shown in a pane): the answer reaches the output when the turn is
    * RECORDED, before its verdict and before any hold. A second record of the same index
    * (a re-wake) appends only the text past what was already written, once, as its own
    * paragraph (§7.4) — the same extension rule `appendAnswer` applies to a re-settle (D23).
@@ -2627,7 +2659,7 @@ function diskState(meta: Record<string, unknown> | null): {
   if (typeof raw === "string" && (SLOT_STATES as readonly string[]).includes(raw)) {
     const state = raw as SlotState;
     if (!isTerminalState(state)) return { state: "FAILED", reason: null };
-    return { state, reason: state === "COMPLETED" ? null : metaReason(meta?.terminalReason) };
+    return { state, reason: shownReason(state, metaReason(meta?.terminalReason)) };
   }
   // 10.4.0: its terminalReason was Claude Code's text, not a FailureReason, so only the
   // two reasons a state implies are known.
@@ -2670,6 +2702,7 @@ function diskInfo(d: {
     new Date(d.dirMtimeMs).toISOString();
   const completedAt = metaString(meta?.completedAt);
   const { state, reason } = diskState(meta);
+  const humanInputs = metaNumber(meta?.humanInputs);
   return {
     // The id we were ASKED for, never the one in the file.
     sessionId: d.sessionId,
@@ -2703,6 +2736,7 @@ function diskInfo(d: {
     agentRequested: metaString(meta?.agentRequested) ?? metaString(spawnRecord?.agentRequested),
     agent: metaString(meta?.agent),
     taskType: metaString(meta?.taskType) ?? metaString(spawnRecord?.taskType),
+    ...(humanInputs !== null ? { humanInputs } : {}),
     reason,
     detail: meta === null ? NO_TERMINAL_RECORD : metaString(meta.detail),
     pendingInputs: 0,

@@ -121,12 +121,14 @@ the control sockets.
 | `replay.open`, `replay.release` | viewer, peer | open or join a replay; drop this connection's hold |
 | `replay.scroll`, `replay.close` | peer only | relayed from another server's own Claude Code |
 | `replay.resize` | peer only | another server's Claude Code resizes a shared replay, which takes its view (below) |
-| `pane.attach` | viewer | `{target, token, cols, rows}`: the viewer this server started in a session's own pane proves itself, once (§ Visible panes) |
+| `pane.attach` | viewer | `{target, token, cols, rows}`: the viewer this server started in a session's own pane proves itself; answers `{target, token}`, the token of its next connection (§ Visible panes) |
 | `pane.size` | that viewer's connection | `{cols, rows}`: its pane has a new size |
+| `input.bytes` | that viewer's connection | `{data}`: 1 to 16 384 bytes the user typed in the pane, base64; answers `{accepted: true}` or `{accepted: false, reason}` (§ Visible panes) |
 
 There is no `claim`, `renew`, `release` or `resize` op: they answer `unknown_op`. A local viewer
-only watches (below). `pane.attach` with a wrong or used token or for another target, and
-`pane.size` on any other connection, answer `forbidden`.
+only watches (below), except the one in a session's own pane, which also types. `pane.attach` with a
+wrong or used token or for another target, and `pane.size` and `input.bytes` on any other connection,
+answer `forbidden`. A log line names the op and the error code, never the bytes.
 
 A peer waits `PEER_RESIZE_MS` (24 s) for the answer to `replay.resize`: the owner's resize worker
 at its slowest (`REPLAY_RESIZE_MAX_MS`, 22 s: a send in flight and then the caller's own, each a
@@ -140,8 +142,8 @@ Events are `snapshot`, `item.upsert` (a full row), `item.remove {target, reason}
 `evicted`, `replay_closed` or `run_pruned`, and `server.closing` (sub 0). They are ordered per
 connection and lossless, or the connection is dropped and a reconnect gets a fresh snapshot.
 
-**What a viewer may never do:** send input, cancel, scroll, close a replay, start a session or a
-team. The MCP mutator names answer `forbidden`, not `unknown_op`, so a client learns the verb
+**What a viewer may never do:** cancel, scroll, close a replay, start a session or a team, or send
+input to any session but the one whose pane it runs in (`input.bytes`). The MCP mutator names answer `forbidden`, not `unknown_op`, so a client learns the verb
 exists and is refused here. They are `send_input`, `cancel`, `cancel_session`, `scroll`,
 `scroll_session`, `create_session`, `team`, `run_prompt` and `close_replay`. `scroll` is input
 bytes to the child (SGR wheel events). It reaches a replay only as `replay.scroll`, from a peer
@@ -205,11 +207,12 @@ A magmux pane has one grid. Two clients that both resize it undo each other, eac
 `changed: true`. So exactly one holder per item sets the size, and that holder is always a Claude
 Code: this server's own MCP link, or another server relaying its own Claude Code. A local viewer
 (`claudish view <target>` run by hand in any terminal or herdr pane, and the same command the
-Herdr.app mod starts) only watches. It never claims, renews, releases or resizes, and selecting or
+Herdr.app mod starts) only watches. Nothing typed there reaches the session. It never claims, renews, releases or resizes, and selecting or
 focusing it changes nothing. The viewer in a session's own pane never claims either: the session
 follows its size only while nobody holds the view (§ Visible panes). It watches frames from the start and paints the session at the size
 Claude Code gave it: clipped to its own terminal when the pane is larger (the status row says
-`CLIPPED to <cols>x<rows>`), blank around it when the pane is smaller. Its only key is `q`.
+`CLIPPED to <cols>x<rows>`), blank around it when the pane is smaller. Its only key is `q`, except in
+a session's own pane, where every key goes to the session (§ Visible panes).
 
 ```ts
 interface ViewHolder {
@@ -314,7 +317,7 @@ starts no multiplexer client, dials no socket and writes no file, and no row car
 reason there is no pane ends as `{status: "none", reason: "NOT VISIBLE: … The session runs
 headless."}` in the answer and in the rows. `opened` turns `closed` when the pane is gone (asked
 once a second while a pane is open), and `none` when no viewer attached within 15 s; that pane is
-closed first.
+closed first. A pane the user closed stays `closed`, also when its viewer never attached.
 
 **The caller** comes from the MCP server's own environment: `TMUX` with `TMUX_PANE`, unless
 `TERM_PROGRAM` is `herdr`; else `herdrPaneEnv`. Herdr.app (`HC_TERMINAL_ID`) has no pane claudish can
@@ -359,10 +362,17 @@ plain shell. A typed line with no reply is not sent again: the viewer's attach s
 
 **The token.** 32 random bytes for one session, in `<root>/pane-token-<server pid>-<16 hex>`, 0600. The
 file's path reaches the viewer in `CLAUDISH_VIEW_PANE_TOKEN_FILE` and the socket's in
-`CLAUDISH_VIEW_PANE_ENDPOINT`; the token itself is in no argv, environment, log, row or answer. The
-viewer reads it once, and the server deletes it at the attach, at a failed open, when the pane ends
-and at shutdown. A viewer whose connection was replaced cannot attach again: it goes on painting, and
-the session keeps its size.
+`CLAUDISH_VIEW_PANE_ENDPOINT`; the token itself is in no argv, environment, log or row. The viewer
+reads it once, and the server deletes the file at the attach, at a failed open, when the pane ends and
+at shutdown. An attach spends its token and answers a fresh one, held in memory on both sides, which
+attaches the viewer's next connection once. A connection attaches to one session.
+
+**Attached, and gone.** The session is told while its pane's viewer is attached
+(`PaneSession.setPaneAttached`), since other rules hold then ([`pane-session.md`](pane-session.md)
+§ The user in the pane). A lost connection keeps the attachment for 15 s, so a viewer that dials
+again changes nothing; after that, or at once when the pane itself is gone, the session is detached. A
+viewer usually attaches before its session exists: the owner asks again (`SessionPanes.follow`) once
+the session has started.
 
 **The size.** The pane opens first, and the session starts at that pane's size less the viewer's
 status row. After the attach the session follows `pane.size` through `followPaneSize` and
@@ -372,7 +382,33 @@ shows part of the session: the bottom-left, where the prompt is.
 
 **The viewer in that pane** starts before its session is listed, so an empty snapshot is not an end.
 When the session ends, the last screen and the verdict stay 10 s, then the pane closes with the
-viewer. Any key keeps it, `q` closes. Nothing typed there reaches the session.
+viewer. Any key keeps it, `q` closes.
+
+**Typing.** While the session runs no key is the viewer's own: `q` and ctrl-c go to Claude Code too, and
+closing the pane is how to stop watching. The terminal is in raw mode with bracketed paste on, and is
+given back at every end: the viewer's own, SIGTERM, SIGHUP, SIGINT and SIGQUIT, and a crash (the
+process's `exit` event). One `input.bytes` is in flight at a time, and what is typed meanwhile goes into
+the next, so keys keep their order without a sequence number. Bytes with no answer are not sent again:
+they may have arrived, and a repeated Enter answers the next dialog. Nothing typed without a connection
+is kept, for the same reason.
+
+The server passes the bytes on unchanged (`pane/user-keys.ts`), except ctrl-z in its three spellings
+(`0x1a`, `ESC[122;5u`, `ESC[27;5;122~`): Claude Code answers it by suspending itself, and a headless pane
+has no shell to bring it back. What the status row says:
+
+| When | Keys | Row |
+|---|---|---|
+| boot, or the first prompt not accepted | refused, `starting` | `sending the first prompt` |
+| a boot dialog (AWAITING_DIALOG) | go in | `answer the dialog here` |
+| claudish types its own prompt | held, then go in, in order | `sending a prompt` |
+| a dialog opened while keys were held | dropped: typed for the box, they would answer it | `keys dropped: a dialog opened` |
+| more than 64 KiB held, or claudish answers the boot dialog itself | refused, `busy` | `keys not sent: too many are waiting` |
+| magmux did not confirm the write | refused, `lost` | `keys may be lost: Claude Code did not take them` |
+| no answer from the server | unknown | `keys may be lost: claudish did not answer` |
+| the session ended | refused, `ended` | the verdict |
+
+The keys go over the pane's control socket as magmux's raw `input` op, from the server only: the
+control socket's path is still never published, and `--view-op` is never used.
 
 ## herdr terminal
 
@@ -578,7 +614,7 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 - add a `PaneSnapshot` field (classify it for `paneChangeKey`), a `ViewItem` field (add its
   notifier), or any timer to `view/`;
 - edit `view/view-claims.ts` or a capture or resize path's `caller`;
-- edit `visible/`, `pane.attach`, `pane.size`, or anything that splits or closes a tmux or herdr pane;
+- edit `visible/`, `pane.attach`, `pane.size`, `input.bytes`, `view/pane-typing.ts`, or anything that splits or closes a tmux or herdr pane;
 - edit `view/kernel-lock.ts`, `view/replay-registry.ts`, `view/peer-link.ts`, the replay launcher's
   `exec 3>&-`, or `ReplayManager`'s holds and close;
 - edit `herdr/herdr-socket.ts` (one connection per request), `herdr/reporter.ts` or the fake herdr;
@@ -599,6 +635,7 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 | `view/viewer.ts`, `view/magmux-view-client.ts`, `view/magmux-frame.ts`, `view/ansi-painter.ts` | `claudish view`; the frame decoder is a verbatim copy of magmux's `demo/rc/frame.ts` |
 | `herdr/front-end.ts`, `herdr/herdr-socket.ts`, `herdr/reporter.ts` | a `claudish view` in a herdr pane: front end detection and the agent report |
 | `visible/visible-panes.ts`, `visible/tmux-mux.ts`, `visible/herdr-mux.ts`, `visible/herdr-records.ts` | the panes of `visible`: placement, marks, closing |
-| `visible/visible-sessions.ts`, `visible/viewer-env.ts`, `visible/self-argv.ts` | their token, the session's size, and what the viewer is started with |
+| `visible/visible-sessions.ts`, `visible/viewer-env.ts`, `visible/self-argv.ts` | their tokens, the attachment, the session's size, and what the viewer is started with |
+| `view/pane-typing.ts`, `pane/user-keys.ts` | the keys typed in a session's own pane: the viewer's side, the server's side |
 | `herdr/app-mod/`, `herdr/hc-reporter.ts`, `herdr/osc7501.ts`, `view/feed-relay.ts`, `view/endpoint-watch.ts` | the Herdr.app front end |
 | `pane/test-helpers/fake-herdr.ts` | the fake herdr 0.9.5 socket, one request per connection |

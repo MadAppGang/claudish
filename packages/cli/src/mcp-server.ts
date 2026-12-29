@@ -164,6 +164,8 @@ import {
   startModels,
   summarise,
   teamLiveMaps,
+  teamPaneAttached,
+  teamPaneInput,
   teamRunRow,
   teamRunRowFromDisk,
   teamViewSlot,
@@ -629,6 +631,9 @@ export const NEXT_STEP: Record<FailureReason, string> = {
     "neither the reply (assistant text after the task was read) nor any file the slot wrote " +
     "with Write matched — the model did not produce it. Re-prompt with the required format " +
     "restated; do NOT count this slot as a vote",
+  conversation_left:
+    "the user left this session's conversation in its own pane (/clear or /resume); what it " +
+    "had answered until then is kept. Start a new session if you need more",
 };
 
 // The preflight "no route" cell moved to `providers/preflight-chain.ts` with the
@@ -2644,9 +2649,11 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           type: "boolean",
           description:
             "For 'run' and 'run-and-judge', default false: also open a tmux or herdr pane beside this one for " +
-            "every answering slot (judges stay headless), showing it live and read only. Set it " +
-            "only when the USER asked to watch. Each row's `visible` says whether its pane " +
-            "opened, or why not; a slot never depends on its pane.",
+            "every answering slot (judges stay headless), showing it live; the user can type in it. " +
+            "Set it only when the USER asked to watch. Each row's `visible` says whether its pane " +
+            "opened, or why not; a slot never depends on its pane. A slot does not finish while the " +
+            "user has a draft or a panel open there (`activity` says so), and `human_inputs` " +
+            "counts the prompts they sent.",
         },
         claude_flags: {
           type: "string",
@@ -3286,9 +3293,11 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           type: "boolean",
           description:
             "Default false. true also opens a tmux or herdr pane beside this one that shows the " +
-            "session live, read only. Set it only when the USER asked to watch. The answer and " +
-            "the list_sessions rows carry `visible`: the pane, or why there is none; the " +
-            "session never depends on it.",
+            "session live; the user can type in it. Set it only when the USER asked to watch. The " +
+            "answer and the list_sessions rows carry `visible`: the pane, or why there is none; " +
+            "the session never depends on it. The session does not finish while the user has a " +
+            "draft or a panel open there (`activity` says so), and `human_inputs` counts the " +
+            "prompts they sent.",
         },
         claude_flags: {
           type: "string",
@@ -4104,7 +4113,7 @@ async function main() {
   });
   const viewTransport: ViewTransport = { server: null, started: Promise.resolve(null) };
   // a nested server starts no session, so it has none to show
-  const panes = nested
+  const panes: VisibleSessions | undefined = nested
     ? undefined
     : new VisibleSessions({
         env: process.env,
@@ -4116,6 +4125,17 @@ async function main() {
           const t = parseViewTarget(target);
           if (t?.kind === "session") await sessionManager.followPaneSize(t.sessionId, size);
           else if (t?.kind === "team_slot") await followTeamPaneSize(t.runId, t.slot, size);
+        },
+        attached: (target, on) => {
+          const t = parseViewTarget(target);
+          if (t?.kind === "session") sessionManager.paneAttached(t.sessionId, on);
+          else if (t?.kind === "team_slot") teamPaneAttached(t.runId, t.slot, on);
+        },
+        input: async (target, bytes) => {
+          const t = parseViewTarget(target);
+          if (t?.kind === "session") return sessionManager.paneInput(t.sessionId, bytes);
+          if (t?.kind === "team_slot") return teamPaneInput(t.runId, t.slot, bytes);
+          return { accepted: false, reason: "ended" };
         },
         changed: (target) => viewFeed.changed(target, true),
         log,

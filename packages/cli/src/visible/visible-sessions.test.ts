@@ -1,10 +1,10 @@
 /**
- * The token and the size of a session's own pane, over the real local view socket: only the viewer
- * with that session's unused token attaches, only an attached viewer reports a size, and the size
- * reaches the session exactly while nobody holds its view.
+ * The tokens, the size and the keys of a session's own pane, over the real local view socket: only
+ * the viewer with that session's unused token attaches, only an attached viewer reports a size or
+ * passes keys on, and the size reaches the session exactly while nobody holds its view.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { eventually } from "../herdr/test-helpers/view-items.js";
+import * as logger from "../logger.js";
+import type { KeyAnswer } from "../pane/index.js";
 import { ViewError } from "../pane/view-contract.js";
 import { MCP_CALLER, ViewClaims } from "../view/view-claims.js";
 import { ViewClient } from "../view/view-client.js";
@@ -32,11 +34,19 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
+async function until(probe: () => boolean, what: string, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!probe()) {
+    if (Date.now() > end) throw new Error(`${what} not seen in ${ms} ms`);
+    await Bun.sleep(20);
+  }
+}
+
 const absent = (): never => {
   throw new Error("no such test item");
 };
 
-async function rig(o: { attachTimeoutMs?: number } = {}) {
+async function rig(o: { attachTimeoutMs?: number; viewerGoneMs?: number } = {}) {
   const root = `/tmp/vsr-${randomBytes(4).toString("hex")}`;
   mkdirSync(root, { mode: 0o700 });
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -45,6 +55,9 @@ async function rig(o: { attachTimeoutMs?: number } = {}) {
   herdr.add({ pane_id: "caller", cols: 240, rows: 80 });
   const logs: string[] = [];
   const sizes: Array<[string, number, number]> = [];
+  const attached: Array<[string, boolean]> = [];
+  const typed: Array<[string, string]> = [];
+  const answer: { now: KeyAnswer } = { now: { accepted: true } };
   let now = Date.now();
   const feed = new ViewFeed({ debounceMs: 5 });
   const claims = new ViewClaims({ now: () => now, notify: (t) => panes.follow(t) });
@@ -64,6 +77,11 @@ async function rig(o: { attachTimeoutMs?: number } = {}) {
     held: (t) => claims.holder(t) !== null,
     resize: async (t, s) => {
       sizes.push([t, s.cols, s.rows]);
+    },
+    attached: (t, on) => attached.push([t, on]),
+    input: async (t, bytes) => {
+      typed.push([t, Buffer.from(bytes).toString("hex")]);
+      return answer.now;
     },
     changed: () => {},
     log: (l) => logs.push(l),
@@ -125,6 +143,9 @@ async function rig(o: { attachTimeoutMs?: number } = {}) {
     client,
     start,
     sizes,
+    attached,
+    typed,
+    answer,
     logs,
     later: (ms: number) => {
       now += ms;
@@ -248,6 +269,137 @@ describe("pane.attach and pane.size", () => {
       await r.panes.open({ target: "s:b", session: "b", group: null, cwd: "/tmp" })
     ).toBeNull();
     expect(JSON.stringify(r.panes.current("s:b"))).toContain("shutting down");
+  });
+});
+
+describe("input.bytes", () => {
+  const b64 = (s: string) => ({ data: Buffer.from(s).toString("base64") });
+
+  test("keys reach the attached session byte for byte, and its answer comes back", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const b = await r.start("b");
+    const c = await r.client();
+    const d = await r.client();
+    await c.request("pane.attach", at("s:a", a.token));
+    await d.request("pane.attach", at("s:b", b.token));
+    // half of a two-byte character: what a terminal read can end with
+    const half = Buffer.from([0x1b, 0x5b, 0x41, 0xc3]);
+    expect(await c.request<KeyAnswer>("input.bytes", { data: half.toString("base64") })).toEqual({
+      accepted: true,
+    });
+    r.answer.now = { accepted: false, reason: "starting" };
+    expect(await d.request<KeyAnswer>("input.bytes", b64("x"))).toEqual({
+      accepted: false,
+      reason: "starting",
+    });
+    expect(r.typed).toEqual([
+      ["s:a", "1b5b41c3"],
+      ["s:b", "78"],
+    ]);
+  });
+
+  test("forbidden: keys from any connection that is not attached itself", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const early = await r.client();
+    expect(await codeOf(early.request("input.bytes", b64("x")))).toBe("forbidden");
+    const c = await r.client();
+    await c.request("pane.attach", at("s:a", a.token));
+    // a connection whose attach was refused is no better than one that never tried
+    const refused = await r.client();
+    expect(await codeOf(refused.request("pane.attach", at("s:a", a.token)))).toBe("forbidden");
+    expect(await codeOf(refused.request("input.bytes", b64("x")))).toBe("forbidden");
+    for (const kind of ["viewer", "relay", "peer"] as const)
+      expect(await codeOf((await r.client(kind)).request("input.bytes", b64("x")))).toBe(
+        "forbidden"
+      );
+    // attached or not, no verb of the MCP server is reachable here
+    for (const op of ["send_input", "cancel_session", "scroll_session"])
+      expect(await codeOf(c.request(op, { session_id: "a", text: "x" }))).toBe("forbidden");
+    expect(r.typed).toEqual([]);
+  });
+
+  test("invalid_args: not base64, nothing, or more than 16 KiB", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const c = await r.client();
+    await c.request("pane.attach", at("s:a", a.token));
+    const full = Buffer.alloc(16_384, 0x61);
+    for (const data of ["", "***", "abc", "eA", 7, Buffer.alloc(16_385, 0x61).toString("base64")])
+      expect(await codeOf(c.request("input.bytes", { data }))).toBe("invalid_args");
+    expect(await codeOf(c.request("input.bytes", {}))).toBe("invalid_args");
+    expect(r.typed).toEqual([]);
+    expect(await codeOf(c.request("input.bytes", { data: full.toString("base64") }))).toBe("ok");
+  });
+
+  test("no key and no token is in a log line", async () => {
+    const lines: string[] = [];
+    const spy = spyOn(logger, "log").mockImplementation((m: string) => {
+      lines.push(m);
+    });
+    cleanups.push(() => spy.mockRestore());
+    const r = await rig();
+    const a = await r.start("a");
+    const c = await r.client();
+    const { token } = await c.request<{ token: string }>("pane.attach", at("s:a", a.token));
+    const secret = Buffer.from("hunter2-typed").toString("base64");
+    await c.request("input.bytes", { data: secret });
+    await codeOf(c.request("input.bytes", { data: `${secret}!` }));
+    await codeOf((await r.client()).request("input.bytes", { data: secret }));
+    const said = JSON.stringify([lines, r.logs]);
+    expect(said).toContain("input.bytes: forbidden");
+    for (const s of ["hunter2", secret, a.token, token]) expect(said).not.toContain(s);
+  });
+});
+
+describe("a viewer that lost its connection", () => {
+  test("attaches again with the token it was answered, which works once", async () => {
+    const r = await rig({ viewerGoneMs: 400 });
+    const a = await r.start("a");
+    const c = await r.client();
+    const first = await c.request<{ token: string }>("pane.attach", at("s:a", a.token));
+    expect(first.token).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.token).not.toBe(a.token);
+    expect(readdirSync(r.root).filter((n) => n.startsWith("pane-token-"))).toEqual([]);
+    c.close();
+    await Bun.sleep(100);
+    const d = await r.client();
+    const second = await d.request<{ token: string }>("pane.attach", at("s:a", first.token));
+    expect(second.token).not.toBe(first.token);
+    expect(await codeOf((await r.client()).request("pane.attach", at("s:a", first.token)))).toBe(
+      "forbidden"
+    );
+    await Bun.sleep(500);
+    expect(r.attached.map(([, on]) => on)).not.toContain(false);
+    d.close();
+    await eventually(() => expect(r.attached.at(-1)).toEqual(["s:a", false]));
+  });
+
+  test("a pane that closes detaches at once", async () => {
+    const r = await rig({ viewerGoneMs: 60_000 });
+    const a = await r.start("a");
+    const c = await r.client();
+    const { token } = await c.request<{ token: string }>("pane.attach", at("s:a", a.token));
+    expect(r.attached.at(-1)).toEqual(["s:a", true]);
+    const v = r.panes.current("s:a");
+    if (v?.status !== "opened") throw new Error("not opened");
+    r.herdr.panes.delete(v.pane_id);
+    await until(() => r.attached.at(-1)?.[1] === false, "the detach");
+    expect(r.panes.current("s:a")?.status).toBe("closed");
+    // neither the old connection nor its token reaches the session any more
+    expect(await codeOf(c.request("input.bytes", { data: "eA==" }))).toBe("forbidden");
+    expect(await codeOf(c.request("pane.attach", at("s:a", token)))).toBe("forbidden");
+  });
+
+  test("one connection shows one session", async () => {
+    const r = await rig();
+    const a = await r.start("a");
+    const b = await r.start("b");
+    const c = await r.client();
+    await c.request("pane.attach", at("s:a", a.token));
+    expect(await codeOf(c.request("pane.attach", at("s:b", b.token)))).toBe("forbidden");
+    expect(await codeOf((await r.client()).request("pane.attach", at("s:b", b.token)))).toBe("ok");
   });
 });
 

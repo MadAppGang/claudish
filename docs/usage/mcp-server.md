@@ -483,7 +483,8 @@ for native Claude models), `tool_calls`, `turns_completed`, `last_activity_at`, 
 `completed_at` and `elapsed_seconds`. `reason_detail` is one line (at most 160 characters) saying
 why a failed session failed — for `api_error`, the provider's own error message (`no-such-model-zz9
 is not a valid model ID`) — and null while the session is live, on COMPLETED, and when nothing
-readable exists. Team status rows carry the same field. Nothing stops a session for being idle; `idle_seconds` is for
+readable exists. A COMPLETED row has one possible `reason`, `conversation_left`. Team status rows carry
+the same fields. Nothing stops a session for being idle; `idle_seconds` is for
 you to judge.
 
 ---
@@ -712,12 +713,23 @@ passes `visible: true` to `create_session` or `team`, and each session opens in 
 the right of Claude Code. Your focus stays where it is.
 
 This works when Claude Code runs in tmux or in herdr terminal. Up to six panes open at a time, three
-to a column. The panes are read only: what you type in them does not reach the session.
+to a column.
+
+You can type in a pane as in any Claude Code: add a prompt, answer a question, press Escape to interrupt.
+While the session starts and its first prompt is sent, your keys are not taken; the bottom row says so.
+Ctrl-z does nothing in the pane.
+
+- A session does not finish while you have text in its input box or a panel open. Send it, clear it or
+  close the pane, and the session finishes as it would without you. Claude Code sees
+  `draft in the pane` as the session's `activity`.
+- What you send is part of the session's answer. `human_inputs` in the `list_sessions` and `team` rows and
+  in `get_output` counts your prompts.
+- `/clear` or `/resume` ends the session with what it had answered (`reason: "conversation_left"`).
 
 - The session follows its pane's size when you resize it. While Claude Code reads the session at a
   size of its own, that size stays until about 10 seconds after its last read.
 - When a session ends, its last screen stays for 10 seconds. Press any key to keep it, `q` to close it.
-- `q` closes a pane at any time. The session goes on without it.
+- To stop watching earlier, close the pane. The session goes on without it.
 
 A session runs whether or not its pane opened. `visible` in the answer and in the `list_sessions` and
 `team` rows says which:

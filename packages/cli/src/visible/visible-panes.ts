@@ -1,6 +1,6 @@
 /**
  * Panes beside Claude Code, in the tmux or herdr it runs in, one per session the caller asked to
- * see. Each pane runs the read-only viewer of one session.
+ * see. Each pane runs the viewer of one session.
  *
  * Two rules hold everywhere. Only the caller's pane and the panes this object opened are ever
  * split, and only the panes it opened are ever closed, each after its mark was read back. And a
@@ -256,8 +256,8 @@ export class VisiblePanes {
 
   private async attachExpired(e: Entry): Promise<void> {
     e.timer = null;
-    if (e.attached || this.stopping.signal.aborted) return;
-    if (e.alive) await this.closeEntry(e);
+    if (e.attached || !e.alive || this.stopping.signal.aborted) return;
+    await this.closeEntry(e);
     this.o.log(`[visible] ${e.target}: no viewer attached in pane ${e.pane.id}`);
     this.become(
       e,
@@ -275,6 +275,8 @@ export class VisiblePanes {
     for (const e of alive) {
       if (!e.alive || !gone.has(e.pane.id)) continue;
       e.alive = false;
+      if (e.timer) clearTimeout(e.timer);
+      e.timer = null;
       this.become(e, this.closed(e));
     }
   }

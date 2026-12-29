@@ -1,5 +1,5 @@
 /**
- * `claudish view <target>`: one session's live screen in this terminal, read only.
+ * `claudish view <target>`: one session's live screen in this terminal.
  *
  * Three connections make it: the endpoint of the MCP server that owns the target (rows), the
  * pane's read-only magmux view socket (frames), and this terminal (the painter and the keys).
@@ -12,8 +12,9 @@
  * it waits for the target; it shows the bottom of a larger session, where the prompt is; and it
  * leaves its last screen up longer, since the pane closes with it.
  *
- * The one key is q, which quits; in a session's own pane any other key keeps the last screen up. No
- * byte typed here reaches the session: neither connection has an op that could carry one.
+ * A viewer started by hand has one key, q, which quits, and no byte typed there reaches the
+ * session. In a session's own pane every key goes to Claude Code while the session runs, q and
+ * ctrl-c too (`PaneTyping`); once it has ended, q quits and any other key keeps the last screen up.
  */
 
 import { readProcessTableAsync } from "../pane/process-identity.js";
@@ -41,6 +42,7 @@ import {
   MagmuxViewRefused,
   type ViewStreamEnd,
 } from "./magmux-view-client.js";
+import { BRACKETED_PASTE_OFF, BRACKETED_PASTE_ON, PaneTyping } from "./pane-typing.js";
 import { ViewClient } from "./view-client.js";
 import { isFinishedItem } from "./view-directory.js";
 
@@ -49,6 +51,8 @@ export const VERDICT_MS = 2_000;
 export const PANE_VERDICT_MS = 10_000;
 export const RESIZE_DEBOUNCE_MS = 100;
 const VIEW_RETRY_MS = 500;
+/** An answer can take as long as magmux takes to confirm the keys it wrote. */
+const INPUT_ANSWER_MS = 25_000;
 
 /**
  * What this viewer tells the terminal it runs in, beyond painting. A plain terminal is told
@@ -70,8 +74,8 @@ export const PLAIN_TERMINAL: FrontEnd = {
 export interface ViewerIo {
   write(s: string): void;
   term(): TermSize;
-  /** returns the unsubscribe */
-  onKeys(fn: (chunk: string) => void): () => void;
+  /** `raw`: the bytes as they came, where a character can be cut; returns the unsubscribe */
+  onKeys(fn: (chunk: string, raw?: Uint8Array) => void): () => void;
   onResize(fn: () => void): () => void;
 }
 
@@ -208,6 +212,10 @@ export class Viewer {
   private lastScreen: Screen | null = null;
   private verdict = "";
   private keptOpen = false;
+  /** the keys of a session's own pane; null in a viewer started by hand */
+  private typing: PaneTyping | null = null;
+  /** what attaches the next connection of a session's own pane */
+  private paneToken = "";
   private readonly stops: Array<() => void> = [];
   private settle: ((o: ViewerOutcome) => void) | null = null;
 
@@ -334,7 +342,8 @@ export class Viewer {
       if (why === "server_gone") void this.finish({ code: 1, message: "claudish server ended" });
     });
     client.on("reconnected", () => void this.onReconnected());
-    this.stops.push(this.o.io.onKeys((chunk) => this.onKeys(chunk)));
+    if (this.o.pane) this.startTyping();
+    this.stops.push(this.o.io.onKeys((chunk, raw) => this.onKeys(chunk, raw)));
     this.stops.push(this.o.io.onResize(() => this.onResize()));
     await this.subscribe();
     this.render();
@@ -349,12 +358,9 @@ export class Viewer {
         );
     for (const path of paths) {
       const client = await this.dial(path);
+      this.paneToken = pane.token;
       try {
-        await client.request("pane.attach", {
-          target: this.target,
-          token: pane.token,
-          ...this.pictureSize(),
-        });
+        await this.attachTo(client);
         return client;
       } catch (e) {
         client.close();
@@ -362,6 +368,27 @@ export class Viewer {
       }
     }
     throw new Error(`no claudish MCP server opened this pane for ${this.target}`);
+  }
+
+  /** Spends the token this viewer holds, and keeps the one it is answered. */
+  private async attachTo(client: ViewClient): Promise<void> {
+    const r = await client.request<{ token?: string }>("pane.attach", {
+      target: this.target,
+      token: this.paneToken,
+      ...this.pictureSize(),
+    });
+    this.paneToken = r.token ?? "";
+  }
+
+  private startTyping(): void {
+    this.typing = new PaneTyping({
+      send: (data) =>
+        this.client?.request("input.bytes", { data }, INPUT_ANSWER_MS) ??
+        Promise.reject(new ViewError("server_gone", "the connection is closed")),
+      changed: () => this.paintStatus(),
+    });
+    this.o.io.write(BRACKETED_PASTE_ON);
+    this.stops.push(() => this.o.io.write(BRACKETED_PASTE_OFF));
   }
 
   /** This terminal without the status row: what the session's screen has to fit. */
@@ -568,12 +595,21 @@ export class Viewer {
     // subscription's snapshot, which no longer lists it: a remove sent while the connection was
     // down never reaches this one
     if (this.client) await this.joinReplay(this.client).catch(() => {});
+    if (this.client && this.typing)
+      await this.attachTo(this.client).then(
+        () => this.typing?.attached(true),
+        () => this.typing?.attached(false)
+      );
     await this.subscribe().catch(() => {});
   }
 
   /* ───────────────────────────── the terminal ───────────────────────────── */
 
-  private onKeys(chunk: string): void {
+  private onKeys(chunk: string, raw?: Uint8Array): void {
+    if (this.typing && !this.ending) {
+      this.typing.type(raw ?? Buffer.from(chunk));
+      return;
+    }
     for (const ch of chunk) {
       if (ch === "q" || ch === "Q" || ch === "\x03") {
         void this.finish({ code: 0, message: "" });
@@ -599,7 +635,7 @@ export class Viewer {
   private onPaneResized(): void {
     if (!this.ending) {
       this.render();
-      // refused once the connection was replaced: the session then keeps its size
+      // refused while the connection is being replaced: the next attach says the size again
       this.client?.request("pane.size", { ...this.pictureSize() }).catch(() => {});
       return;
     }
@@ -623,8 +659,9 @@ export class Viewer {
       ? [verdict]
       : [this.target, this.streamNote, this.item ? stateOf(this.item) : ""];
     if (verdict && this.o.pane) head.push(this.keptOpen ? "q quit" : "any key keeps this, q quits");
+    else if (!verdict) head.unshift(this.typing?.note(this.item) ?? "");
     const bits = [...head, this.item?.model ?? "", ...this.geometryBits(screen)];
-    if (!verdict) bits.push("q quit");
+    if (!verdict) bits.push(this.o.pane ? "close this pane to stop watching" : "q quit");
     const live = screen !== null && !this.streamNote;
     this.painter.status(bits.filter(Boolean).join(" · "), tone ?? (live ? "live" : "waiting"));
   }

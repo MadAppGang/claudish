@@ -67,6 +67,7 @@ import {
   ContractErrorException,
   type FailureReason,
   type SlotState,
+  shownReason,
 } from "./contract.js";
 import { childExitEvidence } from "./exit-evidence.js";
 import {
@@ -205,6 +206,15 @@ import {
   type Witness,
 } from "./transcript-follower.js";
 import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
+import { type KeyAnswer, type KeyRoute, UserKeys } from "./user-keys.js";
+import {
+  QUEUE_REST_MS,
+  type UserAtPane,
+  boxActivity,
+  boxHolder,
+  onlyBoxInUse,
+  paneHold,
+} from "./user-pane.js";
 import { type ControlCapabilities, verifyViewSocket } from "./view-socket.js";
 
 export type { FinalVerdict, PaneSnapshot, SettledTurn } from "./types.js";
@@ -372,6 +382,11 @@ const REGISTRY_MISSING_MS = 5_000;
 const MAX_ANOMALY_KEYS = 64;
 /** Settled answers kept for `turnAnswer` (owners read the current or the last one). */
 const KEPT_ANSWERS = 4;
+/** One write of the user's keys: magmux answers it once the pane took the bytes. */
+const USER_KEYS_REPLY_MS = 10_000;
+/** Page up, the wheel and ctrl-Home: after one of these the view may not be at the live bottom. */
+const SCROLLING_KEYS = ["\x1b[5~", "\x1b[<64;", "\x1b[<65;", "\x1b[1;5H"];
+const WAITS_FOR_DRAFT = "waiting: the user has a draft in the box";
 /** `hooks.injection.maxConsecutive` when the binding does not say (§4.7 rule 5). */
 const DEFAULT_MAX_CONSECUTIVE = 3;
 
@@ -419,10 +434,16 @@ export interface PaneSessionOptions {
   hooks?: SessionHookBinding;
   /**
    * Synchronous, in the step that records a settled turn, before any transition of that
-   * step (binding present only): the answer reaches the owner before anything can end
-   * the session.
+   * step (with a binding, or for a turn held for the user's pane): the answer reaches the owner
+   * before anything can end the session.
    */
   onTurnRecorded?: (turn: SettledTurn) => void;
+  /**
+   * The caller asked for a pane that shows this session (`setPaneAttached`): the user's own prompts
+   * are counted in the snapshot, and a one-shot turn that waits for him in that pane is handed to
+   * `onTurnRecorded` as well.
+   */
+  visible?: boolean;
   /** coalesced ≤ 4/s */
   onChange?: (snap: PaneSnapshot, prev: SlotState) => void;
   /** every wire-state change, synchronously, never coalesced, NET of one event-processing step */
@@ -576,6 +597,10 @@ export interface PaneSession {
    * reconnecting, or when magmux did not confirm the send; nothing is queued.
    */
   scroll(req: ScrollRequest): Promise<{ seq: number }>;
+  /** The pane that shows this session has its viewer attached, or has lost it. */
+  setPaneAttached(on: boolean): void;
+  /** Bytes the user typed in that pane: unchanged and in order, or why they were not taken. */
+  humanInput(bytes: Uint8Array): Promise<KeyAnswer>;
   turnAnswer(index: number): string;
   /** The recorded chain answers plus the running chain turn's partial, joined like chainAnswerOf. */
   chainText(): string;
@@ -682,6 +707,8 @@ interface Admission {
    * (`releaseRecordedCopy`): it was submitted, so an empty settled box now ends the wait.
    */
   copyReleased: boolean;
+  /** this admission waits for the user to leave the box */
+  waitsForUser: boolean;
   /** when `awaitCopyRecord` began waiting for the earlier copy's record (null: it has not) */
   recordWaitFrom: number | null;
   /**
@@ -846,6 +873,10 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private screenTurn: ScreenTurn | null = null;
   private turnSource: "transcript" | "screen" = "transcript";
   private turnsCompleted = 0;
+  /** turns the user's prompts ran on from one of claudish's, under its index */
+  private joinedTurns = 0;
+  /** the user's prompts counted so far, as a turn of their own or a joined one */
+  private userPromptsCounted = 0;
   private rewakeOfSettled = false;
   private settledChatOffset: number | null = null;
   /** the settled turn was read from the follower's shadow view (`TurnView.unwitnessed`) */
@@ -1055,6 +1086,28 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private depth = 0;
   private stepFrom: SlotState | null = null;
   private lastPollAt = 0;
+
+  /* the pane the user has this session open in (`setPaneAttached`) */
+  private paneAttached = false;
+  private paneEverAttached = false;
+  private readonly userKeys: UserKeys;
+  /** a one-shot's settled turn that waits for the user, in IDLE: its verdict is still to come */
+  private paneHeld: SettledTurn | null = null;
+  /** the dialog the owner was not asked about because the user can answer it in the pane */
+  private paneBlock: PaneBlock | null = null;
+  /** a control line waits for the user to leave the box */
+  private controlBoxWait = false;
+  /** the current turn was started by a prompt of the user's own */
+  private userTurn = false;
+  /** the transcript offset the current turn was opened at */
+  private turnMark = -1;
+  private queueMoves = 0;
+  private queueMovedAt = 0;
+  /** a turn of this session had an answer */
+  private answered = false;
+  /** how often Claude Code's session record was read, and the count `checkConversation` last saw */
+  private registryReads = 0;
+  private conversationReads = 0;
   private framePending = false;
   private lastLivenessAt = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
@@ -1091,8 +1144,14 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.corroborationMs = o.timings?.corroborationMs ?? CORROBORATION_MS;
     this.follower = new TranscriptFollower(
       o.transcriptPath,
-      join(o.transcriptPath.replace(/\.jsonl$/, ""), "subagents")
+      join(o.transcriptPath.replace(/\.jsonl$/, ""), "subagents"),
+      { turnDir: ids.turnDir }
     );
+    this.userKeys = new UserKeys({
+      route: () => this.keyRoute(),
+      write: (text) => this.writeUserKeys(text),
+      changed: () => this.scheduleChange(),
+    });
     // the same environment the transcript path is derived from
     this.registry = new SessionRegistry({
       configDir: claudeCodeConfigDir(o.parentEnv ?? process.env, o.cwd),
@@ -1608,6 +1667,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.depth--;
     }
     if (this.depth > 0) return;
+    this.tendUserKeys();
     const from = this.stepFrom as SlotState;
     const to = this.wire();
     if (from !== to) {
@@ -1653,7 +1713,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     // persist or forward a credential the child printed (meta.json, output.log, frames)
     const detail = info.detail === undefined ? undefined : redactSecrets(info.detail);
     if (isTerminalPhase(next)) {
-      this.reason = next === "COMPLETED" ? null : (reason ?? this.reason);
+      this.reason = shownReason(next, reason ?? this.reason);
       if (detail !== undefined) this.detail = detail;
       this.onTerminal();
     } else if (detail !== undefined) this.detail = detail;
@@ -1688,6 +1748,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.syncCopyWatch(true);
     }
     const view = this.follower.view();
+    if (this.paneEverAttached) this.noteQueueMoves(now);
     const off = view.current?.lastChatOffset ?? null;
     if (off !== this.lastChatOffset) {
       this.lastChatOffset = off;
@@ -1744,6 +1805,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         assertNever(phase);
     }
     this.checkRegistry();
+    this.checkConversation();
     this.pump();
   }
 
@@ -1759,6 +1821,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (now - this.lastRegistryReadAt < REGISTRY_READ_MS) return;
     this.lastRegistryReadAt = now;
     const rec = this.registry.read();
+    this.registryReads++;
     this.registryRec = rec;
     if (rec) this.registryEverSeen = true;
     if (
@@ -2300,6 +2363,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private pump(): void {
     if (isTerminalPhase(this.phase) || this.admission || this.controlPending) return;
     if (this.q.items.length === 0) return;
+    if (this.phase === "IDLE" && this.paneAttached && !this.userLetsType()) return;
     const d = nextQueueDecision(this.q, Date.now(), this.phase, this.canDeliver);
     if (this.phase === "IDLE") {
       // a hook item is typed only on current evidence; it stays queued until then
@@ -2404,6 +2468,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.turnAcceptedAt = null;
     this.witnessMissingCounted = false;
     this.abandonedIndex = null;
+    this.userTurn = false;
+    this.turnMark = offset;
     if (plan.mode === "refused" || plan.mode === "control") {
       this.anomaly(`delivery_refused:${plan.mode === "refused" ? plan.reason : "control"}`);
       this.failAdmissionUntyped(item, initial, plan.mode === "refused" ? plan.reason : undefined);
@@ -2749,6 +2815,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       return "waited";
     }
     if (adm.step === "enter") return "send";
+    if (this.paneAttached) return this.awaitUserBox(adm);
     // no send fits once the clear has taken its time: nothing is cleared, so the box keeps what
     // it shows. The pre-check still stops on vim mode or a boot dialog at once; otherwise a send
     // that would fit only without the clear would type behind the leftover, so the loop waits
@@ -3241,9 +3308,14 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /**
    * `own` ctrl-u keys, or more when an earlier copy that may be in the box (`unreadCopy`)
    * fills more rows: it is cleared with it. That copy is forgotten only once the keys were
-   * sent; while they were not, the next clear is still sized for it.
+   * sent; while they were not, the next clear is still sized for it. Nothing is cleared while the
+   * user has the pane: the box is his.
    */
   private async sendClear(own: number): Promise<boolean> {
+    if (this.paneAttached) {
+      this.anomaly("clear_withheld");
+      return false;
+    }
     const earlier =
       this.unreadCopy === null ? 0 : clearKeyCount(this.unreadCopy, 1, this.screen.cols);
     const n = Math.max(own, earlier);
@@ -3467,7 +3539,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       } else if (r.ended === "settled") {
         this.anomaly("unread_copy_drawn");
         const at = Date.now();
-        if (await this.sendClear(0))
+        if (this.paneAttached) await this.controlWaitForBox(copyLive);
+        else if (await this.sendClear(0))
           await this.waitFor(() => !live() || this.freshReady(at), CLEAR_WAIT_MS);
         else await this.waitFor(() => !live(), BUSY_RETRY_MS);
       } else blockedNoted = await this.controlBlockedWait(live, blockedNoted);
@@ -3600,6 +3673,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.accept();
       return;
     }
+    if (adm.waitsForUser) return;
     if (adm.panel) this.panelStep(adm);
     if (!this.admitting(adm) || Date.now() < adm.deadline || adm.inFlight) return;
     if (Date.now() >= this.recordWaitEnd(adm)) {
@@ -3904,8 +3978,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private corroborationFacts(): CorroborationFacts | null {
     if (!this.client) return null;
     const g = this.gateNow();
+    // the user's draft or panel is in the gate's way, not the turn's work
+    const usersBox = g !== null && this.paneAttached && onlyBoxInUse(g);
+    const gate = usersBox ? { ready: true, dialog: null, reason: null } : g;
     return {
-      gate: g ? { ready: g.ready, dialog: g.dialog, reason: g.reason } : null,
+      gate: gate ? { ready: gate.ready, dialog: gate.dialog, reason: gate.reason } : null,
       working: workingAboveBox(this.screen),
       aboveBoxQuietMs: this.aboveBoxQuietMs(),
     };
@@ -3965,12 +4042,21 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         return;
       }
       this.blockedToolId = null;
+      this.paneBlock = null;
       this.escapeSentAt = null;
       this.fire("unblocked");
     }
     if (this.detectBlocked(t)) return;
     const now = Date.now();
     const transcriptQuietMs = now - (view.lastAppendAt ?? this.startedAtMs);
+    if (this.interruptedUnanswered(t) && transcriptQuietMs >= this.corroborationMs) {
+      this.settle(
+        t,
+        { settled: true, by: "interrupt", stopReason: "interrupted", anomalies: [] },
+        null
+      );
+      return;
+    }
     const decision = decideSettle({
       turn: t,
       session: view.session,
@@ -3983,7 +4069,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       corroborationGraceMs: this.t("gateGraceMs", GATE_GRACE_MS),
     });
     if (decision.settled) {
-      this.settle(t, decision, null);
+      if (this.mayRunOn(now - this.lastChatSeenAt)) this.activity = "finishing";
+      else this.settle(t, decision, null);
       return;
     }
     this.activity = decision.activity;
@@ -4060,14 +4147,20 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     } catch {
       // a binding's failure must not break the session
     }
+    const block: PaneBlock = { kind, tool: pending.name, text };
+    if (this.paneAttached) this.paneBlock = block;
+    else this.askOwner(block);
+    return true;
+  }
+
+  private askOwner(block: PaneBlock): void {
     let v: FinalVerdict | "wait";
     try {
-      v = this.o.onBlocked({ kind, tool: pending.name, text });
+      v = this.o.onBlocked(block);
     } catch {
       v = "wait";
     }
     if (v !== "wait") this.applyVerdict(v);
-    return true;
   }
 
   private evalIdle(view: TranscriptView): void {
@@ -4093,14 +4186,344 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     }
     // After a delivered /exit only the pane's exit can follow, never a re-wake: Claude
     // Code 2.1.282–2.1.285 write the command's own records into the settled turn.
-    if (!t || this.settledChatOffset === null || this.exitRequested) return;
-    // A background notification woke the model with no prompt of ours (D23): same turn.
+    if (this.exitRequested || this.openUserTurn() || !t || this.rewakeIfWoken(t)) return;
+    this.finishPaneHeld();
+  }
+
+  /**
+   * The model works on past the settled turn with no prompt of claudish's, woken by a background
+   * notification (D23) or by the user: the same turn goes on.
+   */
+  private rewakeIfWoken(t: TurnView): boolean {
+    if (this.settledChatOffset === null) return false;
     const off = this.chatOffsetSinceSettle(t);
-    if (off !== null && off > this.settledChatOffset) {
-      this.rewakeOfSettled = true;
-      this.fire("rewake");
-      this.activity = "thinking";
+    if (off === null || off <= this.settledChatOffset) return false;
+    this.paneHeld = null;
+    this.rewakeOfSettled = true;
+    this.fire("rewake");
+    this.activity = "thinking";
+    return true;
+  }
+
+  /* ───────────────────────────── the user in the pane ───────────────────────────── */
+
+  /**
+   * The user has this session in a pane of his own (`on`), or that pane is gone. While it is there
+   * the input box is his, and a session does not end over what he is typing; without it every rule
+   * of a session nobody sees holds again, from this step on.
+   */
+  setPaneAttached(on: boolean): void {
+    if (on === this.paneAttached || isTerminalPhase(this.phase)) return;
+    this.paneAttached = on;
+    if (on) {
+      this.paneEverAttached = true;
+      this.follower.userCanType();
+      return;
     }
+    this.userKeys.clear();
+    this.step(() => {
+      const block = this.paneBlock;
+      this.paneBlock = null;
+      if (block && (this.phase === "QUESTION" || this.phase === "PERMISSION")) this.askOwner(block);
+      this.evaluate();
+    });
+  }
+
+  /** Bytes the user typed in the pane. Neither they nor their number are kept or logged. */
+  humanInput(bytes: Uint8Array): Promise<KeyAnswer> {
+    return this.userKeys.input(bytes);
+  }
+
+  private keyRoute(): KeyRoute {
+    if (isTerminalPhase(this.phase)) return "ended";
+    const adm = this.admission;
+    const boxWait = this.controlBoxWait || adm?.waitsForUser === true;
+    if (this.phase === "BOOTING" || (this.initialDelivery && !boxWait)) return "starting";
+    if (this.phase === "DIALOG")
+      return this.answeringDialog || this.dialogKeyPending ? "busy" : "pass";
+    if (!this.paneAttached || !this.trustedConnection()) return "hold";
+    if (boxWait || this.dialogOpen()) return "pass";
+    // nothing more is typed for a prompt whose Enter was pressed: only its record is awaited
+    const typing = adm !== null && (adm.inFlight || adm.submittedUnproven === null);
+    return typing || this.controlPending ? "hold" : "pass";
+  }
+
+  /** A dialog that a key typed for the input box would answer. */
+  private dialogOpen(): boolean {
+    if (this.phase === "QUESTION" || this.phase === "PERMISSION") return true;
+    return !!this.gateNow()?.dialog || hasChoiceDialog(this.screen);
+  }
+
+  /** Held keys go in once claudish's send is over, or are dropped once a dialog opened. */
+  private tendUserKeys(): void {
+    if (!this.userKeys.holding) return;
+    if (this.dialogOpen()) this.userKeys.drop();
+    else if (this.keyRoute() === "pass") this.userKeys.release();
+  }
+
+  private async writeUserKeys(text: string): Promise<boolean> {
+    const c = this.client;
+    if (!c || !this.trustedConnection()) return false;
+    if (SCROLLING_KEYS.some((k) => text.includes(k))) this.scrollPos = UNKNOWN_POSITION;
+    const r = await this.writeInput(
+      c,
+      { type: "call", op: "input", args: { pane: 0, text } },
+      USER_KEYS_REPLY_MS
+    );
+    return r.ok;
+  }
+
+  private userAtPane(): UserAtPane {
+    return {
+      gate: this.gateNow(),
+      lastKeyAt: this.userKeys.lastKeyAt,
+      keysPending: this.userKeys.pending,
+    };
+  }
+
+  private noteQueueMoves(now: number): void {
+    const { moves } = this.follower.claudeQueue;
+    if (moves === this.queueMoves) return;
+    this.queueMoves = moves;
+    this.queueMovedAt = now;
+  }
+
+  /** Something waits in Claude Code's own queue, or left it a moment ago. */
+  private claudeQueueOpen(): boolean {
+    if (this.follower.claudeQueue.waiting > 0) return true;
+    return this.queueMoves > 0 && Date.now() - this.queueMovedAt < QUEUE_REST_MS;
+  }
+
+  /** Why the user keeps this one-shot from ending now; null when he does not. */
+  private paneHoldNow(): ReturnType<typeof paneHold> {
+    return paneHold({
+      ...this.userAtPane(),
+      interrupted: this.turnInterrupted(),
+      queueOpen: this.claudeQueueOpen(),
+    });
+  }
+
+  private turnInterrupted(): boolean {
+    const t = this.follower.view().current;
+    return !!t && t.index === this.turnIndex && t.interruptAfterLast !== null;
+  }
+
+  private waitsForUser(shape: SettledTurn["shape"]): boolean {
+    if (!this.paneAttached || this.paneExited || shape !== "one-shot") return false;
+    return this.paneHoldNow() !== null;
+  }
+
+  /**
+   * A one-shot's turn has ended, but the next one may be about to start, or the last reading of the
+   * box is too old to tell: it runs on, for at most the time the gate is given to confirm an end.
+   */
+  private mayRunOn(chatQuietMs: number): boolean {
+    if (!this.waitsForUser(this.shape)) return false;
+    const hold = this.paneHoldNow();
+    return (
+      (hold === "queued" || hold === "unsure") && chatQuietMs < this.t("gateGraceMs", GATE_GRACE_MS)
+    );
+  }
+
+  /** The user stopped the turn before the model said a word: no settle rule ends such a turn. */
+  private interruptedUnanswered(t: TurnView): boolean {
+    return (
+      this.paneEverAttached &&
+      t.acceptedAt !== null &&
+      t.lastAssistant === null &&
+      t.interruptAfterLast !== null
+    );
+  }
+
+  /** The verdict of a turn that waited for the user, once he no longer keeps it. */
+  private finishPaneHeld(): void {
+    if (!this.paneHeld || this.waitsForUser("one-shot")) return;
+    // what he sent last may have been written since the last poll
+    const t = this.pollFollower(true).current;
+    if ((t && this.rewakeIfWoken(t)) || this.waitsForUser("one-shot")) return;
+    this.concludePaneHeld(null);
+  }
+
+  private concludePaneHeld(exitNote: string | null): void {
+    const held = this.paneHeld;
+    if (!held) return;
+    this.paneHeld = null;
+    this.fire("rewake");
+    this.decideTurn({ ...held, shape: this.shape }, exitNote);
+  }
+
+  /**
+   * A prompt the user typed into a waiting session is a turn of its own, unless claudish's last
+   * prompt is the turn it follows: then that turn goes on (`rewakeIfWoken`).
+   */
+  private openUserTurn(): boolean {
+    if (!this.paneEverAttached || (this.settledChatOffset !== null && !this.userTurn)) return false;
+    const at = this.follower.userPromptPast(Math.max(this.settledChatOffset ?? -1, this.turnMark));
+    if (at === null) return false;
+    const index = ++this.turnIndex;
+    this.userPromptsCounted++;
+    this.userTurn = true;
+    this.turnMark = at + 1;
+    this.currentDelivery = null;
+    this.turnSource = "transcript";
+    this.screenTurn = null;
+    this.rewakeOfSettled = false;
+    this.settledChatOffset = null;
+    this.settledOnShadow = false;
+    this.abandonedIndex = null;
+    this.witnessMissingCounted = false;
+    this.chain = [];
+    this.chainHead = null;
+    this.hookTurns = 0;
+    this.turnHookCaused = false;
+    this.follower.rewindTo({
+      index,
+      offset: at,
+      witness: { kind: "human", notTurnDir: this.turnDir },
+    });
+    this.lastChatSeenAt = Date.now();
+    this.turnAcceptedAt = Date.now();
+    this.turnErrorLogSize = this.errorLogSize();
+    this.fire("rewake");
+    this.activity = "thinking";
+    return true;
+  }
+
+  /** IDLE, a prompt queued, the user in the pane: may claudish start typing? */
+  private userLetsType(): boolean {
+    this.evalIdle(this.pollFollower(true));
+    if (this.phase !== "IDLE" || this.paneHeld) return false;
+    // what waits in Claude Code's queue runs first; a count that never comes down is given up on
+    const queueStuck = Date.now() - this.queueMovedAt >= this.t("gateGraceMs", GATE_GRACE_MS);
+    if (this.claudeQueueOpen() && !queueStuck) return false;
+    return this.gateNow() !== null && boxHolder(this.userAtPane()) !== "user";
+  }
+
+  /**
+   * Before a prompt is typed while the user has the pane. His text and his panel are waited out
+   * however long he takes, and the send's own time starts after that. Text of claudish's own that a
+   * lost or refused send may have left there is not cleared either: the box has to be seen empty.
+   */
+  private async awaitUserBox(adm: Admission): Promise<"send" | "stopped" | "waited"> {
+    const holder = boxHolder(this.userAtPane());
+    if (holder === "user" || this.userRunsBefore(adm)) {
+      await this.waitOutUser(adm);
+      return this.admitting(adm) ? "waited" : "stopped";
+    }
+    if (!adm.initial && this.follower.userPromptPast(adm.mark) !== null) {
+      this.yieldToUserTurn(adm);
+      return "stopped";
+    }
+    if (!adm.clearFirst && !adm.lostType) return this.precheckGate(adm);
+    const at = Math.max(adm.clearFirst ? adm.clearAfter : 0, adm.lostType?.until ?? 0);
+    if (holder === "free" && (this.gateNow()?.receivedAt ?? 0) > at + GATE_POLL_MS) {
+      adm.clearFirst = false;
+      adm.uncleared = false;
+      adm.lostType = null;
+      this.forgetCopy();
+      return "waited";
+    }
+    if ((await this.precheckGate(adm)) === "stopped") return "stopped";
+    await this.pause(adm, BUSY_RETRY_MS);
+    return "waited";
+  }
+
+  /** A turn of the user's own runs while the session's first prompt still waits to be typed. */
+  private userRunsBefore(adm: Admission): boolean {
+    if (!adm.initial || this.follower.userPromptPast(adm.mark) === null) return false;
+    const u = this.follower.view().current?.unwitnessed;
+    return !!u && !u.turnDurationAfterLast && !u.interruptAfterLast;
+  }
+
+  private async waitOutUser(adm: Admission): Promise<void> {
+    const from = Date.now();
+    adm.waitsForUser = true;
+    this.step(() => {});
+    await this.waitFor(
+      () =>
+        !this.admitting(adm) ||
+        !this.paneAttached ||
+        (boxHolder(this.userAtPane()) !== "user" && !this.userRunsBefore(adm)),
+      Number.POSITIVE_INFINITY
+    );
+    adm.waitsForUser = false;
+    const waited = Date.now() - from;
+    adm.startedAt += waited;
+    adm.deadline += waited;
+    if (adm.initial) this.bootClockFrom = this.bootClock() + waited;
+  }
+
+  /** The user sent a prompt of his own while this one waited: his turn runs first. */
+  private yieldToUserTurn(adm: Admission): void {
+    this.step(() => {
+      if (adm.item.kind === "hook") {
+        this.hookAdmissionFailed(adm.item);
+        return;
+      }
+      this.admission = null;
+      this.turnIndex--;
+      this.q.callerAdmitted--;
+      this.q.items.unshift(adm.item);
+      this.fire("admit_abandoned");
+      this.evaluate();
+    });
+  }
+
+  /** A control line's wait for the user to empty the box; then no copy of an earlier line is in it. */
+  private async controlWaitForBox(live: () => boolean): Promise<void> {
+    this.controlBoxWait = true;
+    const free = () => boxHolder(this.userAtPane()) === "free";
+    await this.waitFor(() => !live() || !this.paneAttached || free(), Number.POSITIVE_INFINITY);
+    this.controlBoxWait = false;
+    if (live() && this.paneAttached) this.forgetCopy();
+  }
+
+  /** What a waiting session says about the pane; null when nothing there is worth a word. */
+  private idleActivity(): string | null {
+    if (!this.paneAttached) return null;
+    const box = boxHolder(this.userAtPane());
+    if (this.controlBoxWait || (callerCount(this.q) > 0 && box === "user")) return WAITS_FOR_DRAFT;
+    if (this.turnInterrupted()) return "interrupted in the pane";
+    return boxActivity(this.gateNow());
+  }
+
+  /**
+   * `/clear` and `/resume` typed in the pane move Claude Code to another conversation, which is not
+   * this session's: it ends with what was said here, and nothing of the other one is read.
+   */
+  private checkConversation(): void {
+    if (!this.paneEverAttached || isTerminalPhase(this.phase)) return;
+    if (this.registryReads === this.conversationReads) return;
+    this.conversationReads = this.registryReads;
+    if (this.registry.leftConversation()) this.leaveConversation();
+  }
+
+  private leaveConversation(): void {
+    const t = this.pollFollower(true).current;
+    const running =
+      this.phase === "RUNNING" || this.phase === "QUESTION" || this.phase === "PERMISSION";
+    if (running && t && this.witnessed(t)) {
+      const turn = this.turnOf(
+        this.settledTurnOf(t, { settled: true, by: "exit", stopReason: null, anomalies: [] })
+      );
+      this.keepAnswer(turn);
+      if (turn.answer) this.publishTurn(turn);
+    }
+    this.admission = null;
+    this.initialDelivery = false;
+    this.paneHeld = null;
+    const reason: FailureReason = "conversation_left";
+    this.walkToRunning();
+    this.fire(this.answered ? "verdict_completed" : "verdict_empty", { reason });
+  }
+
+  /** Through the phases' own edges to the one a verdict can be given from. */
+  private walkToRunning(): void {
+    if (this.phase === "DIALOG") this.fire("dialog_answered");
+    if (this.phase === "BOOTING") this.fire("boot_ready_idle");
+    if (this.phase === "ADMITTING") this.fire("admit_abandoned");
+    if (this.phase === "QUESTION" || this.phase === "PERMISSION") this.fire("unblocked");
+    if (this.phase === "IDLE") this.fire("rewake");
   }
 
   /* ───────────────────────────── settle ───────────────────────────── */
@@ -4141,32 +4564,20 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.recordTurn(core, chatOffset, exitCode);
       return;
     }
-    const turn: SettledTurn = {
-      ...core,
-      chainAnswers: [],
-      chainDelivery: core.delivery,
-      hookTurns: 0,
-      hookCaused: false,
-    };
+    const turn = this.turnOf(core);
     this.turnEndMissing = false;
     this.agentMismatch = null;
-    this.answers.set(turn.index, turn.answer);
-    // owners ask for the current or the last settled turn: keep a few, not the session's all
-    for (const k of this.answers.keys()) if (k <= turn.index - KEPT_ANSWERS) this.answers.delete(k);
+    this.keepAnswer(turn);
     this.lastCaptureSource = turn.captureSource;
     this.activity = null;
-    let verdict: FinalVerdict | "continue";
-    try {
-      verdict = this.o.decide(turn);
-    } catch (e) {
-      verdict = { state: "FAILED", reason: "child_exited", detail: `decide() threw: ${String(e)}` };
-    }
-    if (!this.rewakeOfSettled) {
-      this.turnsCompleted++;
-      this.follower.markSettled();
-    }
+    const waits = exitCode === null && this.waitsForUser(turn.shape);
+    let verdict: FinalVerdict | "continue" = "continue";
+    if (waits) this.publishTurn(turn);
+    else verdict = this.verdictOf(turn);
+    this.countTurn();
     if (verdict === "continue") {
-      if (turn.delivery.complete === false) this.anomaly("prompt_not_read");
+      if (waits) this.paneHeld = turn;
+      else if (turn.delivery.complete === false) this.anomaly("prompt_not_read");
       this.settledChatOffset = chatOffset ?? -1;
       this.fire("turn_continue");
       return;
@@ -4176,6 +4587,68 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       verdict = { ...verdict, detail: verdict.detail ? `${verdict.detail} · ${note}` : note };
     }
     this.applyVerdict(verdict);
+  }
+
+  /** The settled turn as its owner reads it: with session hooks, inside its turn chain. */
+  private turnOf(core: TurnCore): SettledTurn {
+    if (!this.hooks)
+      return {
+        ...core,
+        chainAnswers: [],
+        chainDelivery: core.delivery,
+        hookTurns: 0,
+        hookCaused: false,
+      };
+    const last = this.chain[this.chain.length - 1];
+    const writtenFiles = core.writtenFiles ?? [];
+    if (last && last.index === core.index) {
+      last.answer = core.answer;
+      last.writtenFiles = writtenFiles;
+    } else this.chain.push({ index: core.index, answer: core.answer, writtenFiles });
+    if (!this.turnHookCaused) this.chainHead = core.delivery;
+    return {
+      ...core,
+      chainAnswers: this.chain.slice(0, -1).map((c) => c.answer),
+      chainDelivery: this.chainHead ?? core.delivery,
+      hookTurns: this.hookTurns,
+      hookCaused: this.turnHookCaused,
+      writtenFiles: [...new Set(this.chain.flatMap((c) => c.writtenFiles))],
+    };
+  }
+
+  /** Owners ask for the current or the last settled turn: a few answers are kept, not all. */
+  private keepAnswer(turn: TurnCore): void {
+    this.answers.set(turn.index, turn.answer);
+    for (const k of this.answers.keys()) if (k <= turn.index - KEPT_ANSWERS) this.answers.delete(k);
+    if (turn.answer) this.answered = true;
+  }
+
+  /** A settled turn, and those the user's prompts ran on from it: one answer, a turn each. */
+  private countTurn(): void {
+    if (!this.rewakeOfSettled) {
+      this.turnsCompleted++;
+      this.follower.markSettled();
+    }
+    if (!this.paneEverAttached) return;
+    const prompts = this.follower.userPrompts;
+    this.joinedTurns += prompts - this.userPromptsCounted;
+    this.userPromptsCounted = prompts;
+  }
+
+  private publishTurn(turn: SettledTurn): void {
+    try {
+      this.o.onTurnRecorded?.(turn);
+    } catch {
+      // an owner's callback must not break the session
+    }
+  }
+
+  private verdictOf(turn: SettledTurn): FinalVerdict | "continue" {
+    try {
+      return this.o.decide(turn);
+    } catch (e) {
+      return { state: "FAILED", reason: "child_exited", detail: `decide() threw: ${String(e)}` };
+    }
   }
 
   private applyVerdict(v: FinalVerdict): void {
@@ -4191,35 +4664,13 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    */
   private recordTurn(core: TurnCore, chatOffset: number | null, exitCode: number | null): void {
     this.turnEndMissing = false;
-    this.answers.set(core.index, core.answer);
-    for (const k of this.answers.keys()) if (k <= core.index - KEPT_ANSWERS) this.answers.delete(k);
+    this.keepAnswer(core);
     this.lastCaptureSource = core.captureSource;
     this.activity = null;
-    if (!this.rewakeOfSettled) {
-      this.turnsCompleted++;
-      this.follower.markSettled();
-    }
-    const last = this.chain[this.chain.length - 1];
-    const writtenFiles = core.writtenFiles ?? [];
-    if (last && last.index === core.index) {
-      last.answer = core.answer;
-      last.writtenFiles = writtenFiles;
-    } else this.chain.push({ index: core.index, answer: core.answer, writtenFiles });
-    if (!this.turnHookCaused) this.chainHead = core.delivery;
-    const turn: SettledTurn = {
-      ...core,
-      chainAnswers: this.chain.slice(0, -1).map((c) => c.answer),
-      chainDelivery: this.chainHead ?? core.delivery,
-      hookTurns: this.hookTurns,
-      hookCaused: this.turnHookCaused,
-      writtenFiles: [...new Set(this.chain.flatMap((c) => c.writtenFiles))],
-    };
+    this.countTurn();
+    const turn = this.turnOf(core);
     this.heldTurn = turn;
-    try {
-      this.o.onTurnRecorded?.(turn);
-    } catch {
-      // an owner's callback must not break the session
-    }
+    this.publishTurn(turn);
     this.settledChatOffset = chatOffset ?? -1;
     if (turn.hookCaused && turn.delivery.complete === false)
       this.anomaly("hook_injection_not_read");
@@ -4420,12 +4871,17 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.heldTurn = null;
     this.activity = null;
     const turn: SettledTurn = { ...held, shape: this.shape };
-    let verdict: FinalVerdict | "continue";
-    try {
-      verdict = this.o.decide(turn);
-    } catch (e) {
-      verdict = { state: "FAILED", reason: "child_exited", detail: `decide() threw: ${String(e)}` };
+    if (exitNote === null && this.waitsForUser(turn.shape)) {
+      this.paneHeld = turn;
+      this.fire("turn_continue");
+      return;
     }
+    this.decideTurn(turn, exitNote);
+  }
+
+  /** The owner's verdict on a recorded turn, from RUNNING or SETTLING. */
+  private decideTurn(turn: SettledTurn, exitNote: string | null): void {
+    let verdict = this.verdictOf(turn);
     if (verdict === "continue") {
       // an unread hook-turn file is hook_injection_not_read, never the caller's prompt_not_read
       if (!turn.hookCaused && turn.delivery.complete === false) this.anomaly("prompt_not_read");
@@ -4711,6 +5167,14 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.conclude(exitNoteOf(code));
       if (isTerminalPhase(this.phase)) return;
     }
+    // a turn that waited for the user is decided now, unless he had already sent it on
+    if (this.phase === "IDLE" && this.paneHeld) {
+      const t = view.current;
+      if (!t || !this.rewakeIfWoken(t)) {
+        this.concludePaneHeld(exitNoteOf(code));
+        if (isTerminalPhase(this.phase)) return;
+      }
+    }
     if (this.phase === "RUNNING") {
       const d = this.exitSettle();
       const t = this.follower.view().current;
@@ -4782,13 +5246,14 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       paneId: this.paneId,
       phase: this.phase,
       state: this.wire(),
-      reason: this.phase === "COMPLETED" || !terminal ? null : this.reason,
+      reason: terminal ? this.reason : null,
       detail: this.detail,
       activity: terminal ? null : this.phaseActivity(),
       lastActivityAt: lastAct > 0 ? iso(lastAct) : null,
       idleSeconds:
         terminal || lastAct === 0 ? null : Math.max(0, Math.floor((Date.now() - lastAct) / 1000)),
-      turnsCompleted: this.turnsCompleted,
+      turnsCompleted: this.turnsCompleted + this.joinedTurns,
+      ...(this.o.visible ? { settledIndex: this.turnsCompleted } : {}),
       tokensIn: hasTranscript ? view.usage.tokensIn : null,
       tokensOut: hasTranscript ? view.usage.tokensOut : null,
       toolCalls: view.toolCalls,
@@ -4821,7 +5286,16 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       subagentsVersion: subagents.version,
       dialog: this.phase === "DIALOG" ? this.bootDialog : null,
       dialogsDriven: [...this.dialogsDriven],
+      ...(this.o.visible ? { humanInputs: this.follower.userInputs } : {}),
+      paneKeys: this.paneKeys(),
     };
+  }
+
+  private paneKeys(): "held" | "dropped" | null {
+    if (!this.paneAttached || isTerminalPhase(this.phase)) return null;
+    if (this.userKeys.dropped) return "dropped";
+    const sends = this.admission !== null || this.controlPending;
+    return sends && this.keyRoute() === "hold" ? "held" : null;
   }
 
   private phaseActivity(): string | null {
@@ -4837,9 +5311,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         return this.activity;
       case "DIALOG":
         return "dialog";
-      case "BOOTING":
       case "ADMITTING":
+        return this.admission?.waitsForUser ? WAITS_FOR_DRAFT : null;
       case "IDLE":
+        return this.idleActivity();
+      case "BOOTING":
       case "COMPLETED":
       case "FAILED":
       case "CANCELLED":
@@ -4887,6 +5363,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       if (this.phase === "SETTLING" && !this.paneExited) {
         this.endHold("caller");
         this.conclude(null);
+      }
+      // a turn that waited for the user is decided on the converted shape: the session goes on
+      if (this.phase === "IDLE" && this.paneHeld) {
+        const t = this.follower.view().current;
+        if (!t || !this.rewakeIfWoken(t)) this.concludePaneHeld(null);
       }
       this.evaluate();
     });
@@ -5255,6 +5736,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.final = true;
     this.endGatePause?.();
     this.admission = null;
+    this.paneHeld = null;
+    this.userKeys.clear();
     if (this.timeoutTimer) clearTimeout(this.timeoutTimer);
     if (this.hooks) {
       // every way out of SETTLING aborts the hold with its reason (§4.10)
@@ -5392,6 +5875,7 @@ function newAdmission(a: {
     readWhole: false,
     mark: a.mark,
     copyReleased: false,
+    waitsForUser: false,
     recordWaitFrom: null,
     writtenPart: null,
     lostType: null,

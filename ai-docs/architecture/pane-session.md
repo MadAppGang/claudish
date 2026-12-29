@@ -622,6 +622,58 @@ turn Claude Code starts by itself after the acceptance (a background shell's tas
 say) can be settled as the prompt's turn, its answer taken for the prompt's.
 `unwitnessed_turn_duration` marks every such settle.
 
+## The user in the pane
+
+A session asked for with `visible` is shown in a terminal pane, and the user can type in it
+([`view-transport.md`](view-transport.md) § Visible panes). `PaneSession.setPaneAttached` says whether
+the viewer in that pane is attached. **Everything in this section holds only while it is**; the moment it
+is not, every rule of the other sections holds again, for the draft left in the box too. A session nobody
+sees never reaches any of it.
+
+**The box is the user's.** claudish sends no ctrl-u and clears nothing, not even text of its own that a
+lost or partly written send may have left: that text and a draft look the same on the screen. A prompt of
+claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes, and
+the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity` says
+`waiting: the user has a draft in the box`. When the user sends a prompt meanwhile, his turn runs first
+and claudish's prompt goes back to the head of the queue. An empty box counts only from a gate reading
+taken at least 1500 ms after the user's last key (`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text
+0.45 s later and an emptied box 1.1 s later (measured, 2.1.358).
+
+**When a one-shot session finishes.** The settle rule decides, as without a pane, when a turn ended. A
+settled turn is then published through `onTurnRecorded`, so `get_output` and the slot's response file have
+the answer, and the verdict waits (`paneHold`, `pane/user-pane.ts`) until all of this is true:
+
+- no turn runs, claudish's queue is empty, and Claude Code's own queue is empty: every `enqueue` in the
+  transcript has its `dequeue`, `remove` or `popAll`, and 1 s passed since (a queued prompt's record is
+  written 35 ms after the turn's end at the median and 798 ms at most, measured);
+- the box is empty, by the reading rule above, and no dialog and no panel is open;
+- the last turn was not interrupted.
+
+Otherwise the session is AWAITING_INPUT, and `activity` says why: `draft in the pane`,
+`panel open in the pane` or `interrupted in the pane`. `cancel` and the caller's own time limit work as
+always. An interrupted turn is not a verdict here because the user is about to type what he wants instead;
+that prompt runs a normal turn, judged by the same rule. A settled turn whose queue is still open stays
+RUNNING for the settle rule's 32 s grace, then waits as AWAITING_INPUT; it does not finish.
+
+**A prompt the user sends** after or during a turn of claudish's runs that turn on, so its answer is part
+of the session's answer, a team slot's too. It shares that turn's index, which owners read an answer by
+(`settledIndex`). In a session claudish sent no prompt to, it opens a turn of its own (`openUserTurn`).
+Either way the session is RUNNING while it runs, and `turns_completed` is one more after it.
+`human_inputs` counts these prompts; a `queued_command` taken into a running turn counts once, and a
+prompt of claudish's own, recognised by its turn directory or its text, never. The judges' input is built
+from the response files and does not carry the number.
+
+**`/clear` and `/resume`** move Claude Code to another conversation: the `sessionId` in
+`<config dir>/sessions/<pid>.json` changes, 0.24 s after a `/clear` and 5.1 s after a `/resume <id>`
+(measured). The session ends with what was said until then, `conversation_left`: COMPLETED when it has an
+answer, EMPTY when it has none, and nothing of the other conversation is read. It is the one reason a
+COMPLETED row shows (`shownReason`). A record that is missing or cannot be read proves nothing. The check
+runs once a pane was ever attached, since the change can be read after the user closed the pane.
+
+**A question or a permission dialog** can be answered in the pane, so a team slot that stops on one is not
+failed `blocked` while the viewer is attached. When it detaches with the dialog still open, the owner's
+policy is asked then.
+
 ## The input box is located by the cursor, and what still reads the screen
 
 The screen is now read only for TEXT and for quiet, never for an input decision. Where a reader
@@ -2057,7 +2109,8 @@ type and new fields may only be added.
   (terminal). AWAITING_DIALOG (a boot dialog waiting for the caller; the row's additive `dialog`
   and `dialogs_driven` fields) was added within v1 the same way: a reader that does not know it
   reads it as not finished.
-  `FailureReason` is a closed set of fifteen, produced by both owners. SHAPE_MISMATCH (a team slot
+  `FailureReason` is a closed set of sixteen, produced by both owners; `conversation_left` (the user left
+  the session's conversation in its pane) was added within v1. SHAPE_MISMATCH (a team slot
   whose answer missed `require_pattern`, reason `shape_mismatch`; a session never reaches it) was
   added within v1 with no version bump, as `resize` and `allowance` were: the installed mod
   declines any answer whose `contract_version !== 1` (see the `allowance` capability below), so a
@@ -2198,6 +2251,7 @@ verb is unknown would send every mod into the unsupported state for nothing. Eve
 | `pane/gate-binding.ts` | `checkGateBinding`: pane 0 declared, gated and bound by name to this session's id and transcript |
 | `pane/box-locate.ts` | `locateBox` / `inspectBox`: the input box from the cursor row, no width test |
 | `pane/settle-rule.ts` | the pure P/I/S/X/L decision, gate corroboration and its 32 s grace, `SECONDARY_QUIET_MS` |
+| `pane/user-pane.ts`, `pane/user-keys.ts` | the user in the pane: who has the box, what a verdict waits for; his keys on their way in |
 | `pane/transcript-follower.ts` | the turn-scoped reducer: witness, waking records, background balance, read coverage, answer start |
 | `pane/screen-model.ts`, `pane/screen-classifier.ts` | frames → screen with our `seq`; dialog text, boot screen names, working row, degraded answer |
 | `pane/pane-size.ts` | launch size, the resize clamp (magmux's limits), `RESIZE_QUIET_MS` |

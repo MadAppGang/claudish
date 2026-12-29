@@ -5,9 +5,10 @@
  *
  * A viewer only watches: no op lets it hold the view. The one claim on this socket is a peer
  * server's `replay.resize`, relaying its own Claude Code's resize of a shared replay. One viewer
- * may report a size: the one this server started in a session's own terminal pane, which proves it
- * with a one-use token (`pane.attach`); that session follows the pane while nobody holds its view.
- * Nothing here can reach a child's input: no op sends text, cancels, scrolls or starts anything.
+ * does more: the one this server started in a session's own terminal pane, which proves it with a
+ * one-use token (`pane.attach`). That session follows the pane's size while nobody holds its view
+ * (`pane.size`), and takes the keys the user types there (`input.bytes`). Nobody else reaches a
+ * child's input, and no op cancels, scrolls or starts anything.
  */
 
 import type { Socket } from "node:net";
@@ -19,8 +20,10 @@ import {
   type ReplayTarget,
   type ScrollRequest,
 } from "../pane/index.js";
+import type { KeyAnswer } from "../pane/index.js";
 import type { PaneSize } from "../pane/pane-size.js";
 import { readProcessTableAsync } from "../pane/process-identity.js";
+import { MAX_KEY_BYTES } from "../pane/user-keys.js";
 import {
   VIEW_PROTOCOL,
   type ViewClientKind,
@@ -102,8 +105,11 @@ export interface ViewReplayOps {
 
 /** The terminal panes this server opened for its sessions: `VisibleSessions`. */
 export interface ViewPaneOps {
-  attach(connId: string, target: string, token: string, size: PaneSize): void;
+  /** Answers the token the viewer's next connection attaches with. */
+  attach(connId: string, target: string, token: string, size: PaneSize): string;
   size(connId: string, size: PaneSize): void;
+  /** Throws `forbidden` for a connection that attached to no pane. */
+  input(connId: string, bytes: Uint8Array): Promise<KeyAnswer>;
   connectionGone(connId: string): void;
 }
 
@@ -128,6 +134,7 @@ export interface ViewServerOptions {
   frontEnd?: ViewFrontEnd;
 }
 
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const REPLAY_ID = /^replay-[0-9a-f]{16}$/;
 
 function replayIdArg(args: Record<string, unknown>): string {
@@ -167,6 +174,17 @@ function sizeArgs(args: Record<string, unknown>): PaneSize {
   if (size.cols < 1 || size.rows < 1)
     throw new ViewError("invalid_args", "'cols' and 'rows' must be positive");
   return size;
+}
+
+/** Typed keys: base64 of 1 to `MAX_KEY_BYTES` bytes. */
+function bytesArg(args: Record<string, unknown>, name: string): Uint8Array {
+  const v = args[name];
+  if (typeof v !== "string" || !v || v.length % 4 !== 0 || !BASE64.test(v))
+    throw new ViewError("invalid_args", `'${name}' must be base64`);
+  const bytes = Buffer.from(v, "base64");
+  if (bytes.length === 0 || bytes.length > MAX_KEY_BYTES)
+    throw new ViewError("invalid_args", `'${name}' must hold 1 to ${MAX_KEY_BYTES} bytes`);
+  return bytes;
 }
 
 function optionalInteger(args: Record<string, unknown>, name: string): number | undefined {
@@ -373,6 +391,8 @@ export class ViewServer {
       case "pane.size":
         this.paneOps(conn).size(conn.id, sizeArgs(args));
         return { result: {} };
+      case "input.bytes":
+        return this.inputBytes(conn, args);
       case "hello":
         return this.hello(conn, args);
       case "list":
@@ -486,8 +506,18 @@ export class ViewServer {
   private paneAttach(conn: Connection, args: Record<string, unknown>): Handled {
     const ops = this.paneOps(conn);
     const target = stringArg(args, "target");
-    ops.attach(conn.id, target, typeof args.token === "string" ? args.token : "", sizeArgs(args));
-    return { result: { target } };
+    const token = ops.attach(
+      conn.id,
+      target,
+      typeof args.token === "string" ? args.token : "",
+      sizeArgs(args)
+    );
+    return { result: { target, token } };
+  }
+
+  /** What was typed is named in no error and no log line. */
+  private async inputBytes(conn: Connection, args: Record<string, unknown>): Promise<Handled> {
+    return { result: await this.paneOps(conn).input(conn.id, bytesArg(args, "data")) };
   }
 
   /* ───────────────────────────── replays ───────────────────────────── */

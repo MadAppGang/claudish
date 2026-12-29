@@ -45,6 +45,7 @@ import {
   type DialogAnswer,
   type FailureReason,
   type FinalVerdict,
+  type KeyAnswer,
   MAX_LIVE_PANES,
   type PaneBlock,
   type PaneSession,
@@ -85,6 +86,7 @@ import {
   requestedAgentOf,
   reservePanes,
   resolveProvider,
+  shownReason,
   slotDialogOf,
   sockRootFor,
   startPaneSession,
@@ -203,6 +205,10 @@ export interface ModelStatus {
    * `"file:<path>"` (a file the slot wrote with Write, MTL-229). Absent when no verdict was reached.
    */
   answerSource?: string;
+  /** SlotRow.human_inputs; absent when the run was asked for without `visible`. */
+  humanInputs?: number;
+  /** On COMPLETED, the one reason such a slot can have (`shownReason`). */
+  endReason?: FailureReason;
 }
 
 export interface TeamStatus {
@@ -676,7 +682,13 @@ function neverSpawnedRow(
     task_type: taskType,
     view: null,
     ...(visible ? { visible } : {}),
+    ...humanInputsOf(m),
   };
+}
+
+/** The row's `human_inputs`, present exactly when the run was asked for with `visible`. */
+function humanInputsOf(m: ModelStatus | undefined): { human_inputs?: number } {
+  return typeof m?.humanInputs === "number" ? { human_inputs: m.humanInputs } : {};
 }
 
 function liveSlotRow(run: LiveTeamRun, e: SlotEntry): SlotRow {
@@ -726,6 +738,7 @@ function teamViewSlotOf(run: LiveTeamRun, e: SlotEntry): TeamViewSlot {
       pending_inputs: snap?.pendingInputs ?? 0,
       subagents: snap?.subagents ?? [],
       magmux: snap ? { pane_id: snap.paneId, view_socket: snap.viewSockPath ?? null } : null,
+      ...(snap?.paneKeys ? { pane_keys: snap.paneKeys } : {}),
     },
   };
 }
@@ -806,7 +819,7 @@ export function teamRunRowFromDisk(path: string, status: TeamStatus): TeamRunRow
       const { state, known } = closedState(m?.state);
       const terminal = isTerminalState(state);
       const reason =
-        !known || !terminal || state === "COMPLETED" ? null : (m?.error?.reason ?? null);
+        !known || !terminal ? null : shownReason(state, m?.error?.reason ?? m?.endReason ?? null);
       const why = { state, reason, detail: m?.error?.detail };
       return {
         slot: id,
@@ -829,6 +842,7 @@ export function teamRunRowFromDisk(path: string, status: TeamStatus): TeamRunRow
         agent: m?.agent ?? null,
         task_type: typeof status.taskType === "string" ? status.taskType : null,
         view: null,
+        ...humanInputsOf(m),
       };
     });
   const settled = slots.length > 0 && slots.every((s) => isTerminalState(s.state));
@@ -1019,6 +1033,25 @@ export async function followTeamPaneSize(
   const session = teamRuns.get(runId)?.slots.get(slot)?.session;
   if (!session || isTerminalState(session.snapshot().state)) return;
   await session.resize(size.cols, size.rows);
+}
+
+/** The terminal pane that shows a slot has its viewer attached, or has lost it. */
+export function teamPaneAttached(runId: string, slot: string, on: boolean): void {
+  teamRuns.get(runId)?.slots.get(slot)?.session?.setPaneAttached(on);
+}
+
+/** Bytes the user typed in the pane that shows a slot. They reach no record and no log. */
+export async function teamPaneInput(
+  runId: string,
+  slot: string,
+  bytes: Uint8Array
+): Promise<KeyAnswer> {
+  const run = teamRuns.get(runId);
+  const session = run?.slots.get(slot)?.session;
+  if (session) return session.humanInput(bytes);
+  // a run is registered once all of its panes started
+  const starting = !run && startsInFlight.size > 0;
+  return { accepted: false, reason: starting ? "starting" : "ended" };
 }
 
 /**
@@ -2147,13 +2180,14 @@ async function startModelsIn(
   }
 
   /**
-   * `onTurnRecorded` (binding present): the response file holds the chain so far, so no
-   * terminal path can lose a settled turn. Not final: `e.answer` stays unset (§7.4).
+   * `onTurnRecorded` (a binding, or a slot shown in a pane): the response file holds the answer
+   * so far, so no terminal path can lose a settled turn. Not final: `e.answer` stays unset (§7.4).
    */
-  function writeChainSoFar(e: SlotEntry): void {
+  function writeAnswerSoFar(e: SlotEntry, turn: SettledTurn): void {
     if (e.answer !== null || !e.session) return;
+    const text = e.binding ? e.session.chainText() : turn.answer;
     try {
-      writeFileSync(join(path, `response-${e.id}.md`), e.session.chainText(), "utf-8");
+      writeFileSync(join(path, `response-${e.id}.md`), text, "utf-8");
     } catch (err) {
       persistErrorLog(errorLogPathOf(e.id), `response file not written: ${String(err)}`, []);
     }
@@ -2249,9 +2283,14 @@ async function startModelsIn(
     return { state: v.state, reason: v.reason, detail: [detail, ...shells].join(" · ") };
   }
 
+  /** The turn a slot's answer is read from: a prompt the user adds in its pane runs that turn on. */
+  function answerIndexOf(snap: PaneSnapshot | undefined): number {
+    return Math.max(1, snap?.settledIndex ?? snap?.turnsCompleted ?? 0);
+  }
+
   /** D19: team has no answering verb, so a slot blocked on a question can never finish. */
   function teamOnBlocked(e: SlotEntry, b: PaneBlock): FinalVerdict {
-    const index = (e.session?.snapshot().turnsCompleted ?? 0) + 1;
+    const index = answerIndexOf(e.session?.snapshot());
     if (e.answer === null) writeResponse(e, unsettledAnswer(e, index));
     return { state: "FAILED", reason: "blocked", detail: b.text };
   }
@@ -2277,13 +2316,14 @@ async function startModelsIn(
       claudeCodeVersion: snap.claudeCodeVersion,
       agent: snap.agent ?? null,
       anomalies: notableAnomalies(snap),
+      ...(snap.humanInputs !== undefined ? { humanInputs: snap.humanInputs } : {}),
       ...accountingFields(refreshAccounting(e, snap)),
     };
   }
 
   /** The fields a slot gets once, when it turns terminal (and its error log on failure). */
   function terminalFields(e: SlotEntry, snap: PaneSnapshot): Partial<ModelStatus> {
-    const index = Math.max(1, snap.turnsCompleted);
+    const index = answerIndexOf(snap);
     const answer = e.answer ?? writeResponse(e, unsettledAnswer(e, index));
     const anomalies = [
       ...notableAnomalies(snap),
@@ -2300,7 +2340,10 @@ async function startModelsIn(
       anomalies,
       ...(e.answerSource ? { answerSource: e.answerSource } : {}),
     };
-    if (snap.state === "COMPLETED") return { ...base, error: undefined };
+    if (snap.state === "COMPLETED") {
+      const endReason = shownReason(snap.state, snap.reason);
+      return { ...base, error: undefined, ...(endReason ? { endReason } : {}) };
+    }
     return { ...base, error: slotError(e, snap, answer) };
   }
 
@@ -2470,7 +2513,11 @@ async function startModelsIn(
         parentEnv,
         ...(opts.bootTimeoutMs !== undefined ? { bootTimeoutMs: opts.bootTimeoutMs } : {}),
         ...(opts.paneTimings ? { timings: opts.paneTimings } : {}),
-        ...(binding ? { hooks: binding, onTurnRecorded: () => writeChainSoFar(e) } : {}),
+        ...(binding ? { hooks: binding } : {}),
+        ...(opts.visible ? { visible: true } : {}),
+        ...(binding || opts.visible
+          ? { onTurnRecorded: (turn: SettledTurn) => writeAnswerSoFar(e, turn) }
+          : {}),
       });
     } catch (err) {
       removeInbox(e);
@@ -2568,6 +2615,7 @@ async function startModelsIn(
         toolCalls: 0,
         turnsCompleted: 0,
         lastActivityAt: null,
+        ...(opts.visible ? { humanInputs: 0 } : {}),
       });
       const size = await openVisible(e, i - 1);
       if (flight.aborted) throw new Error(SHUTTING_DOWN);
@@ -2692,7 +2740,7 @@ async function startModelsIn(
   markIfSettled(run);
   for (const e of entries.values()) {
     viewServices?.feed.changed(targetOfSlot(runId, e.id), true);
-    // a pane resized before the run was registered had no slot to size
+    // a viewer that attached before the run was registered had no slot to reach
     visiblePanes?.follow(targetOfSlot(runId, e.id));
   }
 

@@ -161,6 +161,61 @@ describe.skipIf(!MAGMUX_AVAILABLE || !TMUX)(
     );
 
     test(
+      "what the user types in the pane reaches the session, and a draft keeps it from finishing",
+      async () => {
+        const { tmux: t } = await startServer("visible-typing");
+        const s = server as McpServer;
+        const open = async (
+          args: Json
+        ): Promise<{ id: string; type: (...k: string[]) => void }> => {
+          const made = await s.callTool("create_session", { visible: true, ...args });
+          const pane = (made.json?.visible as Opened).pane_id;
+          return {
+            id: made.json?.session_id as string,
+            type: (...keys) => void t.run("send-keys", "-t", pane, ...keys),
+          };
+        };
+        const row = (id: string, want: Json, what: string) =>
+          waitFor(
+            async () => {
+              const now = (await rowOf(id)) ?? {};
+              return Object.entries(want).every(([k, v]) => now[k] === v);
+            },
+            { what, ...WAIT }
+          );
+
+        // one-shot: a draft typed during its turn holds the verdict until the box is empty again
+        const once = await open({ model: "fake-tool_slow", prompt: "Run the long tool call." });
+        await row(once.id, { state: "RUNNING", activity: "Bash", human_inputs: 0 }, "the turn");
+        once.type("dra");
+        await row(
+          once.id,
+          { state: "AWAITING_INPUT", activity: "draft in the pane" },
+          "the session held by the draft"
+        );
+        const soFar = await s.callTool("get_output", { session_id: once.id });
+        expect(soFar.json).toMatchObject({ human_inputs: 0 });
+        expect(String(soFar.json?.output)).toContain("ANSWER fake-tool_slow");
+        once.type("BSpace", "BSpace", "BSpace");
+        await row(once.id, { state: "COMPLETED", reason: null, human_inputs: 0 }, "the verdict");
+
+        // interactive: a prompt of the user's own is a turn like claudish's
+        const chat = await open({ model: "contract-fake-model" });
+        await row(chat.id, { state: "AWAITING_INPUT" }, "the boot");
+        chat.type("hello from the pane");
+        chat.type("Enter");
+        await row(
+          chat.id,
+          { state: "AWAITING_INPUT", turns_completed: 1, human_inputs: 1 },
+          "his turn"
+        );
+        const out = await s.callTool("get_output", { session_id: chat.id });
+        expect(String(out.json?.output)).toContain("ANSWER contract-fake-model");
+      },
+      T
+    );
+
+    test(
       "a visible team run opens a pane per slot, and the server's end closes them all",
       async () => {
         const { caller, tmux: t } = await startServer("visible-team");

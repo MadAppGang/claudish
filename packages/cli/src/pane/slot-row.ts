@@ -10,6 +10,7 @@ import {
   type ViewHolder,
   type VisiblePane,
   isTerminalState,
+  shownReason,
 } from "./contract.js";
 import { reasonDetail } from "./reason-detail.js";
 import type { PaneSnapshot, WaitingDialog } from "./types.js";
@@ -45,8 +46,7 @@ export function toSlotRow(
     model: id.model,
     provider: acct.provider,
     state: snap.state,
-    // set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise
-    reason: snap.state === "COMPLETED" || !terminal ? null : snap.reason,
+    reason: terminal ? shownReason(snap.state, snap.reason) : null,
     reason_detail: reasonDetail(
       { state: snap.state, reason: snap.reason, detail: snap.detail },
       upstreamRecords
@@ -74,6 +74,7 @@ export function toSlotRow(
     view,
     ...dialogFieldsOf(snap),
     ...(visible ? { visible } : {}),
+    ...(snap.humanInputs !== undefined ? { human_inputs: snap.humanInputs } : {}),
   };
 }
 

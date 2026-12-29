@@ -245,6 +245,24 @@ describe.skipIf(!TMUX)(`tmux (${TMUX ? "private server" : NO_TMUX_MESSAGE})`, ()
   );
 
   test(
+    "a pane the user closes before its viewer attached stays closed",
+    async () => {
+      const changes: string[] = [];
+      const { tmux, panes } = rig({
+        attachTimeoutMs: 2_000,
+        onChange: (_t, v) => changes.push(v.status),
+      });
+      const id = opened((await panes.open(open("early"))).visible).pane_id;
+      tmux.run("kill-pane", "-t", id);
+      await until(() => changes.length > 0, "closed");
+      await Bun.sleep(2_300);
+      expect(changes).toEqual(["closed"]);
+      expect(panes.current("s:early")?.status).toBe("closed");
+    },
+    T
+  );
+
+  test(
     "a program that ends takes its pane with it, and the answer turns closed",
     async () => {
       const seen: VisiblePane[] = [];

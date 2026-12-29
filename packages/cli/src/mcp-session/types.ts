@@ -109,7 +109,12 @@ export interface SessionInfo {
   dialog?: PaneSnapshot["dialog"];
   /** PaneSnapshot.dialogsDriven: safe-list boot dialogs claudish answered; absent = none. */
   dialogsDriven?: PaneSnapshot["dialogsDriven"];
-  /** Set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise (incl. COMPLETED). */
+  /** SlotRow.human_inputs; absent when the session was asked for without `visible`. */
+  humanInputs?: number;
+  /**
+   * Set on FAILED / EMPTY / CANCELLED / TIMEOUT, and on COMPLETED when the user left the session's
+   * conversation in its pane (`shownReason`); null otherwise.
+   */
   reason: FailureReason | null;
   detail: string | null;
   /** send_input texts queued behind the current turn. */

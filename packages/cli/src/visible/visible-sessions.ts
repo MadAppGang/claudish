@@ -1,16 +1,20 @@
 /**
- * The panes of this server's sessions, tied to the sessions: the one-use token that proves a viewer
- * is the one started in a session's pane, and the session's size, which follows that pane.
+ * The panes of this server's sessions, tied to the sessions: the one-use tokens that prove a viewer
+ * is the one started in a session's pane, the session's size, which follows that pane, and the keys
+ * the user types in it.
  *
- * The token's path is all that travels to the pane; the token itself is in no argv, environment,
- * log line or answer. The pane never holds the view. While Claude Code does, the pane's size is
- * only remembered, and it is applied again when that claim ends.
+ * The first token's path is all that travels to the pane; the token itself is in no argv,
+ * environment, log line or row. An attach spends its token and is answered the next one, which the
+ * viewer keeps in memory for a connection it has to make again. The pane never holds the view.
+ * While Claude Code does, the pane's size is only remembered, and it is applied again when that
+ * claim ends.
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, openSync, readdirSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { VisiblePane } from "../pane/contract.js";
+import type { KeyAnswer } from "../pane/index.js";
 import { ensureSockRoot } from "../pane/pane-launch.js";
 import type { PaneSize } from "../pane/pane-size.js";
 import { pidMayBeAlive } from "../pane/process-identity.js";
@@ -22,6 +26,8 @@ import { type OpenRequest, VisiblePanes } from "./visible-panes.js";
 
 /** A shutdown goes on without a multiplexer that does not answer. */
 const SHUTDOWN_MS = 5_000;
+/** A viewer gone for longer is not coming back to a connection it lost. */
+export const VIEWER_GONE_MS = 15_000;
 const TOKEN_FILE = /^pane-token-(\d+)-[0-9a-f]{16}$/;
 
 /** What the pane's viewer needs from this server's environment. */
@@ -38,23 +44,32 @@ export interface VisibleSessionsOptions {
   held: (target: string) => boolean;
   /** sizes the session of `target` without taking its view; nothing when there is none yet */
   resize: (target: string, size: PaneSize) => Promise<void>;
+  /** the viewer in the pane of `target` attached, or is gone; may repeat what was said before */
+  attached: (target: string, on: boolean) => void;
+  /** bytes the user typed in the pane of `target` */
+  input: (target: string, bytes: Uint8Array) => Promise<KeyAnswer>;
   /** the row of `target` changed */
   changed: (target: string) => void;
   log: (line: string) => void;
   attachTimeoutMs?: number;
+  viewerGoneMs?: number;
 }
 
 /** What the owners of sessions and team runs need of their panes. */
 export type SessionPanes = Pick<VisibleSessions, "open" | "close" | "current" | "follow">;
 
 interface Attached {
-  connId: string;
+  /** null while its viewer has lost its connection */
+  connId: string | null;
   size: PaneSize;
+  /** ends the attachment of a viewer that does not come back */
+  goneTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export class VisibleSessions {
   private readonly panes: VisiblePanes;
-  private readonly tokens = new Map<string, { token: string; path: string }>();
+  /** the unused token of each target, and the file it is in until it was used once */
+  private readonly tokens = new Map<string, { token: string; path: string | null }>();
   /** the attached viewer of each target */
   private readonly attachments = new Map<string, Attached>();
   /** targets whose resize is running, and whether another one is due after it */
@@ -71,7 +86,10 @@ export class VisibleSessions {
       log: o.log,
       attachTimeoutMs: o.attachTimeoutMs,
       onChange: (target, v) => {
-        if (v.status !== "opened") this.revoke(target);
+        if (v.status !== "opened") {
+          this.revoke(target);
+          this.detach(target);
+        }
         o.changed(target);
       },
     });
@@ -100,18 +118,35 @@ export class VisibleSessions {
   async shutdown(): Promise<void> {
     await Promise.race([this.panes.shutdown(), Bun.sleep(SHUTDOWN_MS)]);
     for (const target of [...this.tokens.keys()]) this.revoke(target);
-    this.attachments.clear();
+    for (const target of [...this.attachments.keys()]) this.detach(target);
   }
 
-  /** The viewer in a session's pane names itself, once, on its own connection. */
-  attach(connId: string, target: string, token: string, size: PaneSize): void {
+  /**
+   * The viewer in a session's pane names itself on its own connection. Answers the token its next
+   * connection attaches with.
+   */
+  attach(connId: string, target: string, token: string, size: PaneSize): string {
     const held = this.tokens.get(target);
     if (!held || !sameToken(held.token, token))
       throw new ViewError("forbidden", "this token does not open that session's pane");
+    if ([...this.attachments].some(([t, a]) => t !== target && a.connId === connId))
+      throw new ViewError("forbidden", "this connection already shows another session's pane");
     this.revoke(target);
-    this.attachments.set(target, { connId, size });
+    const next = freshToken();
+    this.tokens.set(target, { token: next, path: null });
+    const before = this.attachments.get(target);
+    if (before?.goneTimer) clearTimeout(before.goneTimer);
+    this.attachments.set(target, { connId, size, goneTimer: null });
     this.panes.attached(target);
     this.follow(target);
+    return next;
+  }
+
+  /** Keys typed in the pane of the session this connection attached to. */
+  input(connId: string, bytes: Uint8Array): Promise<KeyAnswer> {
+    for (const [target, a] of this.attachments)
+      if (a.connId === connId) return this.o.input(target, bytes);
+    throw new ViewError("forbidden", "only the viewer in a session's own pane passes keys on");
   }
 
   /** The pane of an attached viewer has a new size. */
@@ -125,13 +160,27 @@ export class VisibleSessions {
     throw new ViewError("forbidden", "only the viewer in a session's own pane reports a size");
   }
 
+  /** The viewer may only have lost its connection: it has a while to make another one. */
   connectionGone(connId: string): void {
-    for (const [target, a] of this.attachments)
-      if (a.connId === connId) this.attachments.delete(target);
+    for (const [target, a] of this.attachments) {
+      if (a.connId !== connId) continue;
+      a.connId = null;
+      a.goneTimer = setTimeout(() => this.detach(target), this.o.viewerGoneMs ?? VIEWER_GONE_MS);
+      a.goneTimer.unref?.();
+    }
   }
 
-  /** The session can be sized now, or nobody holds its view any more. */
+  private detach(target: string): void {
+    const a = this.attachments.get(target);
+    if (!a) return;
+    if (a.goneTimer) clearTimeout(a.goneTimer);
+    this.attachments.delete(target);
+    this.o.attached(target, false);
+  }
+
+  /** The session can be reached now, or nobody holds its view any more. */
   follow(target: string): void {
+    if (this.attachments.has(target)) this.o.attached(target, true);
     const running = this.resizing.get(target);
     if (running) {
       running.again = true;
@@ -173,7 +222,7 @@ export class VisibleSessions {
     this.revoke(target);
     const root = ensureSockRoot(this.o.root);
     const path = join(root, `pane-token-${process.pid}-${randomBytes(8).toString("hex")}`);
-    const token = randomBytes(32).toString("hex");
+    const token = freshToken();
     const fd = openSync(path, "wx", 0o600);
     try {
       writeSync(fd, token);
@@ -188,8 +237,12 @@ export class VisibleSessions {
     const held = this.tokens.get(target);
     if (!held) return;
     this.tokens.delete(target);
-    rmSync(held.path, { force: true });
+    if (held.path) rmSync(held.path, { force: true });
   }
+}
+
+function freshToken(): string {
+  return randomBytes(32).toString("hex");
 }
 
 function sameToken(a: string, b: string): boolean {

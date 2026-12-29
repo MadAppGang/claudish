@@ -252,10 +252,33 @@ export interface FollowerState {
   departed: { witness: Witness; after: number } | null;
   /** the session's subagents; lives across turns and survives `rewindTo` */
   ledger: SubagentLedger;
+  user: UserFacts;
+}
+
+/**
+ * What a person typed into the session himself. Read once per record, in file order: records
+ * folded a second time by `rewindTo` add nothing.
+ */
+interface UserFacts {
+  /** claudish's turn files are here: a prompt pointing into it is claudish's own */
+  turnDir: string | null;
+  /** a person can type into this session: his prompt after an interrupt runs the turn on */
+  typing: boolean;
+  /** the last offset read */
+  readTo: number;
+  /** prompts and notices waiting in Claude Code's own queue */
+  queued: number;
+  /** how often that queue has changed */
+  queueMoves: number;
+  /** his prompts, a line taken into a running turn included */
+  inputs: number;
+  /** offsets of those that are records of their own, oldest first */
+  prompts: number[];
 }
 
 export function initialFollowerState(
-  resolvePath: (p: string) => string = safeRealpath
+  resolvePath: (p: string) => string = safeRealpath,
+  turnDir: string | null = null
 ): FollowerState {
   return {
     turns: [],
@@ -271,6 +294,7 @@ export function initialFollowerState(
     held: false,
     departed: null,
     ledger: new SubagentLedger(),
+    user: { turnDir, typing: false, readTo: 0, queued: 0, queueMoves: 0, inputs: 0, prompts: [] },
   };
 }
 
@@ -336,6 +360,16 @@ function queuedTaskNotification(r: Rec): string | null {
   const a = r.type === "attachment" ? r.attachment : null;
   if (a?.type !== "queued_command" || typeof a.prompt !== "string") return null;
   return a.prompt.startsWith("<task-notification>") ? a.prompt : null;
+}
+
+/** A line a person typed while a turn ran, taken into that turn: its text, or null. */
+function queuedUserLine(r: Rec): string | null {
+  const a = r.type === "attachment" ? r.attachment : null;
+  if (a?.type !== "queued_command" || (a.commandMode ?? "prompt") !== "prompt") return null;
+  if (a.origin && a.origin.kind !== "human") return null;
+  const text =
+    typeof a.prompt === "string" ? a.prompt : userText({ message: { content: a.prompt } });
+  return /^\s*<(task-notification|agent-message)\b/.test(text) ? null : text;
 }
 
 function taskIdOf(text: string): string | null {
@@ -421,8 +455,11 @@ function turnFileCopies(r: Rec, w: Extract<Witness, { kind: "turn_file" }>): num
  * turn file named without its backticks, is a human's text.
  */
 function carriesPointerInto(r: Rec, turnDir: string): boolean {
+  return pointsInto(userText(r), turnDir);
+}
+
+function pointsInto(text: string, turnDir: string): boolean {
   const open = turnFileToken(join(turnDir, "turn-")).slice(0, -1);
-  const text = userText(r);
   for (let at = text.indexOf(open); at !== -1; at = text.indexOf(open, at + 1))
     if (/^\d+\.md`/.test(text.slice(at + open.length))) return true;
   return false;
@@ -732,7 +769,7 @@ function applyQueuedNotification(t: TurnState, r: Rec): void {
   if (text) applyNotification(t, text);
 }
 
-function applyUser(t: TurnState, r: Rec, offset: number): void {
+function applyUser(state: FollowerState, t: TurnState, r: Rec, offset: number): void {
   const c = contentOf(r);
   if (Array.isArray(c) && c.some((b) => b?.type === "tool_result")) {
     applyToolResults(t, r, c as Rec[], offset);
@@ -754,6 +791,10 @@ function applyUser(t: TurnState, r: Rec, offset: number): void {
     return;
   }
   if (isTaskNotification(r)) applyNotification(t, text);
+  if (t.interrupt && state.user.typing && isHumanPrompt(r)) {
+    t.interrupt = null;
+    t.lastChatOffset = offset;
+  }
   if (t.lastAssistant && !t.interrupt) {
     t.waking = true;
     t.lastChatOffset = offset;
@@ -843,6 +884,36 @@ function noteMainAssistant(state: FollowerState, r: Rec): void {
   state.mainAssistantIds.push(id);
 }
 
+const QUEUE_LEFT: Record<string, (n: number) => number> = {
+  enqueue: (n) => n + 1,
+  dequeue: (n) => Math.max(0, n - 1),
+  remove: (n) => Math.max(0, n - 1),
+  popAll: () => 0,
+};
+
+/** Fold what the user did himself. `own`: the record is a prompt claudish typed. */
+function noteUser(state: FollowerState, r: Rec, offset: number, own: boolean): void {
+  const u = state.user;
+  if (offset <= u.readTo) return;
+  u.readTo = offset;
+  if (r.type === "queue-operation") {
+    u.queued = QUEUE_LEFT[String(r.operation)]?.(u.queued) ?? u.queued;
+    u.queueMoves++;
+    return;
+  }
+  const line = queuedUserLine(r);
+  const typed = line !== null || (isHumanPrompt(r) && !own);
+  if (!typed || (u.turnDir && pointsInto(line ?? userText(r), u.turnDir))) return;
+  u.inputs++;
+  if (line === null) u.prompts.push(offset);
+}
+
+/** A record of the open turn's own prompt: its witness, or the command's second record. */
+function isOwnPrompt(t: TurnState | null, r: Rec): boolean {
+  if (!t || t.witness.kind === "human" || t.lastAssistant) return false;
+  return (t.acceptedAt === null || t.witness.kind === "command") && matchesWitness(r, t.witness);
+}
+
 /** Pure: fold one main-transcript record at byte `offset` into the state. */
 export function applyRecord(
   state: FollowerState,
@@ -864,8 +935,10 @@ export function applyRecord(
   // the departed copy's own record is read first: it marks no watched copy seen ("PEARPEAR"
   // would read as two copies of a watched "PEAR") and accepts no turn
   const departed = takeDepartedRecord(state, r, offset);
+  const copySeen = state.copy?.seen;
   if (!departed) noteCopyRecord(state, r, offset);
   const t = turnFor(state, offset);
+  noteUser(state, r, offset, departed || state.copy?.seen !== copySeen || isOwnPrompt(t, r));
   if (!t) return state;
 
   if (t.acceptedAt === null) {
@@ -885,7 +958,7 @@ export function applyRecord(
 /** Fold one main-chain record into an accepted turn (or an unwitnessed turn's shadow). */
 function foldTurnRecord(state: FollowerState, t: TurnState, r: Rec, offset: number): void {
   if (r.type === "assistant") applyAssistant(state, t, r, offset);
-  else if (r.type === "user") applyUser(t, r, offset);
+  else if (r.type === "user") applyUser(state, t, r, offset);
   else if (isLocalCommandSystem(r)) applyLocalCommandRecord(t, String(r.content ?? ""), offset);
   else if (r.type === "system" && r.subtype === "stop_hook_summary") {
     if (t.lastAssistant) t.stopHookAfterLast = true;
@@ -1153,9 +1226,9 @@ export class TranscriptFollower {
   constructor(
     readonly path: string,
     readonly subagentsDir: string,
-    opts: { now?: () => number; resolvePath?: (p: string) => string } = {}
+    opts: { now?: () => number; resolvePath?: (p: string) => string; turnDir?: string } = {}
   ) {
-    this.state = initialFollowerState(opts.resolvePath);
+    this.state = initialFollowerState(opts.resolvePath, opts.turnDir ?? null);
     this.main = new Tail(path);
     this.clock = opts.now ?? Date.now;
   }
@@ -1283,6 +1356,32 @@ export class TranscriptFollower {
    */
   refuseDeparted(witness: Witness, after: number): void {
     this.state.departed = { witness, after };
+  }
+
+  /** A person can type into this session from now on (`UserFacts.typing`). */
+  userCanType(): void {
+    this.state.user.typing = true;
+  }
+
+  /** How many prompts a person typed himself. */
+  get userInputs(): number {
+    return this.state.user.inputs;
+  }
+
+  /** How many of those are prompts of their own, each running a turn. */
+  get userPrompts(): number {
+    return this.state.user.prompts.length;
+  }
+
+  /** Claude Code's own queue: the entries waiting in it, and how often it has changed. */
+  get claudeQueue(): { waiting: number; moves: number } {
+    return { waiting: this.state.user.queued, moves: this.state.user.queueMoves };
+  }
+
+  /** The byte offset of the line of the first prompt a person typed past `offset`, or null. */
+  userPromptPast(offset: number): number | null {
+    const at = this.state.user.prompts.find((p) => p > offset);
+    return at === undefined ? null : at - 1;
   }
 
   /** The open turn's admission has typed nothing (`FollowerState.held`). */
