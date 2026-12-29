@@ -2,6 +2,20 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.0] - 2026-12-29
+
+### Documentation
+
+- update CHANGELOG.md for v15.6.3([`4af84ab`](https://github.com/MadAppGang/claudish/commit/4af84ab5e7f02b111b2c83e3f519c4f4afe46217))
+
+### New Features
+
+- warn before Claude logins end, renew them with --ending *(accounts)* ([`ce97a55`](https://github.com/MadAppGang/claudish/commit/ce97a55c621b0b76babb2afd61eb48d7d6ac19d4))
+
+### Refactoring
+
+- shorten the login end and login again texts *(accounts)* ([`c71020d`](https://github.com/MadAppGang/claudish/commit/c71020d87382bce9752b4ce4a7e7d5ac8e5db4a0))
+
 ## [15.6.3] - 2026-12-29
 
 ### Bug Fixes
