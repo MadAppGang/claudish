@@ -62,13 +62,17 @@ async function scratch() {
     rmSync(home, { recursive: true, force: true });
   });
 
-  const { compactUsageLedger, rollupDay } = await import("../ledger/ledger-writer.js");
+  const { compactUsageLedger, rollupDay, setLedgerIdleProbe } = await import(
+    "../ledger/ledger-writer.js"
+  );
   const { buildResponseRow, parseLedgerRow } = await import("../ledger/ledger-row.js");
   const { hourlyMark } = await import("../ledger/hourly-mark.js");
   const { _forgetFailedRereadsForTests, harnessReread, unmarkedDays } = await import("./reread.js");
   const { UsageStore, _closeUsageStoresForTests } = await import("../usage-store/usage-store.js");
   onTestFinished(_closeUsageStoresForTests);
   _forgetFailedRereadsForTests();
+  // A service that another file started in this process can still count a request as running.
+  setLedgerIdleProbe(null);
 
   mkdirSync(root.dir, { recursive: true });
   mkdirSync(join(usage, "raw"), { recursive: true });

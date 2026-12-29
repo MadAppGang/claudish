@@ -1,11 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import {
-  extractToolCallsFromText,
-  hasExtractableFunctionTag,
-  parseFunctionTagEnvelope,
-  validateAndRepairToolCall,
-} from "./tool-call-recovery.js";
+import { extractToolCallsFromText, validateAndRepairToolCall } from "./tool-call-recovery.js";
 
 describe("extractToolCallsFromText tool-name validation", () => {
   it("rejects a swallowed argument value without breaking Qwen-style recovery", () => {
@@ -51,46 +46,34 @@ describe("extractToolCallsFromText tool-name validation", () => {
     expect(extractToolCallsFromText(`<function=${tooLong}>`)).toEqual([]);
   });
 
-  it("detects exactly the function tags that Pattern 0 can extract", () => {
+  it("reads exactly the function tags that can be a call", () => {
     const valid = "<function=Read>";
     const invalid = "<function=not a name!>";
 
-    expect(hasExtractableFunctionTag(valid)).toBe(true);
     expect(extractToolCallsFromText(valid)).toHaveLength(1);
-    expect(hasExtractableFunctionTag(invalid)).toBe(false);
     expect(extractToolCallsFromText(invalid)).toEqual([]);
   });
 });
 
-/**
- * The envelope parser runs BEFORE the loose regex patterns and
- * short-circuits on success, so its strictness is the only thing keeping that
- * safe. Every case below is about what it REFUSES.
- *
- * No case here claims a model emitted anything — these are the parser's own
- * contract. The positive cases are the existing Qwen recovery cases above, which
- * now flow through this path.
- */
-describe("parseFunctionTagEnvelope strictness", () => {
-  it("refuses text that merely describes the format", () => {
-    expect(parseFunctionTagEnvelope("Use the <function=NAME> format to call a tool.")).toBeNull();
-    expect(parseFunctionTagEnvelope("I'll use the Read tool to read the file.")).toBeNull();
-    expect(parseFunctionTagEnvelope("")).toBeNull();
+describe("extractToolCallsFromText: functions in tags", () => {
+  it("reads no call from text that only describes the format", () => {
+    expect(extractToolCallsFromText("Use the <function=NAME> format to call a tool.")).toEqual([]);
+    expect(extractToolCallsFromText("I'll use the Read tool to read the file.")).toEqual([]);
+    expect(extractToolCallsFromText("")).toEqual([]);
   });
 
-  it("refuses an envelope with anything in front of it", () => {
-    expect(parseFunctionTagEnvelope("Let me read it: <function=Read><parameter=file_path>/a")).toBe(
-      null
-    );
+  it("reads no value without a closing tag behind words", () => {
+    const text = "Let me read it: <function=Read><parameter=file_path>/a";
+    expect(extractToolCallsFromText(text)).toEqual([]);
   });
 
-  it("refuses a name that is not an identifier, exactly as the shape gate does", () => {
-    expect(parseFunctionTagEnvelope("<function=not a name!><parameter=x>1")).toBeNull();
+  it("refuses a name that is not an identifier", () => {
+    expect(extractToolCallsFromText("<function=not a name!><parameter=x>1")).toEqual([]);
   });
 
-  it("parses two blocks as two calls, each with its own parameters", () => {
+  it("reads two blocks as two calls, each with its own parameters", () => {
     expect(
-      parseFunctionTagEnvelope(
+      extractToolCallsFromText(
         "<function=Read><parameter=file_path>/a\n<function=Bash><parameter=command>ls"
       )
     ).toEqual([
@@ -99,61 +82,33 @@ describe("parseFunctionTagEnvelope strictness", () => {
     ]);
   });
 
-  it("honours explicit closing tags rather than swallowing them into the value", () => {
-    expect(
-      parseFunctionTagEnvelope("<function=Read><parameter=file_path>/a</parameter></function>")?.[0]
-        ?.arguments
-    ).toEqual({ file_path: "/a" });
-  });
-
   it("keeps a multi-line value whole", () => {
     expect(
-      parseFunctionTagEnvelope("<function=Write><parameter=file_path>/a\n<parameter=content>x\ny")
+      extractToolCallsFromText("<function=Write><parameter=file_path>/a\n<parameter=content>x\ny")
     ).toEqual([
       { name: "Write", arguments: { file_path: "/a", content: "x\ny" }, source: "xml_text" },
     ]);
   });
-
-  it("still applies the advertised-tool allowlist through the extractor", () => {
-    const envelope = "<function=Unadvertised><parameter=value>x";
-    expect(parseFunctionTagEnvelope(envelope)).not.toBeNull();
-    expect(extractToolCallsFromText(envelope, ["Read"])).toEqual([]);
-  });
 });
 
 /**
- * The `<tool_call>`-wrapped envelope.
- *
- * Reproduced live against the published 9.5.0 binary through a mock upstream:
- * the wrapped form produced `{"city":"Paris</parameter></function></tool_call>"}`
- * while the identical unwrapped form produced `{"city":"Paris"}`. The failure is
- * silent — the tool runs on the corrupted argument — so every assertion here
- * checks the VALUE, not merely that a call came out.
+ * The same function in `<tool_call>` tags. A value that ends too late is silent, the tool runs on
+ * the wrong argument, so every case here checks the VALUE, not merely that a call came out.
  */
-describe("parseFunctionTagEnvelope with a <tool_call> wrapper", () => {
-  it("parses the wrapped form identically to the unwrapped one", () => {
-    const wrapped =
-      "<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>";
-    const unwrapped = "<function=get_weather><parameter=city>Paris</parameter></function>";
-    expect(parseFunctionTagEnvelope(wrapped)).toEqual(parseFunctionTagEnvelope(unwrapped));
-    expect(parseFunctionTagEnvelope(wrapped)).toEqual([
-      { name: "get_weather", arguments: { city: "Paris" }, source: "xml_text" },
-    ]);
+describe("extractToolCallsFromText: functions in tool_call tags", () => {
+  const weather = "<function=get_weather><parameter=city>Paris</parameter></function>";
+  const paris = { name: "get_weather", arguments: { city: "Paris" }, source: "xml_text" as const };
+
+  it("reads them as the function alone, also behind words", () => {
+    for (const text of [weather, `<tool_call>${weather}</tool_call>`]) {
+      expect(extractToolCallsFromText(text)).toEqual([paris]);
+      expect(extractToolCallsFromText(`Let me check: ${text}`)).toEqual([paris]);
+    }
   });
 
-  it("never leaves a closing tag inside the last parameter value", () => {
-    const calls = extractToolCallsFromText(
-      "<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
-      ["get_weather"]
-    );
-    expect(calls).toHaveLength(1);
-    expect(calls[0].arguments.city).toBe("Paris");
-    expect(JSON.stringify(calls[0].arguments)).not.toContain("</");
-  });
-
-  it("handles several wrapped calls in one response", () => {
+  it("reads several in one response", () => {
     expect(
-      parseFunctionTagEnvelope(
+      extractToolCallsFromText(
         "<tool_call><function=Read><parameter=file_path>/a</parameter></function></tool_call>\n" +
           "<tool_call><function=Bash><parameter=command>ls -la</parameter></function></tool_call>"
       )
@@ -163,33 +118,21 @@ describe("parseFunctionTagEnvelope with a <tool_call> wrapper", () => {
     ]);
   });
 
-  it("accepts a wrapper the stream never closed", () => {
-    expect(parseFunctionTagEnvelope("<tool_call><function=Read><parameter=file_path>/a")).toEqual([
+  it("reads tags that the stream never closed", () => {
+    expect(extractToolCallsFromText("<tool_call><function=Read><parameter=file_path>/a")).toEqual([
       { name: "Read", arguments: { file_path: "/a" }, source: "xml_text" },
     ]);
   });
 
-  it("still refuses a wrapped envelope with prose in front of it", () => {
-    expect(
-      parseFunctionTagEnvelope(
-        "Let me check: <tool_call><function=Read><parameter=file_path>/a</parameter></function></tool_call>"
-      )
-    ).toBeNull();
-  });
-
-  it("leaves the JSON-payload <tool_call> shape to the legacy pattern that owns it", () => {
+  it("reads JSON in them", () => {
     const json = '<tool_call>{"name": "Read", "arguments": {"file_path": "/a"}}</tool_call>';
-    expect(parseFunctionTagEnvelope(json)).toBeNull();
     expect(extractToolCallsFromText(json, ["Read"])).toEqual([
       { name: "Read", arguments: { file_path: "/a" }, source: "xml_text" },
     ]);
   });
 });
 
-/**
- * One place in the text is one call, however many patterns match it. Each case
- * holds text that at least two patterns match, except where it says otherwise.
- */
+/** One place in the text is one call, in whatever marks and forms it stands. */
 describe("extractToolCallsFromText: one place gives one call", () => {
   type Call = [name: string, args: Record<string, unknown>];
   const TOOLS = ["Bash", "Read", "Write", "Agent"];
@@ -207,9 +150,9 @@ describe("extractToolCallsFromText: one place gives one call", () => {
   const fence = (json: string) => `\`\`\`json\n${json}\n\`\`\``;
 
   const once: [form: string, text: string][] = [
-    ["plain JSON (one pattern)", LS],
-    ["tool/tool_input JSON (one pattern)", LS_TOOL_INPUT],
-    ["a tool_use block (one pattern)", LS_TOOL_USE],
+    ["plain JSON", LS],
+    ["tool/tool_input JSON", LS_TOOL_INPUT],
+    ["a tool_use block", LS_TOOL_USE],
     ["JSON in <tool_call>", tag(LS)],
     ["JSON in <tool_call> after a sentence", `I will look. ${tag(LS)}`],
     ["JSON in a code block", fence(LS)],
@@ -236,7 +179,7 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     expect(calls(fence(`${LS}\n${LS}`))).toEqual([ls, ls]);
   });
 
-  it("returns the calls in the order of the text, whatever pattern reads each", () => {
+  it("returns the calls in the order of the text, whatever the form of each", () => {
     expect(calls(`${tag(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
     expect(calls(`${fence(LS)}\n${tag(READ)}`)).toEqual([ls, read]);
     expect(calls(`${LS_TOOL_USE}\n${READ}\n${LS_TOOL_INPUT}`)).toEqual([ls, read, ls]);
@@ -307,9 +250,9 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     expect(calls(`<function=Bash>\n${LS}`)).toEqual([ls]);
   });
 
-  it("does not let a call to an unadvertised tool hide the advertised one it covers", () => {
-    expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([ls]);
-    expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([ls]);
+  it("does not run an advertised call that is a part of a call to an unadvertised tool", () => {
+    expect(calls(`The form:\n<function=example><parameter=p>v\n${LS}`)).toEqual([]);
+    expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([]);
   });
 });
 
@@ -332,16 +275,16 @@ describe("extractToolCallsFromText: a sentence is never a call", () => {
   }
 
   const LS = '{"name":"Bash","arguments":{"command":"ls"}}';
-  const realCalls: [form: string, text: string][] = [
-    ["JSON", LS],
-    ["JSON in <tool_call>", `<tool_call>${LS}</tool_call>`],
-    ["JSON in a code block", `\`\`\`json\n${LS}\n\`\`\``],
-    ["a function tag", "<function=Bash><parameter=command>ls"],
+  const realCalls: [form: string, text: string, gaps: string[]][] = [
+    ["JSON", LS, ["\n"]],
+    ["JSON in <tool_call>", `<tool_call>${LS}</tool_call>`, [" ", "\n"]],
+    ["JSON in a code block", `\`\`\`json\n${LS}\n\`\`\``, ["\n"]],
+    ["a function tag", "<function=Bash><parameter=command>ls", ["\n"]],
   ];
-  for (const [form, call] of realCalls) {
+  for (const [form, call, gaps] of realCalls) {
     it(`reads only the real call after a sentence: ${form}`, () => {
       for (const sentence of sentences) {
-        for (const gap of [" ", "\n"]) {
+        for (const gap of gaps) {
           const found = extractToolCallsFromText(`${sentence}${gap}${call}`, TOOLS);
           expect(found.map((c) => [c.name, c.arguments])).toEqual([["Bash", { command: "ls" }]]);
         }

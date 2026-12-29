@@ -8,7 +8,11 @@ import { harnessCursorPath, usageHourlyPath, usageRawPath, usageStorePath } from
 import { _closeUsageStoresForTests, usageStore } from "../usage-store/usage-store.js";
 import { hourlyMark } from "./hourly-mark.js";
 import { modelEventOf, parseLedgerRow, toEvent } from "./ledger-row.js";
-import { compactUsageLedger, compactUsageLedgerAsync } from "./ledger-writer.js";
+import {
+  compactUsageLedger,
+  compactUsageLedgerAsync,
+  setLedgerIdleProbe,
+} from "./ledger-writer.js";
 
 const DAY_MS = 86_400_000;
 const NOW = Date.UTC(2026, 11, 26, 12);
@@ -21,6 +25,8 @@ let root: string;
 let env: NodeJS.ProcessEnv;
 
 beforeEach(() => {
+  // A service that another file started in this process can still count a request as running.
+  setLedgerIdleProbe(null);
   root = mkdtempSync(join(tmpdir(), "claudish-harness-read-"));
   env = {
     HOME: join(root, "home"),
