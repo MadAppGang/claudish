@@ -1096,6 +1096,11 @@ describe("a </tool_call> in a value without closing tags", () => {
     ],
     ["is a part of a command", bash + script, [["Bash", { command: script }]]],
     [
+      "</function_call> is too",
+      bash + script.replace("tool_call", "function_call"),
+      [["Bash", { command: script.replace("tool_call", "function_call") }]],
+    ],
+    [
       "</tool_calls> is too",
       bash + script.replace("_call", "_calls"),
       [["Bash", { command: script.replace("_call", "_calls") }]],

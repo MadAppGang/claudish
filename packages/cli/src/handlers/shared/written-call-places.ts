@@ -822,7 +822,7 @@ class Tags {
   /** Whether this closes a wrapper that was never opened, and words follow it. */
   private isInValue(tag: number): boolean {
     const { kind, end, isPartner } = this.ofCalls[tag] ?? {};
-    if (end === undefined || isPartner || !/^\/(?!function|parameter)/.test(kind ?? ""))
+    if (end === undefined || isPartner || !/^\/(?!(?:function|parameter)$)/.test(kind ?? ""))
       return false;
     return !isWordless(this.text.slice(end, this.ofCalls[tag + 1]?.start));
   }
