@@ -28,6 +28,7 @@ import {
   missingRequired,
   renameToDeclaredKeys,
 } from "./schema-validate.js";
+import { placesOfCalls } from "./written-call-places.js";
 
 export interface ExtractedToolCall {
   name: string;
@@ -77,11 +78,17 @@ export function hasExtractableFunctionTag(text: string): boolean {
 interface PlacedToolCall extends ExtractedToolCall {
   start: number;
   end: number;
+  /** Where the call itself begins, behind the marks around its JSON. */
+  at: number;
 }
 
-/** The whole match as the place of a call. */
-function placeOf(match: RegExpExecArray): { start: number; end: number } {
-  return { start: match.index, end: match.index + match[0].length };
+/** The whole match as the place of a call. `json` is the call without the marks around it. */
+function placeOf(
+  match: RegExpExecArray,
+  json = match[0]
+): Pick<PlacedToolCall, "start" | "end" | "at"> {
+  const start = match.index;
+  return { start, end: start + match[0].length, at: start + match[0].indexOf(json) };
 }
 
 /**
@@ -114,7 +121,7 @@ function functionBlockLength(afterTag: string): number {
  *  2. the one that starts first. It is the outer one, so what the other read is
  *     a part of its arguments.
  */
-function keepOneCallPerPlace(calls: PlacedToolCall[]): ExtractedToolCall[] {
+function keepOneCallPerPlace(calls: PlacedToolCall[]): PlacedToolCall[] {
   const looseness = (call: PlacedToolCall) => (Object.keys(call.arguments).length === 0 ? 1 : 0);
   const isSamePlace = (a: PlacedToolCall, b: PlacedToolCall) => a.start < b.end && b.start < a.end;
 
@@ -126,9 +133,50 @@ function keepOneCallPerPlace(calls: PlacedToolCall[]): ExtractedToolCall[] {
     }
     kept.push(call);
   }
-  return kept
-    .sort((a, b) => a.start - b.start)
-    .map(({ start: _start, end: _end, ...call }) => call);
+  return kept.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Keep the calls that stand apart from other words (`written-call-places.ts`), without their
+ * places.
+ *
+ * It runs last, on one reading of each place. Any earlier, the call that a function tag holds
+ * could be dropped, and the reading of the bare tag, with no arguments, would run in its stead.
+ */
+function keepCallsApart(
+  text: string,
+  calls: PlacedToolCall[],
+  isTool: (name: string) => boolean
+): ExtractedToolCall[] {
+  if (calls.length === 0) return [];
+  const places = placesOfCalls(text, isTool);
+  const kept: ExtractedToolCall[] = [];
+  for (const { start: _start, end: _end, at, ...call } of calls) {
+    if (places.has(at)) kept.push(call);
+    else log(`[ToolRecovery] A call in the text stays text, it does not stand apart: ${call.name}`);
+  }
+  return kept;
+}
+
+/** Tells by the name that a model wrote whether the client has the tool. */
+function toolNameTest(
+  knownToolNames: string[] = [],
+  decodeToolName: (name: string) => string = (name) => name
+): (name: string) => boolean {
+  const known = new Set(knownToolNames.map((name) => name.toLowerCase()));
+  return (name) =>
+    TOOL_NAME_SHAPE.test(name) &&
+    (known.size === 0 || known.has(decodeToolName(name).toLowerCase()));
+}
+
+/** Each function tag of an envelope is one call, in their order. */
+function placeEnvelopeCalls(text: string, calls: ExtractedToolCall[]): PlacedToolCall[] {
+  let end = 0;
+  return calls.map((call) => {
+    const start = text.indexOf("<function=", end);
+    end = start + 1;
+    return { ...call, start, end, at: start };
+  });
 }
 
 /**
@@ -354,8 +402,9 @@ function normalizeAgainstSchema(
  * `knownToolNames` is the tool list the client advertised on THIS request. Pass
  * it whenever it is in hand: every pattern below is then held to it.
  *
- * Only a tag or a JSON object is a call. A sentence that names a tool may as well
- * warn against it, so it stays text.
+ * Only a tag or a JSON object is a call, and only when it stands apart from other
+ * words. A sentence that names a tool, or holds a call, may as well warn against it,
+ * so it stays text.
  *
  * `toolSchemas`, when supplied, types the extracted values: the envelope format
  * carries no types, so every value arrives as a string.
@@ -371,12 +420,16 @@ export function extractToolCallsFromText(
   toolSchemas?: ToolSchema[],
   decodeToolName?: (name: string) => string
 ): ExtractedToolCall[] {
+  const isTool = toolNameTest(knownToolNames, decodeToolName);
+
   // Tried FIRST, and short-circuits: a response that is nothing but function
   // tags is unambiguous, and reading it as a delimited envelope beats
   // regexes scanning for fragments of one.
   const envelope = parseFunctionTagEnvelope(text);
   if (envelope) {
-    return keepOnlyRealTools(envelope, knownToolNames, decodeToolName).map((call) =>
+    const placed = placeEnvelopeCalls(text, envelope);
+    const real = keepOnlyRealTools(placed, knownToolNames, decodeToolName);
+    return keepCallsApart(text, real, isTool).map((call) =>
       normalizeAgainstSchema(call, toolSchemas)
     );
   }
@@ -410,6 +463,7 @@ export function extractToolCallsFromText(
         arguments: args,
         source: "xml_text",
         start: match.index,
+        at: match.index,
         end: qwenPattern.lastIndex - paramsText.length + functionBlockLength(paramsText),
       });
       log(`[ToolRecovery] Extracted Qwen-style tool call: ${funcName}`);
@@ -427,7 +481,7 @@ export function extractToolCallsFromText(
           name: parsed.name,
           arguments: parsed.arguments || parsed.input || parsed.parameters || {},
           source: "xml_text",
-          ...placeOf(match),
+          ...placeOf(match, match[1]),
         });
       }
     } catch (e) {
@@ -524,7 +578,7 @@ export function extractToolCallsFromText(
           name: parsed.name,
           arguments: parsed.arguments || parsed.input || parsed.parameters,
           source: "json_text",
-          ...placeOf(match),
+          ...placeOf(match, match[1]),
         });
       }
     } catch (e) {
@@ -533,7 +587,8 @@ export function extractToolCallsFromText(
   }
 
   // Real tools first: a call to a tool nobody advertised must not hide a real one.
-  return keepOneCallPerPlace(keepOnlyRealTools(extracted, knownToolNames, decodeToolName));
+  const real = keepOnlyRealTools(extracted, knownToolNames, decodeToolName);
+  return keepCallsApart(text, keepOneCallPerPlace(real), isTool);
 }
 
 /**

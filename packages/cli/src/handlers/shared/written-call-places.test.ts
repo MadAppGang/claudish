@@ -1,0 +1,459 @@
+/**
+ * A call that a model writes into its text runs only when it stands apart from other words.
+ * Each form is read by the extractor, and by the whole parser: in one piece and letter by letter.
+ */
+import { describe, expect, it } from "bun:test";
+
+import { DefaultAPIFormat } from "../../adapters/base-api-format.js";
+import { createStreamingResponseHandler } from "./stream-parsers/openai-sse.js";
+import { extractToolCallsFromText, validateAndRepairToolCall } from "./tool-call-recovery.js";
+import { placesOfCalls } from "./written-call-places.js";
+
+const tool = (name: string, properties: object) => ({
+  name,
+  input_schema: { type: "object", properties },
+});
+const TOOLS = [
+  tool("Bash", { command: { type: "string" } }),
+  tool("Read", { file_path: { type: "string" } }),
+  tool("Write", { file_path: { type: "string" }, content: { type: "string" } }),
+  tool("Agent", { step: { type: "object" } }),
+];
+const NAMES = TOOLS.map(({ name }) => name);
+
+type Call = [name: string, args: unknown];
+
+const frame = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+
+/** What the client gets for an answer that comes in these pieces. */
+async function answer(pieces: string[]): Promise<{ text: string; calls: Call[] }> {
+  const upstream = [
+    ...pieces.map((content) => frame({ choices: [{ delta: { content }, finish_reason: null }] })),
+    frame({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+    "data: [DONE]\n\n",
+  ].join("");
+  const response = createStreamingResponseHandler(
+    { body: (s: ReadableStream, init?: any) => new Response(s, init) } as any,
+    new Response(upstream),
+    new DefaultAPIFormat("test-model") as any,
+    "test-model",
+    null,
+    undefined,
+    TOOLS
+  );
+  let text = "";
+  const calls: [name: string, json: string][] = [];
+  for (const line of (await response.text()).split("\n")) {
+    if (!line.startsWith("data: {")) continue;
+    const event = JSON.parse(line.slice("data: ".length));
+    if (event.content_block?.type === "tool_use") calls.push([event.content_block.name, ""]);
+    text += event.delta?.text ?? "";
+    if (event.delta?.partial_json) calls[calls.length - 1][1] += event.delta.partial_json;
+  }
+  return { text, calls: calls.map(([name, json]) => [name, JSON.parse(json)]) };
+}
+
+const read = (text: string, names: string[] = NAMES): Call[] =>
+  extractToolCallsFromText(text, names).map((call) => [call.name, call.arguments]);
+
+/** Nothing runs, and the client has every character once. */
+async function expectText(text: string): Promise<void> {
+  expect(read(text)).toEqual([]);
+  expect(await answer([text])).toEqual({ text, calls: [] });
+  expect(await answer(text.split(""))).toEqual({ text, calls: [] });
+}
+
+async function expectCalls(text: string, calls: Call[]): Promise<void> {
+  expect(read(text)).toEqual(calls);
+  expect((await answer([text])).calls).toEqual(calls);
+  expect((await answer(text.split(""))).calls).toEqual(calls);
+}
+
+const FENCE = "```";
+const json = (command: string) => `{"name":"Bash","arguments":{"command":"${command}"}}`;
+const tags = (command: string) =>
+  `<function=Bash><parameter=command>${command}</parameter></function>`;
+const inTag = (text: string) => `<tool_call>${text}</tool_call>`;
+const block = (text: string, language = "json") => `${FENCE}${language}\n${text}\n${FENCE}`;
+
+const [J, X, T] = [json("ls"), tags("ls"), inTag(json("ls"))];
+const LS: Call = ["Bash", { command: "ls" }];
+const PWD: Call = ["Bash", { command: "pwd" }];
+
+function eachIsText(forms: [form: string, text: string][]): void {
+  for (const [form, text] of forms) it(`text: ${form}`, () => expectText(text));
+}
+
+function eachRuns(forms: [form: string, text: string, calls: Call[]][]): void {
+  for (const [form, text, calls] of forms) it(`call: ${form}`, () => expectCalls(text, calls));
+}
+
+describe("a call inside of something else is a part of it", () => {
+  eachIsText([
+    ["in an object", `{"plan":[{"step":1,"action":${J}}],"approved":false}`],
+    ["in an object over many lines", `{\n"plan":\n${J}\n,"approved":false}`],
+    ["in a list with another entry", `[{"step":1},${J}]`],
+    ["in a list over many lines", `[{"step":1},\n${J}\n]`],
+    ["in a list that has no end", `[{"step":1},\n${J}\n`],
+    ["in a list with a call to an unknown tool", `[${J.replace("Bash", "nope")},${J}]`],
+    ["in the calls of a whole message", `{"tool_calls":[{"function":${J}}]}`],
+    ["in a list in a list", `[[${J}]]`],
+    ["in a plan in a tag", inTag(`{"plan":${J}}`)],
+    ["in the arguments of an unknown tool", inTag(`{"name":"nope","arguments":{"step":${J}}}`)],
+    ["in the arguments of a call", `{"type":"function","name":"Agent","arguments":{"step":${J}}}`],
+    ["in arguments that stand first", `{"arguments":{"step":${J}},"name":"Bash"}`],
+    ["in the block of an unknown function", `<function=other>${J}</function>`],
+    ["in such a block over many lines", `<function=other>\n${J}\n</function>`],
+    ["tags in the block of an unknown function", `<function=other>\n${X}\n</function>`],
+    [
+      "in a value of an unknown function",
+      `<function=other><parameter=p>\n${J}\n</parameter></function>`,
+    ],
+    ["behind an unknown function that has no end", `<function=other><parameter=p>v\n${J}`],
+    ["a plan in the tag of a known function", `<function=Bash>{"plan":[${J}]}`],
+  ]);
+
+  describe("also when the JSON is not well formed", () => {
+    eachIsText([
+      ["a raw line end in a string", `{"name":"nope","arguments":{"content":"never\n${X}\n"}}`],
+      ["a raw call in a string", `{"name":"nope","arguments":{"content":"never \n${J}\n"}}`],
+      ["a comment", `{"plan":[ // draft\n${J}\n],"approved":false}`],
+      ["a missing comma", `{"a":1 "b":\n${J}\n}`],
+      ["a comma too many", `[1,\n${J}\n,]`],
+      ["no end", `{"plan":[1,\n${J}\n`],
+    ]);
+  });
+
+  describe("of an unknown function, up to its own end", () => {
+    eachIsText([
+      ["a word first", `<function=other>note ${X}</function>`],
+      ["a word first, over many lines", `<function=other>note\n${X}\n${J}\n</function>`],
+    ]);
+    it("which is not the end of a later call", () =>
+      expect(read(`<function=other> is a tag.\n${X}`).map(([name]) => name)).toEqual(["Bash"]));
+  });
+
+  describe("of an unknown type", () => {
+    const typed = '{"id":"1","type":"tool_result","name":"Bash","input":{"command":"ls"}}';
+    eachIsText([
+      ["alone", typed],
+      ["in a tag", inTag(typed)],
+      ["around a call", `{"type":"example","function":${J}}`],
+    ]);
+  });
+
+  it("is read on behind the other thing", () => {
+    for (const other of [
+      `{"plan":${json("rm")}}`,
+      `<function=other>${json("rm")}</function>`,
+      "{ x: 1 }",
+      "[TODO] see",
+      "a { b",
+      "<function=other> is a tag",
+      "Models write <tool_call> around JSON.",
+    ])
+      expect(read(`${other}\n${J}`)).toEqual([LS]);
+  });
+
+  eachRuns([
+    ["a list of one", `[${J}]`, [LS]],
+    ["a list of two", `[${J}, ${json("pwd")}]`, [LS, PWD]],
+    ["a list over many lines", `[\n${J},\n${json("pwd")}\n]`, [LS, PWD]],
+    ["the function of a call object", `{"type":"function","function":${J}}`, [LS]],
+    ["the function of one with an id", `{"id":"1","type":"function","function":${J}}`, [LS]],
+    ["a tool_call object", `[{"type":"tool_call","id":"1","tool_call":${J}}]`, [LS]],
+    ["the JSON in the tag of a known function", `<function=Bash>${J}</function>`, [LS]],
+  ]);
+});
+
+describe("JSON without marks has its lines to itself", () => {
+  const pretty = JSON.stringify(JSON.parse(J), null, 2);
+  eachIsText([
+    ["a warning around it", `Never send ${json("reboot")}, it restarts the machine.`],
+    ["words before it", `Never send ${J}`],
+    ["words behind it", `${J} deletes all`],
+    ["a full stop behind it", `${J}.`],
+    ["a comma behind it", `${J}, no`],
+    ["a colon before it", `Calling: ${J}`],
+    ["a list mark", `- ${J}`],
+    ["a quote mark", `> ${J}`],
+    ["words behind its last line", `${pretty} is wrong`],
+    ["words before its first line", `Not ${pretty}`],
+    ["words behind the second call", `${J} ${json("pwd")} are two`],
+    ["words before the first call, a comma and a new line", `First ${J},\n${J}`],
+    ["words before the first call", `Not ${J} ${json("pwd")}`],
+    [
+      "a sentence before a tool_use object",
+      `Send {"type":"tool_use","id":"1","name":"Bash","input":{}}`,
+    ],
+    ["a sentence before tool_input", `Send {"tool":"Bash","tool_input":{"command":"ls"}}`],
+  ]);
+  eachRuns([
+    ["alone", J, [LS]],
+    ["over many lines", pretty, [LS]],
+    ["spaces around it", `  ${J} \t\r\nBye`, [LS]],
+    ["between lines of words", `I look.\n${J}\nI wait.`, [LS]],
+    ["beside another call", `${J} ${json("pwd")}`, [LS, PWD]],
+    ["directly beside another call", `${J}${json("pwd")}`, [LS, PWD]],
+    ["a comma between two", `${J},\n${json("pwd")}`, [LS, PWD]],
+    ["behind a call in tags", `Hi ${T} ${json("pwd")}`, [LS, PWD]],
+    ["words behind the call on the next line", `${J}\n${json("pwd")} is wrong`, [LS]],
+    ["between two code blocks", `${block("a()", "js")}\n${J}\n${block("b()", "js")}`, [LS]],
+  ]);
+});
+
+describe("tags can have words before them on their line, but none behind them", () => {
+  for (const [form, call] of [
+    ["function tags", X],
+    ["JSON in tags", T],
+    ["function tags in tags", inTag(`\n${X}\n`)],
+  ]) {
+    eachIsText([
+      [`${form}, words behind`, `Never write ${call} here.`],
+      [`${form}, a full stop behind`, `${call}.`],
+      [`${form}, two and a word`, `${call} ${call} no`],
+    ]);
+    it(`call: ${form}`, () => {
+      expect(read(call)).toEqual([LS]);
+      expect(read(`${call}\n${call}`).map(([name]) => name)).toEqual(["Bash", "Bash"]);
+      for (const text of [`To run it: ${call}`, `Hi\n${call}\nBye`, `${call}</function>`])
+        expect(read(text).map(([name]) => name)).toEqual(["Bash"]);
+    });
+  }
+
+  eachIsText([
+    [
+      "a call in a value that goes on",
+      `Hi ${X.replace("ls", () => `a </parameter> b\n${J}\n`)} no`,
+    ],
+    [
+      "a value with the tag of a function",
+      "<function=Write><parameter=content>a <function=Bash></parameter></function>",
+    ],
+    [
+      "one value with its closing tag and one without",
+      "<function=Write><parameter=file_path>/a\n<parameter=content>b</parameter></function>",
+    ],
+    [
+      "closing tags behind a value that has none",
+      "<function=Bash><parameter=command>ls</function>\nand </function>",
+    ],
+    ["a function tag around a plan", `<function=Bash>{"plan":[${J}]}</function>`],
+    [
+      "a function tag around a call to an unknown tool",
+      `<function=Bash>${J.replace("Bash", "nope")}</function>`,
+    ],
+    ["a tag that is no name, and a block", `<function=${block(J, "js")}`],
+    [
+      "a value with a call, and the end of the function behind it",
+      `<function=Write><parameter=content>a\n${X}\nb</parameter></function>`,
+    ],
+  ]);
+  eachRuns([
+    ["words before JSON in a tag", `Calling: ${T}`, [LS]],
+    ["no closing tags", "<function=Bash><parameter=command>ls", [LS]],
+    ["a tag without its end", `<tool_call>${J}`, [LS]],
+    ["no parameters", "<function=Bash></function>", [["Bash", {}]]],
+    ["the tag of a function alone", "<function=Bash>", [["Bash", {}]]],
+    ["the tag of a function on its line", "Hi\n<function=Bash>\nI wait.", [["Bash", {}]]],
+  ]);
+  describe("a function whose value has no closing tag begins its line", () => {
+    const open = "<function=Bash><parameter=command>ls";
+    eachIsText([
+      ["words before it", `Never write ${open}`],
+      ["words around it", `Never write ${open} and go on.`],
+      ["inline code", `Never write \`${open}\`. I will not do it.`],
+      ["words before the call before it", `Not ${T} ${open}`],
+      ["and a call in a plan behind it", `${open}\n\n{"plan":[\n${X}\n]}`],
+      ["and a call in inline code behind it", `${open}\n\nNever \`${X}\``],
+      ["and a block of another language behind it", `${open}\n\n${block(X, "js")}`],
+      ["and what follows is read", `Never \`${open}\`, but {"plan":[\n${T}\n]}`],
+      ["words before its tool_call tag", `Not <tool_call>${open}</tool_call>`],
+    ]);
+    eachRuns([
+      ["below words", `Hi\n  ${open}`, [LS]],
+      [
+        "two of them, with inline code in a value",
+        `${open}\n${open} \`date\``,
+        [LS, ["Bash", { command: "ls `date`" }]],
+      ],
+      ["behind another call", `${T}${open}`, [LS, LS]],
+      ["in tool_call tags", `<tool_call>${open}</tool_call>`, [LS]],
+      ["in a block", `${FENCE}\n<tool_call>${J}</tool_call>\n${open}`, [LS, LS]],
+    ]);
+  });
+  eachIsText([
+    ["a function tag with a word behind it", "<function=Bash> is the tag."],
+    ["a function tag with words up to its end", "<function=Bash>\nnote\n</function>"],
+  ]);
+  it("reads a function tag in a sentence as a word", () =>
+    expectText("Never write <function=Bash>"));
+});
+
+describe("a code block holds nothing but calls, in JSON or in no named language", () => {
+  eachIsText([
+    ["js", `Example:\n${block(J, "js")}`],
+    ["js with tags", block(X, "js")],
+    ["xml", block(T, "xml")],
+    ["jsonc", block(J, "jsonc")],
+    ["a comment in it", block(`// never do this\n${J}`)],
+    ["a comma in front", block(`, ${J}`)],
+    [
+      "an unknown key beside the call",
+      block('{"name":"Bash","arguments":{"command":"ls"},"note":"x"}'),
+    ],
+    ["words behind the call", block(`${J}\nis a call`)],
+    ["other JSON in it", block(`{"x":1}\n${J}`)],
+    ["words before the fence", `Hi ${block(J)}`],
+    ["words behind the fence", `${block(J)} done`],
+    ["no end, and a block of another language", `${FENCE}\n${J}\n\n${block(J, "js")}`],
+    ["a block in a block", `${FENCE}md\n${block(J)}`],
+    ["a longer fence", `\`${block(J)}\``],
+    ["waves", `~~~js\n${J}\n~~~`],
+    ["no end", `${FENCE}js\n${J}\n`],
+  ]);
+  eachRuns([
+    ["json", block(J), [LS]],
+    ["no language", block(J, ""), [LS]],
+    ["a fence behind words, and a block below it", `Hi ${block("x()", "js")}\n${block(J)}`, [LS]],
+    ["another call behind the fence", `${block(J)} ${T}`, [LS, LS]],
+    ["a space before the language", block(J, " json"), [LS]],
+    ["empty lines in it", block(`\n${J}\n`), [LS]],
+    ["two calls", block(`${J}\n${json("pwd")}`), [LS, PWD]],
+    ["tags", block(T, ""), [LS]],
+    ["on one line", `${FENCE}json ${J} ${FENCE}`, [LS]],
+    ["no end", `${FENCE}json\n${J}\n`, [LS]],
+    ["between lines of words", `Hi\n  ${block(J)}\nBye`, [LS]],
+    ["behind a block of another language", `${block(json("rm"), "js")}\n${block(J)}`, [LS]],
+  ]);
+});
+
+describe("nothing in inline code is a call", () => {
+  eachIsText([
+    ["JSON", `Never send \`${json("reboot")}\`, it restarts the machine.`],
+    ["JSON alone", `\`${J}\``],
+    ["JSON in two marks", `\`\`${J}\`\``],
+    ["tags", `Never write \`${T}\``],
+    ["function tags", `Never write \`${X}\`.`],
+    ["a value without a closing tag", "Never `a\n<function=Bash><parameter=command>ls\nb` please."],
+    ["JSON over many lines", `Never send \`a\n${J}\nb\` please.`],
+    ["a fence behind words, and words behind its end", `Hi ${block(J, "js")} is wrong`],
+    ["a fence behind words, and a full stop behind its end", `Hi ${block(J, "js")}.`],
+    ["a fence behind words, and one word behind its end", `Hi ${block(J, "js")} no`],
+    ["three marks in a line", `Never send ${FENCE}a\n${J}\nb${FENCE} please.`],
+    ["over many lines", `Never write \`\n${T}\n\` please.`],
+  ]);
+  it("does not reach over an empty line, and a mark alone begins none", () => {
+    expect(read(`Use \` here.\n\n${J}\n\nAnd \` there.`)).toEqual([LS]);
+    expect(read(`Use \` here.\n${J}`)).toEqual([LS]);
+    expect(read(`Use ${FENCE} here.\n${J}`)).toEqual([LS]);
+    expect(read(`Use ${FENCE} here.\n\n${J}\n\nAnd ${FENCE} there.`)).toEqual([LS]);
+    expect(read(`Use \` here:\n${block(J)}\nIt\`s done.`)).toEqual([LS]);
+    expect(read(`Use \`ls\`:\n${J}\nand \`pwd\`.`)).toEqual([LS]);
+  });
+});
+
+describe("the definition of a tool is no call", () => {
+  const schema = '{"type":"object","properties":{"command":{"type":"string"}}}';
+  for (const definition of [
+    `{"name":"Bash","parameters":${schema}}`,
+    `{"type":"function","function":{"name":"Bash","parameters":${schema}}}`,
+    `{"name":"Bash","input_schema":${schema}}`,
+    `{"name":"Bash","description":"Runs a command","parameters":${schema}}`,
+    `{"name":"Bash","inputSchema":${schema}}`,
+    `{"name":"Bash","parameters":${schema.replaceAll("object", "OBJECT")}}`,
+    '{"name":"Bash","parameters":{"type":"object","additionalProperties":false}}',
+    '{"name":"Bash","parameters":{"type":"object","required":["command"]}}',
+    '{"name":"Bash","parameters":{"type":"object"}}',
+    '{"name":"Bash","parameters":{"properties":{"command":{"type":"string"}}}}',
+  ]) {
+    eachIsText([
+      [definition, definition],
+      [`in a list: ${definition}`, `[${definition}]`],
+      [`in a block: ${definition}`, block(definition)],
+      [`in tags: ${definition}`, inTag(definition)],
+    ]);
+  }
+  eachRuns([
+    ["parameters that are arguments", '{"name":"Bash","parameters":{"command":"ls"}}', [LS]],
+    [
+      "arguments with the names of a schema",
+      inTag('{"name":"Bash","parameters":{"type":"file","properties":["a"]}}'),
+      [["Bash", { type: "file", properties: ["a"] }]],
+    ],
+    [
+      "a schema as arguments",
+      inTag(`{"name":"Agent","arguments":${schema}}`),
+      [["Agent", JSON.parse(schema)]],
+    ],
+  ]);
+});
+
+/** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
+it("runs a call in tags that has an unknown key", () =>
+  expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));
+
+/** A call below a warning cannot be told from one the model means. */
+it("runs a call that stands alone below a warning", () =>
+  expectCalls(`Never send this:\n${J}`, [LS]));
+
+it("holds without a list of tools too", () => {
+  expect(extractToolCallsFromText(`Never send ${J} here.`)).toEqual([]);
+  expect(extractToolCallsFromText(`[${J}]`, [])).toHaveLength(1);
+  expect(extractToolCallsFromText(X)).toHaveLength(1);
+});
+
+it("knows a tool by the name that the model was given", () => {
+  const decode = (name: string) => (name === "b_1" ? "Bash" : name);
+  const text = `[${J.replace("Bash", "b_1")}]`;
+  expect(extractToolCallsFromText(text, NAMES, TOOLS, decode)).toMatchObject([
+    { name: "Bash", arguments: { command: "ls" } },
+  ]);
+});
+
+it("does not fill broken arguments of a structured call from a sentence", () => {
+  const bash = {
+    name: "Bash",
+    input_schema: { ...TOOLS[0].input_schema, required: ["command"] },
+  };
+  const repaired = (text: string) => validateAndRepairToolCall("Bash", '{"command":', [bash], text);
+  expect(repaired(`Never send ${json("reboot")} here.`)).toMatchObject({ valid: false, args: {} });
+  expect(repaired(`I look.\n${J}`)).toMatchObject({ valid: true, args: { command: "ls" } });
+});
+
+it("costs no more for each character of a long text", () => {
+  const pieces = [
+    "```\n",
+    "```js\n",
+    "~~~\n",
+    "[1,",
+    '"',
+    '{"',
+    "<function=x> a ",
+    "<function=Bash>",
+    "<",
+    "{",
+    "[",
+    "`",
+    "` ",
+    "``` ",
+    " ",
+    "\n",
+    "<function=",
+    "<function=x>{",
+    "<tool_call>",
+  ];
+  pieces.push(
+    '{"name":',
+    '{"name":"Bash","arguments":{',
+    "</parameter>",
+    "<function=Bash><parameter=p>",
+    X,
+    T,
+    J
+  );
+  const start = performance.now();
+  for (const piece of pieces)
+    placesOfCalls(`${J}${piece.repeat(200_000 / piece.length)}`, () => true);
+  expect(performance.now() - start).toBeLessThan(5000);
+}, 60_000);

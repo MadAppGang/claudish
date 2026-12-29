@@ -307,9 +307,9 @@ describe("extractToolCallsFromText: one place gives one call", () => {
     expect(calls(`<function=Bash>\n${LS}`)).toEqual([ls]);
   });
 
-  it("does not let a call to an unadvertised tool hide the advertised one it covers", () => {
-    expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([ls]);
-    expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([ls]);
+  it("does not run an advertised call that is a part of a call to an unadvertised tool", () => {
+    expect(calls(`The form: <function=example><parameter=p>v\n${LS}`)).toEqual([]);
+    expect(calls(tag(`{"type":"x","name":"nope","arguments":{"step":${LS}}}`))).toEqual([]);
   });
 });
 
@@ -332,16 +332,16 @@ describe("extractToolCallsFromText: a sentence is never a call", () => {
   }
 
   const LS = '{"name":"Bash","arguments":{"command":"ls"}}';
-  const realCalls: [form: string, text: string][] = [
-    ["JSON", LS],
-    ["JSON in <tool_call>", `<tool_call>${LS}</tool_call>`],
-    ["JSON in a code block", `\`\`\`json\n${LS}\n\`\`\``],
-    ["a function tag", "<function=Bash><parameter=command>ls"],
+  const realCalls: [form: string, text: string, gaps: string[]][] = [
+    ["JSON", LS, ["\n"]],
+    ["JSON in <tool_call>", `<tool_call>${LS}</tool_call>`, [" ", "\n"]],
+    ["JSON in a code block", `\`\`\`json\n${LS}\n\`\`\``, ["\n"]],
+    ["a function tag", "<function=Bash><parameter=command>ls", ["\n"]],
   ];
-  for (const [form, call] of realCalls) {
+  for (const [form, call, gaps] of realCalls) {
     it(`reads only the real call after a sentence: ${form}`, () => {
       for (const sentence of sentences) {
-        for (const gap of [" ", "\n"]) {
+        for (const gap of gaps) {
           const found = extractToolCallsFromText(`${sentence}${gap}${call}`, TOOLS);
           expect(found.map((c) => [c.name, c.arguments])).toEqual([["Bash", { command: "ls" }]]);
         }
