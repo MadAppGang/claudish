@@ -797,7 +797,7 @@ describe("the words around a call that runs reach the client, in their order", (
   }
 
   it("with thinking between them", async () => {
-    const [before, after] = [`I look.\n<tool_call>`, `${J}</tool_call>\nI wait.`];
+    const [before, after] = ["I look.\n<tool_call>", `${J}</tool_call>\nI wait.`];
     const [one, two, three] = ["First.", "Second.", "Third."];
     expect(
       await blocks([
