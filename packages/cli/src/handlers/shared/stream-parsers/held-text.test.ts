@@ -1,0 +1,182 @@
+/**
+ * Text that looks like the start of a call waits for the rest of the call. When no
+ * call comes of it, the user gets every character of it, once and in the model's order.
+ */
+import { describe, expect, it } from "bun:test";
+
+import { DefaultAPIFormat } from "../../../adapters/base-api-format.js";
+import { createStreamingResponseHandler } from "./openai-sse.js";
+
+const TOOLS = [
+  {
+    name: "Bash",
+    input_schema: {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    },
+  },
+];
+
+const text = (content: string) => ({ content });
+const thought = (reasoning_content: string) => ({ reasoning_content });
+const bash = (args: string) => ({
+  tool_calls: [
+    { index: 0, id: "call_0", type: "function", function: { name: "Bash", arguments: args } },
+  ],
+});
+
+const frame = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+
+/** How the provider ends: a `finish_reason`, nothing at all, or an error inside the stream. */
+type End = "stop" | "length" | "content_filter" | "tool_calls" | "none" | "error";
+
+/** What the client gets, in its order: each block as `kind:payload`, then how the turn ended. */
+async function answer(deltas: object[], end: End = "stop"): Promise<string[]> {
+  const last =
+    end === "none"
+      ? ""
+      : end === "error"
+        ? frame({ error: { message: "upstream died" }, choices: [] })
+        : frame({ choices: [{ delta: {}, finish_reason: end }] });
+  const upstream =
+    deltas.map((delta) => frame({ choices: [{ delta, finish_reason: null }] })).join("") + last;
+  const response = createStreamingResponseHandler(
+    { body: (s: ReadableStream, init?: any) => new Response(s, init) } as any,
+    new Response(`${upstream}data: [DONE]\n\n`),
+    new DefaultAPIFormat("test-model") as any,
+    "test-model",
+    null,
+    undefined,
+    TOOLS
+  );
+
+  const out: string[] = [];
+  let open: number | null = null;
+  let lastIndex = -1;
+  for (const line of (await response.text()).split("\n")) {
+    if (!line.startsWith("data: {")) continue;
+    const event = JSON.parse(line.slice("data: ".length));
+    if (event.type === "content_block_start") {
+      expect(open).toBeNull();
+      expect(event.index).toBeGreaterThan(lastIndex);
+      open = lastIndex = event.index;
+      out.push(`${event.content_block.name ?? event.content_block.type}:`);
+    } else if (event.type === "content_block_delta") {
+      expect(event.index).toBe(open);
+      const { text, thinking, partial_json } = event.delta;
+      out[out.length - 1] += text ?? thinking ?? partial_json;
+    } else if (event.type === "content_block_stop") {
+      expect(event.index).toBe(open);
+      open = null;
+    } else if (event.type === "message_delta") {
+      expect(open).toBeNull();
+      out.push(event.delta.stop_reason);
+    } else if (event.type === "error") {
+      expect(open).toBeNull();
+      out.push("error");
+    }
+  }
+  return out;
+}
+
+const LS = '{"name":"Bash","arguments":{"command":"ls"}}';
+const CALL = `<tool_call>${LS}</tool_call>`;
+const LS_BLOCK = 'Bash:{"command":"ls"}';
+
+/** Texts that begin like a call and are none, in the pieces the provider sends. */
+const noCalls: [form: string, pieces: string[]][] = [
+  ["a JSON call without its end", ["Look.\n", '{"name":"Bash","arguments":{"command":']],
+  ["a function tag in a sentence", ["The form is ", "<function=example>", " and so on."]],
+  ["a <tool_call> tag in a sentence", ["Models write ", "<tool_call>", " around JSON."]],
+  ["text and tag in one piece", ["Models write <tool_call> around JSON."]],
+  ["a call to a tool nobody advertised", ["Hi ", CALL.replace("Bash", "Nope"), " ok"]],
+];
+
+describe("openai-sse: held text that is no call reaches the client", () => {
+  const ends: [end: End, stopReason: string][] = [
+    ["stop", "end_turn"],
+    ["length", "max_tokens"],
+    ["content_filter", "refusal"],
+    ["none", "max_tokens"],
+    ["error", "error"],
+  ];
+  for (const [form, pieces] of noCalls) {
+    it(form, async () => {
+      for (const [end, stopReason] of ends) {
+        expect(await answer(pieces.map(text), end)).toEqual([
+          `text:${pieces.join("")}`,
+          stopReason,
+        ]);
+      }
+    });
+  }
+
+  it("goes out whole when it gets too long to wait", async () => {
+    const pieces = ["Start ", "<tool_call> A ", "x".repeat(600), "y".repeat(600), " end"];
+    for (const [end, stopReason] of ends) {
+      expect(await answer(pieces.map(text), end)).toEqual([`text:${pieces.join("")}`, stopReason]);
+    }
+  });
+});
+
+describe("openai-sse: thinking that arrives while text is held", () => {
+  it("stays behind the text it followed", async () => {
+    const deltas = [text("A "), text("<tool_call> B"), thought("hm"), thought("m"), text(" C")];
+    const blocks = ["text:A <tool_call> B", "thinking:hmm", "text: C"];
+    expect(await answer(deltas)).toEqual([...blocks, "end_turn"]);
+    expect(await answer(deltas, "error")).toEqual([...blocks, "error"]);
+
+    const long = "x".repeat(1000);
+    expect(await answer([...deltas, text(long), thought("done")])).toEqual([
+      ...blocks.slice(0, 2),
+      `text: C${long}`,
+      "thinking:done",
+      "end_turn",
+    ]);
+  });
+
+  it("closes before held text when it came first", async () => {
+    expect(await answer([thought("hm"), text("<tool_call> B")])).toEqual([
+      "thinking:hm",
+      "text:<tool_call> B",
+      "end_turn",
+    ]);
+  });
+
+  it("goes out before the call, without the held text", async () => {
+    const fromText = [text("A "), text("<tool_call>"), thought("hm"), text(`${LS}</tool_call>`)];
+    expect(await answer(fromText)).toEqual(["text:A ", "thinking:hm", LS_BLOCK, "tool_use"]);
+
+    const structured = [text("A "), text("<tool_call>"), thought("hm"), bash('{"command":"ls"}')];
+    expect(await answer(structured, "tool_calls")).toEqual([
+      "text:A ",
+      "thinking:hm",
+      LS_BLOCK,
+      "tool_use",
+    ]);
+  });
+});
+
+describe("openai-sse: held text that is a call, or stands beside one", () => {
+  it("is not sent as text", async () => {
+    expect(await answer([text("A "), text(CALL)])).toEqual(["text:A ", LS_BLOCK, "tool_use"]);
+    expect(await answer([text("A "), text(CALL)], "length")).toEqual([
+      "text:A ",
+      LS_BLOCK,
+      "max_tokens",
+    ]);
+  });
+
+  it("is not sent as text when the turn fails and the call is suppressed", async () => {
+    expect(await answer([text("A "), text(CALL)], "error")).toEqual(["text:A ", "error"]);
+    expect(await answer([text("A "), text(CALL)], "none")).toEqual(["text:A ", "error"]);
+  });
+
+  it("is not sent as text when the provider sends a call of its own", async () => {
+    const deltas = [text("A "), text("<tool_call> B"), bash('{"command":"ls"}'), text(" C")];
+    for (const end of ["tool_calls", "stop"] as const) {
+      expect(await answer(deltas, end)).toEqual(["text:A ", LS_BLOCK, "tool_use"]);
+    }
+  });
+});

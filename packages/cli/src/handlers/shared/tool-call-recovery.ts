@@ -32,7 +32,7 @@ import {
 export interface ExtractedToolCall {
   name: string;
   arguments: Record<string, any>;
-  source: "structured" | "json_text" | "xml_text" | "inferred";
+  source: "structured" | "json_text" | "xml_text";
 }
 
 export interface ToolSchema {
@@ -110,20 +110,13 @@ function functionBlockLength(afterTag: string): number {
  * never because name and arguments are equal: a model may write the same call
  * twice. The more exact reading stays:
  *
- *  1. a JSON or tag reading before a sentence, which only runs into the call;
- *  2. a reading that found arguments before one that found none;
- *  3. the one that starts first. It is the outer one, so what the other read is
+ *  1. a reading that found arguments before one that found none;
+ *  2. the one that starts first. It is the outer one, so what the other read is
  *     a part of its arguments.
  */
 function keepOneCallPerPlace(calls: PlacedToolCall[]): ExtractedToolCall[] {
-  const looseness = (call: PlacedToolCall) =>
-    call.source === "inferred" ? 2 : Object.keys(call.arguments).length === 0 ? 1 : 0;
-  const isSamePlace = (a: PlacedToolCall, b: PlacedToolCall) =>
-    // A sentence match runs on over the next sentence call of its line, so two of
-    // them are the same call only when they start at the same word.
-    a.source === "inferred" && b.source === "inferred"
-      ? a.start === b.start
-      : a.start < b.end && b.start < a.end;
+  const looseness = (call: PlacedToolCall) => (Object.keys(call.arguments).length === 0 ? 1 : 0);
+  const isSamePlace = (a: PlacedToolCall, b: PlacedToolCall) => a.start < b.end && b.start < a.end;
 
   const kept: PlacedToolCall[] = [];
   for (const call of [...calls].sort((a, b) => looseness(a) - looseness(b) || a.start - b.start)) {
@@ -205,7 +198,7 @@ const TOOL_CALL_CLOSE_TAG = "</tool_call>";
  *
  *     <tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>
  *
- * failed `startsWith("<function=")`, fell through to the six loose regex
+ * failed `startsWith("<function=")`, fell through to the loose regex
  * patterns, and came out as `{"city":"Paris</parameter></function></tool_call>"}`
  * — the closing tags swallowed into the value, silently, and a tool then ran on
  * the corrupted argument. Measured live against the published 9.5.0 binary; the
@@ -255,7 +248,7 @@ function unwrapToolCallTags(body: string): string | null {
  * Parse a response that is ENTIRELY a `<function=NAME><parameter=P>V` envelope.
  *
  * Returns `null` the moment anything else appears, and that strictness is the
- * whole point: it is what makes running this BEFORE the six loose regex
+ * whole point: it is what makes running this BEFORE the loose regex
  * patterns safe. Prose that merely mentions a function tag — a model explaining
  * the format, or quoting a previous turn — does not match, so it cannot
  * short-circuit anything.
@@ -359,8 +352,10 @@ function normalizeAgainstSchema(
  * Many local models output tool calls as JSON in their text rather than using structured tool_calls
  *
  * `knownToolNames` is the tool list the client advertised on THIS request. Pass
- * it whenever it is in hand: every pattern below is then held to it, not just
- * the natural-language one.
+ * it whenever it is in hand: every pattern below is then held to it.
+ *
+ * Only a tag or a JSON object is a call. A sentence that names a tool may as well
+ * warn against it, so it stays text.
  *
  * `toolSchemas`, when supplied, types the extracted values: the envelope format
  * carries no types, so every value arrives as a string.
@@ -377,7 +372,7 @@ export function extractToolCallsFromText(
   decodeToolName?: (name: string) => string
 ): ExtractedToolCall[] {
   // Tried FIRST, and short-circuits: a response that is nothing but function
-  // tags is unambiguous, and reading it as a delimited envelope beats six
+  // tags is unambiguous, and reading it as a delimited envelope beats
   // regexes scanning for fragments of one.
   const envelope = parseFunctionTagEnvelope(text);
   if (envelope) {
@@ -534,84 +529,6 @@ export function extractToolCallsFromText(
       }
     } catch (e) {
       // Continue
-    }
-  }
-
-  // Pattern 5: Natural language tool intent extraction
-  // Matches: "I'll use the Task tool with subagent_type=Explore"
-  // Matches: "I will use the Read tool to read /path/to/file"
-  // Matches: "Let me use the Bash tool to run ls -la"
-  // The caller's own tool list is exact; this fixed list is the fallback for callers
-  // that have none in hand. Natural-language extraction is the loosest pattern
-  // here, so it keeps its own guard even though `keepOnlyRealTools` runs after.
-  const knownTools =
-    knownToolNames && knownToolNames.length > 0
-      ? knownToolNames
-      : [
-          "Task",
-          "Read",
-          "Write",
-          "Edit",
-          "Bash",
-          "Grep",
-          "Glob",
-          "WebFetch",
-          "WebSearch",
-          "ToolSearch",
-        ];
-  const nlPatterns = [
-    // "I'll use the X tool with param=value" - ends with period, colon, newline, or end
-    /(?:I(?:'ll| will| am going to)|Let me|Going to)\s+use\s+(?:the\s+)?(\w+)\s+tool\s+(?:with\s+)?(.+?)(?:[.:\n]|$)/gi,
-    // "use X tool to do something"
-    /use\s+(?:the\s+)?(\w+)\s+tool\s+(?:to\s+)?(.+?)(?:[.:\n]|$)/gi,
-  ];
-
-  for (const pattern of nlPatterns) {
-    pattern.lastIndex = 0; // Reset regex state
-    // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-    while ((match = pattern.exec(text)) !== null) {
-      const toolName = match[1];
-      const paramText = match[2];
-
-      // Only extract if it's a known tool
-      if (!knownTools.some((t) => t.toLowerCase() === toolName.toLowerCase())) {
-        continue;
-      }
-
-      // Normalize tool name
-      const normalizedToolName =
-        knownTools.find((t) => t.toLowerCase() === toolName.toLowerCase()) || toolName;
-      const args: Record<string, any> = {};
-
-      // Extract key=value pairs. This is the ONLY argument source here: a value
-      // the model wrote down, under the name the model gave it.
-      //
-      // The per-tool synthesis that used to follow is deleted. It read arguments
-      // out of the surrounding prose — `Bash.command` from the words after "run",
-      // `Task.prompt` from the words after "to", `Grep.pattern` from the words
-      // after "search" — and, failing that, made them up. A sentence merely
-      // DESCRIBING a tool then dispatched that tool with invented arguments.
-      const kvPattern = /(\w+)\s*=\s*["']?([^"',\s]+)["']?/g;
-      let kvMatch: RegExpExecArray | null;
-      // biome-ignore lint/suspicious/noAssignInExpressions: canonical RegExp.exec() iteration idiom
-      while ((kvMatch = kvPattern.exec(paramText)) !== null) {
-        args[kvMatch[1]] = kvMatch[2];
-      }
-
-      // Only add if we extracted meaningful arguments
-      if (Object.keys(args).length > 0) {
-        extracted.push({
-          name: normalizedToolName,
-          arguments: args,
-          source: "inferred",
-          ...placeOf(match),
-          // Both patterns read a sentence from its "use" on.
-          start: match.index + match[0].search(/use\s/i),
-        });
-        log(
-          `[ToolRecovery] Extracted natural language tool intent: ${normalizedToolName} with args: ${JSON.stringify(args)}`
-        );
-      }
     }
   }
 
