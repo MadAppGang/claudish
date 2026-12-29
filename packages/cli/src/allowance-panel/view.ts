@@ -259,6 +259,16 @@ export type AllowanceView = {
    */
   pastUse?: { start: number; used: number[] } | null;
   /**
+   * beside `paceShare`: `pastUse` by account (the report's `usage`), and the use of no known account
+   * apart. An account's percentage counts every device, so a drop in `history` in hours without
+   * tokens here is another device's. Absent: the two cannot be told apart
+   */
+  hereUse?: {
+    start: number;
+    accounts: { account: number; used: number[] }[];
+    noAccount: number[];
+  };
+  /**
    * the past hours whose use is not known, because Claude Code's transcripts of them were not all
    * read (the report's `usage.unknown`), as spans of whole hours (ms): in none of the rates, and in
    * `pastUse` only the part that was read. Absent when there is none

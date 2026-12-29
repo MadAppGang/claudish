@@ -420,6 +420,23 @@ function pastUseOf(raw: unknown): AllowanceView["pastUse"] {
   return { start, used };
 }
 
+/** The report's `usage` → the view's `hereUse`: the same hours by account number. */
+function hereUseOf(raw: AllowanceReport["usage"], byId: Numbering): AllowanceView["hereUse"] {
+  const start = raw ? time(raw.start) : null;
+  if (!raw || start === null || raw.stepHours !== 1) return undefined;
+  const tokens = (v: number) => Math.max(0, num(v) ?? 0);
+  const noAccount = Array.from({ length: raw.hours }, () => 0);
+  for (const [i, v] of raw.noAccount ?? []) if (i in noAccount) noAccount[i] = tokens(v);
+  return {
+    start,
+    accounts: raw.accounts.flatMap(({ accountId, cu }) => {
+      const account = byId.get(accountId);
+      return account === undefined ? [] : [{ account, used: cu.map(tokens) }];
+    }),
+    noAccount,
+  };
+}
+
 /** The report's `usage.unknown` → the view's `unknownUse`; undefined when there is none. */
 function unknownUseOf(raw: unknown): AllowanceView["unknownUse"] {
   if (raw === null || typeof raw !== "object") return undefined;
@@ -553,6 +570,9 @@ export function viewOfReport(report: AllowanceReport, o: ViewOfReportOptions): A
   const fromLedger = report.evidence === "partial" || report.evidence === "full";
   if (fromLedger && (inTokens || view.paceShare !== undefined))
     view.pastUse = pastUseOf(report.usage);
+  const hereUse =
+    fromLedger && view.paceShare !== undefined ? hereUseOf(report.usage, byId) : undefined;
+  if (hereUse) view.hereUse = hereUse;
   const unknownUse = unknownUseOf(report.usage);
   if (unknownUse) view.unknownUse = unknownUse;
   const horizonHours = num(report.horizonHours);

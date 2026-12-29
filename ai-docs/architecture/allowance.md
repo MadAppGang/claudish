@@ -1111,6 +1111,16 @@ The 7-day speed can be over the sum of the `THIS MAC/WK` column: it also counts 
 is not known, which no account's row can hold. Tokens elsewhere say once
 that they are this Mac's: the chart's axis, the `THIS MAC/WK` column, the history's heading. Where the
 hours ahead come as shares, the chart scales the past and the future each on its own peak.
+
+The week chart's past tells this Mac's use from the other devices' (`pastCellsOf`, `forecast.ts`). An
+account's percentage falls whoever uses it, so lanes filled from the percentages alone showed two
+accounts in use at once for a whole day, where this Mac used one and another device the other. A lane is
+`█` where the ledger has this Mac's tokens on the account (`view.hereUse`, from the report's `usage`),
+`▂` where its percentage fell with none in the hours between the two readings, and `░` where some of
+those hours' use, or its account, is not known. An account that both used in one cell shows as this
+Mac's. The `active` row is the account this Mac used most, `switch` marks where it changed. Without
+`hereUse` (Codex, whose own client's use claudish does not read, or an older report) a lane is `█` for
+any fall, with no key entry.
 Codex, and a report without `burn.pool`, are drawn in tokens as before.
 
 ### No forecast while its inputs are unread
