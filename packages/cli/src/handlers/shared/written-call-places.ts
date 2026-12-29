@@ -437,10 +437,11 @@ class PlaceReader {
     // A tag says that a call is meant, also when it has a key that is not known.
     if (!isTagged && !keys.every((key) => CALL_KEYS.has(key))) return undefined;
     if (!CALL_TYPES.includes(value.type) || !CALL_TYPES.includes(inner.type)) return undefined;
-    // Only the definition of a tool has these.
-    if (keys.includes("description") || hasSchema(inner)) return undefined;
     const { arguments: first, input, parameters } = inner;
-    const given = first ?? input ?? parameters ?? value.tool_input ?? (isTagged ? {} : undefined);
+    const own = first ?? input ?? value.tool_input;
+    // Only the definition of a tool has these.
+    if (hasSchema(inner) || (keys.includes("description") && own === undefined)) return undefined;
+    const given = own ?? parameters ?? (isTagged ? {} : undefined);
     const args = typeof given === "string" ? parseJson(given || "{}") : given;
     const name = inner.name ?? value.tool;
     const tool = typeof name === "string" ? this.toolOf(name) : undefined;

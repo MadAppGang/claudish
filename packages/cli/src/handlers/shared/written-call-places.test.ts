@@ -961,6 +961,20 @@ describe("a value that has no closing tag", () => {
   ]);
 });
 
+describe("a description", () => {
+  const described = (key: string) =>
+    `{"name":"Bash","description":"List","${key}":{"command":"ls"}}`;
+  eachRuns([
+    ["beside arguments", inTag(described("arguments")), [LS]],
+    ["beside input", inTag(described("input")), [LS]],
+  ]);
+  eachIsText([
+    ["beside parameters", inTag(described("parameters"))],
+    ["without tags", described("arguments")],
+    ["in a block", block(described("arguments"))],
+  ]);
+});
+
 /** The tag says that a call is meant. In a block, or without a tag, the same JSON is text. */
 it("runs a call in tags that has an unknown key", () =>
   expectCalls(inTag('{"note":"x","name":"Bash","arguments":{"command":"ls"}}'), [LS]));
