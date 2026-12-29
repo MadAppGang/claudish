@@ -180,13 +180,15 @@ describe("a long text that is no call costs no more for each character", () => {
     ["lists before a broken string", '\n{"input":[[', '"abc\n'],
     ["calls in tags on one line", T],
     ["calls behind open tags", `<tool_call>${J}`],
+    ["one row of backticks", "`"],
+    ["one row of waves", "~"],
     ["inline code", "`<function=Bash><parameter=command>ls` "],
     ["a block of another language", "<function=Bash><parameter=command>ls\n"],
     ["marks without a partner", "``` `` ` <function=Bash><parameter=command>\n\n"],
   ];
   for (const [form, piece, last = ""] of texts)
     it(form, () => {
-      const size = 100_000;
+      const size = piece.length === 1 ? 300_000 : 100_000;
       const start = form.startsWith("a block") ? `${FENCE}ts\n` : "";
       const text = start + piece.repeat(size / piece.length) + last;
       const before = process.cpuUsage();

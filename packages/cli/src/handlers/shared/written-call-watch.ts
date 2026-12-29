@@ -211,7 +211,8 @@ export class CallWatch {
       const first = endOf(TOKENS, text, at) ?? at;
       const end = at < this.complete ? this.complete : this.startOfLine(first);
       // Words behind the last of these calls hold for all of them on this line.
-      const behind = end === "none" ? Math.min(this.passed, endOfLine(text, at)) : 0;
+      const hasPassed = end === "none" && this.passed > at + 1;
+      const behind = hasPassed ? Math.min(this.passed, endOfLine(text, at)) : 0;
       if (end === "open" || (end !== "none" && isCall(at, end))) return at;
       MARK.lastIndex = Math.max(at + 1, first, behind);
     }
