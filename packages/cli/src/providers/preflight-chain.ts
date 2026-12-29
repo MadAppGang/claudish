@@ -27,7 +27,7 @@ import { resolveCredentialProvenance } from "./api-key-provenance.js";
 import { bundledListLabel } from "./bundled-list-data.js";
 import { resolveExternalId } from "./catalog-client.js";
 import { explainRouteSettled } from "./explain-route-settled.js";
-import { CUSTOM_URL_PROVIDER, isLocalProviderName, parseModelSpec } from "./model-parser.js";
+import { isUnpricedServer, parseModelSpec } from "./model-parser.js";
 import {
   NATIVE_NOT_PROBED,
   type NativeRoute,
@@ -159,7 +159,7 @@ export async function describeClaudeApi(native: NativeRoute): Promise<PreflightC
 
 /** How a provider bills: local, subscription (`isSubscriptionProvider`), else metered. */
 export function hopBilling(provider: string): HopBilling {
-  if (isLocalProviderName(provider) || provider === CUSTOM_URL_PROVIDER) return "local";
+  if (isUnpricedServer(provider)) return "local";
   return isSubscriptionProvider(provider) ? "subscription" : "metered";
 }
 

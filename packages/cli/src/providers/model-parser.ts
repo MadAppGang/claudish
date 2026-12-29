@@ -387,6 +387,11 @@ export function isLocalProviderName(provider: string): boolean {
   return LOCAL_PROVIDERS.has(provider.toLowerCase());
 }
 
+/** A server the user runs or names by its address: requests to it have no price. */
+export function isUnpricedServer(provider: string): boolean {
+  return isLocalProviderName(provider) || provider === CUSTOM_URL_PROVIDER;
+}
+
 /**
  * Check if a provider supports direct API access
  */

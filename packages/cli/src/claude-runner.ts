@@ -78,7 +78,7 @@ import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
 import { localServerContextWindow } from "./providers/local-context-window.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
-import { CUSTOM_URL_PROVIDER, parseModelSpec } from "./providers/model-parser.js";
+import { isUnpricedServer, parseModelSpec } from "./providers/model-parser.js";
 import { nativeRouteFor } from "./providers/native-route.js";
 import { getProviderByName } from "./providers/provider-definitions.js";
 import { route } from "./providers/routing-rules.js";
@@ -3019,18 +3019,8 @@ export async function runClaudeWithProxy(
     claudeArgs.push(...config.claudeArgs);
   }
 
-  // Check if this is a local model (ollama/, lmstudio/, vllm/, mlx/, or http:// URL)
-  const isLocalModel = modelId
-    ? modelId.startsWith("ollama/") ||
-      modelId.startsWith("ollama:") ||
-      modelId.startsWith("lmstudio/") ||
-      modelId.startsWith("lmstudio:") ||
-      modelId.startsWith("vllm/") ||
-      modelId.startsWith("vllm:") ||
-      modelId.startsWith("mlx/") ||
-      modelId.startsWith("mlx:") ||
-      parseModelSpec(modelId).provider === CUSTOM_URL_PROVIDER
-    : false;
+  // Every spelling the parser takes: ollama@m, ollama/m, ollama:m, http://host/m
+  const isLocalModel = modelId ? isUnpricedServer(parseModelSpec(modelId).provider) : false;
 
   // Environment variables for Claude Code
   // For display: show profile name before first request; token file model_name takes over after
