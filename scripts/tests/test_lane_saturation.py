@@ -316,6 +316,53 @@ class Reading(Base):
 PAID = {'provider': 'deepseek', 'model_served': 'deepseek-flash'}
 
 
+def cancelled(minutes_ago, session='aaaaaaaa', machine='m1', **kw):
+    """A line cancelled before the provider's usage frame: the input counters
+    are null (#2103) -- the usage never came from the provider, so the size of
+    that attempt was never measured."""
+    row = {'v': 'usage-ledger/1',
+           'ts_req': (NOW - dt.timedelta(minutes=minutes_ago)).isoformat().replace('+00:00', 'Z'),
+           'final': True, 'machine': machine, 'session8': session, 'role': 'sonnet', 'subagent': False,
+           'provider': 'deepseek', 'model_served': 'deepseek-flash',
+           'in': None, 'cache_read': None, 'cache_create': None, 'out': 1,
+           'workspace': None, 'cwd_tail': 'CoursIA', 'status': 'client_cancel'}
+    row.update(kw)
+    return json.dumps(row)
+
+
+class SizeUnknown(Base):
+    """#2103 -- a line whose usage never came from the provider states a null
+    input: it weighs 0 (it is not priced, not counted as a context) and it is
+    counted apart, so a reader sees "cancelled, size unknown"."""
+
+    def test_a_cancelled_line_without_a_measured_input_weighs_zero(self):
+        self.read([line(20, 200000, **PAID), cancelled(19)], seats={'m1:CoursIA': {}})
+        rows = self.db.execute('SELECT ctx, usd, status, unknown FROM req ORDER BY t').fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], 0, 'the context of an unmeasured line is 0')
+        self.assertEqual((rows[1][2], rows[1][3]), ('client_cancel', 1), rows)
+        t = s.board.timestamp((NOW - dt.timedelta(minutes=19)).isoformat().replace('+00:00', 'Z'))
+        # what was streamed is paid (one output token); the input weighs 0
+        self.assertAlmostEqual(rows[1][1], s.dollars({'provider': 'deepseek', 'in': 0, 'cache_read': 0,
+                                                       'cache_create': 0, 'out': 1}, t))
+        # the seed it does not carry would have cost more: a seed is never priced
+        self.assertGreater(s.dollars({'provider': 'deepseek', 'in': 1000, 'cache_read': 0,
+                                      'cache_create': 0, 'out': 1}, t), rows[1][1])
+
+    def test_a_measured_line_is_not_counted_apart(self):
+        data = self.read([line(20, 200000, **PAID), cancelled(19)], seats={'m1:CoursIA': {}})
+        self.assertEqual(data['size_unknown'], {'total': 1, 'by_status': {'client_cancel': 1}})
+        self.assertEqual(self.db.execute('SELECT unknown FROM req ORDER BY t').fetchall(), [(0,), (1,)])
+
+    def test_the_lines_without_a_measured_input_are_printed_apart(self):
+        data = self.read([line(20, 200000, **PAID), cancelled(19), cancelled(18, session='bbbbbbbb')],
+                         seats={'m1:CoursIA': {}})
+        self.assertEqual(data['size_unknown'], {'total': 2, 'by_status': {'client_cancel': 2}})
+        text = s.render(data)
+        self.assertIn('Annulées, taille inconnue : 2', text)
+        self.assertIn('Elles pèsent 0 et sont comptées à part.', text)
+
+
 class Spend(Base):
     def test_the_price_of_a_request_at_the_bounds_of_the_peak_hours(self):
         row = {'provider': 'deepseek', 'in': 1000000, 'cache_create': 1000000, 'cache_read': 10000000, 'out': 100000}

@@ -407,11 +407,13 @@ export function createResponsesStreamHandler(
         return _origEnqueue(chunk);
       }) as typeof controller.enqueue;
 
-      const send = (event: string, data: any) => {
+      const send = (event: string, data: any, opts?: { seed?: boolean }) => {
         if (!isClosed) {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
           // #1697 — the usage ledger reads the frame the client just received.
-          if (event === "message_start" || event === "message_delta") cap.usageFrame(data);
+          // #2103 — `seed`: the proxy's own synthetic start carries a stand-in,
+          // never the provider's measurement.
+          if (event === "message_start" || event === "message_delta") cap.usageFrame(data, opts);
         }
       };
 
@@ -580,35 +582,41 @@ export function createResponsesStreamHandler(
         return true;
       };
 
-      send("message_start", {
-        type: "message_start",
-        message: {
-          // Random suffix: Date.now() alone collides for handlers built in the
-          // same millisecond (common under the parallel sub-agent bursts).
-          id: `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
-          type: "message",
-          role: "assistant",
-          content: [],
-          model: opts.modelName,
-          stop_reason: null,
-          stop_sequence: null,
-          // #186: the seed carries BOTH cache counters at an explicit 0. The
-          // client's per-key usage merge takes a delta only when it is > 0 and
-          // falls back to this seed otherwise — an absent key makes that
-          // fallback `undefined`, and the raw three-way sum that feeds the
-          // context meter and auto-compaction turns into NaN. NOT
-          // messageStartUsage(): that helper seeds input_tokens to the prior
-          // turn's count or 100 (S4-b) while this lane seeds 0 — #186's AC2
-          // forbids changing that number as a side effect, so the divergence
-          // stays until it is ruled on separately.
-          usage: {
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
+      send(
+        "message_start",
+        {
+          type: "message_start",
+          message: {
+            // Random suffix: Date.now() alone collides for handlers built in the
+            // same millisecond (common under the parallel sub-agent bursts).
+            id: `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: opts.modelName,
+            stop_reason: null,
+            stop_sequence: null,
+            // #186: the seed carries BOTH cache counters at an explicit 0. The
+            // client's per-key usage merge takes a delta only when it is > 0 and
+            // falls back to this seed otherwise — an absent key makes that
+            // fallback `undefined`, and the raw three-way sum that feeds the
+            // context meter and auto-compaction turns into NaN. NOT
+            // messageStartUsage(): that helper seeds input_tokens to the prior
+            // turn's count or 100 (S4-b) while this lane seeds 0 — #186's AC2
+            // forbids changing that number as a side effect, so the divergence
+            // stays until it is ruled on separately.
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
           },
         },
-      });
+        // #2103 — this usage is the SEED, not a measurement: the ledger must
+        // say the size is unknown instead of carrying the stand-in.
+        { seed: true }
+      );
       send("ping", { type: "ping" });
 
       pingInterval = setInterval(() => {

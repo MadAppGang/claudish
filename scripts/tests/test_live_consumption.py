@@ -880,6 +880,67 @@ def test_ledger_counts_failed_attempts_apart():
               "distinct `(instance, req_n)`: **3**" in md, md)
 
 
+def test_the_lines_without_a_measured_input_are_counted_apart():
+    """#2103: a line whose usage never came from the provider states a null
+    input. It weighs 0 in every sum, and it is counted apart and printed as
+    "cancelled, size unknown" — a reader must not price it as a context."""
+    with tempfile.TemporaryDirectory() as d:
+        write_ledger(d, [
+            # coverage line: the ledger's first, before the window
+            ledger_row("2026-10-04T20:50:00.000Z", cwd_tail="coursia",
+                       session8="ffffffff", inp=1, out=1, req_n=1),
+            ledger_row("2026-10-04T21:05:00.000Z", cwd_tail="claudish",
+                       session8="abcdefab", inp=10, out=5, req_n=7),
+            # request 8: the client left before the provider's usage frame — the
+            # input counters are null (#2103): the size was never measured.
+            ledger_row("2026-10-04T21:06:00.000Z", cwd_tail="claudish",
+                       session8="abcdefab", status="client_cancel", http=499,
+                       inp=None, cread=None, ccre=None, out=1, req_n=8),
+        ])
+        rows, _, stats = lc.collect(d, hours=WINDOW_HOURS, now=NOW)
+        check("size unknown: the cancelled line is counted apart, by status",
+              stats.get("ledger_size_unknown") == {"client_cancel": 1}, stats)
+        per = lc.rollup(rows)
+        totals = {k: sum(r[k] for r in per.values()) for k in ("n", "in", "out")}
+        check("size unknown: the line weighs 0 in the sums",
+              totals["in"] == 10 and totals["n"] == 2, totals)
+        md = lc.to_markdown(per, WINDOW_HOURS, 0, stats)
+        check("size unknown: the digest prints them apart, with the sentence",
+              "rows with no measured input (weigh 0, counted apart): **1**" in md
+              and "cancelled, size unknown: **1**" in md, md)
+
+
+def test_compare_does_not_compare_an_unmeasured_input():
+    """#2103: a line whose input was never measured states null, while the
+    capture path publishes the SEED the client was served. The two paths cannot
+    be compared on the input: `out` alone decides, and the line is counted."""
+    with tempfile.TemporaryDirectory() as d:
+        write_ledger(d, [
+            # coverage line: the ledger's first, before the window
+            ledger_row("2026-10-04T20:50:00.000Z", cwd_tail="coursia",
+                       session8="ffffffff", inp=1, out=1, req_n=1),
+            # request 7: the provider's usage frame never arrived — the line
+            # states no measured input (#2103) and keeps the streamed output.
+            ledger_row("2026-10-04T21:05:00.000Z", cwd_tail="claudish",
+                       session8="abcdefab", inp=None, cread=None, ccre=None,
+                       out=1, req_n=7),
+        ])
+        # the capture holds the seed the client was served, and no terminal usage
+        name = "resp-1-r0007-2026-10-04T21-05-00-02-000Z-openai-glm-5.3.sse"
+        with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write("# instance=%s\n" % INST)
+            f.write('data: {"type":"message_start","message":{"usage":{"input_tokens":249387,'
+                    '"output_tokens":1,"cache_read_input_tokens":0,'
+                    '"cache_creation_input_tokens":0}}}\n')
+        report, reason = lc.compare_paths(d, hours=WINDOW_HOURS, now=NOW)
+        check("compare: the ledger covered the window", report is not None, reason)
+        check("compare: the unmeasured line is counted apart",
+              report["ok_lines"] == 1 and report["ok_unmeasured"] == 1, report)
+        check("compare: the seed the client was served is not a difference",
+              report["ok_equal"] == 1 and report["ok_different"] == []
+              and report["verdict"] == "EQUAL", report)
+
+
 def build_join_corpus(d):
     """Requests on BOTH media, inside the 21–22Z window (#1841 acceptance):
     7 — one `ok` attempt on a SEEDED stream (the counters of reqN 3566);

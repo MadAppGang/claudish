@@ -333,7 +333,7 @@ export function createStreamingResponseHandler(
           return _origEnqueue(chunk);
         }) as any;
 
-        const send = (e: string, d: any) => {
+        const send = (e: string, d: any, opts?: { seed?: boolean }) => {
           if (!isClosed) {
             controller.enqueue(encoder.encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
             // After the enqueue: a throw (controller closed under us) means the
@@ -343,7 +343,9 @@ export function createStreamingResponseHandler(
             }
             // #1697 — the usage ledger reads the frame the client just received
             // (the object in hand at the emit chokepoint, never a re-parse).
-            if (e === "message_start" || e === "message_delta") cap.usageFrame(d);
+            // #2103 — `seed`: this frame is the proxy's own synthetic start, so
+            // its usage is the seed, not the provider's measurement.
+            if (e === "message_start" || e === "message_delta") cap.usageFrame(d, opts);
           }
         };
 
@@ -441,19 +443,25 @@ export function createStreamingResponseHandler(
           log(`[Stream] Remapped provider web search → WebSearch tool_use (query="${query}")`);
         };
 
-        send("message_start", {
-          type: "message_start",
-          message: {
-            id: msgId,
-            type: "message",
-            role: "assistant",
-            content: [],
-            model: target,
-            stop_reason: null,
-            stop_sequence: null,
-            usage: messageStartUsage(priorInputTokens),
+        send(
+          "message_start",
+          {
+            type: "message_start",
+            message: {
+              id: msgId,
+              type: "message",
+              role: "assistant",
+              content: [],
+              model: target,
+              stop_reason: null,
+              stop_sequence: null,
+              usage: messageStartUsage(priorInputTokens),
+            },
           },
-        });
+          // #2103 — this usage is the SEED (#179/#518): the session's previous
+          // context, or 100. The ledger must not price it as a measurement.
+          { seed: true }
+        );
         send("ping", { type: "ping" });
 
         ping = setInterval(() => {

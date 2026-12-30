@@ -138,6 +138,8 @@ def _load_lib(name):
 
 
 _SF = _load_lib("subagent_flag")
+# the normalisations of a ledger line live in ONE place (#2103 reads its rule there)
+_DIMS = _load_lib("usage_dims")
 # The billing-header marker, its k=v; run, and the flags that ride it. The
 # segment regex stops at the closing quote of the system text block, so a
 # match is the header's OWN fields, never what follows in the file.
@@ -608,6 +610,27 @@ def ledger_usage(row):
             "cache_creation_input_tokens": row.get("cache_create") or 0}
 
 
+def size_unknown_by_status(rows):
+    """#2103 -- the lines whose input was never MEASURED, by status.
+
+    A line whose usage never came from the provider states a null input
+    (`usage_dims.input_measured`): it weighs 0 in every sum, and it is counted
+    apart so a reader sees "cancelled, size unknown" instead of a context that
+    was never measured. The lines that never reached a stream parser
+    (`NO_CAPTURE_STATUSES`) have no usage frame at all -- they are already
+    counted apart as failed attempts, so they are not counted twice here."""
+    out = {}
+    for row in rows:
+        status = row.get("status")
+        if status in NO_CAPTURE_STATUSES:
+            continue
+        if _DIMS.input_measured(row):
+            continue
+        key = status or "(sans statut)"
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
 def collect_from_ledger(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES,
                         tail=TAIL_BYTES, now=None):
     """The rollup rows read from the usage ledger, or (None, reason) when the
@@ -673,6 +696,9 @@ def collect_from_ledger(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES,
              "workspace_unresolved": unknown_ws,
              "workspace_lookup": lookup_info,
              "ledger_failed": failed,
+             # #2103 -- the lines whose input was never measured, by status: they
+             # weigh 0 in the sums and are counted apart.
+             "ledger_size_unknown": size_unknown_by_status(row for _, row in pairs),
              "ledger_requests": len(requests),
              "ledger_earliest": earliest.strftime("%Y-%m-%dT%H:%M:%SZ")}
     return (rows, unattributed, stats), None
@@ -706,13 +732,15 @@ HEADER_BYTES = 8192
 
 def ledger_detail(pairs):
     """One record per ledger line of the window — the join facts and the four
-    counters, nothing else."""
+    counters, nothing else. `measured` says whether the input counters state a
+    measurement (#2103): a line whose usage never came from the provider states
+    a null input, and it weighs 0."""
     out = []
     for t, row in pairs:
         inst, rn = row.get("instance"), row.get("req_n")
         out.append({"join": (inst, rn) if isinstance(inst, str) and inst and isinstance(rn, int) else None,
                     "attempt": row.get("attempt"), "status": row.get("status"),
-                    "ts": t, "usage": ledger_usage(row)})
+                    "ts": t, "usage": ledger_usage(row), "measured": _DIMS.input_measured(row)})
     return out
 
 
@@ -793,6 +821,7 @@ def compare_paths(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES, tail=TAI
     orphans = 0
     no_instance = 0
     no_capture = {}
+    size_unknown = {}
     for r in led:
         if r["join"] is None:
             orphans += 1
@@ -800,6 +829,10 @@ def compare_paths(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES, tail=TAI
         by_l[r["join"]].append(r)
         if r["status"] in NO_CAPTURE_STATUSES:
             no_capture[r["status"]] = no_capture.get(r["status"], 0) + 1
+        elif not r["measured"]:
+            # #2103 -- the input was never measured: it weighs 0 and is counted apart
+            key = r["status"] or "(sans statut)"
+            size_unknown[key] = size_unknown.get(key, 0) + 1
     for r in caps:
         if r["join"] is None:
             # a capture too old to carry the `# instance=` line cannot be
@@ -813,7 +846,10 @@ def compare_paths(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES, tail=TAI
               "requests_ledger": len(by_l), "requests_captures": len(by_c),
               "no_capture_counterpart": no_capture, "orphan_lines": orphans,
               "paired": 0, "ok_lines": 0, "ok_equal": 0, "ok_different": [],
+              "ok_unmeasured": 0,
               "other_equal": 0, "other_different": 0,
+              # #2103 -- the lines whose input was never measured, by status
+              "size_unknown": size_unknown,
               "ledger_only": [], "capture_only": []}
     for join in sorted(set(by_l) | set(by_c), key=lambda k: (k[1], k[0])):
         lines = sorted((r for r in by_l.get(join, []) if r["status"] not in NO_CAPTURE_STATUSES),
@@ -825,9 +861,15 @@ def compare_paths(capture_dir, hours, ledger_dir=None, head=HEAD_BYTES, tail=TAI
         resps = by_c.get(join, [])
         for line, resp in zip(lines, resps):
             report["paired"] += 1
-            same = all(line["usage"][k] == resp["usage"][k] for k in USAGE_KEYS)
+            # #2103 -- a line whose input was never measured states null; the
+            # capture path publishes the SEED the client was served, so the two
+            # paths cannot be compared on the input: `out` is compared alone.
+            keys = USAGE_KEYS if line["measured"] else ("output_tokens",)
+            same = all(line["usage"][k] == resp["usage"][k] for k in keys)
             if line["status"] == "ok":
                 report["ok_lines"] += 1
+                if not line["measured"]:
+                    report["ok_unmeasured"] += 1
                 if same:
                     report["ok_equal"] += 1
                 else:
@@ -879,10 +921,18 @@ def compare_to_markdown(report):
     if report.get("capture_no_instance"):
         lines.append(f"- resp captures with no `# instance=` line (never joined by "
                      f"number alone): **{report['capture_no_instance']}**")
+    n_unknown = sum((report.get("size_unknown") or {}).values())
+    if n_unknown:
+        lines.append(f"- lines with no measured input (weigh 0, counted apart): "
+                     f"**{n_unknown}** — cancelled, size unknown: "
+                     f"**{(report.get('size_unknown') or {}).get('client_cancel', 0)}**")
     lines += [
         f"- paired lines: **{report['paired']}** — `ok` lines: **{report['ok_lines']}**, "
         f"equal on in / out / cache_read / cache_create: **{report['ok_equal']}**, "
         f"different: **{len(report['ok_different'])}**",
+        f"- `ok` lines whose input was never measured (#2103): "
+        f"**{report.get('ok_unmeasured', 0)}** — the capture path publishes the seed the "
+        f"client was served, so their input is compared on `out` alone",
         f"- other paired lines (`client_cancel`, `broken`): equal "
         f"**{report['other_equal']}**, different **{report['other_different']}**",
         f"- rows on ONE side only — ledger: **{len(report['ledger_only'])}**, "
@@ -909,9 +959,13 @@ def compare_to_markdown(report):
                      "(in/out/cache_read/cache_create)")
     if len(report["ok_different"]) > 20:
         lines.append(f"  - … {len(report['ok_different']) - 20} more")
-    lines += ["", "**VERDICT: %s** — the `ok` lines joined on `(instance, req_n)` carry %s "
+    caveat = ""
+    if report.get("ok_unmeasured"):
+        caveat = (" (%d of them state no measured input: their input is compared on `out` alone)"
+                  % report["ok_unmeasured"])
+    lines += ["", "**VERDICT: %s**%s — the `ok` lines joined on `(instance, req_n)` carry %s "
               "the same four counters on both paths."
-              % (report["verdict"],
+              % (report["verdict"], caveat,
                  "exactly" if report["verdict"] == "EQUAL" else "NOT")]
     return "\n".join(lines) + "\n"
 
@@ -959,6 +1013,9 @@ def to_markdown(per, hours, unattributed, stats):
             f"- `upstream_error` / `refused_local` lines, apart: **{nfailed}**"
             f" ({by_status}) — they have no capture counterpart",
             f"- rows with no `session8` (counted `unattributed`, never guessed): **{unattributed}**",
+            f"- rows with no measured input (weigh 0, counted apart): "
+            f"**{sum((stats.get('ledger_size_unknown') or {}).values())}** — cancelled, size unknown: "
+            f"**{(stats.get('ledger_size_unknown') or {}).get('client_cancel', 0)}**",
             f"- rows whose workspace stayed unresolved (the `?` bucket): "
             f"**{stats.get('workspace_unresolved', 0)}**",
             f"- workspace lookup — sessions asked: **{lk.get('sessions', 0)}**, "

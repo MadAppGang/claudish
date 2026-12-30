@@ -310,6 +310,26 @@ def workspace(workspace, cwd_tail, fold=None):
     return leaf
 
 
+# --- what the line's input is worth ---------------------------------------------
+INPUT_KEYS = ("in", "cache_read", "cache_create")
+
+
+def input_measured(row):
+    """#2103 -- does the line carry a MEASURED input?
+
+    The three input counters are null when the usage never came from the
+    provider: the writer says so instead of carrying the proxy's own seed (the
+    session's previous context, or 100 -- #179/#518), which the cost readers
+    would price as fresh input.  A line that states a figure IS measured --
+    `0` is a figure, `null` is not -- so the two are never confused.
+
+    `row` is the ledger line as a dict (`in` / `cache_read` / `cache_create`).
+    A reader that holds SQL rows asks the same question in SQL:
+    `"in" IS NULL AND cache_read IS NULL AND cache_create IS NULL`.
+    """
+    return any(row.get(k) is not None for k in INPUT_KEYS)
+
+
 def role(role, model_req):
     """The role the line names, else the one its requested model names, else None."""
     stated = role.strip() if isinstance(role, str) else ""

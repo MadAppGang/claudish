@@ -625,3 +625,174 @@ describe("#1697 pin 2 — native passthrough: the pump's own usage-bearing lines
     }
   });
 });
+
+// ---- #2103 — the client leaves before the provider's usage frame -------------------
+
+describe("#2103 — a cancelled answer's line says its size is unknown", () => {
+  /**
+   * An upstream that sends its frames and then STAYS OPEN: the provider's usage
+   * frame never comes, which is exactly what a client that leaves early sees.
+   * The line that lands must say "unknown", not carry the seed as a size.
+   */
+  function openSseResponse(frames: string): Response {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(frames));
+        // never closed on purpose: no usage frame, no end.
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+  }
+
+  /** Let the parser take the frames it was given, then abort like a client does. */
+  async function abort(res: Response): Promise<void> {
+    await new Promise((r) => setTimeout(r, 50));
+    await res.body!.cancel();
+  }
+
+  /** The line of a request whose client left before the provider's usage frame. */
+  async function cancelledLine(reqN: number): Promise<Record<string, unknown>> {
+    await waitIdle();
+    const lines = ledgerLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0].req_n).toBe(reqN);
+    expect(lines[0].status).toBe("client_cancel");
+    return lines[0];
+  }
+
+  const OPENAI_NO_USAGE = `data: ${JSON.stringify({
+    id: "chatcmpl-x",
+    object: "chat.completion.chunk",
+    choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }],
+  })}\n\ndata: ${JSON.stringify({
+    id: "chatcmpl-x",
+    object: "chat.completion.chunk",
+    choices: [{ index: 0, delta: { content: "hello" }, finish_reason: null }],
+  })}\n\n`;
+
+  test("openai-sse: the seed alone → the size is unknown (null), not the seed's number", async () => {
+    const { reqN, ctx } = ingest();
+    const res = createStreamingResponseHandler(
+      ctx,
+      openSseResponse(OPENAI_NO_USAGE),
+      {
+        processTextContent: (t: string) => ({ cleanedText: t, wasTransformed: false }),
+      } as unknown as never,
+      "glm-5.2",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true
+    );
+    await abort(res);
+    closeRequest(reqN, res);
+    const line = await cancelledLine(reqN);
+    expect(line).toMatchObject({
+      parser: "openai",
+      in: null,
+      cache_read: null,
+      cache_create: null,
+    });
+  });
+
+  test("anthropic-sse: the provider's start frame states no input → unknown", async () => {
+    const ANTHROPIC_NO_USAGE =
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","content":[],"model":"MiniMax-M2.5","stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n';
+    const { reqN, ctx } = ingest();
+    const res = createAnthropicPassthroughStream(ctx, openSseResponse(ANTHROPIC_NO_USAGE), {
+      modelName: "MiniMax-M2.5",
+      providerName: "MiniMax",
+    });
+    await abort(res);
+    closeRequest(reqN, res);
+    const line = await cancelledLine(reqN);
+    expect(line).toMatchObject({
+      parser: "anthropic",
+      in: null,
+      cache_read: null,
+      cache_create: null,
+    });
+  });
+
+  test("openai-responses-sse (Codex): the lane's own zero seed → unknown", async () => {
+    const RESPONSES_NO_USAGE = `data: ${JSON.stringify({
+      type: "response.created",
+      response: { id: "r1", model: "gpt-5.6-sol" },
+    })}\n\ndata: ${JSON.stringify({
+      type: "response.output_text.delta",
+      item_id: "i1",
+      delta: "hi",
+    })}\n\n`;
+    const { reqN, ctx } = ingest();
+    const res = createResponsesStreamHandler(ctx, openSseResponse(RESPONSES_NO_USAGE), {
+      modelName: "gpt-5.6-sol",
+      providerName: "Codex",
+    });
+    await abort(res);
+    closeRequest(reqN, res);
+    const line = await cancelledLine(reqN);
+    expect(line).toMatchObject({
+      parser: "responses",
+      in: null,
+      cache_read: null,
+      cache_create: null,
+    });
+  });
+
+  test("native passthrough: the pump's start frame states no input → unknown", async () => {
+    const STUB_API_KEY = "sk-ant-stub-not-a-real-credential";
+    const NATIVE_NO_USAGE =
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_x","type":"message","role":"assistant","model":"claude-stub-opus","content":[],"stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"bonjour"}}\n\n';
+    let reqN = -1;
+    const restore = installStubFetch(() =>
+      Promise.resolve(
+        new Response(openSseResponse(NATIVE_NO_USAGE).body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream", "anthropic-version": "2023-06-01" },
+        })
+      )
+    );
+    try {
+      const app = new Hono();
+      const handler = new NativeHandler();
+      app.use("*", async (c, next) => {
+        const ingested = ingest(c.req.raw);
+        reqN = ingested.reqN;
+        await next();
+      });
+      app.post("/v1/messages", async (c) => handler.handle(c, await c.req.json()));
+      const res = await app.request("/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": STUB_API_KEY,
+          "x-claudish-machine": "seat-a",
+        },
+        body: JSON.stringify({
+          model: "claude-stub-opus",
+          stream: true,
+          max_tokens: 64,
+          messages: [{ role: "user", content: "ping" }],
+        }),
+      });
+      expect(res.status).toBe(200);
+      await abort(res);
+      closeRequest(reqN, res);
+      const line = await cancelledLine(reqN);
+      expect(line).toMatchObject({
+        parser: "native",
+        in: null,
+        cache_read: null,
+        cache_create: null,
+      });
+    } finally {
+      restore();
+    }
+  });
+});

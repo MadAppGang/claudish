@@ -841,10 +841,27 @@ export function endUpstreamAttempt(reqN: number | undefined, end: AttemptEnd): v
  */
 export class UsageAccumulator {
   private chosen: { in: number; cache_read: number; cache_create: number } | null = null;
+  /**
+   * #2103 — is `chosen` the PROVIDER's own figure, or the proxy's SEED?
+   *
+   * The seed (#179/#518, `messageStartUsage`) stands in for a context the proxy
+   * cannot know yet: the session's PREVIOUS request, or 100. It is a guess on
+   * the wire, never a measurement — a ledger line that carries it must not be
+   * priced as fresh input. The parsers declare their synthetic start as a seed
+   * (`cap.usageFrame(frame, { seed: true })`); everything else is a
+   * measurement, including the provider's own `message_start` (which reports
+   * zeros, or the real counters on the few providers that do).
+   */
+  private chosenMeasured = false;
   private lastOut: number | null = null;
   private sawBlock = false;
 
-  block(u: unknown): void {
+  /**
+   * `seed` — the block is the proxy's own stand-in, not the provider's
+   * measurement. It still wins the "last block stating inputs" rule while it
+   * stands, but it is marked so the write can say the size is unknown.
+   */
+  block(u: unknown, seed = false): void {
     if (!u || typeof u !== "object") return;
     const o = u as Record<string, unknown>;
     const num = (x: unknown): number | null =>
@@ -858,10 +875,15 @@ export class UsageAccumulator {
     const inSum = (tin ?? 0) + (cr ?? 0) + (cc ?? 0);
     if (inSum > 0) {
       this.chosen = { in: tin ?? 0, cache_read: cr ?? 0, cache_create: cc ?? 0 };
+      this.chosenMeasured = !seed;
     } else if (this.chosen === null) {
       // A zero-only block (a `message_start` seed): it only stands in when no
       // block stating inputs follows — the reader's zero-seed contract.
       this.chosen = { in: tin ?? 0, cache_read: cr ?? 0, cache_create: cc ?? 0 };
+      // A zero-only block states no input: it never MEASURES the context, not
+      // even when the provider sent it (a start frame of zeros). The size is
+      // then unknown, and the write says so (#2103).
+      this.chosenMeasured = false;
     }
   }
 
@@ -870,13 +892,22 @@ export class UsageAccumulator {
     cache_read: number | null;
     cache_create: number | null;
     out: number | null;
+    /**
+     * #2103 — are the input figures the PROVIDER's own? False when the seed
+     * stood in (or nothing stated an input): the size is UNKNOWN, and the
+     * write must say so instead of pricing the seed as fresh input.
+     */
+    measured: boolean;
   } {
-    if (!this.sawBlock) return { in: null, cache_read: null, cache_create: null, out: null };
+    if (!this.sawBlock) {
+      return { in: null, cache_read: null, cache_create: null, out: null, measured: false };
+    }
     return {
       in: this.chosen?.in ?? 0,
       cache_read: this.chosen?.cache_read ?? 0,
       cache_create: this.chosen?.cache_create ?? 0,
       out: this.lastOut ?? 0,
+      measured: this.chosenMeasured,
     };
   }
 }

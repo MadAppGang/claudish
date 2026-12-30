@@ -61,11 +61,13 @@ export function createGeminiSseStream(
         return _origEnqueue(chunk);
       }) as any;
 
-      const send = (event: string, data: any) => {
+      const send = (event: string, data: any, opts?: { seed?: boolean }) => {
         if (!isClosed) {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
           // #1697 — the usage ledger reads the frame the client just received.
-          if (event === "message_start" || event === "message_delta") cap.usageFrame(data);
+          // #2103 — `seed`: the proxy's own synthetic start carries the seed
+          // (#179/#518), never the provider's measurement.
+          if (event === "message_start" || event === "message_delta") cap.usageFrame(data, opts);
         }
       };
 
@@ -104,19 +106,24 @@ export function createGeminiSseStream(
               : undefined,
         });
 
-      send("message_start", {
-        type: "message_start",
-        message: {
-          id: msgId,
-          type: "message",
-          role: "assistant",
-          content: [],
-          model: opts.modelName,
-          stop_reason: null,
-          stop_sequence: null,
-          usage: messageStartUsage(opts.priorInputTokens),
+      send(
+        "message_start",
+        {
+          type: "message_start",
+          message: {
+            id: msgId,
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: opts.modelName,
+            stop_reason: null,
+            stop_sequence: null,
+            usage: messageStartUsage(opts.priorInputTokens),
+          },
         },
-      });
+        // #2103 — the SEED, not a measurement: the ledger must say so.
+        { seed: true }
+      );
       send("ping", { type: "ping" });
 
       pingInterval = setInterval(() => {

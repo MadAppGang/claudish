@@ -80,8 +80,13 @@ export interface ResponseCapture {
    * Ledger tap (#1697): hand over one EMITTED Anthropic-shaped frame. The
    * coherent-triple rule reads `.message.usage` on `message_start` and
    * `.usage` on `message_delta` — the object in hand, never a re-parse.
+   *
+   * `opts.seed` (#2103): the frame is the proxy's OWN synthetic start, whose
+   * usage is the seed (#179/#518 — the session's previous context, or 100), not
+   * the provider's measurement. A ledger line that only ever saw a seed says
+   * its size is unknown instead of pricing the guess as fresh input.
    */
-  usageFrame(frame: unknown): void;
+  usageFrame(frame: unknown, opts?: { seed?: boolean }): void;
   /** Flush to disk + emit stdout marker. Idempotent. */
   done(extra?: Record<string, unknown>): void;
 }
@@ -216,10 +221,10 @@ export function createResponseCapture(
       if (!captureUsable) return;
       notes.push(`+${Date.now() - startedAt}ms ${noteLabel}`);
     },
-    usageFrame(frame: unknown) {
+    usageFrame(frame: unknown, opts?: { seed?: boolean }) {
       if (!ledgerUsable) return;
       const block = usageFrameBlock(frame);
-      if (block) usage.block(block);
+      if (block) usage.block(block, opts?.seed === true);
     },
     done(extra?: Record<string, unknown>) {
       if (finished) return;
@@ -236,9 +241,15 @@ export function createResponseCapture(
             status: end.status,
             stop_reason: end.stop_reason,
             closed: end.closed,
-            usage_in: snap.in,
-            usage_cache_read: snap.cache_read,
-            usage_cache_create: snap.cache_create,
+            // #2103 — the input counters are the PROVIDER's, or they are
+            // unknown. The seed (#179/#518: the session's previous context, or
+            // 100) is a guess the proxy made for the client's sake; a line that
+            // only ever saw it says `null` instead of carrying a number the
+            // cost readers would price as fresh input. `out` keeps what was
+            // streamed, measured or not.
+            usage_in: snap.measured ? snap.in : null,
+            usage_cache_read: snap.measured ? snap.cache_read : null,
+            usage_cache_create: snap.measured ? snap.cache_create : null,
             usage_out: snap.out,
             ttft_ms:
               opts?.headerLatencyMs !== undefined && firstChunkAt !== null

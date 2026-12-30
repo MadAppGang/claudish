@@ -22,6 +22,10 @@ import time
 spec = importlib.util.spec_from_file_location('lane_board', Path(__file__).resolve().parent / 'lane-board.py')
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
+# the normalisations of a ledger line live in ONE place (#2103 reads its rule there)
+spec = importlib.util.spec_from_file_location('usage_dims', Path(__file__).resolve().parent / 'lib' / 'usage_dims.py')
+usage_dims = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(usage_dims)
 UTC = board.UTC
 OUT = board.HOME / 'lane-saturation'
 KEEP_DAYS = 9
@@ -40,10 +44,12 @@ BURN_USD_H = 2.0
 # between two condensations. GULP: tokens read per request. HEAVY: share of the trigger already taken at birth.
 FULL_GAIN, GULP_TOKENS, HEAVY_BIRTH = 1.25, 5000, .4
 # The store is only a cache of the ledger: another version is dropped and read again.
-STORE_VERSION = 2
+# v3 (#2103): the row keeps the line's status and whether its input was MEASURED -- a line
+# cancelled before the provider's usage frame states a null input, weighs 0, and is counted apart.
+STORE_VERSION = 3
 SCHEMA = (
     'CREATE TABLE req(day TEXT, t REAL, machine TEXT, session TEXT, role TEXT, sub INT, ctx INT, provider TEXT, '
-    'payg INT, workspace TEXT, folder TEXT, usd REAL, key TEXT)',
+    'payg INT, workspace TEXT, folder TEXT, usd REAL, key TEXT, status TEXT, unknown INT)',
     'CREATE INDEX req_session ON req(machine, session, t)',
     'CREATE INDEX req_time ON req(t)',
     'CREATE TABLE ledger(day TEXT PRIMARY KEY, offset INT, malformed INT)')
@@ -64,7 +70,11 @@ def dollars(row, t):
 
 
 def parse(line, day):
-    """One ledger line as a row of the store; None when it is not a finished request."""
+    """One ledger line as a row of the store; None when it is not a finished request.
+
+    #2103 -- a line whose usage never came from the provider states a null input: it weighs 0
+    (`number` reads a null as 0) and the row says so, so it can be counted apart from the
+    requests whose size was measured."""
     row = json.loads(line)
     t = board.timestamp(row.get('ts_req') or row.get('ts'))
     if t is None:
@@ -74,7 +84,8 @@ def parse(line, day):
     context = sum(number(row.get(k)) for k in ('in', 'cache_read', 'cache_create'))
     return (day, t.timestamp(), row.get('machine'), row.get('session8'), row.get('role'), int(bool(row.get('subagent'))),
             context, row.get('provider'), board.payg_tokens(row), row.get('workspace'), row.get('cwd_tail'),
-            dollars(row, t), row.get('inbound_key'))
+            dollars(row, t), row.get('inbound_key'), row.get('status'),
+            0 if usage_dims.input_measured(row) else 1)
 
 
 @contextlib.contextmanager
@@ -140,7 +151,7 @@ def catch_up(db, ledger, now, keep_days=KEEP_DAYS):
                     continue
                 if row:
                     rows.append(row)
-            db.executemany('INSERT INTO req VALUES(' + ','.join('?' * 13) + ')', rows)
+            db.executemany('INSERT INTO req VALUES(' + ','.join('?' * 15) + ')', rows)
             db.execute('INSERT OR REPLACE INTO ledger VALUES(?,?,?)', (day, offset + end, malformed))
         db.execute('DELETE FROM req WHERE day<?', (days[0],))
         db.execute('DELETE FROM ledger WHERE day<?', (days[0],))
@@ -272,10 +283,15 @@ def build(db, now, hours, cache, seats):
     read_days = {day for day, in db.execute('SELECT day FROM ledger')}
     first = dt.datetime.fromtimestamp(since, UTC).date()
     window_days = [(first + dt.timedelta(days=i)).isoformat() for i in range((now.date() - first).days + 1)]
-    return {'schema': 'lane-saturation/1', 'generated': until, 'hours': hours, 'newest': newest, 'sessions': sessions,
+    # #2103 -- the lines whose input was never measured: they weigh 0 (the context is 0, the
+    # dollars are 0) and they are counted apart, by status. A cancelled line is the usual case.
+    unknown = {status: n for status, n in db.execute(
+        'SELECT status, COUNT(*) FROM req WHERE t>=? AND t<=? AND unknown=1 GROUP BY 1', (since, until)).fetchall()}
+    return {'schema': 'lane-saturation/2', 'generated': until, 'hours': hours, 'newest': newest, 'sessions': sessions,
             'spend': spend(db, since, until, cache, seats),
             'silent_machines': [[m, t] for m, t in silent], 'missing_days': [d for d in window_days if d not in read_days],
-            'malformed': db.execute('SELECT COALESCE(SUM(malformed),0) FROM ledger').fetchone()[0]}
+            'malformed': db.execute('SELECT COALESCE(SUM(malformed),0) FROM ledger').fetchone()[0],
+            'size_unknown': {'total': sum(unknown.values()), 'by_status': unknown}}
 
 
 def clock(t, day=False):
@@ -350,6 +366,14 @@ def render(data, minimum=2, lane=None):
                          + ', '.join('%s depuis %s' % (m, clock(t, True)) for m, t in data['silent_machines']) + '.')
     if data['malformed']:
         lines.append('Lignes illisibles dans le registre : %d.' % data['malformed'])
+    # #2103 -- the lines whose input was never measured are counted apart, and said so.
+    unknown = data.get('size_unknown') or {'total': 0, 'by_status': {}}
+    if unknown['total']:
+        cancelled = unknown['by_status'].get('client_cancel', 0)
+        by_status = ', '.join('%s=%d' % (s or '(sans statut)', n)
+                              for s, n in sorted(unknown['by_status'].items()))
+        lines.append('Annulées, taille inconnue : %d (sur %d lignes sans taille d\'entrée mesurée : %s). '
+                     'Elles pèsent 0 et sont comptées à part.' % (cancelled, unknown['total'], by_status))
     lines.append('Plancher = contexte qui reste après une condensation, à la naissance puis dans la fenêtre. '
                  'Req. par résumé = requêtes de travail entre deux condensations. Gain = ce qu’une session neuve '
                  'obtiendrait de plus entre deux condensations (×1 : rien).')

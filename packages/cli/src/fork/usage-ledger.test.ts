@@ -546,14 +546,26 @@ describe("#1697 — the usage rule is the coherent triple of the capture reader"
     u.block({ input_tokens: 0, output_tokens: 0 }); // message_start seed
     u.block({ input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 900 });
     u.block({ input_tokens: 50, output_tokens: 7 }); // a later block that states inputs
-    expect(u.snapshot()).toEqual({ in: 50, cache_read: 0, cache_create: 0, out: 7 });
+    expect(u.snapshot()).toEqual({
+      in: 50,
+      cache_read: 0,
+      cache_create: 0,
+      out: 7,
+      measured: true,
+    });
   });
 
   test("a counter ABSENT from the winning block reads 0; a PRESENT one is kept", () => {
     const u = new UsageAccumulator();
     // MiniMax's terminal message_delta: no cache_creation key at all.
     u.block({ input_tokens: 150556, output_tokens: 339, cache_read_input_tokens: 2176 });
-    expect(u.snapshot()).toEqual({ in: 150556, cache_read: 2176, cache_create: 0, out: 339 });
+    expect(u.snapshot()).toEqual({
+      in: 150556,
+      cache_read: 2176,
+      cache_create: 0,
+      out: 339,
+      measured: true,
+    });
 
     const v = new UsageAccumulator();
     // M2.5's: every key present, one of them a stated 0.
@@ -563,31 +575,61 @@ describe("#1697 — the usage rule is the coherent triple of the capture reader"
       cache_creation_input_tokens: 0,
       cache_read_input_tokens: 17280,
     });
-    expect(v.snapshot()).toEqual({ in: 71911, cache_read: 17280, cache_create: 0, out: 69 });
+    expect(v.snapshot()).toEqual({
+      in: 71911,
+      cache_read: 17280,
+      cache_create: 0,
+      out: 69,
+      measured: true,
+    });
   });
 
   test("`out` is the LAST output_tokens seen, even from a block that states no input", () => {
     const u = new UsageAccumulator();
     u.block({ input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 5 });
     u.block({ input_tokens: 0, output_tokens: 7 });
-    expect(u.snapshot()).toEqual({ in: 10, cache_read: 5, cache_create: 0, out: 7 });
+    expect(u.snapshot()).toEqual({
+      in: 10,
+      cache_read: 5,
+      cache_create: 0,
+      out: 7,
+      measured: true,
+    });
   });
 
   test("blocks exist but none states an input → zeros with the output; no block → four nulls", () => {
     const zeroOnly = new UsageAccumulator();
     zeroOnly.block({ input_tokens: 0, output_tokens: 3 });
-    expect(zeroOnly.snapshot()).toEqual({ in: 0, cache_read: 0, cache_create: 0, out: 3 });
+    expect(zeroOnly.snapshot()).toEqual({
+      in: 0,
+      cache_read: 0,
+      cache_create: 0,
+      out: 3,
+      measured: false,
+    });
 
     const none = new UsageAccumulator();
     none.block(null);
     none.block("usage");
-    expect(none.snapshot()).toEqual({ in: null, cache_read: null, cache_create: null, out: null });
+    expect(none.snapshot()).toEqual({
+      in: null,
+      cache_read: null,
+      cache_create: null,
+      out: null,
+      measured: false,
+    });
   });
 
   test("a non-finite or negative counter is unknown, never a number", () => {
     const u = new UsageAccumulator();
     u.block({ input_tokens: Number.NaN, output_tokens: -3, cache_read_input_tokens: "12" });
-    expect(u.snapshot()).toEqual({ in: 0, cache_read: 0, cache_create: 0, out: 0 });
+    expect(u.snapshot()).toEqual({
+      in: 0,
+      cache_read: 0,
+      cache_create: 0,
+      out: 0,
+      measured: false,
+    });
   });
 
   test("usageFrameBlock reads .message.usage on message_start and .usage on message_delta, nothing else", () => {
@@ -602,6 +644,121 @@ describe("#1697 — the usage rule is the coherent triple of the capture reader"
     expect(usageFrameBlock({ type: "content_block_delta", delta: { text: "x" } })).toBeNull();
     expect(usageFrameBlock({ type: "message_stop" })).toBeNull();
     expect(usageFrameBlock(null)).toBeNull();
+  });
+});
+
+// ---- #2103 — the seed is not a measurement ------------------------------------------
+
+describe("#2103 — a line whose usage never came from the provider says so", () => {
+  // The seed (#179/#518) is the proxy's stand-in for a context it cannot know
+  // yet: the session's PREVIOUS request, or 100. On the wire it is what the
+  // client records as the conversation size; in the ledger it is a GUESS, and
+  // pricing it as fresh input is how a cancelled answer became a few dollars a
+  // day of phantom DeepSeek tokens.
+  test("a SEED block leaves the snapshot unmeasured; the provider's block measures it", () => {
+    const seeded = new UsageAccumulator();
+    seeded.block({ input_tokens: 150556, output_tokens: 1, cache_read_input_tokens: 0 }, true);
+    expect(seeded.snapshot()).toEqual({
+      in: 150556,
+      cache_read: 0,
+      cache_create: 0,
+      out: 1,
+      measured: false,
+    });
+
+    // The provider's own block replaces the seed and measures.
+    const measured = new UsageAccumulator();
+    measured.block({ input_tokens: 150556, output_tokens: 1 }, true);
+    measured.block({ input_tokens: 42, output_tokens: 7 });
+    expect(measured.snapshot()).toEqual({
+      in: 42,
+      cache_read: 0,
+      cache_create: 0,
+      out: 7,
+      measured: true,
+    });
+  });
+
+  test("a block that states NO input never measures the context, whoever sent it", () => {
+    // A provider's start frame of zeros, and a delta with only `out`: the
+    // context was never stated, so its size is unknown — not zero, and never
+    // the seed's guess.
+    const u = new UsageAccumulator();
+    u.block({ input_tokens: 0, output_tokens: 0 });
+    u.block({ output_tokens: 7 });
+    expect(u.snapshot()).toEqual({
+      in: 0,
+      cache_read: 0,
+      cache_create: 0,
+      out: 7,
+      measured: false,
+    });
+  });
+
+  test("a cancelled line whose only usage was the seed carries nulls, and keeps `out`", async () => {
+    const id = identity();
+    retainIdentity(id);
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    const cap = createResponseCapture("openai", "m-served", true, id.req_n, {
+      status: 200,
+      provider: "deepseek",
+      ledgerReqN: id.req_n,
+    });
+    // The proxy's own synthetic start: the seed, at the previous context.
+    cap.usageFrame(
+      { type: "message_start", message: { usage: { input_tokens: 150556, output_tokens: 1 } } },
+      { seed: true }
+    );
+    cap.done({ closed: false, stop_reason: "client-cancel", path: "cancel" });
+    const res = jsonResponse(200);
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res);
+    await waitIdle();
+
+    const lines = readLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      status: "client_cancel",
+      in: null,
+      cache_read: null,
+      cache_create: null,
+      out: 1,
+    });
+  });
+
+  test("a line cancelled AFTER the provider's usage frame keeps its measured figures", async () => {
+    const id = identity();
+    retainIdentity(id);
+    beginAttempt(id.req_n, { role: "sonnet", step: 0, direction: null });
+    const cap = createResponseCapture("openai", "m-served", true, id.req_n, {
+      status: 200,
+      provider: "deepseek",
+      ledgerReqN: id.req_n,
+    });
+    cap.usageFrame(
+      { type: "message_start", message: { usage: { input_tokens: 150556, output_tokens: 1 } } },
+      { seed: true }
+    );
+    // The provider's own usage frame: from here the figures are measured.
+    cap.usageFrame({
+      type: "message_delta",
+      usage: { input_tokens: 1200, output_tokens: 34, cache_read_input_tokens: 900 },
+    });
+    cap.done({ closed: false, stop_reason: "client-cancel", path: "cancel" });
+    const res = jsonResponse(200);
+    producedResponse(id.req_n, res);
+    answeredRequest(id.req_n, res);
+    await waitIdle();
+
+    const lines = readLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      status: "client_cancel",
+      in: 1200,
+      cache_read: 900,
+      cache_create: 0,
+      out: 34,
+    });
   });
 });
 

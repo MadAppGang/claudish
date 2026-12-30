@@ -230,6 +230,28 @@ class UsageStorePins(_StoreCase):
         ok, lines = self.store.check()
         self.assertTrue(ok, "\n".join(lines))
 
+    # #2103 -- a line whose usage never came from the provider states a null
+    # input: it weighs 0 in the sums, and it is counted apart, by status.
+    def test_the_lines_without_a_measured_input_are_counted_apart(self):
+        self.append(ndjson([
+            line(0),
+            line(1, status="client_cancel", http=499, closed=False,
+                 **{"in": None, "cache_read": None, "cache_create": None, "out": 1}),
+        ]))
+        self.store.ingest([self.root])
+        ok, lines = self.store.check()
+        self.assertTrue(ok, "\n".join(lines))
+        said = [l for l in lines if "no measured input" in l]
+        self.assertEqual(len(said), 1, "\n".join(lines))
+        self.assertIn("cancelled, size unknown: 1", said[0])
+        self.assertIn("client_cancel=1", said[0])
+        # it weighs 0: the sums count the measured line only
+        total = self.store.conn.execute('SELECT SUM("in") FROM requests').fetchone()[0]
+        self.assertEqual(total, 100)
+        # and the measured line is not counted apart
+        self.assertEqual(self.store.conn.execute(
+            'SELECT COUNT(*) FROM requests WHERE "in" IS NOT NULL').fetchone()[0], 1)
+
     # 5 -- one case per family, the names read at the hub
     def test_pin5_provider_family_case_table(self):
         family, payer = usage_dims.provider_family, usage_dims.payer_class

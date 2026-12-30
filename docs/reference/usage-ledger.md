@@ -69,7 +69,14 @@ This is `scan_usage`/`select_usage` of `scripts/lane-out-trend.py` (#414/#600/#6
 
 **Known limit — native lane.** On the Anthropic wire the terminal `message_delta` omits zero-valued cache counters, so a native line publishes `in` = the full input and `cache_read`/`cache_create` = 0. That is exactly what the canonical reader publishes for the same stream — the cache split is lost **upstream**, not by the ledger. Flagged on #116 for grain C.
 
-**Known limit — the seed block.** The translated parsers seed `message_start` with `messageStartUsage(priorInputTokens)`: `{input_tokens: prior>0 ? prior : 100, output_tokens: 1, cache_read 0, cache_create 0}`. When the upstream reports no usage at all (a truncated or error end), the terminal delta carries zeros and the rule above keeps the seed — the line then publishes `in 100` (or the previous turn's input, #444) and `out 1`. Those are the values the client was served and the values the capture reader publishes for the same stream (reconciliation by construction), but they are **not a measurement**. On a line whose `priorInputTokens` was carried they are not distinguishable from a real block; flagged for grain C.
+**The seed block — declared, not measured (#2103).** The translated parsers seed `message_start` with `messageStartUsage(priorInputTokens)`: `{input_tokens: prior>0 ? prior : 100, output_tokens: 1, cache_read 0, cache_create 0}`. The seed is the **proxy's own guess**, made for the client's sake: it is never the provider's measurement.
+
+The parsers mark their synthetic start (`cap.usageFrame(frame, { seed: true })`), and the accumulator remembers whether the winning block was a measurement. A line whose input never came from the provider publishes `in`, `cache_read` and `cache_create` as **`null`** — the size of that attempt was never measured — and keeps `out` (what was streamed). A line cancelled **after** the provider's usage frame keeps its measured figures. Before #2103 the line published the seed as if it were a measurement (`in 100`, or the previous turn's input, #444), and the cost readers priced it as fresh input: on the hub's ledger of 27–29/12, 1 335 `client_cancel` lines carried a phantom input of 56.8 M tokens on `glm-coding`, 40.9 M on `deepseek` and 18.4 M on `vllm-myia`, over 2.6 days.
+
+The rule the readers apply is one predicate, in one place (`scripts/lib/usage_dims.py` `input_measured`): **the three input counters are all null → the size is unknown**; a line that states a figure is measured (`0` is a figure, `null` is not). `lane-saturation.py`, `live-consumption.py` and `usage_store.py` weigh such a line **0** and **count it apart** — the digest prints "cancelled, size unknown: n". The rows written before the deploy keep their figures: they are not rewritten, and a reader cannot tell a seed from a measurement on them. They age out of the windows.
+
+The `out` counter of an unmeasured line is the seed's `output_tokens: 1` when nothing else was seen: the shape keeps `out` as it is, and only the input is declared unknown.
+
 
 ## 5. `final`, `attempt`, and the held lines
 

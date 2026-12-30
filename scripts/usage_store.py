@@ -117,6 +117,10 @@ LEDGER_KEYS = (
 
 TOKEN_KEYS = ("in", "cache_read", "cache_create", "out")
 TIME_KEYS = ("ttft_ms", "elapsed_ms")
+# #2103 -- the two statuses that never reached a stream parser: they have no
+# usage frame at all, so they are failed attempts, not unmeasured lines (the
+# same split as scripts/live-consumption.py's NO_CAPTURE_STATUSES).
+NO_USAGE_FRAME_STATUSES = ("upstream_error", "refused_local")
 _INT_KEYS = frozenset(("req_n", "attempt", "step", "http") + TOKEN_KEYS)
 _NUM_KEYS = frozenset(TIME_KEYS)
 _TYPED_KEYS = tuple(k for k in LEDGER_KEYS if k in _INT_KEYS or k in _NUM_KEYS)
@@ -883,6 +887,21 @@ class UsageStore:
             out.append("parse_errors: %d counted, %d held by coverage" % (counted, held))
         else:
             out.append("coverage holds the %d parse error(s) counted" % counted)
+
+        # #2103 -- the lines whose input was never MEASURED (the usage never came
+        # from the provider -- the same rule as usage_dims.input_measured, asked
+        # here in SQL). They weigh 0 in every sum: a null is not a number. They
+        # are counted apart here, by status, so a reader sees "cancelled, size
+        # unknown" instead of a context that was never measured. The two
+        # statuses that never reached a stream parser have no usage frame at
+        # all: they are failed attempts, not unmeasured lines.
+        unknown = {status or "(no status)": n for status, n in conn.execute(
+            'SELECT status, COUNT(*) FROM requests WHERE "in" IS NULL AND cache_read IS NULL'
+            ' AND cache_create IS NULL AND status NOT IN (?, ?) GROUP BY status',
+            NO_USAGE_FRAME_STATUSES)}
+        by_status = ", ".join("%s=%d" % (s, n) for s, n in sorted(unknown.items()))
+        out.append("lines with no measured input (weigh 0, counted apart): %d — cancelled, size unknown: %d (%s)"
+                   % (sum(unknown.values()), unknown.get("client_cancel", 0), by_status))
         return ok, out
 
 
