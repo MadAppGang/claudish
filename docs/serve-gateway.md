@@ -257,7 +257,7 @@ either way the user never learns their `provider` pin was invalid. The flow:
   resolution path returns `null` (`proxy-server.ts:305`)…
 - …and the request falls through to the **OpenRouter handler**.
 
-**Verified empirically** (`serve --debug`, POST the slot, watch
+**Verified empirically** (`claudish serve`, POST the slot, watch stderr for
 `[Serve] slot … → moonshotai@kimi-k2`):
 
 | `OPENROUTER_API_KEY` | Result |

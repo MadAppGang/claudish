@@ -339,7 +339,7 @@ Two sessions once ran 900 s of genuine billed work — 241 assistant messages, ~
 tokens, 150 tool calls — and reported success with an empty output log. The whole
 explanation was one line, written to `~/.claudish/sessions/<id>/stderr.log` and left there:
 `[claude-code:unrecognized_model] {"model":"cx@gpt-5.6-sol"}`. No MCP tool returned it.
-**A failure that has already happened cannot be re-run with `--debug`**, so nothing here is
+**A failure that has already happened cannot be re-run with `--debug-claudish`**, so nothing here is
 opt-in. A pane child has no stderr pipe for claudish to keep; what a terminal shows a person is the
 screen, so that is what is captured.
 
@@ -381,7 +381,7 @@ a missing diagnostic: it is a session that never sees its own witness.
 
 `captureUpstreamError` (`handlers/composed-handler.ts`) is a no-op when that env var is
 unset, and it was unset for every session child. Its own comment states the cost: `log()`
-only persists under `--debug`, so the body distinguishing a retryable rate limit from a hard
+only persists under `--debug-claudish`, so the body distinguishing a retryable rate limit from a hard
 quota wall is gone the moment it is classified. Each session now points its child at
 `<sessionDir>/upstream-errors.jsonl` — set unconditionally, overriding any inherited value,
 because the records carry no session id and a shared path interleaves 20 concurrent sessions

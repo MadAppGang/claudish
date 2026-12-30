@@ -540,7 +540,7 @@ rate. The markers need a catalog connection (or a custom endpoint); they are ref
 
 **Claude Code's `/fast`.** In a claudish session, `/fast on` asks the main model's connection for
 its fast tier, exactly like `#fast` but without refusing: a connection that does not offer one
-answers at standard speed (logged with `--debug`). `/fast` is applied only to a request billed
+answers at standard speed (logged with `--debug-claudish`). `/fast` is applied only to a request billed
 as a subscription; on a metered connection (an API key, or `cx@` signed with one) it is ignored,
 and claudish says so once per model on stderr. Add `#fast` to the model spec to pay for the
 faster tier on a metered connection. On the Codex subscription (`cx@`) the tier

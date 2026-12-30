@@ -587,7 +587,7 @@ line instead.
 
 ### `[Recovery]` is OUTPUT, not a debug aid — and for a while it was neither
 
-The lifecycle lines were on `log()`, which writes to two FILES: the `--debug` log and the always-on
+The lifecycle lines were on `log()`, which writes to two FILES: the `--debug-claudish` log and the always-on
 structural log under `~/.claudish/logs/`. That satisfies "it is written down" and fails the thing it
 was written down for. A hold runs for up to the derived deadline (~4.5 minutes at the default) and in
 a run with no banner — which is *every headless run* — the user saw nothing at all while it did. A
