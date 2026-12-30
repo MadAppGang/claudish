@@ -117,6 +117,7 @@ export class CredentialAuthority {
     aliases?: string[];
     authScheme?: "bearer" | "x-api-key" | "none";
     declaredKey?: () => string | undefined;
+    refusal?: () => string | null;
   }): void {
     if (!descriptor.envVar) return;
     this.register(
@@ -126,6 +127,7 @@ export class CredentialAuthority {
         aliases: descriptor.aliases,
         authScheme: normalizeAuthScheme(descriptor.authScheme),
         declaredKey: descriptor.declaredKey,
+        refusal: descriptor.refusal,
       }),
       [descriptor.name]
     );

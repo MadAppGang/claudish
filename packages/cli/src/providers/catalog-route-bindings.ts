@@ -133,8 +133,8 @@ export const LOOKUP_ONLY_ROUTE_BINDINGS: Readonly<Record<string, CatalogRouteBin
  *
  * Read from the registered definition: a user entry's key variable is always the
  * synthesized `CUSTOM_<NAME>_KEY`, and a bundled endpoint's is its vendor's own.
- * Asked on every call, so an entry that replaces a bundled endpoint of the same
- * name in a running process changes the answer at once.
+ * The answer for a name holds for the life of the process: an entry added over a
+ * bundled endpoint while it runs is not registered (`endpoint-change.ts`).
  */
 export function isUserEndpoint(provider: string): boolean {
   const definition = getRuntimeProviders().get(provider);

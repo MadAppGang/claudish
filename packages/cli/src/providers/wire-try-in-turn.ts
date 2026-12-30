@@ -17,6 +17,7 @@
  */
 import type { Context } from "hono";
 import { extractUpstreamStatus } from "../handlers/shared/anthropic-error.js";
+import { hasEndpointChangedMarker } from "../handlers/shared/recovery-marker.js";
 import type { ModelHandler } from "../handlers/types.js";
 import { log } from "../logger.js";
 import type { KnownWire, WireApi } from "./connection-wire.js";
@@ -89,6 +90,14 @@ export class TryInTurnHandler implements ModelHandler {
     return this.handlers.get(api) ?? null;
   }
 
+  endpointChange(): string | null {
+    for (const api of this.apis) {
+      const handler = this.handlerFor(api);
+      if (handler) return handler.endpointChange?.() ?? null;
+    }
+    return null;
+  }
+
   async handle(c: Context, payload: any): Promise<Response> {
     let last: Response | undefined;
     for (const api of tryInTurnOrder(this.apis, this.key)) {
@@ -104,6 +113,8 @@ export class TryInTurnHandler implements ModelHandler {
         }
         return response;
       }
+      // The refusal names an endpoint, which the wording below would read as a mismatch.
+      if (hasEndpointChangedMarker(response.headers)) return response;
       const body = await response.clone().text();
       if (!isProtocolMismatch(response.status, body)) return response;
       log(

@@ -10,8 +10,10 @@
  * entries are collected into `result.errors` and reported to stderr — never
  * fatal, so one typo doesn't crash startup.
  *
- * Idempotency: calling twice with the same config is safe. The runtime
- * registry is a Map keyed on endpoint name, so re-registration overwrites.
+ * Idempotency: calling twice with the same config is safe. A name keeps the host
+ * and the signing of its first registration for the life of the process. A later
+ * entry that says something else is not registered: the name is refused until the
+ * entry is put back or the process restarts (`endpoint-change.ts`).
  *
  * `registerEndpoint()` is the single validate→build→register sequence, and it
  * takes an optional `EndpointDefinitionOverrides`. User config never passes one
@@ -41,6 +43,7 @@ import type { ModelHandler } from "../handlers/types.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import type { WireApi } from "./connection-wire.js";
 import { declaredConnection, declaredWire } from "./declared-wire.js";
+import { changedEndpointRefusal, claimEndpointName, endpointIdentity } from "./endpoint-change.js";
 import { clearEndpointUnavailable, recordEndpointUnavailable } from "./endpoint-diagnostics.js";
 import { customEndpointKeyEnvVar } from "./endpoint-key-env.js";
 // Type-only, as in provider-definitions.ts: erased at compile time, so no
@@ -134,15 +137,28 @@ export interface EndpointDefinitionOverrides {
  * function means the catalog cannot drift from the path users already exercise.
  *
  * THROWS on invalid input (Zod or otherwise) — deliberately, so each caller
- * decides how to report it. Nothing here writes to stderr or exits.
+ * decides how to report it. Nothing here exits.
+ *
+ * Returns false when the name already stands for another host or signing in this
+ * process, and registers nothing then.
  */
 export function registerEndpoint(
   name: string,
   entry: unknown,
   ovr?: EndpointDefinitionOverrides
-): void {
+): boolean {
   const validated = CustomEndpointSchema.parse(entry);
   const def = buildProviderDefinition(name, validated, ovr);
+  const owner = ovr ? "bundled" : "user";
+  const declared = validated.apiKey?.trim();
+  const claimed = claimEndpointName({
+    name,
+    owner,
+    identity: endpointIdentity(validated, owner),
+    keyEnvVars: [def.apiKeyEnvVar, ...(def.apiKeyAliases ?? [])],
+    ...(declared?.startsWith("op://") ? { keyReference: declared } : {}),
+  });
+  if (!claimed) return false;
   const profile = buildProviderProfile(validated, ovr);
   registerRuntimeProvider(def);
   registerRuntimeProfile(name, profile);
@@ -167,12 +183,14 @@ export function registerEndpoint(
     // correctly declared they do not have. The authority normalizes.
     authScheme: def.authScheme,
     declaredKey: () => resolveDeclaredEndpointKey(validated),
+    refusal: () => changedEndpointRefusal(name),
   });
   // This name now has a definition, a profile and a credential, so whatever
   // reason it was previously unavailable for is stale. Clearing here (rather
   // than at each recording site) means a re-registration — a fixed URL, a key
   // imported in the config TUI — cannot leave the user reading a dead reason.
   clearEndpointUnavailable(name);
+  return true;
 }
 
 /**
@@ -222,8 +240,7 @@ export function loadCustomEndpoints(config: ClaudishProfileConfig): LoadResult {
       continue;
     }
     try {
-      registerEndpoint(name, entry);
-      result.registered++;
+      if (registerEndpoint(name, entry)) result.registered++;
     } catch (err) {
       const message =
         err instanceof z.ZodError
@@ -589,7 +606,12 @@ function buildComplexHandler(
 
   switch (ep.transport) {
     case "litellm": {
-      const transport = new LiteLLMProviderTransport(baseUrl, apiKey, finalModel);
+      const transport = new LiteLLMProviderTransport(
+        baseUrl,
+        apiKey,
+        finalModel,
+        ctx.provider.name
+      );
       const adapter = new LiteLLMAPIFormat(finalModel, baseUrl);
       return new ComposedHandler(transport, ctx.targetModel, finalModel, ctx.port, {
         adapter,

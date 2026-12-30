@@ -79,6 +79,7 @@ import {
   type PredefinedEndpointsConfig,
   PredefinedEndpointsConfigSchema,
 } from "../config-schema.js";
+import { logStderr } from "../logger.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import {
   type EndpointDefinitionOverrides,
@@ -94,7 +95,7 @@ import type { PredefinedEndpoint } from "./predefined-endpoint-schema.js";
 // path (see #191) — one definition so the two halves cannot disagree about
 // which names a builtin already owns.
 import { reservedNamespace } from "./reserved-namespace.js";
-import { getRuntimeProviders } from "./runtime-providers.js";
+import { getEndpointRegistrations, getRuntimeProviders } from "./runtime-providers.js";
 
 /** Env kill switch, mirroring `CLAUDISH_DISABLE_OP` / `CLAUDISH_NO_OP_HANDSHAKE_LOCK`. */
 const KILL_SWITCH_ENV = "CLAUDISH_NO_PREDEFINED_ENDPOINTS";
@@ -117,7 +118,8 @@ const warnedMessages = new Set<string>();
 function warnOnce(message: string): void {
   if (warnedMessages.has(message)) return;
   warnedMessages.add(message);
-  console.error(message);
+  // Not `console.error`: the config TUI registers again while it owns the screen.
+  logStderr(message);
 }
 
 /**
@@ -189,7 +191,7 @@ function readOptOut(config: ClaudishProfileConfig | undefined): OptOut {
       parsed = result.data;
     } else {
       warnOnce(
-        "[claudish] config 'predefinedEndpoints' is not valid and was ignored: " +
+        "config 'predefinedEndpoints' is not valid and was ignored: " +
           result.error.issues.map((i) => `${i.path.join(".") || "(root)"} ${i.message}`).join(", ")
       );
     }
@@ -292,9 +294,9 @@ export function loadPredefinedEndpoints(
   /**
    * Skip a row that THIS process previously registered.
    *
-   * Re-evaluation only ADDS — `registerRuntimeProvider` is a `Map.set` with no
-   * removal, and the same name is also live in the credential authority, the
-   * derived `@prefix` alias table and any handler cache built since. So a user
+   * Re-evaluation only ADDS: a name has no removal, and it is also live in the
+   * credential authority, the derived `@prefix` alias table and any handler
+   * cache built since. So a user
    * who disables a vendor in the config TUI (or whose key stops resolving)
    * keeps `groq@` answering for the rest of the process.
    *
@@ -304,11 +306,14 @@ export function loadPredefinedEndpoints(
    * because it produces a provider that half-exists. What was missing is that
    * the user had no way to know, so "I turned it off and it kept answering"
    * read as a bug rather than as a restart requirement. Now it says so.
+   *
+   * A row a `customEndpoints` entry now replaces is not noted here: requests to
+   * that name are refused, with a message of their own (`endpoint-change.ts`).
    */
   const noteStale = (entry: PredefinedEndpoint, name: string, reason: string) => {
     if (!ownRegistrations.has(name) || !runtime.has(entry.name)) return;
     warnOnce(
-      `[claudish] predefined endpoint '${entry.name}' is no longer eligible (${reason}) but stays ` +
+      `predefined endpoint '${entry.name}' is no longer eligible (${reason}) but stays ` +
         "registered for the rest of this process — runtime provider registration cannot be " +
         "undone. Restart claudish to apply the change."
     );
@@ -348,7 +353,7 @@ export function loadPredefinedEndpoints(
     // stable data. The second is a maintainer error, so it is loud.
     if (seen.has(name)) {
       warnOnce(
-        `[claudish] predefined endpoint '${entry.name}' appears more than once in the bundled ` +
+        `predefined endpoint '${entry.name}' appears more than once in the bundled ` +
           "catalog. The first row wins; the later one is ignored."
       );
       skip("duplicate row");
@@ -362,7 +367,7 @@ export function loadPredefinedEndpoints(
         `'${entry.name}' is already claimed by builtin provider '${owner}' ` +
         "(as its name, a shortcut, or a legacy prefix)";
       warnOnce(
-        `[claudish] predefined endpoint '${entry.name}' skipped: ${reason}. ` +
+        `predefined endpoint '${entry.name}' skipped: ${reason}. ` +
           "The builtin wins; the bundled entry is inactive."
       );
       recordEndpointUnavailable(entry.name, `bundled endpoint was skipped because ${reason}`);
@@ -371,13 +376,15 @@ export function loadPredefinedEndpoints(
     }
 
     if (runtime.has(entry.name) && !ownRegistrations.has(name)) {
-      // Not necessarily an error — a user endpoint registered first is the
-      // documented replacement path — but it IS worth naming, because a bundled
-      // row silently not applying is otherwise indistinguishable from absence.
-      warnOnce(
-        `[claudish] predefined endpoint '${entry.name}' skipped: a provider named ` +
-          `'${entry.name}' is already registered for this process.`
-      );
+      // A user endpoint of this name is the documented replacement. Any other
+      // provider is worth naming: a bundled row silently not applying is
+      // otherwise indistinguishable from absence.
+      if (getEndpointRegistrations().get(entry.name)?.owner !== "user") {
+        warnOnce(
+          `predefined endpoint '${entry.name}' skipped: a provider named ` +
+            `'${entry.name}' is already registered for this process.`
+        );
+      }
       skip("already registered");
       continue;
     }
@@ -399,12 +406,12 @@ export function loadPredefinedEndpoints(
       // TTY.
       if (hasLocalApiKey({ envVar: entry.apiKeyEnvVar })) {
         warnOnce(
-          `[claudish] customEndpoints['${entry.name}'] replaces the bundled entry entirely; ` +
+          `customEndpoints['${entry.name}'] replaces the bundled entry entirely; ` +
             `${entry.apiKeyEnvVar} no longer applies to it. Add ` +
             `"apiKey": "\${${entry.apiKeyEnvVar}}" to that entry to keep using it.`
         );
       }
-      skipStale("replaced by customEndpoints");
+      skip("replaced by customEndpoints");
       continue;
     }
 
@@ -440,14 +447,17 @@ export function loadPredefinedEndpoints(
     const resolvedUrl = classifyEndpointBaseUrl(entry.baseUrl, entry.baseUrlEnvVars);
     if (!resolvedUrl.ok) {
       const detail = describeBadBaseUrlOverride(resolvedUrl, entry.baseUrl);
-      warnOnce(`[claudish] predefined endpoint '${entry.name}' skipped: ${detail}`);
+      warnOnce(`predefined endpoint '${entry.name}' skipped: ${detail}`);
       recordEndpointUnavailable(entry.name, detail);
       skipStale("invalid base URL override");
       continue;
     }
 
     try {
-      registerEndpoint(entry.name, compileToCustomEndpoint(entry), overridesFor(entry));
+      if (!registerEndpoint(entry.name, compileToCustomEndpoint(entry), overridesFor(entry))) {
+        skip("changed in the config");
+        continue;
+      }
       ownRegistrations.add(name);
       result.registered.push(entry.name);
     } catch (err) {
@@ -456,7 +466,7 @@ export function loadPredefinedEndpoints(
       // catalog is type-checked and CI-validated), which is precisely why it
       // must not be able to take startup down when it happens anyway.
       warnOnce(
-        `[claudish] predefined endpoint '${entry.name}' skipped: ` +
+        `predefined endpoint '${entry.name}' skipped: ` +
           `${err instanceof Error ? err.message : String(err)}`
       );
       skip("invalid catalog row");

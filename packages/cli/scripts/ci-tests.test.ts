@@ -478,6 +478,7 @@ describe("validateTiers", () => {
         "src/handlers/composed-handler-accounts-2a-rotation.test.ts",
         "src/handlers/composed-handler-accounts-2a-sites.test.ts",
         "src/handlers/v14-merge-fixes.test.ts",
+        "src/providers/user-endpoint-route.test.ts",
       ])
     );
   });

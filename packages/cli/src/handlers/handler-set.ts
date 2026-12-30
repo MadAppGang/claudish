@@ -21,6 +21,7 @@ import { log, logStderr } from "../logger.js";
 import { catalogOrigin } from "../providers/catalog-client.js";
 import { type ResolvedConnection, resolveConnection } from "../providers/connection-resolver.js";
 import { declaredConnection, declaredWire } from "../providers/declared-wire.js";
+import { EndpointChangedError, changedEndpointRefusal } from "../providers/endpoint-change.js";
 import { modelSpecForDisplay, parseModelSpec } from "../providers/model-parser.js";
 import { createHandlerForProvider } from "../providers/provider-profiles.js";
 import {
@@ -35,6 +36,7 @@ import { OpenRouterProviderTransport } from "../providers/transport/openrouter.j
 import { PoeProvider } from "../providers/transport/poe.js";
 import { RefusingHandler, bundledListRefusal } from "../providers/wire-handler.js";
 import { bundledTaggedCache } from "./bundled-tagged-cache.js";
+import { ChangedEndpointHandler } from "./changed-endpoint-handler.js";
 import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
 import type { ModelHandler } from "./types.js";
 
@@ -333,7 +335,19 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
     const cacheKey = (spec: string): string =>
       hopOrigin ? `${ROUTED_HANDLER_KEY_PREFIX}${spec}` : spec;
     const cached = remoteHandlerCache.get(cacheKey(targetModel));
+    // A cached handler of a changed endpoint refuses by itself.
     if (cached) return cached;
+
+    // Before any key is read. Never cached here; a chain or an advisor that keeps
+    // it gets the real handler once the entry is put back.
+    const refuse = (endpoint: string) =>
+      new ChangedEndpointHandler(endpoint, () =>
+        getRemoteProviderHandler(targetModel, invocationMode, hopOrigin)
+      );
+    const named = parseModelSpec(targetModel);
+    if (named.isExplicitProvider && changedEndpointRefusal(named.provider)) {
+      return refuse(named.provider);
+    }
 
     // Use centralized resolver with fallback logic
     const resolution = resolveModelProvider(targetModel);
@@ -427,9 +441,16 @@ export function createHandlerSet(opts: HandlerSetOptions): HandlerSet {
           );
           return null;
         }
-        const auth = await credentials.getRequestAuth(resolved.provider.name, {
-          model: resolved.modelName,
-        });
+        let auth: Awaited<ReturnType<typeof credentials.getRequestAuth>>;
+        try {
+          auth = await credentials.getRequestAuth(resolved.provider.name, {
+            model: resolved.modelName,
+          });
+        } catch (err) {
+          // Changed while the key was being read.
+          if (err instanceof EndpointChangedError) return refuse(resolved.provider.name);
+          throw err;
+        }
         // Extract the bearer / x-api-key value back into the construction-time
         // key string createHandlerForProvider expects.
         apiKey =

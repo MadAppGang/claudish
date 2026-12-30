@@ -247,6 +247,26 @@ export function requestDeadlineHeaders(): Record<string, string> {
   };
 }
 
+/**
+ * The marker for claudish's own refusal to call an endpoint whose config entry
+ * changed after it was registered (`providers/endpoint-change.ts`).
+ *
+ * It says nothing about a provider, a key or an allowance, and its message carries
+ * a name the user chose, which may contain any word the wording rules look for. The
+ * routing chain stops on the marker and returns the answer verbatim: moving on would
+ * send the prompt to a provider, possibly a metered one, that the user did not ask for.
+ */
+export const ENDPOINT_CHANGED_HEADER = "x-claudish-endpoint-changed";
+
+/** Does this header bag carry the endpoint-changed marker? */
+export function hasEndpointChangedMarker(headers: Headers | undefined | null): boolean {
+  try {
+    return headers?.get(ENDPOINT_CHANGED_HEADER) === RECOVERY_MARKER_VALUE;
+  } catch {
+    return false;
+  }
+}
+
 /** Does this header bag carry the request-deadline marker? */
 export function hasRequestDeadlineMarker(headers: Headers | undefined | null): boolean {
   try {

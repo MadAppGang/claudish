@@ -32,6 +32,11 @@ import { log } from "../logger.js";
 import { VERSION } from "../version.js";
 import { resolveRouteProfile } from "./connection-resolver.js";
 import { isOptInWireId } from "./content-use.js";
+import {
+  EndpointChangedError,
+  assertEndpointUnchanged,
+  changedEndpointRefusal,
+} from "./endpoint-change.js";
 import { expandModelsToMachines, isLoopbackUrl, readLMStudioMachines } from "./lmstudio-devices.js";
 import { compareByReleaseDateDesc } from "./model-ordering.js";
 import type { ModelOffer, ModelsCatalogAxis, ModelsCatalogEntry } from "./model-resolvers/types.js";
@@ -275,8 +280,8 @@ const FETCH_TIMEOUT_MS = 5000;
  * the account identity it was fetched for (undefined when the provider keeps no
  * per-account list or the credential exposes none); a list fetched for another
  * account is not an answer. `definedAt` is the list URL of the definition that
- * was registered then: a user's endpoint can replace a bundled one under the same
- * name, and the other host's list is not an answer either.
+ * was registered then: the base URL of a bundled endpoint can be overridden while
+ * claudish runs, and the other host's list is not an answer either.
  */
 const _cache = new Map<
   string,
@@ -331,7 +336,9 @@ export type DiscoveryFailureKind =
   | "unreachable"
   | "malformed"
   | "incomplete"
-  | "empty-models-catalog";
+  | "empty-models-catalog"
+  /** The endpoint's config entry changed, so nothing was asked (`endpoint-change.ts`). */
+  | "endpoint-changed";
 
 export interface DiscoveryFailure {
   kind: DiscoveryFailureKind;
@@ -420,6 +427,9 @@ function recordFailure(failure: DiscoveryFailure): ModelsCatalogOutcome {
   return { kind: "failed", failure };
 }
 
+const recordChanged = (provider: string, detail: string): ModelsCatalogOutcome =>
+  recordFailure({ kind: "endpoint-changed", provider, detail });
+
 /**
  * Why the last `discoverProviderModels(provider)` call returned nothing, or
  * undefined if it succeeded (or was never called).
@@ -485,6 +495,8 @@ export function describeDiscoveryFailure(failure: DiscoveryFailure): string {
       return `the model list could not be read as a complete list${at}${because}`;
     case "empty-models-catalog":
       return `the endpoint answered${at} but listed no models`;
+    case "endpoint-changed":
+      return detail ?? "the endpoint changed in the config";
   }
 }
 
@@ -897,6 +909,7 @@ export function peekDiscoveredList(
 ): { models: DiscoveredModel[]; excludedIds?: string[] } | undefined {
   const cached = _cache.get(providerName);
   if (!cached || cached.expiresAt <= Date.now()) return undefined;
+  if (changedEndpointRefusal(providerName)) return undefined;
   if (cached.definedAt !== definedListUrl(providerName)) return undefined;
   return cached.excludedIds
     ? { models: cached.models, excludedIds: cached.excludedIds }
@@ -915,6 +928,9 @@ async function discoverEveryServedModel(providerName: string): Promise<ModelsCat
   if (!getProviderByName(providerName)?.modelDiscovery) {
     return { kind: "unsupported", reason: "no-descriptor" };
   }
+  // Ahead of the cache: a held list is the registered endpoint's.
+  const changed = changedEndpointRefusal(providerName);
+  if (changed) return recordChanged(providerName, changed);
   const invalidationsBefore = invalidationCount(providerName);
   const perAccount = isPersistedListProvider(providerName);
   const accountBefore = perAccount ? await accountFingerprint(providerName) : undefined;
@@ -999,6 +1015,7 @@ async function fetchServedModels(providerName: string): Promise<ModelsCatalogOut
       const auth = await credentials.getRequestAuth(providerName, { model: "" });
       headers = { ...auth.headers };
     } catch (e: unknown) {
+      if (e instanceof EndpointChangedError) return recordChanged(providerName, e.message);
       return recordFailure({
         kind: "no-credentials",
         provider: providerName,
@@ -1043,8 +1060,10 @@ async function fetchServedModels(providerName: string): Promise<ModelsCatalogOut
     ...headers,
   };
 
-  const fetchList = (url: string) =>
-    fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const fetchList = async (url: string) => {
+    assertEndpointUnchanged(providerName);
+    return fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  };
 
   let response: Response;
   try {
@@ -1070,6 +1089,7 @@ async function fetchServedModels(providerName: string): Promise<ModelsCatalogOut
       response = await fetchList(endpoint);
     }
   } catch (e: unknown) {
+    if (e instanceof EndpointChangedError) return recordChanged(providerName, e.message);
     return recordFailure({
       kind: "unreachable",
       provider: providerName,

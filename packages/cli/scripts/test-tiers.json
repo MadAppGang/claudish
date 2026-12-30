@@ -34,6 +34,10 @@
     {
       "file": "src/handlers/v14-merge-fixes.test.ts",
       "guards": "a transient credential or connection failure is classified, never advanced to a metered hop"
+    },
+    {
+      "file": "src/providers/user-endpoint-route.test.ts",
+      "guards": "a user endpoint is sent to its own URL with its own key, and an endpoint that changes in a running process is refused, never served with the host of one entry and the key of another"
     }
   ],
   "macOnly": [

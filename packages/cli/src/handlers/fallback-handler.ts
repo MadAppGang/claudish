@@ -57,6 +57,11 @@ export class FallbackHandler implements ModelHandler {
   // ComposedHandler only calls c.header() in the success path (after response.ok),
   // so passing the same `c` to multiple handlers is safe. If ComposedHandler ever
   // changes to set headers before checking response.ok, this would need revisiting.
+  /** The next request starts at the hop that last answered. */
+  endpointChange(): string | null {
+    return this.candidates[this.lastSuccessIndex]?.handler.endpointChange?.() ?? null;
+  }
+
   async handle(c: Context, payload: any): Promise<Response> {
     const errors: Array<{ provider: string; status: number; message: string }> = [];
     const startIndex = this.lastSuccessIndex;
@@ -165,6 +170,11 @@ export class FallbackHandler implements ModelHandler {
           // folded into `formatCombinedError` behind an earlier 503 the answer would
           // turn into a 503 that Claude Code sends again.
           case "request-deadline":
+            return response;
+
+          // The user changed this endpoint in the config. The next hop may bill
+          // another account, so the message goes back instead of the prompt going on.
+          case "endpoint-changed":
             return response;
 
           // A CREDENTIAL VERDICT leaves this handler untouched too, for the

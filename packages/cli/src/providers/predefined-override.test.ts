@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setDiagOutput } from "../logger.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import { loadCustomEndpoints } from "./custom-endpoints-loader.js";
 import type { PredefinedEndpoint } from "./predefined-endpoint-schema.js";
@@ -35,7 +36,6 @@ const USER_URL = "https://user-owned.groq.example";
 const USER_PATH = "/custom/chat/completions";
 
 let savedEnv: Map<string, string | undefined>;
-let realError: typeof console.error;
 
 function config(customEndpoints: Record<string, unknown>): ClaudishProfileConfig {
   return {
@@ -79,12 +79,11 @@ beforeEach(() => {
   __resetPredefinedStateForTests();
   __setPredefinedCatalogForTests([CATALOG_ROW]);
 
-  realError = console.error;
-  console.error = () => {};
+  setDiagOutput({ write() {}, cleanup() {} });
 });
 
 afterEach(() => {
-  console.error = realError;
+  setDiagOutput(null);
   __setPredefinedCatalogForTests(null);
   __resetPredefinedStateForTests();
   clearRuntimeRegistry();

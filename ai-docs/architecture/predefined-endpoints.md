@@ -25,7 +25,7 @@ Which is why the question is asked with `hasLocalApiKey()` — env → aliases �
 
 `enable` registers a row regardless of credential; `disable` beats `enable`; `"enabled": false` (or `CLAUDISH_NO_PREDEFINED_ENDPOINTS=1`) turns the whole catalog off. An INVALID `predefinedEndpoints` block warns once and is treated as ABSENT rather than as "off" — a typo in an opt-out section must not silently remove providers a user relies on.
 
-**Disabling requires a RESTART, and claudish now says so.** Re-evaluation (`ensureEndpointsRegistered({ force: true })`, which the config TUI runs after a key import) can only ADD: `registerRuntimeProvider` is a `Map.set` with no removal, and the same name is simultaneously live in the credential authority, in the derived `@prefix` alias table and in any handler cache built since. De-registration was considered and NOT built — a partial removal (definition gone, credential still registered) is a provider that half-exists, which is worse than a stale one, and its only consumer is a config edit made mid-session. The actual defect was silence: "I turned it off and it kept answering" reads as a bug rather than as a documented limit. So a row that this process registered and that is no longer eligible — disabled, catalog switched off, credential gone, or now replaced by a `customEndpoints` entry — emits one warning naming the reason and stating that a restart is required.
+**Disabling requires a RESTART, and claudish now says so.** Re-evaluation (`ensureEndpointsRegistered({ force: true })`, which the config TUI runs after a key import) can only ADD: a registered name has no removal, and it is simultaneously live in the credential authority, in the derived `@prefix` alias table and in any handler cache built since. De-registration was considered and NOT built — a partial removal (definition gone, credential still registered) is a provider that half-exists, which is worse than a stale one, and its only consumer is a config edit made mid-session. The actual defect was silence: "I turned it off and it kept answering" reads as a bug rather than as a documented limit. So a row that this process registered and that is no longer eligible — disabled, catalog switched off, credential gone, or its base URL override broken — emits one warning naming the reason and stating that a restart is required. A row that a `customEndpoints` entry now replaces is refused instead: see "An endpoint that changes while claudish runs is refused" in `custom-endpoints.md`.
 
 The refusals (collision with a builtin, duplicate row, already registered, replaced by user config) are checked BEFORE the permissions. A user may opt in to a vendor they have no key for; a user may not opt in to shadowing a builtin, because that is one provider quietly answering in another's namespace.
 
@@ -94,9 +94,8 @@ Two traps found by a multi-model review of the diff, both real:
   `console.error` walks straight past that flag. Nothing is lost by deferring:
   `logStderr` always writes the debug log, and a refusal has already called
   `recordEndpointUnavailable`, so the reason resurfaces verbatim when anyone tries
-  to route to that provider. (`predefined-endpoints.ts`'s own `warnOnce` still uses
-  `console.error` and is reachable on the same path — a latent instance of the same
-  hazard.)
+  to route to that provider. `warnOnce` in `predefined-endpoints.ts` follows the same
+  rule.
 
 **The latch is NOT set when the config read fails.** Latching first and returning
 would burn the one registration this process gets on a read that produced nothing:

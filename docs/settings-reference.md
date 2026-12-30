@@ -375,7 +375,7 @@ These are only needed if you want to use your own Google Cloud OAuth application
 - **`version`**: Config schema version string (currently `"1.0.0"`).
 - **`defaultProfile`**: Name of the profile to use when `--profile` is not specified.
 - **`defaultProvider`** (v7.0.0+): Default provider for auto-routing. Accepts built-in provider names (`"openrouter"`, `"litellm"`, `"openai"`, `"anthropic"`, `"google"`) or a custom endpoint name. See Section 6.1 for precedence. Absent means use legacy auto-detection.
-- **`customEndpoints`** (v7.0.0+): Named map of custom endpoint definitions. See Section 7.5 for schema.
+- **`customEndpoints`** (v7.0.0+): Named map of custom endpoint definitions. See Section 7.5 for schema. A new name works at once. If you change the URL or key of an endpoint that claudish already uses, or remove it, requests to it are refused until you restart claudish.
 - **`keychain`** (macOS): `{ "enabled": true }` turns on the macOS Keychain credential backend. It records only that the backend is in USE — the stored variable names are deliberately not mirrored here, because the Keychain enumerates its own contents and a second copy of that list is a second thing that can go stale. Set automatically on the first successful write; `claudish keychain disable` clears it without removing any stored item. When absent or `false`, claudish performs no Keychain I/O at all.
 - **`profiles`**: Map of profile name to profile object. Each profile has:
   - **`name`**: Profile identifier (matches the map key).

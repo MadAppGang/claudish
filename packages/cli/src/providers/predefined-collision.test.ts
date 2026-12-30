@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setDiagOutput } from "../logger.js";
 import { getProviderFilterAliases } from "../model-selector.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import { PROVIDER_FILTER_ALIAS_EXTRA } from "./picker-alias-extra.js";
@@ -26,7 +27,6 @@ const ENV_KEYS = [...COLLISION_KEYS, KILL_SWITCH] as const;
 
 let savedEnv: Map<string, string | undefined>;
 let warnings: string[];
-let realError: typeof console.error;
 
 function config(name: string): ClaudishProfileConfig {
   return {
@@ -71,12 +71,11 @@ beforeEach(() => {
   __setPredefinedCatalogForTests(null);
 
   warnings = [];
-  realError = console.error;
-  console.error = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  setDiagOutput({ write: (line) => warnings.push(line), cleanup() {} });
 });
 
 afterEach(() => {
-  console.error = realError;
+  setDiagOutput(null);
   __setPredefinedCatalogForTests(null);
   __resetPredefinedStateForTests();
   clearRuntimeRegistry();

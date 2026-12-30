@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { changedEndpointResponse } from "../handlers/changed-endpoint-handler.js";
 import type { WireApi } from "./connection-wire.js";
 import {
   TryInTurnHandler,
@@ -77,6 +78,25 @@ test("returns last mismatch when all APIs fail", async () => {
   expect(response.status).toBe(405);
   expect(await response.text()).toBe("chat-completions");
   expect(h.calls).toEqual(["responses", "chat-completions"]);
+});
+test("stops at a changed endpoint, whose refusal reads like a mismatch", async () => {
+  const calls: WireApi[] = [];
+  const handler = new TryInTurnHandler(
+    "key",
+    "test data",
+    ["responses", "chat-completions"],
+    (api) => ({
+      async handle() {
+        calls.push(api);
+        return changedEndpointResponse("Endpoint together changed in the config.");
+      },
+      async shutdown() {},
+    })
+  );
+  const app = new Hono();
+  app.post("/", (c) => handler.handle(c, {}));
+  expect((await app.request("/", { method: "POST" })).status).toBe(400);
+  expect(calls).toEqual(["responses"]);
 });
 test.each(["responses", "chat-completions", "anthropic-messages", "gemini"] as const)(
   "API-only %s has no guessed decisions",

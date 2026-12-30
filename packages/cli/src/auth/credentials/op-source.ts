@@ -49,6 +49,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { activeGlobalConfigFile } from "../../config-override.js";
+import { customEndpointKeyEnvVar } from "../../providers/endpoint-key-env.js";
 import {
   readAllOnepasswordEnvironmentEntries,
   readAllOnepasswordImportEntries,
@@ -66,6 +67,7 @@ import {
   groupEntriesByAccount,
   parseOpSourceEntries,
 } from "../../providers/op-source-entry.js";
+import { getEndpointRegistrations } from "../../providers/runtime-providers.js";
 import { type SpanMeta, addSpanMeta, beginQueuedSpan, traceSpan } from "../../startup-trace.js";
 
 /**
@@ -967,22 +969,32 @@ interface CollectedImports {
 }
 
 /**
- * The env var names a custom endpoint's `op://` apiKey would resolve INTO.
+ * Each custom endpoint's key variable and the `op://` reference that fills it.
  *
- * Mirrors the derivation in step 2 of the resolve body exactly — a custom
- * endpoint named `my-vllm` supplies only `CUSTOM_MY_VLLM_KEY`, and nothing else.
- * Used to decide applicability, so the two must not drift.
+ * A registered endpoint answers with the reference it was registered with, and a
+ * bundled one has none: the config on disk may have been edited since, and its new
+ * reference belongs to another host. The disk answers only for a variable that no
+ * registered endpoint reads. Decides applicability as well as the resolution.
  */
-function customEndpointRefNames(cfg: SniffedConfig): string[] {
-  if (!cfg.customEndpoints || typeof cfg.customEndpoints !== "object") return [];
-  const names: string[] = [];
+function customEndpointRefs(cfg: SniffedConfig): Record<string, string> {
+  const refs: Record<string, string> = {};
+  const registered = new Set<string>();
+  for (const endpoint of getEndpointRegistrations().values()) {
+    for (const envVar of endpoint.keyEnvVars) registered.add(envVar);
+    const [envVar] = endpoint.keyEnvVars;
+    if (envVar && endpoint.keyReference) refs[envVar] = endpoint.keyReference;
+  }
+  if (!cfg.customEndpoints || typeof cfg.customEndpoints !== "object") return refs;
   for (const [name, raw] of Object.entries(cfg.customEndpoints)) {
     if (!raw || typeof raw !== "object") continue;
     const apiKey = (raw as { apiKey?: unknown }).apiKey;
+    // Use a plain op:// prefix check (NOT isOpReference, whose anchored regex
+    // rejects whitespace) — real 1Password item/section titles contain spaces.
     if (typeof apiKey !== "string" || !apiKey.startsWith("op://")) continue;
-    names.push(`CUSTOM_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY`);
+    const envVar = customEndpointKeyEnvVar(name);
+    if (!registered.has(envVar)) refs[envVar] = apiKey;
   }
-  return names;
+  return refs;
 }
 
 /** The actual resolution body (runs inside runOpExclusive). */
@@ -1050,7 +1062,7 @@ async function resolveOpKeyForEnvVarsInner(
   const sourcesCouldHoldWanted =
     collectFailed ||
     Object.keys(collected.opRefs).some((name) => wanted.has(name)) ||
-    customEndpointRefNames(cfg).some((name) => wanted.has(name)) ||
+    Object.keys(customEndpointRefs(cfg)).some((name) => wanted.has(name)) ||
     collected.globImports.length > 0 ||
     registeredEnvironmentEntries().length > 0;
 
@@ -1233,24 +1245,17 @@ async function resolveOpKeyForEnvVarsInner(
     }
 
     // 2. custom-endpoint op:// apiKeys → CUSTOM_<NAME>_KEY.
-    if (cfg.customEndpoints && typeof cfg.customEndpoints === "object") {
-      const customRefs: Record<string, string> = {};
-      for (const [name, raw] of Object.entries(cfg.customEndpoints)) {
-        if (!raw || typeof raw !== "object") continue;
-        const apiKey = (raw as { apiKey?: unknown }).apiKey;
-        // Use a plain op:// prefix check (NOT isOpReference, whose anchored regex
-        // rejects whitespace) — real 1Password item/section titles contain spaces.
-        if (typeof apiKey !== "string" || !apiKey.startsWith("op://")) continue;
-        const envVar = `CUSTOM_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY`;
-        if (wanted.has(envVar) && !(envVar in out)) customRefs[envVar] = apiKey;
-      }
-      if (Object.keys(customRefs).length > 0) {
-        const resolved = await withSdkRetry(
-          () => resolveSecrets(customRefs, { auth, sdkFactory: testSeams?.sdkFactory }),
-          "op:resolve-custom-endpoint-refs"
-        );
-        Object.assign(out, resolved);
-      }
+    const customRefs = Object.fromEntries(
+      Object.entries(customEndpointRefs(cfg)).filter(
+        ([envVar]) => wanted.has(envVar) && !(envVar in out)
+      )
+    );
+    if (Object.keys(customRefs).length > 0) {
+      const resolved = await withSdkRetry(
+        () => resolveSecrets(customRefs, { auth, sdkFactory: testSeams?.sdkFactory }),
+        "op:resolve-custom-endpoint-refs"
+      );
+      Object.assign(out, resolved);
     }
 
     // 3. 1Password Environments (config `onepasswordEnvironments[]` + `--op-env`).

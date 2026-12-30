@@ -7,8 +7,8 @@
  * second copy of the rule is how preflight once reported "drop or replace" for a model
  * whose later hop served (model-failures-2026-10-21.md, D6).
  *
- * The order is the runtime's, and it is the whole point. claudish's own recovery hold,
- * stream-failure and request-deadline markers stop the chain before anything else; a credential verdict
+ * The order is the runtime's, and it is the whole point. claudish's own endpoint-changed,
+ * recovery hold, stream-failure and request-deadline markers stop the chain before anything else; a credential verdict
  * holds unless it is a terminal one (a rejected key, on any hop); a rejected credential
  * answered without the verdict advances; then `isRetryableError`, whose FIRST statement
  * refuses claudish's connection verdict, so a network fault never walks a subscription
@@ -21,6 +21,7 @@ import { extractUpstreamStatus } from "./anthropic-error.js";
 import { authVerdict, isCredentialRejection } from "./auth-failure.js";
 import { hasQuotaExhaustionWording } from "./quota-exhaustion.js";
 import {
+  hasEndpointChangedMarker,
   hasRecoveryMarker,
   hasRequestDeadlineMarker,
   hasStreamFailureMarker,
@@ -40,6 +41,8 @@ export const UNHANDLED_ERROR_HEADER = "x-claudish-unhandled-error";
 
 /** Why a chain advanced or stopped at a failed hop. */
 export type HopFailureReason =
+  /** The endpoint's config entry changed (`x-claudish-endpoint-changed`): stop, verbatim. */
+  | "endpoint-changed"
   /** claudish's own recovery hold (`x-claudish-recovery`): stop, response verbatim. */
   | "recovery-hold"
   /** A stream that failed after a 200 (`x-claudish-stream-failure`): stop, verbatim. */
@@ -81,6 +84,7 @@ export function decideHopFailure(input: HopFailureInput): HopFailureDecision {
   if (input.kind === "thrown") return { action: "advance", reason: "thrown" };
   const { status, headers, body, name } = input;
 
+  if (hasEndpointChangedMarker(headers)) return { action: "stop", reason: "endpoint-changed" };
   if (hasRecoveryMarker(headers)) return { action: "stop", reason: "recovery-hold" };
   if (hasStreamFailureMarker(headers)) return { action: "stop", reason: "stream-failure" };
   if (hasRequestDeadlineMarker(headers)) return { action: "stop", reason: "request-deadline" };
@@ -157,6 +161,8 @@ export function isRetryableError(
   // predicate rather than either half is what stops chain-safety from being a
   // property of which arm happened to answer.
   if (isClaudishConnectionVerdict(headers)) return false;
+  // A changed endpoint's refusal names the endpoint, and a name may contain "quota".
+  if (hasEndpointChangedMarker(headers)) return false;
   // A stream that failed after a 200 is not a provider's verdict either; see
   // `STREAM_FAILURE_HEADER` in recovery-marker.ts. Above the wording match for
   // the same reason as the line above.

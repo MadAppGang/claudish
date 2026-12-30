@@ -19,6 +19,7 @@ import {
   recordKeychainHydratedVar,
 } from "../auth/credentials/keychain-source.js";
 import { invalidateOpResolutionCache } from "../auth/credentials/op-source.js";
+import { fillFromVault } from "../auth/credentials/vault-filled-vars.js";
 import { realValueFor } from "../env-placeholder.js";
 import { log } from "../logger.js";
 import {
@@ -1201,7 +1202,7 @@ export function App({ requestLogin }: AppProps = {}) {
             for (const [name, val] of Object.entries(vars)) {
               if (readAtUse.has(name)) continue;
               if (!process.env[name]) {
-                process.env[name] = val;
+                fillFromVault(name, val);
                 hydrated++;
               }
             }
@@ -1698,7 +1699,7 @@ export function App({ requestLogin }: AppProps = {}) {
                   // shell-exported value here is intended: the user just typed a
                   // replacement, and this only affects THIS process — their shell
                   // is untouched.
-                  process.env[envVar] = val;
+                  fillFromVault(envVar, val);
                   // Record the ORIGIN, or `x` will not know this env value came
                   // from the keychain and will leave the deleted secret live in
                   // process.env — still inherited by children, still

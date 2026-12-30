@@ -110,6 +110,7 @@ import { getCodexModelInfo } from "../providers/codex-models-discovery.js";
 import { CODEX_SERVICE_TIER_POINTER, decideCodexSpeed } from "../providers/codex-service-tier.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { WireHeader } from "../providers/connection-wire.js";
+import { EndpointChangedError, changedEndpointRefusal } from "../providers/endpoint-change.js";
 import { CUSTOM_URL_PROVIDER, hasProviderPrefix } from "../providers/model-parser.js";
 import { describeSiblingKeys, getProviderByName } from "../providers/provider-definitions.js";
 import { isTerminal429 } from "../providers/transport/openai.js";
@@ -149,6 +150,7 @@ import type { StatsEvent } from "../stats-otlp.js";
 import { recordStats } from "../stats.js";
 import { classifyError, reportError } from "../telemetry.js";
 import { transformOpenAIToClaude } from "../transform.js";
+import { changedEndpointResponse } from "./changed-endpoint-handler.js";
 import {
   buildSurfacedErrorMessage,
   ensureAnthropicErrorFormat,
@@ -1479,6 +1481,11 @@ export class ComposedHandler implements ModelHandler {
       log(`[WebSearch] refused for ${this.targetModel} (${this.provider.name}): no upstream call`);
       return webSearchRefusalResponse(this.bareModelName);
     }
+    const changed = this.endpointChange();
+    if (changed) {
+      this.pendingFallbackMeta = undefined;
+      return changedEndpointResponse(changed);
+    }
     const signing: { headers?: Record<string, string> } = {};
     const ledger: LedgerDraft = {
       requestId: "",
@@ -1493,11 +1500,32 @@ export class ComposedHandler implements ModelHandler {
       response = await this.handleSigned(c, payload, signing, ledger);
     } catch (err) {
       this.finalizeLedger(ledger, "error");
+      // The entry changed while this request ran, and a send was stopped
+      // (`assertEndpointUnchanged` below). A throw would advance a routing chain.
+      const late = this.endpointChange();
+      if (late) return changedEndpointResponse(late);
       throw err;
     }
+    const late = response.ok ? null : this.endpointChange();
+    if (late) response = changedEndpointResponse(late);
     response = this.settleLedger(response, ledger);
     if (!signing.headers || !this.provider.signingCredential) return response;
     return withSignerHeader(response, this.provider.signingCredential(signing.headers));
+  }
+
+  /**
+   * Asked on every request and again right before each send, because a cached
+   * handler, a routing chain and an advisor panel all end here. The connection
+   * names the endpoint: a transport may carry the name of its kind (`litellm`).
+   */
+  endpointChange(): string | null {
+    return changedEndpointRefusal(this.options.connection?.provider ?? this.provider.name);
+  }
+
+  /** Throws when this handler's endpoint changed, so nothing is signed or sent. */
+  private assertEndpointUnchanged(): void {
+    const refusal = this.endpointChange();
+    if (refusal) throw new EndpointChangedError(refusal);
   }
 
   /**
@@ -2530,6 +2558,7 @@ export class ComposedHandler implements ModelHandler {
       // loses the conversation identity a transport puts in a header (OpenCode
       // Zen's `x-opencode-session`); dropping the binding signs with the
       // transport's legacy state rather than this request's artifact.
+      this.assertEndpointUnchanged();
       const fetched = await this.provider.getHeaders(payload, b);
       mergeWireHeaders(fetched, wireHeaders);
       addSigningSecrets(c, credentialValuesFromRequest(fetched, this.signedEndpoint(b)));
@@ -2789,6 +2818,10 @@ export class ComposedHandler implements ModelHandler {
       );
       const fetchCurrent = () => {
         if (callSignal?.aborted) return Promise.reject(callAbortError());
+        // The last moment before the bytes leave: the key read or the queue may
+        // have taken seconds.
+        const refusal = this.endpointChange();
+        if (refusal) return Promise.reject(new EndpointChangedError(refusal));
         const send = this.provider.fetch
           ? (url: string, init: RequestInit) => this.provider.fetch!(url, init)
           : fetch;
@@ -4129,7 +4162,11 @@ export class ComposedHandler implements ModelHandler {
             contentType: s?.contentType ?? "application/json",
           };
         },
-        getRequestInit: () => (this.provider.getRequestInit?.() || {}) as Record<string, unknown>,
+        // Read as the leg's fetch is built, so it is the last check before a send.
+        getRequestInit: () => {
+          this.assertEndpointUnchanged();
+          return (this.provider.getRequestInit?.() || {}) as Record<string, unknown>;
+        },
         enqueueRequest: this.provider.enqueueRequest
           ? (fn, o) => this.provider.enqueueRequest!(fn, { ...o, request: transportRequest })
           : undefined,

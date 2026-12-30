@@ -95,8 +95,9 @@ every file it discovers from it and from `ci-test-times.json`:
   the 2 s rule would move to weekly: the credential-file reload tests (credential-file,
   grok-oauth.reload, kimi-oauth.reload, devin-credentials.reload), the Codex pool request-path
   tests, which hold the `requireOAuth` latch and are three files over one child-process harness
-  (`composed-handler-accounts-2a-sites`, 19 s; `-reauth`, 21 s; `-rotation`, 18 s), and the
-  metered-hop guard (`v14-merge-fixes`). A file inside a slow category is refused there: its
+  (`composed-handler-accounts-2a-sites`, 19 s; `-reauth`, 21 s; `-rotation`, 18 s), the
+  metered-hop guard (`v14-merge-fixes`), and the endpoint host-and-key guard
+  (`user-endpoint-route`). A file inside a slow category is refused there: its
   category's essential list decides it.
 - **Any other file** is essential unless `ci-test-times.json` measures it at `heavySeconds`
   (**2 s**) or more. A file the table has not measured is essential. On the timing

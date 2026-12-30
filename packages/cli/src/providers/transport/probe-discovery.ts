@@ -584,8 +584,13 @@ export async function discoverViaOpenAIModels(
      * `401 {"error":{"message":"API key required"}}` to an unauthenticated list.
      */
     hasApiKey?: boolean;
+    /** Why the request must not be sent now, or null. Asked right before the send. */
+    refusal?: () => string | null;
   }
 ): Promise<DiscoveryOutcome> {
+  // Never cached: the refusal can end.
+  const refusal = cacheKey.refusal?.();
+  if (refusal) return { model: null, reason: refusal };
   const cached = cacheGet(cacheKey.key, cacheKey.exclude);
   if (cached !== undefined) return cached;
 

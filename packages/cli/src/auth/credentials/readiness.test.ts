@@ -530,6 +530,58 @@ describe("macOS Keychain: failure vs absence", () => {
   });
 });
 
+describe("a provider that must not sign now", () => {
+  const REFUSAL = "Endpoint test changed in the config.";
+  const changed = () =>
+    new ApiKeyCredentialProvider({
+      catalogName: `readiness-${ENV_VAR}`,
+      envVar: ENV_VAR,
+      refusal: () => REFUSAL,
+    });
+  const present: ReadinessResult = { readiness: "present", detail: REFUSAL };
+
+  it("is absent when no source could hold a key for it", async () => {
+    expect(await changed().describeReadiness()).toEqual({ readiness: "absent" });
+    enableKeychain();
+    runImpl = () => runResult(0, "");
+    expect(await changed().describeReadiness()).toEqual({ readiness: "absent" });
+  });
+
+  it("stays present while the keychain lists its key, or cannot be listed", async () => {
+    enableKeychain();
+    runImpl = () => runResult(0, REAL_DUMP_BLOCK);
+    expect(await changed().describeReadiness()).toEqual(present);
+
+    enableKeychain();
+    runImpl = () => runResult(1, "", LOCKED_STDERR);
+    expect(await changed().describeReadiness()).toEqual(present);
+    // Presence is asked. No value is read.
+    expect(runCalls.every((args) => args[0] === "dump-keychain")).toBe(true);
+  });
+
+  it("stays present while a 1Password source exists, and does not ask it", async () => {
+    enableOp(async () => {
+      throw new Error("the vault must not be asked");
+    });
+    expect(await changed().describeReadiness()).toEqual(present);
+  });
+
+  it("stays present once a key was resolved, also after the key and the memo are gone", async () => {
+    let refusal: string | null = null;
+    const provider = new ApiKeyCredentialProvider({
+      catalogName: `readiness-${ENV_VAR}`,
+      envVar: ENV_VAR,
+      refusal: () => refusal,
+    });
+    process.env[ENV_VAR] = "sk-from-the-shell";
+    await provider.getRequestAuth({ model: "" });
+    delete process.env[ENV_VAR];
+    provider.invalidate();
+    refusal = REFUSAL;
+    expect(await provider.describeReadiness()).toEqual(present);
+  });
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 3. 1Password — `onAuthFailure: "skip"` must skip the EXCEPTION, not the REASON
 // ═══════════════════════════════════════════════════════════════════════════

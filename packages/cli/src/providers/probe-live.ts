@@ -23,6 +23,7 @@ import {
   hasModelUnsupportedWording,
 } from "../handlers/shared/model-unsupported.js";
 import { hasPlanLimitWording } from "../handlers/shared/quota-exhaustion.js";
+import { hasEndpointChangedMarker } from "../handlers/shared/recovery-marker.js";
 import { PROBE_HOP_ORIGIN_HEADER } from "./probe-hop-origin.js";
 
 export type ProbeState =
@@ -322,6 +323,16 @@ export async function probeLink(
     // the first 500 characters are what the probe shows.
     const fullBody = await readBodyText(response);
     const body = fullBody.slice(0, DISPLAY_BODY_CHARS);
+    // Decided by the marker: the text carries a name the wording rules could match.
+    if (hasEndpointChangedMarker(response.headers)) {
+      return {
+        state: "error",
+        latencyMs: ttfbMs,
+        httpStatus: response.status,
+        errorMessage: extractErrorMessage(body),
+        ...chainDecisionOf(response, fullBody, link.provider),
+      };
+    }
     return annotateOAuthHint(
       // A request that was signed and then failed still names its signer.
       {

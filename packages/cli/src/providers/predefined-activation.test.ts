@@ -19,9 +19,18 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setDiagOutput } from "../logger.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
+import {
+  ensureEndpointsRegistered,
+  invalidateEndpointRegistration,
+} from "./endpoint-registration.js";
 import type { PredefinedEndpoint } from "./predefined-endpoint-schema.js";
-import { __resetPredefinedStateForTests, loadPredefinedEndpoints } from "./predefined-endpoints.js";
+import {
+  __resetPredefinedStateForTests,
+  __setPredefinedCatalogForTests,
+  loadPredefinedEndpoints,
+} from "./predefined-endpoints.js";
 import { clearRuntimeRegistry, getRuntimeProviders } from "./runtime-providers.js";
 
 const ENV_VAR = "PREDEF_ACTIVATION_TEST_KEY";
@@ -39,24 +48,22 @@ const ROW: PredefinedEndpoint = {
 const CATALOG: readonly PredefinedEndpoint[] = [ROW];
 
 let warnings: string[];
-let realError: typeof console.error;
 
 beforeEach(() => {
   clearRuntimeRegistry();
   __resetPredefinedStateForTests();
   process.env[ENV_VAR] = "sk-test-key";
   warnings = [];
-  realError = console.error;
-  console.error = (...args: unknown[]) => {
-    warnings.push(args.map(String).join(" "));
-  };
+  setDiagOutput({ write: (line) => warnings.push(line), cleanup() {} });
 });
 
 afterEach(() => {
-  console.error = realError;
+  setDiagOutput(null);
   delete process.env[ENV_VAR];
   clearRuntimeRegistry();
+  __setPredefinedCatalogForTests(null);
   __resetPredefinedStateForTests();
+  invalidateEndpointRegistration();
 });
 
 const cfg = (over: Partial<ClaudishProfileConfig> = {}) => over as ClaudishProfileConfig;
@@ -120,16 +127,22 @@ describe("disabling mid-process warns and states the restart requirement", () =>
   test("a user customEndpoints entry appearing after a registration", () => {
     loadPredefinedEndpoints(cfg(), { catalog: CATALOG });
     warnings = [];
-    loadPredefinedEndpoints(
-      cfg({
+    __setPredefinedCatalogForTests(CATALOG);
+    ensureEndpointsRegistered({
+      config: cfg({
         customEndpoints: {
           [ROW.name]: { kind: "simple", url: "https://x.example", format: "openai", apiKey: "k" },
         },
       } as unknown as Partial<ClaudishProfileConfig>),
-      { catalog: CATALOG }
+      force: true,
+    });
+    // Refused, so the "stays registered" warning would be wrong for it.
+    expect(stale()).toEqual([]);
+    expect(warnings).toContain(
+      `Endpoint ${ROW.name} changed in the config. Restart claudish to use it.`
     );
-    expect(stale()).toHaveLength(1);
-    expect(stale()[0]).toContain("replaced by customEndpoints");
+    // The bundled definition is not replaced by the user's.
+    expect(getRuntimeProviders().get(ROW.name)?.baseUrl).toBe(ROW.baseUrl);
   });
 
   test("the warning is emitted ONCE, not on every re-evaluation", () => {

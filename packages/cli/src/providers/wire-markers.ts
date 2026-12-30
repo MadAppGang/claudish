@@ -41,6 +41,10 @@ export class WireMarkerHandler implements ModelHandler {
     return wireMarkerContext.run(this.markers, () => this.inner.handle(c, payload));
   }
 
+  endpointChange(): string | null {
+    return this.inner.endpointChange?.() ?? null;
+  }
+
   shutdown(): Promise<void> {
     return this.inner.shutdown();
   }

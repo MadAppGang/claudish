@@ -55,12 +55,15 @@ import { join } from "node:path";
 import { realValue, realValueFor } from "../../env-placeholder.js";
 import { maskCredential } from "../../logger.js";
 import { getApiKey } from "../../profile-config.js";
+import { EndpointChangedError } from "../../providers/endpoint-change.js";
 import { isOpHydratedVar } from "../../providers/onepassword.js";
+import { getEndpointRegistrations } from "../../providers/runtime-providers.js";
 import { keySourcesSearched } from "./key-sources.js";
 import {
   hasKeychainSource,
   isKeychainHydratedVar,
   keychainHasAnyOf,
+  keychainMayHoldAnyOf,
   recordKeychainHydratedVar,
   resolveKeychainKeyForEnvVars,
 } from "./keychain-source.js";
@@ -76,6 +79,7 @@ import type {
   RequestAuthContext,
   UseResolution,
 } from "./types.js";
+import { fillFromVault } from "./vault-filled-vars.js";
 
 export type { KeyOrigin, KeySource, OutrankingSource, UseResolution } from "./types.js";
 
@@ -140,6 +144,15 @@ export interface ApiKeyDescriptor {
    * `resolveForUse` is called.
    */
   readAtUse?: true;
+  /**
+   * Why this provider must not sign now, or null: an endpoint whose config entry
+   * changed. While it answers a text, no key is read. Readiness then reports
+   * `present`, because a hop that read as uncredentialed would be dropped from its
+   * routing chain and the request would move to the next provider unannounced. The
+   * exception is a provider that certainly never had a key: it was no hop before the
+   * change either (`certainlyKeyless`).
+   */
+  refusal?: () => string | null;
 }
 
 /**
@@ -179,6 +192,7 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
   private readonly oauthFallback?: string;
   private readonly declaredKey?: () => string | undefined;
   private readonly readAtUse: boolean;
+  private readonly refusal: () => string | null;
   /** Origin of the last key resolved (never the key): read by `describeOrigin`. */
   private lastOrigin: KeyOrigin | undefined;
   /**
@@ -187,6 +201,9 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
    * replacement takes effect at once without being written into `process.env`.
    */
   private replacement: { key: string; source: KeySource } | undefined;
+
+  /** Whether a key was ever resolved here. `invalidate()` keeps it. */
+  private heldKey = false;
 
   /** Memoized resolved key ("" = resolved-and-empty). undefined = not yet resolved. */
   private cachedKey: string | undefined;
@@ -210,6 +227,7 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
     this.oauthFallback = descriptor.oauthFallback;
     this.declaredKey = descriptor.declaredKey;
     this.readAtUse = descriptor.readAtUse === true;
+    this.refusal = descriptor.refusal ?? (() => null);
   }
 
   /**
@@ -227,6 +245,7 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
   /** Remember where a resolved key came from, masked. Returns the resolution. */
   private settle(key: string, source: KeySource): KeyResolution {
     this.cachedKey = key;
+    this.heldKey = true;
     this.lastOrigin = this.originOf(key, source);
     return { key, source };
   }
@@ -326,7 +345,7 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
           // nothing — the same contract the op step below honours. A read-at-use
           // provider keeps the value to itself (see `ApiKeyDescriptor.readAtUse`).
           if (!this.readAtUse) {
-            process.env[this.envVar] = kc.value;
+            fillFromVault(this.envVar, kc.value);
             recordKeychainHydratedVar(this.envVar);
           }
           return this.settle(kc.value, "macOS Keychain");
@@ -361,7 +380,7 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
         if (value) {
           // Write-through mirror: child processes inherit this, no re-resolve.
           // Not for a read-at-use provider.
-          if (!this.readAtUse) process.env[this.envVar] = value;
+          if (!this.readAtUse) fillFromVault(this.envVar, value);
           return this.settle(value, "1Password");
         }
         // op source EXISTS but resolution came back empty — this can be a
@@ -402,6 +421,12 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
    * going to ask them.
    */
   async describeReadiness(opts?: { allowOpPrompt?: boolean }): Promise<ReadinessResult> {
+    const refusal = this.refusal();
+    if (refusal) {
+      return this.certainlyKeyless()
+        ? { readiness: "absent" }
+        : { readiness: "present", detail: refusal };
+    }
     // A provider that takes no credential is always available. Checked FIRST and
     // before any resolution, because there is nothing to resolve: reaching the
     // env/config/oauth/1Password chain for it would be pure cost, and on the
@@ -428,6 +453,24 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
     // which is the ordinary state of every provider the user has not set up,
     // and must stay `absent`.
     return failure ? { readiness: "failed", detail: failure } : { readiness: "absent" };
+  }
+
+  /**
+   * Whether this provider had no key, as far as can be told without reading a vault:
+   * none was ever resolved here, no local or declared one exists, and no vault could
+   * hold one. Any doubt answers false.
+   */
+  private certainlyKeyless(): boolean {
+    return (
+      this.authScheme !== "none" &&
+      !this.replacement &&
+      !this.heldKey &&
+      !this.resolveFromEnvConfig() &&
+      !this.hasOauthFallbackFile() &&
+      !keychainMayHoldAnyOf([this.envVar, ...this.aliases]) &&
+      !getEndpointRegistrations().get(this.catalogName)?.keyReference &&
+      !hasOpSources()
+    );
   }
 
   async isAvailable(opts?: { allowOpPrompt?: boolean }): Promise<boolean> {
@@ -493,6 +536,8 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
    */
   async resolveForUse(opts?: { allowOpPrompt?: boolean }): Promise<UseResolution> {
     if (this.authScheme === "none") return { state: "absent", searched: keySourcesSearched() };
+    const refusal = this.refusal();
+    if (refusal) return { state: "failed", reason: refusal };
     const { key, failure, source } = await this.resolveKeyDetailed(opts);
     if (key) return { state: "present", key, source: source ?? this.localSource() };
     if (failure) return { state: "failed", reason: failure };
@@ -510,12 +555,19 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
    * takes no credential has no account to bind a list to.
    */
   async accountIdentity(opts?: { allowOpPrompt?: boolean }): Promise<string | undefined> {
-    if (this.authScheme === "none") return undefined;
+    if (this.authScheme === "none" || this.refusal()) return undefined;
     const key = await this.resolveKey({ allowOpPrompt: opts?.allowOpPrompt ?? false });
     return key ? `key:${key}` : undefined;
   }
 
+  /** Throws {@link EndpointChangedError} while the endpoint must not be signed for. */
+  private assertMaySign(): void {
+    const refusal = this.refusal();
+    if (refusal) throw new EndpointChangedError(refusal);
+  }
+
   async getRequestAuth(ctx: RequestAuthContext): Promise<RequestAuth> {
+    this.assertMaySign();
     // No credential expected → send the static headers and nothing else. Returns
     // before any resolution for the same reason isAvailable does.
     //
@@ -537,6 +589,8 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
     // that genuinely needs no credential says so with `authScheme: "none"`,
     // which returned above.
     const key = await this.resolveKey({ allowOpPrompt: ctx.allowOpPrompt });
+    // A vault read can take seconds, and the entry can change meanwhile.
+    this.assertMaySign();
     let headers: Record<string, string>;
     if (this.authScheme === "x-api-key") {
       headers = { "x-api-key": key, ...this.staticHeaders };
@@ -547,9 +601,10 @@ export class ApiKeyCredentialProvider implements CredentialProvider {
     }
     // Stamped on EVERY return of this branch, including the keyless one above
     // (`headers = {...staticHeaders}` — an artifact with no Authorization at all).
-    // That is the point: this method never returns null and never throws, so
-    // "something came back" says nothing about which arm won. Only this marker
-    // does. See CompositeCredentialProvider.getRequestAuth and
+    // That is the point: this method never returns null, and it throws only
+    // EndpointChangedError, for an endpoint whose config entry changed. So
+    // "something came back" says nothing about which credential signed. Only this
+    // marker does. See CompositeCredentialProvider.getRequestAuth and
     // OpenAICodexTransport.signRequest.
     return { arm: "api-key", headers };
   }

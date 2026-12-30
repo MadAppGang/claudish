@@ -23,6 +23,7 @@ import {
 } from "./handlers/advisor-panel-gateway.js";
 import { shutdownAdvisorChains } from "./handlers/advisor-route-plan.js";
 import { bundledTaggedCache } from "./handlers/bundled-tagged-cache.js";
+import { changedEndpointResponse } from "./handlers/changed-endpoint-handler.js";
 import {
   type ClaudeApiMeter,
   claudeApiContextWindow,
@@ -70,6 +71,7 @@ import {
   resolveTargetForCatalog,
   warmCatalog,
 } from "./providers/catalog-client.js";
+import { changedEndpointRefusal, setRestartProgram } from "./providers/endpoint-change.js";
 import { getEndpointUnavailableReason } from "./providers/endpoint-diagnostics.js";
 import {
   ensureEndpointsRegistered,
@@ -392,9 +394,14 @@ export async function createProxyServer(
   modelMap?: { opus?: string; sonnet?: string; haiku?: string; subagent?: string },
   options: ProxyServerOptions = {}
 ): Promise<ProxyServer> {
+  // Said before anything registers, so a refusal names the program to restart.
+  if (options.hostMode === "mcp") setRestartProgram("Claude Code");
+
   // Load user-declared custom endpoints from ~/.claudish/config.json and
   // register them in the runtime provider registry so they appear in lookups
-  // and handler creation. Runs once per proxy lifetime; idempotent.
+  // and handler creation. Runs once per proxy lifetime. A name an earlier proxy
+  // of this process registered keeps that registration: if its entry changed
+  // since, both proxies refuse it (`providers/endpoint-change.ts`).
   try {
     // ONE config read for both halves. The bundled catalog's suppression set is
     // `Object.keys(config.customEndpoints)`, so if the two halves ever read
@@ -883,6 +890,14 @@ export async function createProxyServer(
           parsed.model,
           parsed.provider
         ).target;
+        // A changed endpoint stops the chain, unless it never had a key: then it was
+        // no hop before the change, and it is none now.
+        if (
+          changedEndpointRefusal(parsed.provider) &&
+          !(await credentials.isAvailable(parsed.provider))
+        ) {
+          continue;
+        }
         const handler =
           parsed.provider === "openrouter"
             ? getOpenRouterHandler(resolvedSpec, invocationMode, !pinnedHopOrigin)
@@ -1358,6 +1373,8 @@ export async function createProxyServer(
   app.get("/v1/probe-discover", async (c) => {
     const provider = c.req.query("provider");
     if (!provider) return c.json({ error: "missing provider query" }, 400);
+    const changed = changedEndpointRefusal(provider);
+    if (changed) return c.json({ provider, model: null, reason: changed });
     // Optional exclude list — TUI's probe loop passes models that already
     // failed so discovery returns the next candidate. Format: comma-separated.
     const excludeQuery = c.req.query("exclude") ?? "";
@@ -1423,6 +1440,8 @@ export async function createProxyServer(
       const resolved: { nativeModel?: string; signing?: NativeSigning } = {};
       const handler = await getHandlerForRequest(body.model, requestProbeHopOrigin(c), resolved);
       if (resolved.nativeModel) body.model = resolved.nativeModel;
+      const changed = handler.endpointChange?.();
+      if (changed) return changedEndpointResponse(changed);
 
       // If native, we just forward. OpenRouter needs estimation.
       if (handler instanceof NativeHandler) {

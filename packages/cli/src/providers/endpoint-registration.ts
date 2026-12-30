@@ -36,16 +36,15 @@
  * before/after-hydration window that path exists to close. Hence
  * `{ force: true }` / `invalidateEndpointRegistration()`.
  *
- * Re-evaluation only ADDS: the runtime registry has no removal, so a row that
- * has since been disabled stays registered for the life of the process. That is
- * the right trade — the alternative is a de-registration path whose only
- * consumer is a config edit made mid-session, and a PARTIAL removal (definition
- * gone, credential registration and any cached handler still live) is worse
- * than a stale provider because it half-exists. The cost is paid in a warning
- * instead: `loadPredefinedEndpoints` names any row that was registered earlier
- * in this process and is no longer eligible, and says a restart is required.
- * Silence there was the actual defect — "I turned it off and it kept
- * answering" reads as a bug, not as a documented limit.
+ * Re-evaluation only ADDS names. A name that is registered keeps its host and its
+ * signing: handlers, chains and models lists hold what they built from it, so a
+ * replacement could pair one host with the key of another. Two cases follow.
+ *
+ * - The user's entry changed, went away, or now replaces a bundled endpoint:
+ *   the name is marked changed and every request to it is refused
+ *   (`endpoint-change.ts`). Neither the old host nor the new one is called.
+ * - A bundled row is no longer eligible (disabled, no key): it stays registered,
+ *   and `loadPredefinedEndpoints` says that a restart applies the change.
  *
  * ── SCOPE: both halves, and why they had to converge ───────────────────────
  *
@@ -82,6 +81,7 @@
 import { logStderr } from "../logger.js";
 import { type ClaudishProfileConfig, loadConfig, loadLocalConfig } from "../profile-config.js";
 import { type LoadResult, loadCustomEndpoints } from "./custom-endpoints-loader.js";
+import { markChangedEndpoints } from "./endpoint-change.js";
 import { loadPredefinedEndpoints } from "./predefined-endpoints.js";
 
 let registered = false;
@@ -165,6 +165,10 @@ export function ensureEndpointsRegistered(opts: EnsureEndpointsOptions = {}): vo
   // delete a provider the user configured by hand. That is a strictly worse
   // failure than the one being fixed, and it would be invisible.
   //
+  // Before either half, so a new name cannot take the key variable of an endpoint
+  // that is gone from the config.
+  markChangedEndpoints(config.customEndpoints);
+
   // Bundled first, user second. See ORDER IS LOAD-BEARING above.
   try {
     loadPredefinedEndpoints(config);

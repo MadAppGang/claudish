@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setDiagOutput } from "../logger.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import { __resetEndpointDiagnosticsForTests } from "./endpoint-diagnostics.js";
 import {
@@ -32,7 +33,6 @@ const ORDER_ROW: PredefinedEndpoint = {
 const ORDER_CUSTOM_URL = "https://custom.order-vendor.example/v1";
 
 let savedEnv: Map<string, string | undefined>;
-let realError: typeof console.error;
 
 function config(customEndpoints?: Record<string, unknown>): ClaudishProfileConfig {
   return {
@@ -56,7 +56,6 @@ beforeEach(() => {
   savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
   for (const key of ENV_KEYS) delete process.env[key];
 
-  realError = console.error;
   clearRuntimeRegistry();
   __resetEndpointDiagnosticsForTests();
   __resetPredefinedStateForTests();
@@ -65,7 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  console.error = realError;
+  setDiagOutput(null);
   invalidateEndpointRegistration();
   __setPredefinedCatalogForTests(null);
   __resetPredefinedStateForTests();
@@ -100,7 +99,7 @@ describe("endpoint registration", () => {
     });
 
     const messages: string[] = [];
-    console.error = (...args: unknown[]) => messages.push(args.map(String).join(" "));
+    setDiagOutput({ write: (line) => messages.push(line), cleanup() {} });
 
     // Pin the exact suppression reason as well as the externally observable
     // warning branch exercised by ensureEndpointsRegistered below.

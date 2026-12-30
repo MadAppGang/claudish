@@ -38,6 +38,7 @@ import {
 } from "../../providers/keychain.js";
 import { readAtUseKeyEnvVars } from "../../providers/provider-definitions.js";
 import { resolveLocalApiKey } from "./local-api-key.js";
+import { fillFromVault } from "./vault-filled-vars.js";
 
 /**
  * Warn ONCE per process per distinct message.
@@ -276,11 +277,25 @@ export async function hydrateKeychainIntoEnv(): Promise<number> {
     // another source may have filled it while we awaited, and config still
     // outranks us.
     if (!value || resolveLocalApiKey({ envVar: name })) continue;
-    process.env[name] = value;
+    fillFromVault(name, value);
     recordKeychainHydratedVar(name);
     hydrated++;
   }
   return hydrated;
+}
+
+/**
+ * Whether the keychain holds one of `names` or could not be asked. Reads no value.
+ * For a caller that may act only on a certain "no": {@link keychainHasAnyOf} answers
+ * false for a keychain it could not list.
+ */
+export function keychainMayHoldAnyOf(names: Iterable<string>): boolean {
+  if (!hasKeychainSource()) return false;
+  try {
+    return enumerateKeychainVars().failed || keychainHasAnyOf(names);
+  } catch {
+    return true;
+  }
 }
 
 /**

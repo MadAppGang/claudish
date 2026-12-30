@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setDiagOutput } from "../logger.js";
 import { buildProviderChoices, getProviderFilterAliases } from "../model-selector.js";
 import type { ClaudishProfileConfig } from "../profile-config.js";
 import type { PredefinedEndpoint } from "./predefined-endpoint-schema.js";
@@ -34,7 +35,6 @@ const ROW: PredefinedEndpoint = {
 
 let savedEnv: Map<string, string | undefined>;
 let warnings: string[];
-let realError: typeof console.error;
 
 function config(overrides: Partial<ClaudishProfileConfig> = {}): ClaudishProfileConfig {
   return {
@@ -74,12 +74,11 @@ beforeEach(() => {
   __setPredefinedCatalogForTests([ROW]);
 
   warnings = [];
-  realError = console.error;
-  console.error = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  setDiagOutput({ write: (line) => warnings.push(line), cleanup() {} });
 });
 
 afterEach(() => {
-  console.error = realError;
+  setDiagOutput(null);
   __setPredefinedCatalogForTests(null);
   __resetPredefinedStateForTests();
   clearRuntimeRegistry();

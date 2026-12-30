@@ -185,10 +185,7 @@ endpoint. The models list went to the public host the same way.
 `catalogRouteMatchesProvider` and `routingProvidersForRoute` apply it, so every reader that asks
 about a provider gets the rule. It is read on each call.
 
-This covers a process that starts with the entry in its config. A running process keeps the request
-handlers it built before the entry was added, so they still call the bundled endpoint's host. A
-handler that is being built during the change can pair the bundled endpoint's key with the user's
-URL. Restart claudish after you add, change or remove such an entry.
+A name keeps its first registration for the life of the process. See the next section.
 
 Some reads keep the plain tables, because their argument is not a provider from the config:
 
@@ -205,3 +202,54 @@ own `apiKey` uses that key, because the user asked for it.
 
 `user-endpoint-route.test.ts` checks this for every bound name a user entry can take, derived from
 the tables, with a local server as the user's host and every other host refused.
+
+## An endpoint that changes while claudish runs is refused
+
+Handlers, routing chains, advisor panels and models lists hold what they built from an endpoint. If
+a running process replaced the endpoint, one of them could pair the old host with the new key. So a
+name has one registration per process (`endpoint-change.ts`), and a later registration never replaces
+it.
+
+| Edit in the config | What the running process does |
+|---|---|
+| A new name | Registers it. It works at once. |
+| Another display name, description or models list | Applies it. |
+| The same URL and key written another way: host case, default port, trailing slash, spaces around the key | Keeps serving. |
+| A new value in the same variable or vault item | Keeps signing. The value is read as before. |
+| Another base URL, path, API format, auth scheme, key source, or a header's name, spelling or value | Refuses the name. |
+| The entry removed, invalid, or renamed by case only | Refuses the name. |
+| A new entry over a bundled endpoint, whatever its case | Refuses the name. |
+| A file that cannot be parsed | Changes nothing. A file that does not exist counts as an empty config. |
+
+`modelPrefix`, `streamFormat` and the other `wire` fields are not compared, so a handler that exists
+keeps the old value until a restart.
+
+The base URL and the path are compared as two facts, because the LiteLLM transport ignores `apiPath`.
+The key source is the literal key, the variable name or the `op://` reference. These facts are kept as
+a salted hash, so no key is stored for the comparison.
+
+The refusal is a 400: `Endpoint together changed in the config. Restart claudish to use it.` In the MCP
+server it says `Restart Claude Code`, because Claude Code starts that server. `createProxyServer` knows
+it from `hostMode: "mcp"`.
+
+- **When an edit is seen.** The config is compared when a proxy starts and when the settings screen
+  refreshes. Nothing watches the file. Until then the old registration is used as a whole, with its own
+  host and its own key.
+- **Where it is refused.** `ComposedHandler` asks at the start of a request, before it signs and
+  again right before each send. The credential provider refuses before and after a key read. Handler
+  building, models list discovery, `/v1/probe-discover` and `count_tokens` ask too.
+- **A routing chain stops.** The answer carries `x-claudish-endpoint-changed`, and `hop-decision.ts`
+  reads that marker before any wording. The next hop could bill another account, so the prompt does not
+  move on. A changed endpoint that certainly never had a key is the exception: it was
+  no hop before the change, so it is none after it. `describeReadiness` decides this without reading a
+  vault, and any doubt counts as a key.
+- **A child process.** A key read from a vault is written into `process.env`, and children inherit it.
+  In a child that variable comes ahead of the entry's own key. So `isStrippedFromChildEnv` withholds a
+  variable claudish filled itself when its endpoint no longer matches the config file at the spawn. A
+  variable the user exported is passed on.
+- **When it ends.** Put the entry back as it was, or restart. While a name is refused, each request
+  reads the config file again. A file that cannot be read does not end the refusal.
+- **A key on disk does not sign for a registered endpoint.** `op-source.ts` resolves the `op://`
+  reference the endpoint was registered with, not the one now in the file.
+- **A new name can be held back.** `my.api` and `my-api` read the same key variable. If one of them
+  changed, the other is not registered until a restart.

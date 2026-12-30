@@ -534,6 +534,7 @@ describe("no rendered notice interpolates `undefined`", () => {
     malformed: true,
     incomplete: true,
     "empty-models-catalog": true,
+    "endpoint-changed": true,
   };
   const KINDS = Object.keys(EVERY_KIND) as DiscoveryFailureKind[];
 

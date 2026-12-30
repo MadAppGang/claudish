@@ -245,10 +245,11 @@ async function applyOpImport(): Promise<void> {
   // tokens from process.argv and fall through to the normal dispatch.
   try {
     const { resolveGlobImport, recordOpHydratedVars } = await import("./providers/onepassword.js");
+    const { fillFromVault } = await import("./auth/credentials/vault-filled-vars.js");
     const auth = await resolveExplicitFlagAuth();
     const resolved = await resolveGlobImport(glob, { auth });
     for (const [key, value] of Object.entries(resolved)) {
-      process.env[key] = value;
+      fillFromVault(key, value);
     }
     recordOpHydratedVars(Object.keys(resolved));
   } catch (err) {

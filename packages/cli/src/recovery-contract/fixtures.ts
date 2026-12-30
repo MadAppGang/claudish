@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setConfigFileOverride } from "../config-override.js";
+import { clearRuntimeRegistry } from "../providers/runtime-providers.js";
 import { createProxyServer } from "../proxy-server.js";
 import type { ProxyServer } from "../types.js";
 
@@ -505,6 +506,9 @@ export async function startProxy(
       } finally {
         setConfigFileOverride(null);
         restoreCatalogWarm();
+        // Each proxy stands for its own process, and a process keeps the first
+        // registration of an endpoint name.
+        clearRuntimeRegistry();
         rmSync(dir, { recursive: true, force: true });
       }
     },

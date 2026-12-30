@@ -1,203 +1,43 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProxyServer } from "../../types.js";
-import type { DiskCacheV3, SlimModelEntry } from "../all-models-cache.js";
+import {
+  type Entry,
+  HOME,
+  PRIVATE_MODEL,
+  USER_KEY,
+  VENDOR_KEY,
+  binding,
+  bindings,
+  chats,
+  complex,
+  hits,
+  listed,
+  name,
+  publicHits,
+  published,
+  realFetch,
+  register,
+  registry,
+  registryBase,
+  reset,
+  runQuestions,
+  send,
+  setVendorKeys,
+  simple,
+  startProxy,
+  userChat,
+  vendorKeyVars,
+  wireId,
+  writeConfig,
+} from "./user-endpoint-harness.js";
 
-/**
- * One endpoint name, one question, in a process whose HOME is a scratch folder.
- * SCENARIO is `<question>:<endpoint name>`.
- *
- * The user's endpoint is a local server. Every other host is refused and
- * recorded, so "the request reached the public host" is something this file
- * observes, never something it infers.
- */
-const scenario = process.env.SCENARIO!;
-const [question, name] = scenario.split(":") as [string, string];
-const HOME = process.env.HOME!;
-const USER_KEY = "user-endpoint-test-value";
-const VENDOR_KEY = "vendor-account-test-value";
-const PRIVATE_MODEL = "my-private-model";
-
-interface Hit {
-  host: "user" | "public";
-  url: string;
-  auth: string | null;
-  model: string | null;
-}
-const hits: Hit[] = [];
-const modelOf = (body: unknown): string | null => {
-  try {
-    return JSON.parse(String(body)).model ?? null;
-  } catch {
-    return null;
-  }
-};
-
-const userHost = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const body = await request.text();
-    const url = new URL(request.url).pathname;
-    hits.push({
-      host: "user",
-      url,
-      auth: request.headers.get("authorization"),
-      model: modelOf(body),
-    });
-    if (url.endsWith("/models")) {
-      return Response.json({ object: "list", data: listed.map((id) => ({ id, object: "model" })) });
-    }
-    return Response.json({
-      id: "test",
-      object: "chat.completion",
-      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 1, completion_tokens: 1 },
-    });
-  },
-});
-const userOrigin = `http://127.0.0.1:${userHost.port}`;
-
-const realFetch = globalThis.fetch;
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = input instanceof Request ? input.url : String(input);
-  if (["127.0.0.1", "localhost"].includes(new URL(url).hostname)) return realFetch(input, init);
-  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : {}));
-  hits.push({
-    host: "public",
-    url,
-    auth: headers.get("authorization") ?? headers.get("x-api-key"),
-    model: modelOf(init?.body),
-  });
-  throw new TypeError(`refused by the test: ${url}`);
-}) as typeof fetch;
-
-// The catalog is on disk before any runtime module loads.
-const catalog: DiskCacheV3 = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../test-fixtures/catalog-v3/wire-g-20261012101007285-7770c36e.json",
-      import.meta.url
-    ),
-    "utf8"
-  )
-);
-for (const entry of catalog.entries) entry.inputModalities = ["text"];
-mkdirSync(join(HOME, ".claudish"), { recursive: true });
-
-const bindings = await import("../catalog-route-bindings.js");
-const { writeAllModelsCache } = await import("../all-models-cache.js");
-writeAllModelsCache(catalog);
-
-const binding = bindings.CATALOG_ROUTE_BINDINGS[name] ?? bindings.LOOKUP_ONLY_ROUTE_BINDINGS[name]!;
-const onRoute = (entry: SlimModelEntry) =>
-  entry.aggregators?.find(
-    (a) =>
-      a.routeStatus === "mapped" &&
-      a.route?.routeId === binding.routeId &&
-      a.route.routeProfileId === binding.routeProfileId
-  );
-/** A model the catalog publishes on the route, with another wire id when there is one. */
-const published =
-  catalog.entries.find((e) => onRoute(e) && onRoute(e)!.externalModelId !== e.modelId) ??
-  catalog.entries.find(onRoute);
-assert.ok(published, `the test data publishes no model on ${binding.routeId}`);
-const wireId = onRoute(published)!.externalModelId!;
-const registry = catalog.routeRegistry!.registry;
-const registryBase =
-  registry.routes[binding.routeId]?.profiles[binding.routeProfileId]?.apis["chat-completions"]
-    ?.baseUrl;
-const listed = [published.modelId, wireId, PRIVATE_MODEL];
-
-const { PREDEFINED_ENDPOINTS } = await import("../predefined-catalog.js");
-const { BUILTIN_PROVIDERS } = await import("../provider-definitions.js");
-/** Every variable that holds a real account key for the same route. */
-const vendorKeyVars = [
-  ...PREDEFINED_ENDPOINTS.filter((e) => e.name === name).flatMap((e) => [
-    e.apiKeyEnvVar,
-    ...(e.apiKeyAliases ?? []),
-  ]),
-  ...BUILTIN_PROVIDERS.filter((p) => bindings.routingProvidersForRoute(binding).includes(p.name))
-    .flatMap((p) => [p.apiKeyEnvVar, ...(p.apiKeyAliases ?? [])])
-    .filter(Boolean),
-];
-assert.ok(vendorKeyVars.length > 0);
-const setVendorKeys = () => {
-  for (const envVar of vendorKeyVars) process.env[envVar] = VENDOR_KEY;
-};
-
-type Entry = Record<string, unknown>;
-const simple = (extra: Entry = { apiKey: USER_KEY }): Entry => ({
-  kind: "simple",
-  url: `${userOrigin}/v1`,
-  format: "openai",
-  ...extra,
-});
-const complex = (extra: Entry = { apiKey: USER_KEY }): Entry => ({
-  kind: "complex",
-  displayName: "The user's own endpoint",
-  transport: "openai",
-  baseUrl: userOrigin,
-  ...extra,
-});
-const writeConfig = (entry: Entry | null, extra: Entry = {}) =>
-  writeFileSync(
-    join(HOME, ".claudish", "config.json"),
-    JSON.stringify({
-      version: "1.0.0",
-      defaultProfile: "default",
-      profiles: {
-        default: {
-          name: "default",
-          models: {},
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        },
-      },
-      ...(entry ? { customEndpoints: { [name]: entry } } : {}),
-      ...extra,
-    })
-  );
-
-/** No launch model, so each request's own model is the one that is routed. */
-const startProxy = async (): Promise<ProxyServer> => {
-  const { createProxyServer } = await import("../../proxy-server.js");
-  return createProxyServer(0, undefined, undefined, false, undefined, undefined, { quiet: true });
-};
-const send = async (proxy: ProxyServer, model: string) => {
-  const response = await realFetch(`${proxy.url}/v1/messages`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({
-      model,
-      max_tokens: 16,
-      stream: false,
-      messages: [{ role: "user", content: "hi" }],
-    }),
-  });
-  await response.text();
-  return response.status;
-};
-const chats = () => hits.filter((h) => h.url.endsWith("/chat/completions"));
-/** Requests to a model's host. The keyless catalog refresh is not one. */
-const publicHits = () =>
-  hits.filter((h) => h.host === "public" && !h.url.includes("/queryModels?"));
-const register = async () => {
-  const { ensureEndpointsRegistered } = await import("../endpoint-registration.js");
-  ensureEndpointsRegistered({ force: true });
-};
-const userChat = (model: string): Hit => ({
-  host: "user",
-  url: "/v1/chat/completions",
-  auth: `Bearer ${USER_KEY}`,
-  model,
-});
-
+/** What a process that STARTS with the user's entry (or without it) does. */
 const questions: Record<string, () => Promise<void>> = {
   async request() {
-    setVendorKeys();
     for (const entry of [simple(), complex()]) {
+      await reset();
+      setVendorKeys();
       writeConfig(entry);
       const proxy = await startProxy();
       for (const model of [published.modelId, wireId, PRIVATE_MODEL]) {
@@ -360,47 +200,7 @@ const questions: Record<string, () => Promise<void>> = {
     assert.ok(servedModelsForProvider(name, createCatalogClient()).length > 0);
   },
 
-  async replaced() {
-    setVendorKeys();
-    writeConfig(null);
-    const spec = `${name}@${published.modelId}`;
-    const proxy = await startProxy();
-    const discover = () => realFetch(`${proxy.url}/v1/probe-discover?provider=${name}`);
-    // The bundled endpoint answers first, so every cache keyed by the name is warm.
-    const blocked = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url === `${registryBase}/models`) {
-        return Response.json({ object: "list", data: [{ id: wireId, object: "model" }] });
-      }
-      return blocked(input, init);
-    }) as typeof fetch;
-    assert.equal(((await (await discover()).json()) as { model: string }).model, wireId);
-    globalThis.fetch = blocked;
-    await send(proxy, spec);
-    assert.equal(chats()[0]?.host, "public");
-
-    writeConfig(simple());
-    await register();
-    hits.length = 0;
-    await discover();
-    assert.ok(
-      hits.some((h) => h.host === "user" && h.url === "/v1/models"),
-      "the bundled endpoint's models list still answers for the user's endpoint"
-    );
-    await send(proxy, spec);
-    for (const hit of hits.filter((h) => h.host === "public")) {
-      assert.notEqual(hit.auth, `Bearer ${USER_KEY}`, `the user's key went to ${hit.url}`);
-    }
-    hits.length = 0;
-    proxy.invalidateHandlerCache?.(name);
-    await send(proxy, spec);
-    assert.deepEqual(chats(), [userChat(published.modelId)]);
-    await proxy.shutdown();
-  },
-
   async "vendor-key"() {
-    setVendorKeys();
     const apiKeys = Object.fromEntries(vendorKeyVars.map((envVar) => [envVar, VENDOR_KEY]));
     const entries: Record<string, Entry> = {
       "own key": simple(),
@@ -411,12 +211,17 @@ const questions: Record<string, () => Promise<void>> = {
       "complex, no apiKey": complex({}),
     };
     for (const [label, entry] of Object.entries(entries)) {
+      await reset();
+      setVendorKeys();
       writeConfig(entry, { apiKeys });
-      hits.length = 0;
       const proxy = await startProxy();
       await send(proxy, `${name}@${PRIVATE_MODEL}`);
       await realFetch(`${proxy.url}/v1/probe-discover?provider=${name}`);
       await proxy.shutdown();
+      assert.ok(
+        hits.length > 0 || label === "unset variable" || label.includes("no apiKey"),
+        label
+      );
       const leaked = hits.filter((h) => h.host === "user" && h.auth?.includes(VENDOR_KEY));
       assert.deepEqual(leaked, [], `${label}: the vendor account's key went to the user's host`);
       assert.deepEqual(publicHits(), [], label);
@@ -434,6 +239,4 @@ const questions: Record<string, () => Promise<void>> = {
   },
 };
 
-await questions[question]!();
-process.stdout.write(`${JSON.stringify({ scenario, result: "passed" })}\n`);
-process.exit(0);
+await runQuestions(questions);

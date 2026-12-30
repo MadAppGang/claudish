@@ -5,6 +5,7 @@
  * LiteLLM uses OpenAI-compatible /v1/chat/completions endpoint.
  */
 
+import { changedEndpointRefusal } from "../endpoint-change.js";
 import { discoverViaOpenAIModels } from "./probe-discovery.js";
 import type { ProviderTransport, StreamFormat } from "./types.js";
 
@@ -28,7 +29,13 @@ export class LiteLLMProviderTransport implements ProviderTransport {
   private apiKey: string;
   private modelName: string;
 
-  constructor(baseUrl: string, apiKey: string, modelName: string) {
+  /** @param endpoint The claudish provider this serves, when it is not `litellm` itself. */
+  constructor(
+    baseUrl: string,
+    apiKey: string,
+    modelName: string,
+    private readonly endpoint = "litellm"
+  ) {
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.modelName = modelName;
@@ -58,6 +65,8 @@ export class LiteLLMProviderTransport implements ProviderTransport {
       key: `litellm:${this.baseUrl}`,
       displayName: this.displayName,
       exclude,
+      // The headers were awaited, and the endpoint can change meanwhile.
+      refusal: () => changedEndpointRefusal(this.endpoint),
     });
   }
 

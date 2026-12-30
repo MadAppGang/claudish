@@ -45,6 +45,7 @@ import { ENV } from "../config.js";
 import { findMagmuxCandidates } from "../launcher/magmux-binary.js";
 import { STRIPPED_CHILD_VARS } from "../launcher/magmux-wrapper.js";
 import { log } from "../logger.js";
+import { isKeyOfChangedEndpoint } from "../providers/endpoint-change.js";
 import { modelSpecNamesRawUrl } from "../providers/model-parser.js";
 import { resolveClaudishSpawn } from "../spawn-claudish.js";
 import { isPaneShellManagedKey } from "./child-env.js";
@@ -193,8 +194,9 @@ export const LINUX_ENV_STRING_LIMIT = 131_000;
  * Whether `key` is withheld from every claudish child this server starts: a pane child
  * (`buildPaneEnv`) and `run_prompt`'s print child (`mcp/run-prompt-claude-code.ts`).
  * One list for both spawners: `STRIPPED_CHILD_VARS` (a nested-session marker), every
- * `MAGMUX_*` key, the terminal-identity and multiplexer-identity sets and the server's
- * host identity.
+ * `MAGMUX_*` key, the terminal-identity and multiplexer-identity sets, the server's
+ * host identity, and a key claudish read from a vault for an endpoint that has changed
+ * in the config since.
  */
 export function isStrippedFromChildEnv(key: string): boolean {
   return (
@@ -204,7 +206,8 @@ export function isStrippedFromChildEnv(key: string): boolean {
     TERMINAL_IDENTITY_PREFIXES.some((p) => key.startsWith(p)) ||
     MULTIPLEXER_IDENTITY_PREFIXES.some((p) => key.startsWith(p)) ||
     (MULTIPLEXER_IDENTITY_VARS as readonly string[]).includes(key) ||
-    (HOST_IDENTITY_VARS as readonly string[]).includes(key)
+    (HOST_IDENTITY_VARS as readonly string[]).includes(key) ||
+    isKeyOfChangedEndpoint(key)
   );
 }
 
