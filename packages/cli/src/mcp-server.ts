@@ -411,12 +411,20 @@ function getProbeProxy(): Promise<ProxyServer> {
   return probeProxyStarting;
 }
 
-/** Parse Anthropic SSE stream and extract text content + usage */
+/** An Anthropic SSE body's text and usage, and how it ended. */
 export function parseAnthropicSse(raw: string): {
   text: string;
   usage?: { input: number; output: number };
+  stopReason?: string;
+  /** The stream's `error` event. */
+  error?: { type: string; message: string };
+  /** Whether `message_stop` arrived. */
+  sawStop: boolean;
 } {
   let text = "";
+  let stopReason: string | undefined;
+  let error: { type: string; message: string } | undefined;
+  let sawStop = false;
   let inputTokens = 0;
   let outputTokens = 0;
   let hasUsage = false;
@@ -437,16 +445,49 @@ export function parseAnthropicSse(raw: string): {
         hasUsage = true;
       } else if (data.type === "content_block_delta" && data.delta?.type === "text_delta") {
         text += data.delta.text;
-      } else if (data.type === "message_delta" && data.usage) {
-        outputTokens = data.usage.output_tokens || outputTokens;
-        hasUsage = true;
+      } else if (data.type === "message_delta") {
+        stopReason = data.delta?.stop_reason ?? stopReason;
+        if (data.usage) {
+          outputTokens = data.usage.output_tokens || outputTokens;
+          hasUsage = true;
+        }
+      } else if (data.type === "message_stop") {
+        sawStop = true;
+      } else if (data.type === "error") {
+        error = {
+          type: data.error?.type ?? "api_error",
+          message: data.error?.message ?? "the stream ended in an error",
+        };
       }
     } catch {
       // Skip unparseable events
     }
   }
 
-  return { text, usage: hasUsage ? { input: inputTokens, output: outputTokens } : undefined };
+  const usage = hasUsage ? { input: inputTokens, output: outputTokens } : undefined;
+  return { text, usage, stopReason, error, sawStop };
+}
+
+/**
+ * The answer in one streamed turn. A stream that failed, or that spent its whole output
+ * limit on reasoning, throws; text that was cut off is answered and marked.
+ */
+function answerFromSse(raw: string): RunPromptResult {
+  const { text, usage, stopReason, error, sawStop } = parseAnthropicSse(raw);
+  if (error) {
+    throw new Error(
+      text ? `${error.message}\n\nThe answer up to the error:\n\n${text}` : error.message
+    );
+  }
+  if (!text) {
+    if (stopReason !== "max_tokens") throw new Error("Model returned empty response");
+    const limit = usage?.output ? ` (${usage.output} tokens)` : "";
+    throw new Error(
+      `the model used its whole output limit${limit} on reasoning and wrote no answer; try a lower effort`
+    );
+  }
+  const cutOff = stopReason === "max_tokens" || !sawStop;
+  return { content: text, usage, ...(cutOff && { cutOff: true }) };
 }
 
 /**
@@ -493,14 +534,7 @@ export async function runPromptViaProxy(
     throw new Error(`Proxy error: ${response.status} - ${error}`);
   }
 
-  const raw = await response.text();
-  const parsed = parseAnthropicSse(raw);
-
-  if (!parsed.text) {
-    throw new Error("Model returned empty response");
-  }
-
-  return { content: parsed.text, usage: parsed.usage };
+  return answerFromSse(await response.text());
 }
 
 /**
@@ -540,9 +574,13 @@ export async function runPrompt(
   return runPromptViaProxy(model, prompt, systemPrompt, effort);
 }
 
-/** `run_prompt`'s success text: the answer, then a footer of token and auth lines. */
-function formatRunPromptResult(result: RunPromptResult): string {
+/** The provider's stream broke or the output limit was reached; the ending does not say which. */
+const CUT_OFF_NOTE = "Cut off: the answer stops here, at the output limit or a broken stream.";
+
+/** `run_prompt`'s success text: the answer, then a footer of cut-off, token and auth lines. */
+export function formatRunPromptResult(result: RunPromptResult): string {
   const footer: string[] = [];
+  if (result.cutOff) footer.push(CUT_OFF_NOTE);
   if (result.usage) {
     footer.push(`Tokens: ${result.usage.input} input, ${result.usage.output} output`);
   }
@@ -1945,7 +1983,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
       "Gemini, GPT, Grok, …) go through claudish's routing straight to the provider's API. " +
       "A Claude model name (claude-*, opus, sonnet, haiku) runs as one Claude Code " +
       "print-mode call on the user's own Claude Code login, with tools, MCP servers and " +
-      "settings off.",
+      "settings off. An answer that was cut off ends with a 'Cut off' line; a stream that " +
+      "failed is an error, with the text written before it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2281,11 +2320,17 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         response: string;
         error?: string;
         tokens?: { input: number; output: number };
+        cutOff?: boolean;
       }> = [];
       for (const model of modelIds) {
         try {
           const result = await runPrompt(model, prompt, systemPrompt, ctx.signal);
-          results.push({ model, response: result.content, tokens: result.usage });
+          results.push({
+            model,
+            response: result.content,
+            tokens: result.usage,
+            cutOff: result.cutOff,
+          });
         } catch (error) {
           results.push({
             model,
@@ -2307,6 +2352,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           output += `**Error:** ${result.error}\n\n`;
         } else {
           output += `${result.response}\n\n`;
+          if (result.cutOff) output += `*${CUT_OFF_NOTE}*\n\n`;
           if (result.tokens) {
             output += `*Tokens: ${result.tokens.input} in, ${result.tokens.output} out*\n\n`;
           }

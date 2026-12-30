@@ -74,6 +74,8 @@ routing straight to the provider's API.
 There is no output-limit parameter. The request carries no `max_tokens`, so the provider applies
 its own default.
 
+An answer that stopped early, at the provider's output limit or because the stream broke, ends with a `Cut off` line. When the provider reports an error in the middle of an answer, the tool returns that error together with the text written before it. When a model spends its whole output limit on reasoning, the error says so: try a lower `effort`.
+
 **Claude models.** A bare Claude name (`claude-*`, `opus`, `sonnet`, `haiku`, `internal`) does not
 go to an API from the MCP server. It runs as one Claude Code print-mode call through claudish
 (`claudish -p --model <model> --output-format json …`) on your own Claude Code login: tools, MCP

@@ -41,6 +41,8 @@ export interface RunPromptResult {
   content: string;
   /** Same shape as `runPromptViaProxy`'s. */
   usage?: { input: number; output: number };
+  /** Proxy path only: the answer stops at the output limit or where the stream broke. */
+  cutOff?: true;
   /**
    * Claude path only: how Claude Code authenticated, from the init frame's
    * `apiKeySource`. `"subscription"` when that is `"none"` (the Claude Code login),

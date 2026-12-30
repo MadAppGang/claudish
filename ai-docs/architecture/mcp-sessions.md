@@ -1404,6 +1404,17 @@ cache_read_input_tokens` is the input (a cached prefix is context the model saw)
 | empty `result` | `Model returned empty response` |
 | the call's signal fired | `cancelled` |
 
+**The proxy path reads how the stream ended** (`answerFromSse` in `mcp-server.ts`), because every failure after the headers arrives inside an HTTP 200:
+
+| the stream | the tool answers |
+|---|---|
+| an SSE `error` event | `isError` with the provider's message, then the text written before it, if any |
+| `max_tokens` and no text | `isError`: `the model used its whole output limit (N tokens) on reasoning and wrote no answer; try a lower effort` |
+| `max_tokens` after text, or no `message_stop` | the text, with a `Cut off: …` footer line |
+| a finished turn with no text | `isError`: `Model returned empty response` |
+
+The note names the output limit AND a broken stream, because the parsers end a stream that broke after visible text with `max_tokens` too. `compare_models` calls the same function and prints the same note under the answer.
+
 **No `max_tokens` on either path.** `run_prompt` and `compare_models` have no output-limit
 parameter, and `runPromptViaProxy`'s body has no `max_tokens`. Step 5w strips every limit field the
 adapters write and adds the wire's `tokenParam` only when the request carries a limit, so the
