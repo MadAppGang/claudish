@@ -1,4 +1,4 @@
-import { catalogRouteMatchesProvider } from "./providers/catalog-route-bindings.js";
+import { catalogRouteMatchesProvider, isUserEndpoint } from "./providers/catalog-route-bindings.js";
 /**
  * Model Selector with Fuzzy Search
  *
@@ -149,6 +149,16 @@ export const pickerProviderToFirebaseSlug: Record<string, string> = {
   // catalog Qwen model would render as "Alibaba Token Plan". Discovery failure
   // already degrades to the free-text prompt below, which is the right answer.
 };
+
+/**
+ * The catalog slug a picker provider's models are listed under, or null for a
+ * user endpoint: the catalog lists nothing for it, even when it is spelled like a
+ * vendor or a bundled endpoint. A provider absent from the map uses its own name.
+ */
+function catalogSlugFor(providerValue: string): string | null {
+  if (isUserEndpoint(providerValue)) return null;
+  return pickerProviderToFirebaseSlug[providerValue] ?? providerValue;
+}
 
 /**
  * Providers whose catalogs aren't in Firebase by design — picker shows a
@@ -721,10 +731,10 @@ async function fetchPickerModels(
   catalog: CatalogClient
 ): Promise<ModelInfo[]> {
   if (providerSlug) {
-    // Fall back to the provider's OWN slug. `modelsByVendor` derives its
-    // aggregator set from the catalog, so any provider the backend serves
-    // resolves without needing an entry in the map below.
-    const firebaseSlug = pickerProviderToFirebaseSlug[providerSlug] ?? providerSlug;
+    // `modelsByVendor` derives its aggregator set from the catalog, so any
+    // provider the backend serves resolves by its own name.
+    const firebaseSlug = catalogSlugFor(providerSlug);
+    if (!firebaseSlug) return [];
     const vendorModels = await catalog.modelsByVendor(firebaseSlug);
     const infos = dedupeByProviderSpec(
       providerSlug,
@@ -1381,7 +1391,8 @@ export async function loadModelsForPickerProvider(
   providerValue: string,
   catalog: CatalogClient
 ): Promise<ModelInfo[]> {
-  const firebaseSlug = pickerProviderToFirebaseSlug[providerValue] ?? providerValue;
+  const firebaseSlug = catalogSlugFor(providerValue);
+  if (!firebaseSlug) return [];
 
   try {
     const vendorModels = await catalog.modelsByVendor(firebaseSlug);
@@ -1412,7 +1423,8 @@ export function servedModelsForProvider(
   providerValue: string,
   catalog: CatalogClient
 ): ModelInfo[] {
-  const firebaseSlug = pickerProviderToFirebaseSlug[providerValue] ?? providerValue;
+  const firebaseSlug = catalogSlugFor(providerValue);
+  if (!firebaseSlug) return [];
   return dedupeByProviderSpec(
     providerValue,
     toPickerRows(catalog.servedByVendor(firebaseSlug).map(catalogModelToModelInfo))

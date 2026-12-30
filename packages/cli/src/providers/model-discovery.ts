@@ -274,7 +274,9 @@ const FETCH_TIMEOUT_MS = 5000;
  * The last served list per claudish provider. `account` is the fingerprint of
  * the account identity it was fetched for (undefined when the provider keeps no
  * per-account list or the credential exposes none); a list fetched for another
- * account is not an answer.
+ * account is not an answer. `definedAt` is the list URL of the definition that
+ * was registered then: a user's endpoint can replace a bundled one under the same
+ * name, and the other host's list is not an answer either.
  */
 const _cache = new Map<
   string,
@@ -283,8 +285,15 @@ const _cache = new Map<
     excludedIds?: string[];
     expiresAt: number;
     account: string | undefined;
+    definedAt: string;
   }
 >();
+
+/** The models-list URL `providerName`'s registered definition declares. */
+function definedListUrl(providerName: string): string {
+  const def = getProviderByName(providerName);
+  return `${def?.baseUrl ?? ""}${def?.modelDiscovery?.path ?? ""}`;
+}
 
 /**
  * SHA-256 of the identity of the account `providerName`'s credential would
@@ -888,6 +897,7 @@ export function peekDiscoveredList(
 ): { models: DiscoveredModel[]; excludedIds?: string[] } | undefined {
   const cached = _cache.get(providerName);
   if (!cached || cached.expiresAt <= Date.now()) return undefined;
+  if (cached.definedAt !== definedListUrl(providerName)) return undefined;
   return cached.excludedIds
     ? { models: cached.models, excludedIds: cached.excludedIds }
     : { models: cached.models };
@@ -908,8 +918,14 @@ async function discoverEveryServedModel(providerName: string): Promise<ModelsCat
   const invalidationsBefore = invalidationCount(providerName);
   const perAccount = isPersistedListProvider(providerName);
   const accountBefore = perAccount ? await accountFingerprint(providerName) : undefined;
+  const definedAt = definedListUrl(providerName);
   const cached = _cache.get(providerName);
-  if (cached && cached.expiresAt > Date.now() && cached.account === accountBefore) {
+  if (
+    cached &&
+    cached.expiresAt > Date.now() &&
+    cached.account === accountBefore &&
+    cached.definedAt === definedAt
+  ) {
     return cached.excludedIds
       ? { kind: "served", models: cached.models, excludedIds: cached.excludedIds }
       : { kind: "served", models: cached.models };
@@ -924,6 +940,7 @@ async function discoverEveryServedModel(providerName: string): Promise<ModelsCat
     ...(outcome.excludedIds ? { excludedIds: outcome.excludedIds } : {}),
     expiresAt: Date.now() + CACHE_TTL_MS,
     account: accountAfter ?? accountBefore,
+    definedAt,
   });
   return outcome;
 }
