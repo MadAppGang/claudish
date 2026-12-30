@@ -22,7 +22,7 @@ The user reasons by seat (`machine:workspace`). An aggregate by machine or by pr
 | Condensations and saturation | `python scripts/lane-saturation.py` — always up to date, answers in a second ([Saturation organ](#saturation-organ)). `scripts/compaction-census.py --per-session <captures> <since> <until>` stays the capture-side reference, for a verdict that is contested (dates as `2026-12-05T16-00-00`, hyphens in the time) | `boucle` or `session pleine` in the organ, never a rate; in the census, a session flagged **THRASH** (at least two condensations, at least one per hour, at least 30 priced requests) or **SAT**, since #1467 (its floor is at least 75 % of its peak) |
 | Who pays | `scripts/payg-by-role.py --hours 2`, and the `[Failover] WALK` lines of the hub log | the PAYG share of a role moving up; walks landing on the PAYG rung |
 | Hub health | `/health` and the coordinator skill's checks | as in the skill |
-| WAN ingress (#1666, proposed; not yet deployed) | `scripts/iis-seat-watch.py` on the IIS host; coordinator cycle once the hub-probe join is available — [usage and the probe filter](#wan-gate-per-seat-1666) | per-seat HTTP-port and volume flags; input coverage must be verified |
+| WAN ingress (#1666, run on demand since 29/12) | `scripts/iis-seat-watch.py` on the IIS host, in the coordinator cycle — [usage and the probe filter](#wan-gate-per-seat-1666) | per-seat HTTP-port and volume flags; input coverage must be verified |
 
 Instrument notes:
 
@@ -34,7 +34,7 @@ Instrument notes:
 
 ### WAN gate per seat (#1666)
 
-`python scripts/iis-seat-watch.py <IIS log> --day <UTC day> --hub-log <hub log>` reads one UTC day of the site-49 log and prints one JSON line per seat and per 10-minute bucket: POST 443 by status, served POST, POST on port 80 with its earliest time (`flag_b`), `/health` probes, and the volume flag (`flag_a`). `--last30-ending <t>` prints the last 30 minutes instead, one line per seat. Nothing is deployed: the coordinator runs it on demand. The hub log is the hub's own `docker logs -t claudish-proxy`, never a sidecar's.
+`python scripts/iis-seat-watch.py <IIS log> --day <UTC day> --hub-log <hub log>` reads one UTC day of the site-49 log and prints one JSON line per seat and per 10-minute bucket: POST 443 by status, served POST, POST on port 80 with its earliest time (`flag_b`), `/health` probes, and the volume flag (`flag_a`). `--last30-ending <t>` prints the last 30 minutes instead, one line per seat. The script is on `main` (#2090, #2105) and is not scheduled: the coordinator runs it on demand. Its hub-probe part has been replayed twice on the hub's own log (29/12). A full UTC day read, with the volume flag, the port-80 flag and the hub-probe join together, is still owed. `skipped_rows`, in the first line of the output, counts the rows the reader left out, starting with those whose field count differs from the `#Fields:` line in force (11/12 day file, read by myia-po-2023: one header of 18 fields; 43 such rows, 22 at 11:24Z and 21 at 19:00Z, cause not established). The hub log is the hub's own `docker logs -t claudish-proxy`, never a sidecar's.
 
 With `--hub-log`, a line is a return-probe **candidate** when it carries the probe's shape (one message, `max_tokens=100`, `ua=Bun/…`) **and asks the probe's model**. The model is what separates a return probe from the watchdog of the seat's host, which sends the same shape on `glm-5.2` every 5 or 15 minutes. The hub's `[Request]` line does not log the probe's own header (`x-claudish-probe`), so this is as close as the hub log gets. Two counts, never summed:
 
@@ -50,7 +50,7 @@ The first line of the output names both models (`hub_probe_model`, `hub_probe_fa
 | five seats | 8 | `claude-haiku-4-5-20251001` | deep probes, in the two buckets where the hub had restarted (21:50Z, 01:00Z) |
 | myia-po-2024, myia-po-2028 | 2 | `glm-5.3` | not identified in the review; `glm-5.3` is the model of the probe's second attempt (`relay.ts`, `DEFAULT_PROBE_FALLBACK_MODEL`), which fits a restart bucket — read from the code, not paired with a first attempt |
 
-Read without the model, those 124 lines look like a relay flapping all night; 114 of them are the watchdog.
+Read without the model, those 124 lines look like a relay flapping all night; 114 of them are the watchdog. The coordinator's second replay, once #2105 was in (29/12, hub log since 15:03Z, 18 414 requests), set 74 watchdog lines aside and counted 9 probe lines, all in the 15:00Z restart slice; each second attempt had its first attempt on the same seat.
 
 ### Cron table
 
