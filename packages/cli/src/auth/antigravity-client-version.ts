@@ -18,8 +18,16 @@
  * rather than on each other.
  */
 
-/** The last good version, and the access token the last read was made for. */
+/** Presented when no version is known: a floor, not a pinned target. */
+export const AGY_FALLBACK_CLIENT_VERSION = "1.1.9";
+
+/** The version in use, and the access token the last read was made for. */
 let version: string | null = null;
+/**
+ * False while the version in use came from the store and is not known to be the
+ * installed agy's, which may be newer.
+ */
+let confirmed = true;
 let readForToken: string | null = null;
 /**
  * The build changelist of the agy the version was read from (`cl=<number>` in
@@ -28,7 +36,7 @@ let readForToken: string | null = null;
  */
 let build: string | null = null;
 
-/** The version read from `agy --version`, or null when no read has ever succeeded. */
+/** The version read from `agy --version`, now or by an earlier process; null when none is known. */
 export function getAgyClientVersion(): string | null {
   return version;
 }
@@ -36,6 +44,11 @@ export function getAgyClientVersion(): string | null {
 /** The build changelist of the agy whose version is in use, or null when unknown. */
 export function getAgyClientBuild(): string | null {
   return build;
+}
+
+/** True when the version in use is known to be the installed agy's. */
+export function isAgyClientVersionConfirmed(): boolean {
+  return version !== null && confirmed;
 }
 
 /** True when a read was already made for this access token (successful or not). */
@@ -62,9 +75,23 @@ export function recordAgyClientVersionRead(
   readForToken = accessToken;
   if (read === null) return false;
   build = readBuild;
+  confirmed = true;
   if (read === version) return false;
   version = read;
   return true;
+}
+
+/**
+ * Use the version and build an earlier process read. `isCurrent` says whether
+ * they are known to be the installed agy's.
+ */
+export function useStoredAgyClientVersion(
+  stored: { version: string; build: string | null },
+  isCurrent: boolean
+): void {
+  version = stored.version;
+  build = stored.build;
+  confirmed = isCurrent;
 }
 
 /** Test seam: forget the captured version and the token it was read for. */
@@ -72,4 +99,5 @@ export function _resetAgyClientVersion(): void {
   version = null;
   readForToken = null;
   build = null;
+  confirmed = true;
 }
