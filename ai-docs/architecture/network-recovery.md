@@ -238,7 +238,7 @@ is the only honest discriminator, and it reads the address, not the error.
 |---|---|---|---|
 | recovered inside tier 1 | the upstream's own | — | the caller carries on as if the first attempt had worked |
 | exhausted, **a lease is valid** | **503** `overloaded_error` | `x-should-retry: true`, `x-claudish-recovery: 1` | the reason is legible on the banner, so the retry may be handed back |
-| exhausted, **no lease** | **400** `connection_error` | — | nothing can display the reason, so it must ride the status |
+| exhausted, **no lease** | **400** `connection_error` inside claudish, **424** to Claude Code | `x-claudish-connection-error: 1` | nothing can display the reason, so it must ride an answer Claude Code shows after one request; `client-status.ts` gives it the 424 at the outer edge (`adapters.md`) |
 | client disconnected (Esc in Claude Code) | 499 (unread) | — | the socket is already gone |
 | unclassifiable throw on any attempt | rethrown unchanged | — | recovery must not widen what "transient" means |
 
@@ -460,7 +460,9 @@ which makes the escape rare — not safe. Rarity is what kept it alive through t
 
 The rule all five now obey: **classify first, or rethrow unchanged; none may invent a status.** There
 is exactly one way to answer "claudish could not reach the host" — `respondConnectionError()` — and
-it answers 400 `connection_error`, never 401 and never a bare 500.
+it answers 400 `connection_error`, never 401 and never a bare 500. That 400 is what the routing
+chain and the probe read. Claude Code gets a 424 with the same body, because it re-sends a 400 up
+to 10 times (`client-status.ts`).
 
 Local transports needed evidence preservation before any of this could reach them: `local.ts` used
 to swallow its connect error in `catch (e: any) { log(…) }` and throw a bare

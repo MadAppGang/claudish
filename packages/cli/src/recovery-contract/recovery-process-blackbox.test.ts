@@ -67,7 +67,7 @@ describe("CP-10 — recovery diagnostics in a real child process", () => {
       const run = await runChild("exhaust", `http://127.0.0.1:${port}/v1`, 40_000);
       // The ladder really ran: counted at our socket, not in the log.
       expect(fixture.connections.length).toBeGreaterThanOrEqual(2);
-      expect(run.result.status).toBe(400);
+      expect(run.result.status).toBe(424);
 
       // Contract point 10: the retry activity is legible without a debug flag.
       // The docs make the same promise for a shortened API_TIMEOUT_MS:

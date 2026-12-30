@@ -1066,8 +1066,9 @@ marker".
 
 ## The remap has a downstream reader: `upstream_status` (v7.62.0, #148)
 
-The 400-not-503 remap is right for the CLIENT and wrong for anything downstream that
-still has a decision to make from the status. `FallbackHandler.isRetryableError`
+Inside claudish a terminal refusal is a 400 carrying `upstream_status`; the client gets another
+status, chosen at the outer edge (`client-status.ts`, below). The 400 is wrong for anything
+downstream that still has a decision to make from the status. `FallbackHandler.isRetryableError`
 is exactly that: every candidate in a chain IS a `ComposedHandler`, so by the time
 the fallback inspects a response the 401/403/terminal-429 has already become a 400.
 It fell into the model-not-found branch, matched none of its phrases, and **stopped
@@ -1285,8 +1286,8 @@ metered 403 bad key without the header advanced as a plain retryable failure, wi
 (`composed-handler-metered-verdict.test.ts`).
 
 **The verdict rides a header, `x-claudish-auth-verdict`** (`terminal` or `transient`), from
-`handlers/shared/auth-failure.ts`. The status cannot carry it: a terminal failure is answered 400
-so Claude Code shows it inline, and a 400 with `upstream_status: 401` is precisely what the
+`handlers/shared/auth-failure.ts`. The status cannot carry it: inside claudish a terminal failure is a 400
+(Claude Code gets a 424, `client-status.ts`), and a 400 with `upstream_status: 401` is precisely what the
 recovery above reads as retryable. `isRetryableError` checks the verdict right after the
 connection verdict, BEFORE the quota wording and the `upstream_status` recovery. It cannot be
 forged for the same reason `x-claudish-recovery` cannot: every non-ok `ComposedHandler` exit is a
@@ -1370,6 +1371,42 @@ That 500 carries `x-claudish-unhandled-error: 1` when the resolved handler itsel
 `app.onError`'s; `probeLink` maps the marker to `advance / thrown`, which is what the runtime does
 with a throw inside a chain. A malformed body or a terminal routing failure is not marked. The header
 changes nothing for Claude Code (same status, body and envelope).
+
+## The status Claude Code gets: `client-status.ts`
+
+Claude Code reads a 400 as a request it can repair and re-sends it with features removed. Measured
+on 2.1.358 for one refused turn:
+
+| answer | `-p` | interactive |
+|---|---|---|
+| 400 | 4 requests, features removed | 10 requests, features removed |
+| 403 | 1 | 2, the second without `dangerous-tool-use` |
+| 402, 424 | 1 | 1, all features kept, the provider's message shown |
+| 429 + `x-should-retry: false` | 1 | 1, "Request rejected (429)" and the message |
+
+So `withClientStatus` rewrites the status once, at the outer edge of `POST /v1/messages`
+(`proxy-server.ts`), after the handler, the routing chain, the hooks and the advisor wrapper have
+answered. The body does not change.
+
+| the 400 carries | Claude Code gets |
+|---|---|
+| `upstream_status` 401, 402 or 403 | 424 |
+| `upstream_status` 429 (a spent allowance) | 429 with `x-should-retry: false` |
+| type `all_providers_failed` (an exhausted chain) | 424 |
+| `x-claudish-connection-error: 1` | 424 |
+
+- **Never 401.** Claude Code takes a 401 for a failure of its own login.
+- **Everything inside claudish still sees the 400.** `extractUpstreamStatus`, `decideHopFailure`,
+  `exhaustedChainStatus` and the hooks run before the edge. A request with
+  `x-claudish-no-recovery` (the probe, the advisor) gets the 400 too.
+- **Left alone:** a context overflow (Claude Code recognises `prompt is too long`), a real upstream
+  400, every status other than 400 (the markers' 503s included), a 400 claudish builds without one
+  of the four signs (no credential, no route, a refused marker), and Anthropic's own answers, which
+  carry none of them.
+- A request answered to a client that is not Claude Code (`claudish serve`) goes through the same
+  edge and gets the same JSON error body.
+
+Tests: `handlers/shared/client-status.test.ts`, through a real proxy.
 
 ## The catalog's endpoint contract has two halves (v9.0.7)
 

@@ -1,11 +1,12 @@
 /**
  * CONTRACT POINT 4 — at exhaustion the client gets 503 when a recovery banner
- * is confirmed on screen, and 400 when it is not.
+ * is confirmed on screen, and 424 when it is not: Claude Code takes a 424 as
+ * final after one request and re-sends a 400 with features removed.
  *
  * ONLY THE NEGATIVE ARM IS HERE, and that is a finding rather than an omission:
  * "a banner is confirmed on screen" has no published way to be SET from outside
  * the proxy independently of the switch that also enables the ladder, so the
- * 503 arm and the 400 arm cannot both be produced in one experiment (trap
+ * 503 arm and the 424 arm cannot both be produced in one experiment (trap
  * T-13). See test-results.md — it needs a documented pane-attach seam or a PTY
  * end-to-end run.
  *
@@ -54,14 +55,14 @@ afterAll(async () => {
 });
 
 describe("CP-4 — exhaustion with no banner on screen", () => {
-  test("answers 400 connection_error naming provider, host and reason, with no recovery headers", async () => {
+  test("answers 424 connection_error naming provider, host and reason, with no recovery headers", async () => {
     const { model, fixture, name } = pool.next();
     const result = await postMessage(proxy.url, { model });
 
     // The ladder really ran first (otherwise this is just the off-switch).
     expect(fixture.connections.length).toBeGreaterThanOrEqual(2);
 
-    expect(result.status).toBe(400);
+    expect(result.status).toBe(424);
     const err = JSON.parse(result.body).error;
     expect(err.type).toBe("connection_error");
     // provider, host and the reason, in the words the product already uses.
@@ -69,7 +70,7 @@ describe("CP-4 — exhaustion with no banner on screen", () => {
     expect(err.message).toContain(`127.0.0.1:${fixture.port}`);
     expect(err.message.length).toBeGreaterThan(20);
 
-    // A 503 handed back for retry carries these; a 400 must not.
+    // A 503 handed back for retry carries these; a 424 must not.
     expect(result.headers.get("x-claudish-recovery")).toBeNull();
     expect(result.headers.get("x-should-retry")).toBeNull();
   }, 60_000);

@@ -46,6 +46,7 @@ import {
   createSigningSecrets,
   releaseWhenBodyEnds,
 } from "./handlers/shared/call-context.js";
+import { withClientStatus } from "./handlers/shared/client-status.js";
 import { UNHANDLED_ERROR_HEADER } from "./handlers/shared/hop-decision.js";
 import { type NativePoolScope, setNativePoolScope } from "./handlers/shared/native-account-swap.js";
 import { clearTokenFileTotals } from "./handlers/shared/token-tracker.js";
@@ -1564,12 +1565,14 @@ export async function createProxyServer(
       // the promise back BEFORE it settles, so a rejection escapes this
       // try/catch entirely and lands in Hono's error handler instead. That is
       // how connect failures bypassed every message we build here.
+      let answer: Response;
       try {
-        return await handler.handle(c, body);
+        answer = await handler.handle(c, body);
       } catch (handlerError) {
         handlerThrew = true;
         throw handlerError;
       }
+      return await withClientStatus(answer, c.req.header("x-claudish-no-recovery"));
     } catch (e) {
       log(`[Proxy] Error: ${e}`);
       // Routing failures are terminal — surface as a non-retryable 400 so the

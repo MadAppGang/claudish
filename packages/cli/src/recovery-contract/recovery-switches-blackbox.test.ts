@@ -100,7 +100,7 @@ describe("CP-8 — the config switches", () => {
     const run = await ladderRan();
     expect(run.attempts).toBe(1);
     expect(run.elapsedMs).toBeLessThan(2_000);
-    expect(run.status).toBe(400);
+    expect(run.status).toBe(424);
   }, 30_000);
 
   test("PAIRED CONTROL: the same project file with the field removed ⇒ the ladder runs", async () => {

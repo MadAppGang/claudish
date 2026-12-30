@@ -100,7 +100,7 @@ describe("CP-2 — the deadline derives from API_TIMEOUT_MS", () => {
   test("API_TIMEOUT_MS=40000 ⇒ the schedule the derived 10s deadline admits", async () => {
     const run = await runLadderUnder(40_000);
     expectSchedule(run, 40_000);
-    expect(run.status).toBe(400);
+    expect(run.status).toBe(424);
   }, 60_000);
 
   test("API_TIMEOUT_MS=60000 ⇒ a LONGER schedule in the same process (anti-hardcode)", async () => {
@@ -152,7 +152,7 @@ describe("CP-2 — the deadline derives from API_TIMEOUT_MS", () => {
     // hangs nor produces a negative budget. The floor itself stays untestable
     // until it is pinned.
     const run = await runLadderUnder(31_000);
-    expect(run.status).toBe(400);
+    expect(run.status).toBe(424);
     expect(JSON.parse(run.body).error.type).toBe("connection_error");
     expect(run.offsets.length).toBeGreaterThanOrEqual(1);
     expect(run.elapsedMs).toBeLessThan(30_000);

@@ -417,7 +417,7 @@ for (const transportAvailable of [true, false]) {
           const responses = await Promise.all([request(), request()]);
           for (const response of responses) {
             statuses.push(response.status);
-            expect(response.status).toBe(400);
+            expect(response.status).toBe(424);
             expect(response.headers.get("x-claudish-auth-verdict")).toBe("terminal");
             expect(await response.text()).toContain("claudish login muse");
           }
@@ -447,7 +447,7 @@ for (const transportAvailable of [true, false]) {
     expect(result.model).toBe("muse-spark-1.3");
     expect(result.reads).toBe(0);
     if (transportAvailable) {
-      expect(result.statuses).toEqual([400, 400]);
+      expect(result.statuses).toEqual([424, 424]);
       expect(result.upstream).toBeGreaterThanOrEqual(2);
       expect(result.mints).toBeGreaterThan(0);
     } else expect(result.factoryCalls).toBeGreaterThan(0);

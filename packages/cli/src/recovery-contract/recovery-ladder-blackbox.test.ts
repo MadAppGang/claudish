@@ -251,7 +251,7 @@ describe("CP-8 — the environment switch, with its paired enabled control", () 
     try {
       const result = await postMessage(proxy.url, { model });
       expect(result.elapsedMs).toBeLessThan(2_000);
-      expect(result.status).toBe(400);
+      expect(result.status).toBe(424);
       expect(JSON.parse(result.body).error.type).toBe("connection_error");
       expect(fixture.connections.length).toBe(1);
     } finally {
