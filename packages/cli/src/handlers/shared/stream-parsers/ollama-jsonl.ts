@@ -18,6 +18,7 @@ import { redactForClient } from "../../../redact.js";
 import { brokenEnding, streamErrorType } from "./broken-ending.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { describeInStreamError } from "./openai-sse.js";
+import { StallWatch, type StreamStall, isFilled } from "./stream-stall.js";
 import {
   type ParserSource,
   type UpstreamReaderSlot,
@@ -54,6 +55,8 @@ export function createOllamaJsonlStream(
     onApiError?: (code: string, message: string) => void;
     /** Last request's context size — seeds message_start.usage (see message-start-usage.ts) */
     priorInputTokens?: number;
+    /** The limit on a stream without content; absent is no limit. */
+    stall?: StreamStall;
   }
 ): Response {
   const encoder = new TextEncoder();
@@ -186,6 +189,7 @@ export function createOllamaJsonlStream(
        * `error` is the provider's error; a cut stream has none.
        */
       const finalize = (reason: "done" | "broken", err = "", error?: unknown) => {
+        stall.stop();
         if (finalized) {
           teardown();
           return;
@@ -264,6 +268,7 @@ export function createOllamaJsonlStream(
         }
       };
 
+      const stall = new StallWatch(opts.stall, upstream);
       try {
         const reader = response.body!.getReader();
         upstream.reader = reader;
@@ -290,8 +295,9 @@ export function createOllamaJsonlStream(
               return;
             }
 
-            const { thinking, content, tool_calls: toolCalls } = chunk.message ?? {};
+            const { thinking, content, tool_calls: toolCalls, images } = chunk.message ?? {};
             if (thinking || content || toolCalls) lastActivity = Date.now();
+            if ([thinking, content, toolCalls, images].some(isFilled)) stall.content();
             if (thinking && typeof thinking === "string") append("thinking", thinking);
             if (content && typeof content === "string") append("text", content);
             for (const call of Array.isArray(toolCalls) ? toolCalls : []) sendToolCall(call);
@@ -307,7 +313,7 @@ export function createOllamaJsonlStream(
           }
         }
 
-        finalize("broken", CUT_MESSAGE);
+        finalize("broken", stall.message ?? CUT_MESSAGE);
       } catch (error) {
         finalize("broken", `The provider's stream broke before it finished its answer: ${error}`);
       }

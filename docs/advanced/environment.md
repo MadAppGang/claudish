@@ -181,6 +181,26 @@ Independent of `CLAUDISH_RECOVERY`: the UI switch never decides whether a retry 
 
 Full rationale — the measurements behind the deadline, and why the handoff status is 503 — is in `ai-docs/architecture/network-recovery.md`.
 
+### `CLAUDISH_STREAM_STALL_MS`
+
+How long a cloud provider's stream may stay open without sending any content, in milliseconds. Default **300000** (5 minutes).
+
+```bash
+export CLAUDISH_STREAM_STALL_MS=900000   # wait up to 15 minutes
+export CLAUDISH_STREAM_STALL_MS=0        # no limit
+```
+
+Text, thinking and tool calls count as content and start the limit again. Keepalives do not. When the limit passes, claudish closes the connection. An answer with visible text ends as cut off, not with an error: Claude Code keeps the text and continues. A tool call that is complete still runs. With neither, Claude Code gets an error and sends the request again.
+
+Raise it for a model that thinks for a long time and sends only keepalives meanwhile. A connection that sends no bytes at all still ends after about 5 minutes, whatever this is set to.
+
+Local models never have this limit: Ollama, LM Studio, vLLM, MLX, a model named by its web address, and any custom endpoint on your machine or local network. A custom endpoint for your own server at a public address does have it.
+
+The limit covers the streams claudish translates or relays for a provider. It does not cover:
+
+- OpenAI Responses streams (Codex), which have a limit of their own.
+- Claude models that claudish passes straight to Anthropic: the Claude subscription (a bare Claude name or `claude@`), and a session you start on the Claude API (`--model anthropic@…`, `a@…`, `api@…`). An `anthropic@` model used inside another session, for example in a fallback chain or for one model tier, does have the limit.
+
 ---
 
 ## Catalog Endpoints

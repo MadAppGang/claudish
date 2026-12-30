@@ -16,6 +16,7 @@ import { geminiOutputTokens } from "./gemini-usage.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { describeInStreamError } from "./openai-sse.js";
 import { sseDataPayload } from "./sse-line.js";
+import { StallWatch, type StreamStall } from "./stream-stall.js";
 import {
   type ParserSource,
   type UpstreamReaderSlot,
@@ -60,6 +61,8 @@ export interface GeminiSseOptions {
    * `onTokenUpdate`, which completes the turn's record.
    */
   onApiError?: (code: string, message: string) => void;
+  /** The limit on a stream without content; absent is no limit. */
+  stall?: StreamStall;
 
   /** Last request's context size — seeds message_start.usage (see message-start-usage.ts) */
   priorInputTokens?: number;
@@ -159,6 +162,7 @@ export function createGeminiSseStream(
        * `error` is the provider's error object; a cut stream has none.
        */
       const finalize = async (reason: "done" | "broken", err = "", error?: unknown) => {
+        stall.stop();
         // A repeat call still tears down: the first may have thrown before
         // reaching its own `finally`.
         if (finalized) {
@@ -271,6 +275,7 @@ export function createGeminiSseStream(
         }
       };
 
+      const stall = new StallWatch(opts.stall, upstream);
       try {
         const reader = response.body!.getReader();
         upstream.reader = reader;
@@ -329,6 +334,8 @@ export function createGeminiSseStream(
               if (candidate?.content?.parts) {
                 for (const part of candidate.content.parts) {
                   lastActivity = Date.now();
+                  // Any part, one with only a thoughtSignature or an image included.
+                  stall.content();
 
                   // Handle thinking/reasoning text.
                   //
@@ -504,7 +511,7 @@ export function createGeminiSseStream(
           }
         }
 
-        await finalize("broken", CUT_MESSAGE);
+        await finalize("broken", stall.message ?? CUT_MESSAGE);
       } catch (e) {
         await finalize("broken", `The provider's stream broke before it finished its answer: ${e}`);
       }

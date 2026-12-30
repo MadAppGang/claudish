@@ -1256,6 +1256,62 @@ What counts as the provider's own ending, per wire:
 With a retryable error no open block is closed first. After finished text an interactive session stops
 instead of asking again, and after finished thinking it asks only 3 times.
 
+## A stream that stays open and sends no content (`stream-parsers/stream-stall.ts`)
+
+A provider can answer 200, send some text or none, and then only keepalives. claudish pings Claude
+Code while it waits, so nothing on either side ended such a turn. Each of the five parsers below now
+ends a stream that had no content for 300 s. `CLAUDISH_STREAM_STALL_MS` changes the limit, and `0`
+turns it off.
+
+**The parser's input is watched, not its output.** The clock starts with the parser and again at each
+piece of content the parser decodes. Suppressed thinking, buffered tool arguments, hidden
+`reasoning_details` and a lone `thoughtSignature` show the client nothing while the provider works,
+so a limit on the output would cut healthy turns.
+
+| Parser | Content | Not content |
+|---|---|---|
+| `anthropic-sse.ts` | `content_block_start` and `content_block_delta` of any type | `ping`, `message_start`, comments |
+| `openai-sse.ts` | a non-empty `content`, `reasoning_content`, `reasoning`, `reasoning_details`, `tool_calls`, `function_call`, `refusal`, `images` or `audio` in the delta, read before the raw hooks | a role-only chunk, an empty delta, a usage-only chunk, comments |
+| `gemini-sse.ts` | any part of the first candidate | a chunk with no parts, usage |
+| `ollama-jsonl.ts` | a non-empty `content`, `thinking`, `tool_calls` or `images` in the message | an empty message |
+| `devin-connect.ts` | bytes in field 3 (text), 6 (tool call) or 9 (reasoning) | every other field: each frame carries ids and other metadata |
+
+Some of these fields the parser does not show (`refusal`, `function_call`, `images`, `audio`). They
+count because the provider is working.
+
+**The ending** is the table in "How a broken stream ends", with a message that names the provider, the
+seconds and the setting. A turn with visible text ends as cut (`max_tokens`), not with an error. A
+stall has no error from the provider, so nothing visible gives an `api_error`, which the client
+retries. An open tool block stays open. A stream that already gave its stop reason ends normally and is
+not a failure; for Devin that is field 5. A client that leaves is still a client cancel, never a stall.
+
+**Order.** The watch sets its message first and cancels the upstream reader second, because a cancelled
+reader answers `done`, the same as a provider that finished. It then aborts the request: before Bun 1.4
+a cancelled `fetch` reader leaves the socket open (measured on 1.3.10 and 1.3.14; 1.4.0 and 1.5.0
+close it), while an abort closes it on each of them. The watch stops as soon as the turn is being
+ended, so an end hook that takes longer than the limit cannot set it off.
+
+**Why 300 s.** Bun's `fetch` already ends a socket with no bytes at all after about 300 s (observed:
+304 s). A higher value therefore helps only a stream that still sends keepalives. There is no latency
+data for these providers, so the limit is that existing one and not a measured healthy maximum. A
+provider that thinks for more than 300 s and sends only keepalives meanwhile is cut: nothing in the
+stream tells it from a stall. On a metered route the retry is billed again.
+
+**No limit for local models**, also when the variable is set: a local server can read a long prompt
+for minutes. Local is a builtin or runtime provider with `isLocal`, a model named by its web address
+(`custom-url`), and any endpoint on a loopback, private, link-local or Tailscale address or a
+local-only host name (`isLocalNetworkAddress` in `connection-error.ts`). The address is read because
+a custom endpoint has no field that declares it local. A user's own server at a public address
+cannot be recognised and gets the limit.
+
+**Not covered.** The Responses wire has its own guard, `responses/stall-guard.ts`, with its own
+limit, variable and retry. A request on the native passthrough (`native-handler.ts`) reaches none of
+the five parsers: that is the Claude subscription (a bare Claude name, `claude@`) and a top-level
+session on the Claude API (`anthropic@`, `a@`, `api@` as the main model). `anthropic@` as a tier, a
+chain hop or a pane child goes through `anthropic-sse.ts` and has the limit.
+
+`composed-handler.ts` resolves the limit once per request; a caller that passes none gets none.
+
 ## A stream that dies mid tool-call (`openai-responses-sse.ts`)
 
 `content_block_start` for a tool goes out the moment `response.output_item.added` arrives — before a single argument byte exists. From that point the block is committed and claudish cannot un-send it. So when the socket dies while `function_call_arguments.delta` is still streaming, the only lever left is **how the message ends**.

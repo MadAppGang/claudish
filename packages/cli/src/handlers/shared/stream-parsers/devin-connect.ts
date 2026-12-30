@@ -63,7 +63,9 @@ import {
 } from "../../../providers/devin/proto-codec.js";
 import { redactForClient } from "../../../redact.js";
 import { classifyDevinStreamError } from "../devin-stream-head-sniffer.js";
+import { brokenEnding } from "./broken-ending.js";
 import { messageStartUsage } from "./message-start-usage.js";
+import { StallWatch, type StreamStall } from "./stream-stall.js";
 import {
   type ParserSource,
   type UpstreamReaderSlot,
@@ -102,10 +104,13 @@ export interface DevinConnectOptions {
   /** Last request's context size — seeds message_start.usage (see message-start-usage.ts). */
   priorInputTokens?: number;
   /**
-   * Fired when an error frame arrives mid-stream (inside the HTTP 200). Lets the
-   * caller record the turn as a failure instead of a success.
+   * Fired when an error frame arrives mid-stream (inside the HTTP 200), or as
+   * `stream_cut` when the stream had no content for the limit. Lets the caller record
+   * the turn as a failure instead of a success.
    */
   onApiError?: (code: string, message: string) => void;
+  /** The limit on a stream without content; absent is no limit. */
+  stall?: StreamStall;
   /** The uid the backend reports serving (field `7.9`), each time a new value arrives. */
   onServedModel?: (uid: string) => void;
   /**
@@ -180,6 +185,8 @@ export function createDevinConnectStream(
       let servedModel = "";
       /** A tool block that was closed, so the client runs it. */
       let toolCallClosed = false;
+      /** Text the user can see, or a finished text block of any content. */
+      let visibleText = false;
       let current: StreamingToolCall | null = null;
       let lastActivity = Date.now();
 
@@ -221,6 +228,7 @@ export function createDevinConnectStream(
         if (!textStarted) return;
         send("content_block_stop", { type: "content_block_stop", index: textIdx });
         textStarted = false;
+        visibleText = true;
       };
 
       /** Close the in-flight tool call. */
@@ -249,10 +257,11 @@ export function createDevinConnectStream(
        * when the stream failed without one (a read failure, no body).
        */
       const finalize = (
-        reason: "done" | "error",
+        reason: "done" | "error" | "stalled",
         errorMessage?: string,
         errorFrame?: { code: string; message: string }
       ) => {
+        stall.stop();
         if (finalized) return;
         finalized = true;
 
@@ -272,17 +281,30 @@ export function createDevinConnectStream(
           return;
         }
 
+        // A stop reason is the turn's own ending: only the end frame is missing.
+        const ending =
+          reason === "stalled" && rawStopReason === null
+            ? brokenEnding({ errorType: null, completeToolCall: toolCallClosed, visibleText })
+            : null;
+
         // The stream names no output limit, so arguments that do not parse at its end
         // are the only sign of a cut call. Claude Code runs a closed tool block,
         // truncated JSON included, and drops an open one.
         const toolCallCut = current !== null && current.args !== "" && !isJson(current.args);
-        if (toolCallCut) {
+        if (ending) {
+          // Nothing says that an open call is whole, so it stays open.
+          log(`[DevinConnect] stream error (stream_cut), ending ${ending}: ${errorMessage}`);
+          opts.onApiError?.("stream_cut", errorMessage ?? "");
+        } else if (toolCallCut) {
           log(`[DevinConnect] tool call ${current?.name} was cut inside its arguments; not run`);
         } else {
           closeCurrentTool();
         }
-        closeThinking();
-        closeText();
+        // Claude Code retries an error only while no block is finished.
+        if (ending !== "retryable-error") {
+          closeThinking();
+          closeText();
+        }
 
         if (servedModel && servedModel !== opts.modelName) {
           log(`[DevinConnect] served model: ${servedModel} (requested ${opts.modelName})`);
@@ -297,7 +319,7 @@ export function createDevinConnectStream(
         // Fires exactly once — ComposedHandler hangs its recordStats on it.
         opts.onTokenUpdate?.(inputTokens, outputTokens);
 
-        if (reason === "error") {
+        if (reason === "error" || ending === "retryable-error") {
           log(`[DevinConnect] stream error: ${errorMessage}`);
           const errorType = !errorFrame
             ? "api_error"
@@ -316,7 +338,8 @@ export function createDevinConnectStream(
             type: "message_delta",
             delta: {
               // Derived, not mapped — see the module header.
-              stop_reason: toolCallClosed ? "tool_use" : toolCallCut ? "max_tokens" : "end_turn",
+              stop_reason:
+                ending ?? (toolCallClosed ? "tool_use" : toolCallCut ? "max_tokens" : "end_turn"),
               stop_sequence: null,
             },
             // input_tokens rides the delta so the client learns the real context
@@ -432,10 +455,21 @@ export function createDevinConnectStream(
       const readMessageFrame = (payload: Uint8Array) => {
         for (const field of parseTLV(payload)) {
           lastActivity = Date.now();
+          // Every frame carries ids and other metadata; only these fields are content.
+          if (
+            (field.no === FIELD_TEXT ||
+              field.no === FIELD_REASONING ||
+              field.no === FIELD_TOOL_CALL) &&
+            field.wire === 2 &&
+            field.payload.length > 0
+          ) {
+            stall.content();
+          }
 
           if (field.no === FIELD_TEXT && field.wire === 2) {
             const text = textDecoder.decode(field.payload, { stream: true });
             if (!text) continue;
+            if (text.trim()) visibleText = true;
             closeCurrentTool();
             closeThinking();
             if (!textStarted) {
@@ -493,6 +527,7 @@ export function createDevinConnectStream(
         }
       };
 
+      const stall = new StallWatch(opts.stall, upstream);
       try {
         const body = response.body;
         if (!body) {
@@ -532,6 +567,11 @@ export function createDevinConnectStream(
             }
             readMessageFrame(frame.payload);
           }
+        }
+
+        if (stall.message) {
+          finalize("stalled", stall.message);
+          return;
         }
 
         // The connection ended without an end-of-stream frame. Everything

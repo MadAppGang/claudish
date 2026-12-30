@@ -118,7 +118,11 @@ import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { WireHeader } from "../providers/connection-wire.js";
 import { EndpointChangedError, changedEndpointRefusal } from "../providers/endpoint-change.js";
 import { CUSTOM_URL_PROVIDER, hasProviderPrefix } from "../providers/model-parser.js";
-import { describeSiblingKeys, getProviderByName } from "../providers/provider-definitions.js";
+import {
+  describeSiblingKeys,
+  getProviderByName,
+  isLocalTransport,
+} from "../providers/provider-definitions.js";
 import { isTerminal429 } from "../providers/transport/openai.js";
 import { wireMarkerContext } from "../providers/wire-markers.js";
 import {
@@ -201,6 +205,7 @@ import {
   buildRecoveryHoldMessage,
   classifyConnectionError,
   hostAcceptsConnection,
+  isLocalNetworkAddress,
   requestDeadlineWaitedMs,
 } from "./shared/connection-error.js";
 import { sniffDevinStreamHead } from "./shared/devin-stream-head-sniffer.js";
@@ -259,6 +264,7 @@ import {
   resolveStallPolicy,
 } from "./shared/stream-parsers/openai-responses-sse.js";
 import { createStreamingResponseHandler } from "./shared/stream-parsers/openai-sse.js";
+import { type StreamStall, resolveStreamStall } from "./shared/stream-parsers/stream-stall.js";
 import { notifyOnDownstreamCancel } from "./shared/stream-parsers/upstream-cancel.js";
 import { TokenTracker, type UsageCacheDetail } from "./shared/token-tracker.js";
 import {
@@ -2701,6 +2707,8 @@ export class ComposedHandler implements ModelHandler {
     addSigningSecrets(c, transportSecrets(binding));
     const deadlineAt = state.deadlineAt;
     let activeEndpoint = endpoint;
+    /** Fired only when the answer's stream had no content for its limit. */
+    const streamStalled = new AbortController();
     let activeHeaders = headers;
     const pooledAccount = (): AccountRef | undefined => {
       const auth = binding?.auth;
@@ -2904,7 +2912,7 @@ export class ComposedHandler implements ModelHandler {
               body: serialized.body,
               ...(this.provider.getRequestInit?.() || {}),
             },
-            attemptSignal
+            withCallSignal(attemptSignal, streamStalled.signal)
           )
         );
       };
@@ -4401,7 +4409,16 @@ export class ComposedHandler implements ModelHandler {
           ledger.finalInput = u.finalInput;
         },
         toolAlias.restore,
-        toolAlias.restoreArguments
+        toolAlias.restoreArguments,
+        resolveStreamStall({
+          env: process.env,
+          local:
+            isLocalTransport(this.provider.name) ||
+            this.provider.name === CUSTOM_URL_PROVIDER ||
+            isLocalNetworkAddress(activeEndpoint),
+          provider: this.provider.displayName,
+          release: () => streamStalled.abort(),
+        })
       ),
       () => {
         clientCancelled = true;
@@ -4735,7 +4752,9 @@ export class ComposedHandler implements ModelHandler {
     /** Undoes this request's tool-name alias on a tool call the provider returns. */
     restoreToolName?: (name: string) => string,
     /** Undoes this request's tool-argument alias on the same call. */
-    restoreToolArguments?: (wireName: string, args: unknown) => unknown
+    restoreToolArguments?: (wireName: string, args: unknown) => unknown,
+    /** The limit on a stream without content. A Responses turn has its own (`responsesTurn`). */
+    stall?: StreamStall
   ): Response {
     // Local mutable copy so we can null it out after firing (prevents double-firing)
     // without reassigning the function parameter.
@@ -4829,7 +4848,8 @@ export class ComposedHandler implements ModelHandler {
           // Always pass the options object: without it `onToolCallObserved` is not
           // installed on the busiest wire in claudish (GLM, Kimi, Grok, DeepSeek,
           // Qwen, OpenRouter, LiteLLM).
-          { onToolCallObserved: observeToolCall, onApiError }
+          { onToolCallObserved: observeToolCall, onApiError },
+          stall
         );
 
       case "openai-responses-sse":
@@ -4881,6 +4901,7 @@ export class ComposedHandler implements ModelHandler {
           adapter: (this.modelAdapter ?? adapter) as BaseAPIFormat,
           onToolCallObserved: observeToolCall,
           onApiError,
+          stall,
         });
 
       case "gemini-sse": {
@@ -4907,6 +4928,7 @@ export class ComposedHandler implements ModelHandler {
           priorInputTokens,
           mapToolName: restoreToolName,
           mapToolArguments: restoreToolArguments,
+          stall,
         });
       }
 
@@ -4924,6 +4946,7 @@ export class ComposedHandler implements ModelHandler {
             if (uid !== this.bareModelName) this.tokenTracker.setActiveModelName(uid);
           },
           onToolCallObserved: observeToolCall,
+          stall,
         });
 
       case "ollama-jsonl":
@@ -4933,6 +4956,7 @@ export class ComposedHandler implements ModelHandler {
           onToolCallObserved: observeToolCall,
           onApiError,
           priorInputTokens,
+          stall,
         });
 
       default:

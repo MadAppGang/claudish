@@ -16,6 +16,7 @@ import { redactForClient } from "../../../redact.js";
 import type { UsageCacheDetail } from "../token-tracker.js";
 import { type StreamErrorType, brokenEnding, streamErrorType } from "./broken-ending.js";
 import { sseDataPayload } from "./sse-line.js";
+import { StallWatch, type StreamStall } from "./stream-stall.js";
 import { type UpstreamReaderSlot, cancelEndsUpstreamWork } from "./upstream-cancel.js";
 
 interface AnthropicPassthroughOpts {
@@ -35,6 +36,8 @@ interface AnthropicPassthroughOpts {
    * `onTokenUpdate`, which completes the turn's record.
    */
   onApiError?: (code: string, message: string) => void;
+  /** The limit on a stream without content; absent is no limit. */
+  stall?: StreamStall;
 }
 
 /** Stop reasons that end a turn wherever it is, inside a tool call too. */
@@ -372,6 +375,10 @@ export function createAnthropicPassthroughStream(
     }
   };
 
+  /** A block's start and deltas are content, also when the client never gets them. */
+  const isContent = (data: any): boolean =>
+    data?.type === "content_block_start" || data?.type === "content_block_delta";
+
   const upstream: UpstreamReaderSlot = {};
   return c.body(
     new ReadableStream(
@@ -391,6 +398,7 @@ export function createAnthropicPassthroughStream(
             }
           }, 1000);
 
+          const stall = new StallWatch(opts.stall, upstream);
           try {
             const reader = response.body!.getReader();
             upstream.reader = reader;
@@ -516,6 +524,7 @@ export function createAnthropicPassthroughStream(
                 if (filterThinking && payload !== null) {
                   try {
                     const data = JSON.parse(payload);
+                    if (isContent(data)) stall.content();
 
                     // ── In-stream error detection (GitHub #106) ──
                     // Some anthropic-compat providers (Z.AI, MiniMax, Kimi) return
@@ -574,6 +583,7 @@ export function createAnthropicPassthroughStream(
                     // Parse data lines BEFORE enqueuing to detect in-stream errors
                     try {
                       const data = JSON.parse(payload);
+                      if (isContent(data)) stall.content();
 
                       // ── In-stream error detection (GitHub #106) ──
                       if (data.error) {
@@ -707,6 +717,7 @@ export function createAnthropicPassthroughStream(
               }
             }
 
+            stall.stop();
             if (cancelled) {
               endCancelled();
               return;
@@ -714,9 +725,10 @@ export function createAnthropicPassthroughStream(
 
             endBrokenStream(
               controller,
-              readError === undefined
-                ? "The provider closed the stream before it finished its answer."
-                : `The provider's stream broke before it finished its answer: ${readError}`
+              stall.message ??
+                (readError === undefined
+                  ? "The provider closed the stream before it finished its answer."
+                  : `The provider's stream broke before it finished its answer: ${readError}`)
             );
             if (!isClosed) endFrame(controller);
             log(
@@ -752,6 +764,8 @@ export function createAnthropicPassthroughStream(
               }
               controller.close();
             }
+          } finally {
+            stall.stop();
           }
         },
         // Downstream went away: cancelEndsUpstreamWork cancels the upstream reader

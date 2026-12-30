@@ -27,6 +27,7 @@ import { type BlockRef, createBlockWriter } from "./block-writer.js";
 import { brokenEnding, streamErrorType } from "./broken-ending.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { sseDataPayload } from "./sse-line.js";
+import { StallWatch, type StreamStall, isFilled } from "./stream-stall.js";
 import { type ThinkSplit, createThinkTagSplitter } from "./think-tag-splitter.js";
 import { type UpstreamReaderSlot, cancelEndsUpstreamWork } from "./upstream-cancel.js";
 import { splitPromptTokens } from "./usage-cache-split.js";
@@ -223,6 +224,19 @@ export function validateToolArguments(
   };
 }
 
+/** The delta fields that hold what the model wrote, those this parser does not show included. */
+const CONTENT_FIELDS = [
+  "content",
+  "reasoning_content",
+  "reasoning",
+  "reasoning_details",
+  "tool_calls",
+  "function_call",
+  "refusal",
+  "images",
+  "audio",
+];
+
 function isJson(text: string): boolean {
   try {
     JSON.parse(text);
@@ -290,7 +304,9 @@ export function createStreamingResponseHandler(
   observers?: {
     onToolCallObserved?: (name: string) => void;
     onApiError?: (code: string, message: string) => void;
-  }
+  },
+  /** The limit on a stream without content; absent is no limit. */
+  stallLimit?: StreamStall
 ): Response {
   log(`[Streaming] ===== HANDLER STARTED for ${target} =====`);
   let isClosed = false;
@@ -540,6 +556,7 @@ export function createStreamingResponseHandler(
 
           /** `error` is the provider's error object; a cut stream has none. */
           const finalize = async (reason: string, err?: string, error?: unknown) => {
+            stall.stop();
             // A second call still has to tear down: the first may have thrown
             // before reaching its own `finally`.
             if (state.finalized) {
@@ -922,6 +939,7 @@ export function createStreamingResponseHandler(
             }
           };
 
+          const stall = new StallWatch(stallLimit, upstream);
           try {
             const reader = response.body!.getReader();
             upstream.reader = reader;
@@ -949,6 +967,11 @@ export function createStreamingResponseHandler(
 
                 try {
                   let chunk = JSON.parse(dataStr);
+                  // Before the raw tap: a hook that removes content does not make a stall.
+                  const received = chunk.choices?.[0]?.delta;
+                  if (received && CONTENT_FIELDS.some((field) => isFilled(received[field]))) {
+                    stall.content();
+                  }
                   if (chunk.usage) {
                     state.usage = chunk.usage;
                     log(
@@ -1299,7 +1322,7 @@ export function createStreamingResponseHandler(
                 }
               }
             }
-            await finalize("unexpected");
+            await finalize(stall.message ? "stalled" : "unexpected", stall.message);
           } catch (e) {
             await finalize(
               "error",

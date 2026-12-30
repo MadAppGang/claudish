@@ -210,6 +210,35 @@ export function isLoopback(endpoint: string): boolean {
 }
 
 /**
+ * True when the endpoint is on this machine or a private network: a loopback, private,
+ * link-local or carrier-grade NAT (Tailscale) address, a name without a dot, or a name
+ * under a suffix that only a local network resolves.
+ */
+export function isLocalNetworkAddress(endpoint: string): boolean {
+  let host: string;
+  try {
+    host = new URL(endpoint).hostname.toLowerCase().replace(/^\[|\]$|\.$/g, "");
+  } catch {
+    return false;
+  }
+  // The URL parser writes ::ffff:127.0.0.1 as ::ffff:7f00:1.
+  const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/.exec(host);
+  if (mapped) {
+    const [high, low] = [mapped[1], mapped[2]].map((group) => Number.parseInt(group, 16));
+    host = [high >> 8, high & 255, low >> 8, low & 255].join(".");
+  }
+  if (host.includes(":")) return /^(::1?$|f[cd]|fe[89ab])/.test(host);
+  if (/^[\d.]+$/.test(host)) {
+    return /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(
+      host
+    );
+  }
+  return (
+    !host.includes(".") || /\.(localhost|local|lan|home|internal|home\.arpa|ts\.net)$/.test(host)
+  );
+}
+
+/**
  * Classify a thrown fetch/connect error. Returns `null` when the error is NOT a
  * reach-the-host failure (the caller should rethrow and let normal HTTP-error
  * handling apply).
