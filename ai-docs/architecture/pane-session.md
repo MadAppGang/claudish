@@ -219,18 +219,26 @@ status stream's stage-1 key.
 
 Every interactive Claude Code writes `<CLAUDE_CONFIG_DIR or $HOME/.claude>/sessions/<pid>.json` and
 rewrites it on each state change: `status` is `idle`, `busy`, `waiting` (with `waitingFor`:
-`permission prompt`, `input needed`, `dialog open`) or `shell` (a background Bash still running after the turn); the
-first record has no `status` for 100–440 ms. Its `sessionId` is the `--session-id` claudish mints, so
+`permission prompt` for a permission or plan dialog, `input needed` for AskUserQuestion,
+`dialog open` for a panel; all measured on 2.1.358) or `shell` (a background Bash still running after
+the turn); the first record has no `status` for 100–440 ms. Its `sessionId` is the `--session-id` claudish mints, so
 `pane/session-registry.ts` finds the pane's record by that uuid (11/11 measured), never by a bare
 pid, and drops a record whose pid is dead. It reads the raw file because `claude agents --json`, the
 documented reader, refuses under a user's `disableAgentView` and omits fields; the file itself is
 undocumented, and a torn write can leave a trailing `}` (#96438), which the parser tolerates.
 
-For a session that was never shown in a pane it is TELEMETRY: no claudish decision reads it. For one
-that was, three do: whether a `question` gate is a panel the user opened, whether they withdrew their
-prompt, and whether Claude Code left the conversation (§ The user in the pane). (magmux's gate reads it
-too, by the bound session id, for its own readiness.) Each evaluation compares it with the input gate and
-counts the onset of a disagreement held for 2 s as an anomaly — `registry_record_missing` (no live
+It is TELEMETRY but for the decisions below. Two readers look for the same `dialog open`
+(`PANEL_WAITING_FOR`, `pane/user-pane.ts`) and answer different questions, so they stay apart:
+
+| decision | reader | sessions |
+|---|---|---|
+| may this screen get an Escape as a command's panel | `panelFooter` ("Prompt delivery"): also needs a footer it knows, and refuses a `busy` record or one that waits for something else | every session |
+| is that panel claudish's own, untouched by the user | `ownPanel` ("The user in the pane") | while a viewer is attached |
+| does a panel cover the box, whoever opened it | `panelOpen`: a missing box is enough, no footer needed | while a viewer is attached; once one ever was, also to keep a panel from reading as a question (`panelCovers`) |
+| did the user withdraw their prompt; did Claude Code leave the conversation | `promptWithdrawn`, `checkConversation` | once a viewer was ever attached |
+
+(magmux's gate reads it too, by the bound session id, for its own readiness.) Each evaluation
+compares it with the input gate and counts the onset of a disagreement held for 2 s as an anomaly — `registry_record_missing` (no live
 record 5 s after boot was ready), `registry_idle_gate_starting` (registry idle while the gate still
 says `starting`/`no_input_box`, held 5 s because the gate legitimately says `starting` for up to
 its 3.5 s boot floor plus 1 s of stillness; the signature of the `--agent` border bug, and the
@@ -238,8 +246,13 @@ canary for magmux missing the box at a new width), `registry_idle_screen_working
 a working row on the screen), `registry_waiting_gate_no_dialog`, `gate_dialog_registry_not_waiting`, and
 `registry_status_unknown:<status>`. Two more compare the gate with the screen:
 `gate_ready_box_not_located` (gate ready, `locateBox` null) and `gate_dialog_screen_unrecognised`
-(gate `dialog:permission|plan|question`, the closed dialog list does not match). Comparisons with
-the gate are skipped, neither counted nor reset, while the gate reading is unknown. The research
+(gate `dialog:permission|plan|question`, neither the closed dialog list nor a recognised panel
+matches). Two readers recognise a panel there, since each knows one the other does not:
+`panelFooter` works in a session nobody sees, and `panelCovers`, once a viewer was attached, knows a
+panel with any footer (`/help`, the list of `/resume`) and one closed less than 1 s ago. In a session
+nobody sees, a `dialog open` with an unknown footer still counts, on purpose: that is a footer
+claudish cannot close. Comparisons with the gate are skipped, neither counted nor reset, while the
+gate reading is unknown. The research
 that measured the registry — readiness 20/20 idle and 19/20 under load, dialog open 34–36 ms ahead
 of the screen, correct through `/compact`, auto-compaction and background work where the screen is
 not — is `ai-docs/reports/pane-ui-independent-signals.md`. These field counts decide, later,
@@ -578,7 +591,7 @@ unknown, never `blocked`. The question's text is read from the screen (`dialogTe
 rows below the last `⏺` row, with no box test), because `input` carries only the kind. claudish's
 own closed dialog list (`choiceDialog`, R3-H1: a named header such as `Do you want to proceed?`,
 `Do you want to create|make this edit to|overwrite|delete …?`, `Would you like to proceed?`, the
-`Enter to select · ↑/↓ to navigate` footer, and a `1.` option row below the last `⏺` block) no
+`Enter to select · ↑/↓ to navigate` footer in either version's order, and a `1.` option row below the last `⏺` block) no
 longer decides; it is the cross-check behind `gate_dialog_screen_unrecognised`. Numbered prose with
 a `No, …(esc)` line over a running Bash stays a captured negative fixture. The owner decides what a block means: team fails the slot `blocked` with the
 question as its detail (D19, team has no answering verb); an MCP session waits in AWAITING_INPUT or
@@ -636,7 +649,8 @@ sees never reaches any of it.
 lost or partly written send may have left: that text and a draft look the same on the screen. A prompt
 of claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes,
 and the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity`
-says `waiting: the user has a draft in the box`, or `waiting: the user has a panel open`. When the user
+says `waiting: the user has a draft in the box`, or `waiting: a panel is open in the pane` (not whose it
+is: a dialog with no name reads the same). When the user
 sends a prompt meanwhile, their turn runs first and claudish's prompt goes back to the head of the
 queue. An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
 (`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text 0.45 s later and an emptied box 1.1 s later
@@ -661,6 +675,28 @@ A panel never makes a turn a QUESTION, and the turn's end is confirmed under it.
 the viewer detached, because a panel may be left open; with no viewer the end is then confirmed only
 after the settle rule's 32 s grace. Boot dialogs have gate reasons of their own and are never panels.
 While a panel is open the user's keys go in; keys that were held when it opened are dropped.
+
+**A panel a command of claudish's meets.** Three cases, by when it opened:
+
+- before the command's text: `awaitUserBox` waits, nothing is typed;
+- between its text and its Enter: `awaitPanelGone` waits, and the Enter goes once the panel is gone;
+- after the Enter (`unconfirmed`), or met by it (`busy dialog:select`): `leavesPanelToUser` leaves it
+  open unless `ownPanel` proves that it is claudish's own.
+
+`ownPanel` holds only when the Enter was pressed, the record read now says `waiting` and `dialog open`
+with a `statusUpdatedAt` no older than the start of the send that pressed it, and no key of the user's
+was written, is waiting or was dropped since. Then the panel gets its Escapes as in a session nobody
+sees ("Prompt delivery"). Each Escape is checked again, and the second also needs the
+`statusUpdatedAt` of the first: another panel starts a new wait. A panel that opened from a key read
+more than 1.5 s late, after the Enter, is the one case this cannot tell from claudish's own.
+
+A panel left open gets no key from claudish and costs the admission none of its time, and after 500 ms
+`activity` says `waiting: a panel is open in the pane`. Once it is gone, with the box ready or holding a
+draft, the command ends as `panel_command`; a command whose Enter was not pressed gets it then. When the
+viewer detaches while the admission is open, the rules of "Prompt delivery" hold again and the panel
+gets its Escapes, touched or not. `panelStep` runs only within an admission. The Escape of `menuCheck`
+is another one: it closes the `/` menu over the command's own text (`/cost` highlights another name on
+2.1.358), needs the input box on the screen, and goes before the Enter.
 
 **A dialog with no name.** Claude Code can open one that neither magmux nor `CHOICE_DIALOGS` knows, such as
 its offer to install an LSP plugin: the gate says `no_input_box`. `keyTarget` therefore asks whether the box
@@ -764,7 +800,7 @@ by growing a 160 × 50 pane with magmux's `resize`). All screen test data carrie
 | `dialogText` | a dialog's or boot dialog's words | no: the rows below the last `⏺` |
 | `nameBootScreen` | a named first-run marker or choice markers on a static boot screen | no |
 | `stopHookRunning`, `transcriptSavingOff`, `screenErrorRows`, `agentRejectedLine` | Stop-hook row, saving-off notice, error rows, the `--agent` refusal | no |
-| `isWorking`, `choiceDialog` | telemetry cross-checks only (`registry_idle_screen_working`, `gate_dialog_screen_unrecognised`) | the old `isBoxRule` test |
+| `isWorking`, `choiceDialog` | telemetry cross-checks (`registry_idle_screen_working`, `gate_dialog_screen_unrecognised`); `choiceDialog` also refuses a panel's Escape | the old `isBoxRule` test |
 
 `isBoxRule` (a rule at least `cols − 1` long) and the readers built on it (`inputBox`, `readBoot`)
 remain for the degraded answer's end row, the two telemetry checks, the boot canary and their own
@@ -1518,9 +1554,48 @@ menu whose highlight is not the typed name gets Escape; a box that is not locate
 command left the box without claudish's Enter and may have run, so it is never retyped. A panel
 command (`/cost`, `/usage`, `/config`; `/model` with no argument: a full-screen panel or picker, no
 transcript record, input swallowed until Esc) shows as `unconfirmed` or `busy dialog:select` on its
-Enter; once the gate says `no_input_box` or `dialog:select` with `Esc to cancel` on screen for
-500 ms it gets one Escape (`panel_dismissed` / `picker_dismissed`, never while the gate names a boot
-dialog), and when the gate is ready again its admission ends without a turn (`panel_command`).
+Enter; once the gate and Claude Code's session record agree on a panel (below) and a panel footer
+has been on screen for 500 ms it gets one Escape (`panel_dismissed` / `picker_dismissed`, never
+while the gate names a boot dialog), and when the gate is ready again its admission ends without a turn (`panel_command`).
+While a viewer is attached this holds only for a panel proven to be claudish's own ("The user in the pane").
+
+The footer (`dismissablePanel`) is the last block of non-empty rows, wrapped rows joined, and its
+LAST item must be `esc to cancel`, `esc to close` or `esc to go back`, in either case: 2.1.290 draws
+`Esc to cancel`, 2.1.358 `←/→ to switch · esc to close` (`/cost`, `/usage`), `… · esc to cancel`
+(`/model`) and `… · esc to go back` (`/config`). A permission dialog (`Esc to cancel · Tab to
+amend`, on 2.1.358 `tab to amend · esc to cancel`) and a running turn (`esc to interrupt`) do not
+match. Even with such a footer no Escape goes
+to a named first-run dialog or a turn's choice dialog (AskUserQuestion is known by either version's
+footer, `Enter to select · ↑/↓ to navigate` or `↑/↓ to navigate · enter to select`), nor, unless the gate says `select`, to a
+choice screen or an `enter to confirm` / `enter to select` footer: magmux's own dialog markers are
+case-sensitive, so a dialog 2.1.34x rewords in lower case reads as plain `no_input_box`.
+
+What the gate says over a panel follows from Claude Code's session record (`panelFooter`). With no
+record, or one that is not `waiting`, the gate reads `no_input_box`. The 2.1.290 captures hold screens
+and transcripts, no session record, so what that version writes for a panel is not measured; magmux
+has seen `dialog open` from 2.1.276 on. 2.1.358 writes `status:"waiting"`,
+`waitingFor:"dialog open"` while `/config`, `/usage`, `/cost`, `/model` or `/status` is open, and
+magmux reports every record that waits for anything but a permission, over a screen with no box, as
+`dialog:question` (`Claude's session registry says waiting (dialog open)`). An open AskUserQuestion
+reads `dialog:question` too. So under that reading claudish reads the record itself and sends the
+Escape only when it says `dialog open` with a `statusUpdatedAt` no older than the command's admission;
+a missing, older or other record gets none. Under any reading, a record that says `busy` means a
+running turn, which an Escape would interrupt, and gets none, whatever footer is still on screen; and
+a record that waits for something else means a turn's dialog and gets none: the gate says `no_input_box` for a moment while a 2.1.358
+permission dialog is being drawn (measured).
+
+`/model` on 2.1.358 does write its records, but only once Escape has closed the picker
+(`system/local_command`: `<command-name>/model`, then `Kept model as …`). When they are read before
+the gate says ready, they witness the command and it ends as a local-command turn with that line as
+its answer: `panel_dismissed` is recorded and `panel_command` is not. `/config`, `/usage`, `/cost`
+and `/status` closed by Escape end through `panel_command`.
+
+`/config` on 2.1.358 takes two Escapes: the first leaves its search field and changes the footer to
+`esc to close`, the second closes it. The second goes only after a gate reading published since the
+first was written, with a footer other than the one the first was sent to, up for another 500 ms;
+two per admission at most. Time alone proves nothing: a slow Claude Code that has not read the first
+Escape would read the second on its idle box or in a new turn. A panel whose footer never changes
+gets one, and the admission runs to its deadline.
 
 The prompt a session was CREATED with must be accepted within 30 s (later when Enter was pressed with
 no proof, see *The record wait*), else FAILED
@@ -2329,6 +2404,6 @@ verb is unknown would send every mod into the unsupported state for nothing. Eve
 | `mcp/nested-mode.ts` | the nested MCP tool list and instructions |
 | `pane/contract.ts` | the frozen mod contract v1 |
 | `auth/accounts/allowance-report-schema.ts`, `auth/accounts/allowance-status-golden.ts` | the `allowance` capability's answer schema (`claudish.allowance.v1`) and its golden answers |
-| `pane/session-registry.ts` | the child's session-registry record, by session id (telemetry) |
+| `pane/session-registry.ts` | the child's session-registry record, by session id (telemetry, and the decisions in its section) |
 | `scripts/boot-canary.ts` | boot every spawn shape against one Claude Code binary; `bun run test:macos` boots it on macOS (the pinned release), the only Claude Code boot check |
 | `scripts/pane-drive.ts` | drive one session from the command line (`--fake <scenario>` for the hermetic fake) |

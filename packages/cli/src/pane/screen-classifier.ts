@@ -44,10 +44,12 @@ export type ChoiceDialogKind = "permission" | "plan" | "question";
 
 /**
  * The choice dialogs a RUNNING turn can block on (R3-H1's closed list). Each header is
- * verbatim from a 2.1.290 capture, and is matched against the dialog region flattened into
- * one string (`flatText`), so a header word-wrapped on a narrow pane still matches. None of them has a `No, and tell Claude …(esc)` row
- * any more: permission ends `3. No` / `Esc to cancel · Tab to amend`, plan approval has
- * no No row at all, AskUserQuestion ends `Enter to select · ↑/↓ to navigate · Esc to cancel`.
+ * verbatim from a capture (2.1.290 where no version is named), and is matched against the
+ * dialog region flattened into one string (`flatText`), so a header word-wrapped on a narrow
+ * pane still matches. None of them has a `No, and tell Claude …(esc)` row any more. On 2.1.290
+ * permission ends `3. No` / `Esc to cancel · Tab to amend`, plan approval has no No row at
+ * all, AskUserQuestion ends `Enter to select · ↑/↓ to navigate · Esc to cancel`; 2.1.358 ends
+ * it `↑/↓ to navigate · enter to select · esc to cancel`.
  */
 export const CHOICE_DIALOGS: ReadonlyArray<{ kind: ChoiceDialogKind; header: RegExp }> = [
   { kind: "permission", header: /\bDo you want to proceed\?/ },
@@ -57,7 +59,11 @@ export const CHOICE_DIALOGS: ReadonlyArray<{ kind: ChoiceDialogKind; header: Reg
     header: /\bDo you want to (create|make this edit to|overwrite|delete) .{1,300}?\?/,
   },
   { kind: "plan", header: /\bWould you like to proceed\?/ },
-  { kind: "question", header: /Enter to select · ↑\/↓ to navigate/ },
+  // 2.1.290's footer, then 2.1.358's
+  {
+    kind: "question",
+    header: /Enter to select · ↑\/↓ to navigate|↑\/↓ to navigate · enter to select/,
+  },
 ];
 
 /** A numbered option row, optionally under the `❯` cursor: `❯ 1. Yes`, `  2. Pear`. */
@@ -609,6 +615,42 @@ function readEnterOnlyDialog(lines: readonly string[]): BootDialog | null {
     options: [ENTER_ONLY_OPTION],
     defaultIndex: 0,
   };
+}
+
+/** The rows a panel's footer can wrap onto: the longest one captured needs four at 28 columns. */
+const FOOTER_ROWS_MAX = 4;
+
+/**
+ * A footer whose LAST item says Escape leaves the screen: `Esc to cancel` (Claude Code 2.1.290),
+ * `esc to cancel`, `esc to close` or `esc to go back` (2.1.358). A running turn's
+ * `esc to interrupt` and a sentence that mentions the key do not match, nor does a permission
+ * dialog: `Esc to cancel · Tab to amend`, on 2.1.358 `tab to amend · esc to cancel`.
+ */
+const PANEL_FOOTER = /^(?!.*\btab to amend\b)(?:.*· )?esc to (?:cancel|close|go back)$/i;
+
+/** The last block of non-empty rows, as one line; at most `FOOTER_ROWS_MAX` rows are read. */
+function bottomRows(lines: readonly string[]): string {
+  const last = lines.findLastIndex((l) => l.trim());
+  let first = last;
+  while (first > 0 && last - first + 1 < FOOTER_ROWS_MAX && lines[first - 1]?.trim()) first--;
+  return last < 0 ? "" : flatText(lines.slice(first, last + 1));
+}
+
+/**
+ * The footer of a panel or picker a slash command opened (`/cost`, `/config`, `/model`), or
+ * null when Escape must not be sent to this screen: it has no such footer, it is a named
+ * first-run dialog or a turn's choice dialog, or it is a choice that Enter confirms and the
+ * input gate did not file it under `select` (`gateSaysSelect`). A choice screen under `select`
+ * is a picker: `Enter to confirm · Esc to cancel` is the footer magmux names `select` by.
+ */
+export function dismissablePanel(s: ScreenState, gateSaysSelect: boolean): string | null {
+  const footer = bottomRows(s.lines);
+  if (!PANEL_FOOTER.test(footer) || choiceDialog(s) !== null) return null;
+  const named = nameBootScreen(s).kind;
+  if (named === "dialog") return null;
+  if (!gateSaysSelect && (named === "choice" || /\benter to (confirm|select)\b/i.test(footer)))
+    return null;
+  return footer;
 }
 
 /** Every option matches one of the entry's patterns, and the `❯` row matches the first. */

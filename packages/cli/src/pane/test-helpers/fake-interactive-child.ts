@@ -37,6 +37,10 @@
  * a partial answer that never ends, a dialog, a missing witness, an unread task file, a
  * re-wake after the answer, or an exit. `FAKE_KEYLOG` names a file that receives every
  * submitted line and every Esc, so a test can prove what was (never) typed.
+ * `FAKE_PANEL_IGNORES_ESC=1` keeps an open panel up and draws nothing, whatever Escapes come.
+ * `FAKE_RAW_LOG` names a file that receives `{"rawAt":ms}`, taken just before the terminal is
+ * first put in raw mode, and `{"firstByteAt":ms}`, taken at the first input read. Both are this
+ * process's monotonic clock (`performance.now()`), so their difference needs no other clock.
  * `FAKE_INITIAL_PROMPT` is a prompt given on the command line: its user record is written
  * before the REPL is first drawn (scripted mode).
  *
@@ -133,6 +137,14 @@ function screenLines(name: string): string[] {
   return (
     JSON.parse(readFileSync(join(FIX, "screens", `${name}.json`), "utf8")) as { lines: string[] }
   ).lines;
+}
+
+function screenCursor(name: string): { x: number; y: number } {
+  return (
+    JSON.parse(readFileSync(join(FIX, "screens", `${name}.json`), "utf8")) as {
+      cursor: { x: number; y: number };
+    }
+  ).cursor;
 }
 
 const TOOLS = lines("tools-session");
@@ -451,6 +463,7 @@ const S = {
   history: [] as string[],
   working: null as string | null,
   full: null as string[] | null, // a whole fixture screen (dialogs, panels)
+  fullCursor: null as { x: number; y: number } | null, // its captured cursor, when it is used
   menu: null as string | null,
   statusTick: 0,
   ghost: false,
@@ -508,7 +521,8 @@ function render(): void {
       : ROWS - 1
     : ROWS - 4;
   const cursorCol = S.full ? 2 : Math.min(COLS - 1, Bun.stringWidth(lastBoxLine));
-  out += `\x1b[${boxRow + 1};${cursorCol + 1}H`;
+  const at = (S.full && S.fullCursor) || { x: cursorCol, y: boxRow };
+  out += `\x1b[${at.y + 1};${at.x + 1}H`;
   process.stdout.write(out);
 }
 
@@ -691,6 +705,8 @@ let turn = 0;
 let busy = false;
 let pendingEsc: (() => void) | null = null;
 let swallowUntilEsc = false;
+/** The screens the open panel still draws, one per Escape, before the Escape that closes it. */
+let panelNext: string[] = [];
 let firstSubmitIgnored = false;
 let menuEaten = false;
 
@@ -1334,6 +1350,7 @@ async function localCommandTurn(name: string, args: string): Promise<void> {
 async function submit(line: string, opts: { argv?: boolean } = {}): Promise<void> {
   turn++;
   busy = true;
+  if (sessionRecorded) writeSessionRecord("busy");
   try {
     if (
       [
@@ -1394,6 +1411,7 @@ async function submit(line: string, opts: { argv?: boolean } = {}): Promise<void
   } finally {
     S.working = null;
     busy = false;
+    if (sessionRecorded) writeSessionRecord("idle");
     render();
   }
 }
@@ -1441,20 +1459,71 @@ function acceptText(text: string): void {
   const t = text.trim();
   if (t === "/exit" || t === "/quit") return void exitCommand(t.slice(1));
   if (t === "/cost") {
+    // as 2.1.290 draws it; no session record is written, so the gate has only the screen
     S.full = screenLines("usage-panel");
     swallowUntilEsc = true;
     render();
+    return;
+  }
+  if (t === "/config") {
+    // 2.1.358: the first Escape only leaves the search field (the footer changes)
+    panelNext = ["config-panel-2.1.358-esc1"];
+    swallowUntilEsc = true;
+    writeSessionRecord("waiting", "dialog open");
+    showCapture("config-panel-2.1.358");
     return;
   }
   if (busy) return; // a real REPL would queue it; the server never types while a turn runs
   void submit(text);
 }
 
+/**
+ * This child's record in Claude Code's session registry, with the fields 2.1.358 writes that a
+ * reader of its state uses. Written from the first 2.1.358 panel on, never before.
+ */
+let sessionRecorded = false;
+function writeSessionRecord(status: "idle" | "busy" | "waiting", waitingFor?: string): void {
+  sessionRecorded = true;
+  const at = Date.now();
+  const dir = join(configDir, "sessions");
+  mkdirSync(dir, { recursive: true });
+  writeFileAtomic(
+    join(dir, `${process.pid}.json`),
+    JSON.stringify({
+      pid: process.pid,
+      sessionId,
+      cwd,
+      version: "2.1.358",
+      kind: "interactive",
+      entrypoint: "cli",
+      status,
+      waitingFor,
+      updatedAt: at,
+      statusUpdatedAt: at,
+    })
+  );
+}
+
+/** Draw a whole captured screen with its cursor where the capture had it. */
+function showCapture(name: string): void {
+  S.full = screenLines(name);
+  S.fullCursor = screenCursor(name);
+  render();
+}
+
 function onEsc(): void {
   keylog("<ESC>");
   if (swallowUntilEsc) {
+    if (env.FAKE_PANEL_IGNORES_ESC === "1") return;
+    const next = panelNext.shift();
+    if (next) {
+      showCapture(next);
+      return;
+    }
     swallowUntilEsc = false;
     S.full = null;
+    S.fullCursor = null;
+    if (sessionRecorded) writeSessionRecord(busy ? "busy" : "idle");
     render();
     return;
   }
@@ -1810,7 +1879,13 @@ async function boot(): Promise<void> {
   }
   installSignals();
   setTimeout(() => void quit(0), Number(env.CONTRACT_FAKE_MAX_MS) || 20_000).unref?.();
+  const rawLog = env.FAKE_RAW_LOG;
+  if (rawLog) appendFileSync(rawLog, `${JSON.stringify({ rawAt: performance.now() })}\n`);
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  if (rawLog)
+    process.stdin.once("data", () => {
+      appendFileSync(rawLog, `${JSON.stringify({ firstByteAt: performance.now() })}\n`);
+    });
   process.stdin.on("data", onData);
   if (scenario === "orphan_grandchild") {
     spawn("sleep", ["300"], { env: { ...process.env }, stdio: "ignore" }).unref();

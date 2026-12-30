@@ -151,7 +151,7 @@ import {
   choiceDialog,
   classifyBootDialog,
   dialogText,
-  flatText,
+  dismissablePanel,
   hasChoiceDialog,
   hasEcho,
   inputBox,
@@ -209,6 +209,7 @@ import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./t
 import { type KeyAnswer, type KeyRoute, type KeyTarget, UserKeys } from "./user-keys.js";
 import {
   type GateAndRecord,
+  PANEL_WAITING_FOR,
   QUEUE_REST_MS,
   type UserAtPane,
   boxActivity,
@@ -240,6 +241,8 @@ export const DEGRADED_ENTRY_MS = 10_000;
 export const SCREEN_SETTLE_QUIET_MS = 3_000;
 /** A panel command's screen must have been up this long after delivery before Esc. */
 const PANEL_SETTLE_MS = 500;
+/** Escapes one admission may send to its panel: `/config` takes two (2.1.358), others one. */
+const PANEL_ESCAPES_MAX = 2;
 /**
  * @deprecated Nothing reads it: boot readiness is magmux's `input.ready` (architecture-v2
  * §6.2), which waits for the box and a raw terminal both still for 1 s AND for Claude
@@ -397,7 +400,8 @@ const SCROLLING_KEYS = ["\x1b[5~", "\x1b[<64;", "\x1b[<65;", "\x1b[1;5H"];
 /** How long Claude Code has to rest on an unanswered prompt before it counts as withdrawn. */
 const WITHDRAWN_HOLD_MS = 500;
 const WAITS_FOR_DRAFT = "waiting: the user has a draft in the box";
-const WAITS_FOR_PANEL = "waiting: the user has a panel open";
+/** Not "the user has": a dialog with no name reads the same, and nobody may have opened it. */
+const WAITS_FOR_PANEL = "waiting: a panel is open in the pane";
 /** `hooks.injection.maxConsecutive` when the binding does not say (§4.7 rule 5). */
 const DEFAULT_MAX_CONSECUTIVE = 3;
 
@@ -644,6 +648,18 @@ export type SubmitStep = "submit" | "type" | "enter";
  */
 type SubmittedUnproven = "unconfirmed" | "reply_lost" | "still_in_box" | "maybe_submitted_by_other";
 
+/** The last Escape an admission sent to its panel. */
+interface PanelEscape {
+  /** Escapes sent so far, this one included */
+  count: number;
+  /** the panel's footer when it was sent */
+  footer: string;
+  /** when magmux answered that it was written; infinite until then */
+  writtenAt: number;
+  /** since when Claude Code's record waited on the panel it was sent to (`ownPanel`) */
+  waitingSince: number | null;
+}
+
 interface Admission {
   index: number;
   /** a hook item's admission takes the hook routes when it is never accepted (§7.3 step 7) */
@@ -665,9 +681,14 @@ interface Admission {
   /** a command that opened a panel or picker (§5.4 `panelStep`) */
   panel: null | {
     showingSince: number | null;
-    escaped: boolean;
-    /** Enter reached the pane (`unconfirmed`), or not (`busy dialog:select`) */
-    entered: boolean;
+    escaped: false | PanelEscape;
+    /** when the send whose Enter reached the pane began (`unconfirmed`); null: none did (`busy dialog:select`) */
+    enteredAt: number | null;
+    /** the last step at which it was left to the user (`leavesPanelToUser`), and the first in a row */
+    leftAt: number | null;
+    leftSince: number | null;
+    /** a panel was seen and left to the user: once it is gone the command is over */
+    left: boolean;
   };
   /** no further attempt: a stop row of §5.2 already decided, or the pane is gone */
   stopped: boolean;
@@ -1832,10 +1853,12 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * Telemetry only (pane-session.md, "The session registry"; architecture-v2 §6.4): compare
    * Claude Code's own session record with magmux's input gate (and, for working, the
    * screen), and the gate with the screen readers it is replacing; count each disagreement
-   * once at its onset. The counts decide nothing in the session itself. Three decisions read the
-   * record, all only for a session shown in a pane: whether a panel covers the box (`panelOpen`),
-   * whether the user withdrew their prompt (`promptWithdrawn`) and whether Claude Code left the
-   * conversation (`checkConversation`).
+   * once at its onset. Nothing here decides; these counts decide, later, whether the screen
+   * cross-checks can go. The decisions that read the record are elsewhere. For every session:
+   * whether a command's panel may get an Escape (`panelFooter`). Only for a session shown in a
+   * pane: whether that panel is claudish's own (`ownPanel`), whether a panel covers the box
+   * (`panelOpen`), whether the user withdrew their prompt (`promptWithdrawn`) and whether Claude
+   * Code left the conversation (`checkConversation`).
    */
   private checkRegistry(): void {
     const now = Date.now();
@@ -1876,12 +1899,16 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       now
     );
     this.disagree("gate_ready_box_not_located", g.ready && locateBox(this.screen) === null, now);
-    // canary for magmux's dialog markers drifting from claudish's closed list
+    // canary for magmux's dialog markers drifting from claudish's closed list; an open panel is
+    // recognised, and magmux names it `question` from the registry alone. Two readers, since each
+    // knows a panel the other does not: `panelCovers`, once a pane was attached, one with any
+    // footer or just closed; `panelFooter`, in every session, one with a footer it knows
     this.disagree(
       "gate_dialog_screen_unrecognised",
       (g.dialog === "permission" || g.dialog === "plan" || g.dialog === "question") &&
         choiceDialog(this.screen) === null &&
-        !this.panelCovers(),
+        !this.panelCovers() &&
+        this.panelFooter(g, 0) === null,
       now
     );
   }
@@ -2660,7 +2687,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.noteTyping(adm, step, out);
     // the witness accepted it, or the session ended, while the send was out
     if (!this.admitting(adm)) return false;
-    await this.onSendOutcome(adm, out, step, { client: c, until: sentAt + timeout });
+    await this.onSendOutcome(adm, out, step, { client: c, at: sentAt, until: sentAt + timeout });
     return true;
   }
 
@@ -2672,7 +2699,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm: Admission,
     out: SendOutcome,
     step: SubmitStep,
-    sent: { client: MagmuxClient; until: number }
+    sent: { client: MagmuxClient; at: number; until: number }
   ): Promise<void> {
     switch (out.kind) {
       case "accepted":
@@ -2692,7 +2719,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         await this.onBusy(adm, out, step);
         return;
       case "not_accepted":
-        await this.onNotAccepted(adm, out, step);
+        await this.onNotAccepted(adm, out, step, sent.at);
         return;
       case "bad_request":
         // nothing was written: a claudish bug (planDelivery emits printable text only)
@@ -2761,7 +2788,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (out.dialog === "select" && step === "enter" && adm.plan.mode === "command") {
       // the command's own Enter met a picker or panel: dismiss it (§5.4 `panelStep`)
       this.noteOnce(adm, "gate_dialog_at_admission:select");
-      adm.panel = { showingSince: null, escaped: false, entered: false };
+      adm.panel = newPanel(null);
       return;
     }
     if (out.dialog) {
@@ -2842,7 +2869,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       await this.awaitDraw(adm);
       return "waited";
     }
-    if (adm.step === "enter") return "send";
+    if (adm.step === "enter") return this.paneAttached ? this.awaitPanelGone(adm) : "send";
     if (this.paneAttached) return this.awaitUserBox(adm);
     // no send fits once the clear has taken its time: nothing is cleared, so the box keeps what
     // it shows. The pre-check still stops on vim mode or a boot dialog at once; otherwise a send
@@ -2893,7 +2920,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private async onNotAccepted(
     adm: Admission,
     out: Extract<SendOutcome, { kind: "not_accepted" }>,
-    step: SubmitStep
+    step: SubmitStep,
+    sentAt: number
   ): Promise<void> {
     switch (out.reason) {
       case "text_mismatch":
@@ -2940,8 +2968,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         // Enter was pressed with no attributable evidence: never retyped
         this.anomaly("gate_unconfirmed");
         adm.submittedUnproven = "unconfirmed";
-        if (step === "enter" && adm.plan.mode === "command")
-          adm.panel = { showingSince: null, escaped: false, entered: true };
+        if (step === "enter" && adm.plan.mode === "command") adm.panel = newPanel(sentAt);
         return;
       default:
         assertNever(out.reason);
@@ -3701,8 +3728,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.accept();
       return;
     }
-    if (adm.waitsForUser) return;
     if (adm.panel) this.panelStep(adm);
+    if (adm.waitsForUser) return;
     if (!this.admitting(adm) || Date.now() < adm.deadline || adm.inFlight) return;
     if (Date.now() >= this.recordWaitEnd(adm)) {
       this.admitExpired(adm);
@@ -3712,43 +3739,51 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (g) this.stopOnGateBlock(adm, g.reason ?? "unknown", g.dialog);
   }
 
-  /** A full-screen panel or picker: the gate sees no box (or a `select` dialog), and `Esc to cancel`. */
-  private panelShowing(g: GateInput | null): boolean {
-    return (
-      !!g &&
-      (g.reason === "no_input_box" || g.dialog === "select") &&
-      /Esc to cancel/.test(flatText(this.screen.lines))
-    );
+  /**
+   * The footer of the panel or picker on screen, when the gate and Claude Code's own session
+   * record agree there is one; null otherwise. The gate sees no box, a `select` dialog, or a
+   * `question`: magmux reports that kind for any record that says `waiting` over a screen with
+   * no box, so a 2.1.358 panel reads as one. `question` alone is therefore no evidence of a
+   * panel: the record, read now, must say `dialog open` since `since` or later (an older or
+   * missing one proves nothing). Under any gate reading a record that says `busy` is a running
+   * turn, which an Escape would interrupt, and one that waits for something else is a turn's
+   * dialog, whatever the screen shows. It says what is on the screen, not who opened it: in a pane
+   * the user has, `ownPanel` has to hold too.
+   */
+  private panelFooter(g: GateInput | null, since: number): string | null {
+    const select = g?.dialog === "select";
+    const question = g?.dialog === "question";
+    if (!select && !question && g?.reason !== "no_input_box") return null;
+    const footer = dismissablePanel(this.screen, select);
+    if (footer === null) return null;
+    const rec = this.registry.read();
+    if (rec?.status === "busy") return null;
+    if (rec?.status !== "waiting") return question ? null : footer;
+    if (rec.waitingFor !== PANEL_WAITING_FOR) return null;
+    return question && (rec.statusUpdatedAt ?? Number.NEGATIVE_INFINITY) < since ? null : footer;
   }
 
   /**
    * A panel command (`/cost`, `/usage`, `/config`; `/model` with no argument) writes no
-   * transcript record and swallows input until Esc (phase2-captures §3, §10), so it can never
-   * be witnessed. Once it has been up for `PANEL_SETTLE_MS` it gets one Escape, and when the
-   * gate is ready again the admission ends without a turn (§5.4). Never an Escape while the
-   * gate names a boot dialog (`panelShowing` admits only `no_input_box` and `select`).
+   * transcript record while its panel is up and swallows input until Esc (phase2-captures §3,
+   * §10), so nothing can witness it before then. Once it has been up for `PANEL_SETTLE_MS` it
+   * gets one Escape (`panelEscapeStep`; a second for a panel that needs it), and when the gate
+   * is ready again the admission ends without a turn (§5.4). Never an Escape while the gate names a boot
+   * dialog or a turn's own (`panelFooter`), nor to a panel that is the user's
+   * (`leavesPanelToUser`): once they closed that one, the admission ends in the same way.
    */
   private panelStep(adm: Admission): void {
     const p = adm.panel;
-    if (!p) return;
+    if (!p || this.leavesPanelToUser(adm, p)) return;
     const g = this.gateNow();
-    if (!p.escaped) {
-      if (!this.panelShowing(g)) {
-        p.showingSince = null;
-        return;
-      }
-      const now = Date.now();
-      p.showingSince ??= now;
-      if (now - p.showingSince < PANEL_SETTLE_MS) return;
-      // past the deadline only the record is waited for: no key
-      if (this.keysWithheld() || now >= adm.deadline) return;
-      p.escaped = true;
-      this.anomaly(g?.dialog === "select" ? "picker_dismissed" : "panel_dismissed");
-      void this.key("escape");
+    if (!p.escaped && !p.left) {
+      this.panelEscapeStep(adm, p, g);
       return;
     }
     if (!g) return;
-    if (g.ready) {
+    // in a pane the user has, text in the box after the panel is their own
+    const draft = this.paneAttached && p.enteredAt !== null && g.reason === "box_not_empty";
+    if (g.ready || draft) {
       this.admission = null;
       this.anomaly("panel_command");
       if (adm.initial)
@@ -3761,7 +3796,99 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     }
     // Esc closed a menu, not a panel, and the command (whose Enter was never pressed) is
     // still in the box: the loop presses its Enter through the gate again
-    if (!p.entered && g.reason === "box_not_empty") adm.panel = null;
+    if (p.enteredAt === null && g.reason === "box_not_empty") {
+      adm.panel = null;
+      return;
+    }
+    if (!p.escaped || p.escaped.count < PANEL_ESCAPES_MAX) this.panelEscapeStep(adm, p, g);
+  }
+
+  /**
+   * While the user has the pane, a panel nothing proves to be claudish's own (`ownPanel`) is left
+   * open: no key goes, `activity` names it, and it costs the admission none of its time. True
+   * while that is so. A box missing for a moment is no panel yet (`PANEL_SETTLE_MS`), and only one
+   * the record or its footer vouches for makes the command over when it is gone.
+   */
+  private leavesPanelToUser(adm: Admission, p: NonNullable<Admission["panel"]>): boolean {
+    const seen = this.gateAndRecord();
+    // no reading: what was last known holds
+    const covers = seen.gate
+      ? panelOpen(seen) && seen.record?.status !== "busy" && !this.ownPanel(p)
+      : adm.waitsForUser;
+    if (!this.paneAttached || !covers) {
+      p.leftAt = p.leftSince = null;
+      adm.waitsForUser = false;
+      return false;
+    }
+    const now = Date.now();
+    adm.deadline += now - (p.leftAt ?? now);
+    p.leftAt = now;
+    p.leftSince ??= now;
+    p.showingSince = null;
+    if (now - p.leftSince < PANEL_SETTLE_MS) return true;
+    adm.waitsForUser = true;
+    p.left ||=
+      seen.record?.waitingFor === PANEL_WAITING_FOR ||
+      dismissablePanel(this.screen, seen.gate?.dialog === "select") !== null;
+    return true;
+  }
+
+  /**
+   * Proof, in a pane the user has, that the open panel is the one claudish's own command opened and
+   * that they have not touched it: Claude Code's record, read now, waits on a panel since a moment
+   * after that command's Enter was sent, and no key of theirs was written, held or dropped since.
+   * After an Escape it still has to be the same wait: another panel starts a new one.
+   */
+  private ownPanel(p: NonNullable<Admission["panel"]>): boolean {
+    const { lastKeyAt, pending, dropped } = this.userKeys;
+    if (p.enteredAt === null || pending || dropped || lastKeyAt >= p.enteredAt) return false;
+    const rec = this.registry.read();
+    if (rec?.status !== "waiting" || rec.waitingFor !== PANEL_WAITING_FOR) return false;
+    const since = rec.statusUpdatedAt;
+    if (since === null || since < p.enteredAt) return false;
+    return !p.escaped || p.escaped.waitingSince === since;
+  }
+
+  /**
+   * Sends the panel's next Escape once the panel has been up for `PANEL_SETTLE_MS`. After an
+   * Escape the panel counts as up again only when both prove that Claude Code read it: a gate
+   * reading published after it was written, and another footer than the one it was sent to
+   * (`/config`: `esc to go back` leaves the search field, then `esc to close`). Any other row
+   * can change on its own. Without both, a slow Claude Code could read the second Escape on its
+   * idle box or in a new turn.
+   */
+  private panelEscapeStep(
+    adm: Admission,
+    p: NonNullable<Admission["panel"]>,
+    g: GateInput | null
+  ): void {
+    const footer = this.panelFooter(g, adm.startedAt);
+    const last = p.escaped;
+    // the published view trails the pane by up to one refresh
+    const answered =
+      !last || (!!g && g.receivedAt > last.writtenAt + GATE_POLL_MS && footer !== last.footer);
+    if (footer === null || !answered) {
+      p.showingSince = null;
+      return;
+    }
+    const now = Date.now();
+    p.showingSince ??= now;
+    if (now - p.showingSince < PANEL_SETTLE_MS) return;
+    // past the deadline only the record is waited for: no key
+    if (this.keysWithheld() || now >= adm.deadline) return;
+    if (this.paneAttached && !this.ownPanel(p)) return;
+    const sent: PanelEscape = {
+      count: last ? last.count + 1 : 1,
+      footer,
+      writtenAt: Number.POSITIVE_INFINITY,
+      waitingSince: this.registry.read()?.statusUpdatedAt ?? null,
+    };
+    p.escaped = sent;
+    p.showingSince = null;
+    if (!last) this.anomaly(g?.dialog === "select" ? "picker_dismissed" : "panel_dismissed");
+    void this.key("escape").then((ok) => {
+      if (ok) sent.writtenAt = Date.now();
+    });
   }
 
   private accept(): void {
@@ -4356,7 +4483,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return { gate, record: this.registryRec };
   }
 
-  /** The gate's dialog is a panel the user opened, or one closed since the gate last looked. */
+  /** The gate's dialog is a panel, whoever opened it, or one closed since the gate last looked. */
   private panelCovers(): boolean {
     if (!this.paneEverAttached) return false;
     const seen = this.gateAndRecord();
@@ -4561,15 +4688,26 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return !!u && !u.turnDurationAfterLast && !u.interruptAfterLast;
   }
 
-  private async waitOutUser(adm: Admission): Promise<void> {
+  /**
+   * Before a command's Enter while the user has the pane: its text is in the box already, so only a
+   * panel over the box is waited out.
+   */
+  private async awaitPanelGone(adm: Admission): Promise<"send" | "stopped" | "waited"> {
+    const open = () => panelOpen(this.gateAndRecord());
+    if (!open()) return "send";
+    await this.waitOutUser(adm, open);
+    return this.admitting(adm) ? "waited" : "stopped";
+  }
+
+  private async waitOutUser(
+    adm: Admission,
+    inTheWay = () => boxHolder(this.userAtPane()) === "user" || this.userRunsBefore(adm)
+  ): Promise<void> {
     const from = Date.now();
     adm.waitsForUser = true;
     this.step(() => {});
     await this.waitFor(
-      () =>
-        !this.admitting(adm) ||
-        !this.paneAttached ||
-        (boxHolder(this.userAtPane()) !== "user" && !this.userRunsBefore(adm)),
+      () => !this.admitting(adm) || !this.paneAttached || !inTheWay(),
       Number.POSITIVE_INFINITY
     );
     adm.waitsForUser = false;
@@ -5964,6 +6102,18 @@ function launchSize(o: PaneSessionOptions): PaneSize {
   return o.initialSize
     ? clampPaneSize(o.initialSize.cols, o.initialSize.rows)
     : { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS };
+}
+
+/** The panel state of an admission; `enteredAt` as in `Admission.panel`. */
+function newPanel(enteredAt: number | null): NonNullable<Admission["panel"]> {
+  return {
+    showingSince: null,
+    escaped: false,
+    enteredAt,
+    leftAt: null,
+    leftSince: null,
+    left: false,
+  };
 }
 
 /** A fresh admission of a typed, file or command plan; its first step follows the plan's kind. */

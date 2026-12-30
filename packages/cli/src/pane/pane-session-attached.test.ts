@@ -9,7 +9,7 @@ import { AttachedPane, type AttachedPaneOptions } from "./test-helpers/attached-
 const T = 30_000;
 const WAITING = "waiting: the user has a draft in the box";
 const PANEL = "panel open in the pane";
-const PANEL_WAITING = "waiting: the user has a panel open";
+const PANEL_WAITING = "waiting: a panel is open in the pane";
 const panes: AttachedPane[] = [];
 afterEach(async () => {
   for (const p of panes.splice(0)) await p.stop();
@@ -967,6 +967,188 @@ describe("a dialog the gate has no name for", () => {
       p.boxHidden = true;
       p.release?.();
       await p.until(() => p.typed === "next", "the keys");
+    },
+    T
+  );
+});
+
+describe("a panel met by a command of claudish's", () => {
+  const DOWN = "\x1b[B";
+  const CONFIG = ["↓ to navigate · esc to go back", "space to toggle · esc to close"];
+  const anomalies = (p: AttachedPane) => p.session.snapshot().anomalies;
+
+  /** claudish sent `/config` and its panel is up. */
+  async function commandPanel(o: { footers?: string[] } = {}): Promise<AttachedPane> {
+    const p = await idle();
+    p.footers = o.footers ?? [...CONFIG];
+    p.session.send("/config");
+    await p.until(() => p.panel, "the command's panel");
+    return p;
+  }
+
+  for (const gate of ["dialog:question", "dialog:select", "no_input_box"] as const) {
+    test(
+      `one the user opened before the command is left open and named (${gate})`,
+      async () => {
+        const p = await idle();
+        p.panelGate = gate;
+        p.panel = true;
+        p.session.send("/config");
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        await Bun.sleep(1_500);
+        expect([p.escapes, p.panel, p.activity]).toEqual([0, true, PANEL_WAITING]);
+      },
+      T
+    );
+
+    test(
+      `one that opens between the command's text and its Enter is left open and named (${gate})`,
+      async () => {
+        const p = await idle();
+        p.panelGate = gate;
+        p.onCommandTyped = () => {
+          p.panel = true;
+        };
+        p.session.send("/config");
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        await Bun.sleep(1_500);
+        expect([p.escapes, p.box, p.activity]).toEqual([0, "/config", PANEL_WAITING]);
+        p.onCommandTyped = null;
+        p.panel = false;
+        // the Enter goes now, and the panel it opens is claudish's own
+        await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+        expect(p.escapes).toBe(1);
+      },
+      T
+    );
+
+    test(
+      `claudish's own is closed while nobody touches it (${gate})`,
+      async () => {
+        const p = await idle();
+        p.panelGate = gate;
+        p.footers = [...CONFIG];
+        p.session.send("/config");
+        await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+        expect([p.escapes, p.panel, p.activity]).toEqual([2, false, null]);
+      },
+      T
+    );
+
+    test(
+      `claudish's own is the user's once they pressed a key in it (${gate})`,
+      async () => {
+        const p = await idle();
+        p.panelGate = gate;
+        p.session.send("/config");
+        await p.until(() => p.panel, "the command's panel");
+        expect(await p.type(DOWN)).toEqual({ accepted: true });
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        // the send's own time is over, and the user is still in the panel
+        p.spendDeadline();
+        await Bun.sleep(1_500);
+        expect([p.escapes, p.panel, p.activity]).toEqual([0, true, PANEL_WAITING]);
+        await p.type("\x1b");
+        await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+        expect(p.activity).toBeNull();
+        expect(p.escapes).toBe(0);
+        expect(anomalies(p)).not.toContain("send_not_accepted");
+      },
+      T
+    );
+  }
+
+  test(
+    "a key between the two Escapes keeps the second one back",
+    async () => {
+      const p = await commandPanel();
+      await p.until(() => p.escapes === 1, "the first Escape");
+      await p.type(DOWN);
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      await Bun.sleep(1_200);
+      expect([p.escapes, p.panel]).toEqual([1, true]);
+    },
+    T
+  );
+
+  test(
+    "another panel that opened between the two Escapes gets none",
+    async () => {
+      const p = await commandPanel();
+      await p.until(() => p.escapes === 1, "the first Escape");
+      await Bun.sleep(5);
+      p.replacePanel();
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      await Bun.sleep(1_200);
+      expect([p.escapes, p.panel]).toEqual([1, true]);
+    },
+    T
+  );
+
+  test(
+    "one the session record does not speak of is left open",
+    async () => {
+      const p = await idle();
+      p.panelRecorded = false;
+      p.panelGate = "no_input_box";
+      p.session.send("/config");
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      expect(p.escapes).toBe(0);
+    },
+    T
+  );
+
+  test(
+    "a draft typed right after the panel closed is not waited for: the command is over",
+    async () => {
+      const p = await commandPanel({ footers: ["esc to close"] });
+      await p.type(DOWN);
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      p.panel = false;
+      p.box = "a draft";
+      await p.until(() => p.activity === "draft in the pane", "the end of the command");
+      expect([p.escapes, p.cleared, p.box]).toEqual([0, 0, "a draft"]);
+    },
+    T
+  );
+
+  test(
+    "one the user touched is closed again by the hidden rules once the pane is gone",
+    async () => {
+      const p = await commandPanel();
+      await p.type(DOWN);
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      p.attach(false);
+      await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+      expect([p.escapes, p.panel]).toEqual([2, false]);
+    },
+    T
+  );
+
+  test(
+    "with no viewer from the start it is closed as before",
+    async () => {
+      const p = await idle();
+      p.attach(false);
+      p.footers = [...CONFIG];
+      p.session.send("/config");
+      await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+      expect(p.escapes).toBe(2);
+    },
+    T
+  );
+
+  test(
+    "a dialog with no name in the command's way gets no Escape",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.unnamed = true;
+      };
+      p.session.send("/config");
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      await Bun.sleep(1_000);
+      expect(p.escapes).toBe(0);
     },
     T
   );

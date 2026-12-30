@@ -150,6 +150,13 @@ describe("hasChoiceDialog — the closed list (R3-H1)", () => {
     expect(d.text).toContain("Which fruit do you prefer?");
   });
 
+  test("AskUserQuestion with the footer 2.1.358 draws is a question choice", () => {
+    const d = choiceDialog(loadScreen("ask-user-question-2.1.358"));
+    expect(d?.kind).toBe("question");
+    expect(d?.text).toContain("Which fruit?");
+    expect(hasChoiceDialog(loadScreen("model-picker-2.1.358"))).toBe(false);
+  });
+
   test("NEGATIVE: numbered prose containing a No… row above a running Bash is not a dialog", () => {
     const s = loadScreen("numbered-prose-bash-running");
     expect(

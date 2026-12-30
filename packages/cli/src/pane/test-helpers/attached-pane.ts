@@ -77,10 +77,10 @@ function unnamedScreen(): ScreenState {
   return screenOf(rows, { x: 1, y: 16 });
 }
 
-function panelScreen(): ScreenState {
+function panelScreen(footer: string): ScreenState {
   const rows: string[] = [];
   rows[2] = " Settings";
-  rows[22] = " Esc to cancel";
+  rows[22] = ` ${footer}`;
   return screenOf(rows, { x: 0, y: 3 });
 }
 
@@ -101,6 +101,14 @@ export class AttachedPane {
   box = "";
   /** a panel the user opened (`/config`, `/model`, `/help`, the list of `/resume`) */
   panel = false;
+  /** the open panel's footers; each Escape takes one, and the last one closes the panel */
+  footers = ["Esc to cancel"];
+  /** what the gate says over a panel */
+  panelGate: "dialog:question" | "dialog:select" | "no_input_box" = "dialog:question";
+  /** false: the session record says nothing about an open panel */
+  panelRecorded = true;
+  /** runs once a command of claudish's is typed into the box, before its Enter */
+  onCommandTyped: (() => void) | null = null;
   /** a question a tool of the running turn asks */
   question = false;
   /** a permission dialog of the running turn */
@@ -249,6 +257,22 @@ export class AttachedPane {
     return this.sends.filter((m) => ((m.keys as string[]) ?? []).includes("ctrl-u")).length;
   }
 
+  /** How often claudish pressed Escape. */
+  get escapes(): number {
+    return this.sends.filter((m) => ((m.keys as string[]) ?? []).includes("escape")).length;
+  }
+
+  /** The time of claudish's send is over. */
+  spendDeadline(): void {
+    this.inside.admission.deadline = Date.now();
+  }
+
+  /** Another panel took the open one's place: Claude Code's record waits since now. */
+  replacePanel(): void {
+    this.statusText = "";
+    this.record();
+  }
+
   get prompts(): string[] {
     return this.sends.filter((m) => typeof m.text === "string").map((m) => String(m.text));
   }
@@ -374,13 +398,20 @@ export class AttachedPane {
   private waitingFor(): string | null {
     if (this.dialog) return "permission prompt";
     if (this.question) return "input needed";
-    return this.panel ? "dialog open" : null;
+    return this.panel && this.panelRecorded ? "dialog open" : null;
   }
 
   private view(): Json {
     if (this.dialog)
       return { ready: false, reason: "dialog:permission", dialog: "permission", detail: null };
     if (this.unnamed) return { ready: false, reason: "no_input_box", dialog: null, detail: null };
+    if (this.panel && !this.question && this.panelGate !== "dialog:question")
+      return {
+        ready: false,
+        reason: this.panelGate,
+        dialog: this.panelGate === "dialog:select" ? "select" : null,
+        detail: null,
+      };
     if (this.question || this.panel)
       return {
         ready: false,
@@ -403,7 +434,7 @@ export class AttachedPane {
       : this.unnamed
         ? unnamedScreen()
         : this.panel || this.question
-          ? panelScreen()
+          ? panelScreen(this.footers[0] ?? "")
           : this.boxHidden
             ? screenOf([], { x: 0, y: 0 })
             : boxScreen(this.box);
@@ -426,19 +457,41 @@ export class AttachedPane {
     }
     this.sends.push(message);
     if (message.noGate === true) {
-      if (((message.keys as string[]) ?? []).includes("ctrl-u")) this.box = "";
+      const keys = (message.keys as string[]) ?? [];
+      if (keys.includes("ctrl-u")) this.box = "";
+      if (keys.includes("escape") && this.panel) this.escapePanel();
       return { ok: true, result: {} };
     }
     if (this.holdSends)
       await new Promise<void>((resolve) => {
         this.release = resolve;
       });
-    if (this.box || this.panel || this.question || this.dialog || this.unnamed) {
+    const covered = this.panel || this.question || this.dialog || this.unnamed;
+    if (
+      !covered &&
+      this.box.startsWith("/") &&
+      ((message.keys as string[]) ?? []).includes("enter")
+    ) {
+      this.box = "";
+      this.panel = true;
+      return { ok: false, code: "not_accepted", reason: "unconfirmed", error: "no evidence" };
+    }
+    if (this.box || covered) {
       const v = this.view();
       return { ok: false, code: "busy", reason: String(v.reason), error: "not ready" };
     }
+    if (message.enter === false) {
+      this.box = String(message.text);
+      this.onCommandTyped?.();
+      return { ok: true, result: { accept: "in_box" } };
+    }
     this.prompt(String(message.text));
     return { ok: true, result: { accept: "confirmed", evidence: "history", enter: true } };
+  }
+
+  private escapePanel(): void {
+    if (this.footers.length > 1) this.footers.shift();
+    else this.panel = false;
   }
 
   private keysIn(text: string): void {
@@ -448,6 +501,10 @@ export class AttachedPane {
   }
 
   private takeKeys(text: string): void {
+    if (this.panel) {
+      if (text === "\x1b") this.escapePanel();
+      return;
+    }
     if (text === "\x1b" && this.busy) {
       if (this.unanswered && !this.box) this.withdraw();
       else this.interrupt();

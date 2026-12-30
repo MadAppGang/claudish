@@ -278,6 +278,9 @@ function traceInput(r: Run): InputSend[] {
   return sends;
 }
 
+const isEscape = ({ message }: InputSend): boolean =>
+  Array.isArray(message.keys) && message.keys.includes("escape");
+
 const T = 40_000;
 
 describe.skipIf(!MAGMUX)(
@@ -291,24 +294,39 @@ describe.skipIf(!MAGMUX)(
       test(
         "no_boot_reset: the gate waits its 3.5 second raw-terminal floor before typing",
         async () => {
+          const rawLog = join(tmpdir(), `pane-raw-${randomUUID()}.jsonl`);
           // Explicit undefined removes the helper's short test seam: exercise the production default.
-          const r = await start("no_boot_reset", { timings: { replStableMs: undefined } });
+          const r = await start("no_boot_reset", {
+            timings: { replStableMs: undefined },
+            env: { FAKE_RAW_LOG: rawLog },
+          });
           const sends = traceInput(r);
           try {
             await until(r, () => readBoot(screenOf(r)).kind === "repl");
-            const firstEmptyBox = Date.now();
             expect(r.s.snapshot().state).toBe("STARTING");
             await r.s.ready;
+            const marks: { rawAt?: number; firstByteAt?: number } = Object.assign(
+              {},
+              ...readFileSync(rawLog, "utf8")
+                .trim()
+                .split("\n")
+                .map((line) => JSON.parse(line))
+            );
             const snap = await finish(r);
             expect(snap.state).toBe("COMPLETED");
-            // Measure actual typing, not a sleep that can overshoot under concurrent process tests.
-            // The screen polling above can observe the first frame up to 50 ms late.
-            expect((sends[0]?.at ?? 0) - firstEmptyBox).toBeGreaterThanOrEqual(3350);
+            // Both times are the child's own, on one monotonic clock. It notes the first just
+            // before it goes raw, so before magmux can see a raw terminal and start its floor,
+            // and the second when it reads the first typed byte, so after magmux wrote it. A late
+            // process on either side only lengthens the gap: the whole floor holds, with no slack.
+            expect((marks.firstByteAt ?? 0) - (marks.rawAt ?? Number.NaN)).toBeGreaterThanOrEqual(
+              3500
+            );
             expect(sends[0]?.message.text).toBe(pointerOf(r));
             expect(sends[0]?.message).toMatchObject({ typed: true, enter: true });
             expect(sends).toHaveLength(1);
           } finally {
             if (open.has(r)) await close(r);
+            rmSync(rawLog, { force: true });
           }
         },
         T
@@ -781,6 +799,71 @@ describe.skipIf(!MAGMUX)(
           ]);
           r.s.cancel();
           await finish(r);
+        },
+        T
+      );
+
+      test(
+        "/config takes two Escapes, the first only leaving its search field: the next prompt is typed and answered",
+        async () => {
+          const r = await start("answer", {
+            shape: "interactive",
+            initialPrompt: undefined,
+            decide: () => "continue",
+          });
+          try {
+            await r.s.ready;
+            const sends = traceInput(r);
+            const at = Date.now();
+            expect(r.s.send("/config").ok).toBe(true);
+            expect(r.s.send("Reply with exactly KIWI.").ok).toBe(true);
+            const typedKiwi = ({ message }: InputSend) =>
+              message.typed === true && message.text !== "/config";
+            await until(r, () => sends.some(typedKiwi));
+            // typed because the panel closed, not because the /config admission expired
+            expect((sends.find(typedKiwi)?.at as number) - at).toBeLessThan(ADMIT_TIMEOUT_MS);
+            const s = await until(r, (x) => x.turnsCompleted === 1 && x.state === "AWAITING_INPUT");
+            expect(sends.filter(isEscape)).toHaveLength(2);
+            expect(s.anomalies.filter((a) => a.startsWith("panel_dismissed"))).toEqual([
+              "panel_dismissed",
+            ]);
+            expect(s.anomalies).toContain("panel_command");
+            expect(s.anomalies).not.toContain("send_not_accepted");
+            expect(s.anomalies).not.toContain("gate_dialog_screen_unrecognised");
+            expect(r.turns.map((t) => t.answer)).toEqual([
+              `ANSWER fake-answer ${sha8("Reply with exactly KIWI.")}`,
+            ]);
+          } finally {
+            if (open.has(r)) await close(r);
+          }
+        },
+        T
+      );
+
+      test(
+        "a panel that does not redraw after its first Escape gets no second one",
+        async () => {
+          const r = await start("answer", {
+            shape: "interactive",
+            initialPrompt: undefined,
+            decide: () => "continue",
+            env: { FAKE_PANEL_IGNORES_ESC: "1" },
+          });
+          try {
+            await r.s.ready;
+            const sends = traceInput(r);
+            expect(r.s.send("/config").ok).toBe(true);
+            await until(r, () => sends.some(isEscape));
+            // ten settle periods: far longer than the second Escape of a redrawn panel takes
+            await Bun.sleep(5_000);
+            expect(screenOf(r).lines.join("\n")).toContain("esc to go back");
+            // a 2.1.358 panel as magmux reads it: from the session record, not from the screen
+            expect(r.s.diagnostics().gate).toMatchObject({ reason: "dialog:question" });
+            expect(r.s.snapshot().anomalies).not.toContain("gate_dialog_screen_unrecognised");
+            expect(sends.filter(isEscape)).toHaveLength(1);
+          } finally {
+            if (open.has(r)) await close(r);
+          }
         },
         T
       );

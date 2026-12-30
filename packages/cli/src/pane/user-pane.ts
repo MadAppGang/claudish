@@ -17,6 +17,12 @@ export const BOX_READ_AFTER_KEY_MS = 1_500;
  */
 export const QUEUE_REST_MS = 1_000;
 
+/**
+ * What Claude Code's own session record gives as `waitingFor` while a panel is open (2.1.358). A
+ * permission or plan dialog writes `permission prompt`, AskUserQuestion `input needed`.
+ */
+export const PANEL_WAITING_FOR = "dialog open";
+
 export interface GateAndRecord {
   gate: GateInput | null;
   /** Claude Code's own record of the session, read no earlier than a gate that names a question */
@@ -30,13 +36,15 @@ export interface UserAtPane extends GateAndRecord {
 }
 
 /**
- * A panel the user opened covers the box: `/config`, `/model`, `/help`, the list of `/resume`.
- * magmux names it `question`, as it does a question the model asks; Claude Code's record tells them
- * apart: `dialog open` for a panel, `input needed` for a question.
+ * A panel covers the box: `/config`, `/model`, `/help`, the list of `/resume`. magmux names it
+ * `question`, as it does a question the model asks; Claude Code's record tells them apart: `dialog
+ * open` for a panel, `input needed` for a question. It asks only whether the box is covered, so a
+ * screen with no box is enough, and who opened the panel is not known. Whether a panel may get an
+ * Escape is `panelFooter` and `ownPanel` of the session.
  */
 export function panelOpen({ gate, record }: GateAndRecord): boolean {
   if (gate?.dialog === "question")
-    return record?.status === "waiting" && record.waitingFor === "dialog open";
+    return record?.status === "waiting" && record.waitingFor === PANEL_WAITING_FOR;
   return gate?.reason === "no_input_box" || gate?.dialog === "select";
 }
 

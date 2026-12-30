@@ -498,7 +498,7 @@ describe("Enter pressed with no proof: the record is waited for past the admissi
     jump(45_000);
     await settleTicks();
     expect(phaseOf(s)).toBe("ADMITTING");
-    (s as any).admission.panel = { showingSince: null, escaped: false, entered: true };
+    (s as any).admission.panel = { showingSince: null, escaped: false, enteredAt: Date.now() };
     pane.above = ["Esc to cancel"];
     pane.reason = "no_input_box";
     for (let i = 0; i < 3; i++) await settleTicks();
