@@ -7,7 +7,6 @@
  * server speaking its NDJSON `list` reply.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PaneSessionImpl, type PaneSessionOptions } from "./pane-session.js";
@@ -20,10 +19,8 @@ afterEach(async () => {
 });
 
 /** A pid that existed and is gone: spawned, exited and reaped by this process. */
-async function deadPid(): Promise<number> {
-  const child = spawn("true", [], { env: { ...process.env } });
-  await new Promise((resolve) => child.once("exit", resolve));
-  return child.pid!;
+function deadPid(): number {
+  return Bun.spawnSync(["/usr/bin/true"], { env: { ...process.env } }).pid;
 }
 
 function fakeMagmux(sockPath: string, answer: ListAnswer, exitCode: number): void {
@@ -81,8 +78,11 @@ function session(): { session: PaneSessionImpl; sockPath: string } {
   return { session: s, sockPath };
 }
 
-async function livenessExit(s: PaneSessionImpl): Promise<{ exitCode: number | null; ms: number }> {
-  (s as any).panePidValue = await deadPid();
+async function livenessExit(
+  s: PaneSessionImpl,
+  pid = deadPid()
+): Promise<{ exitCode: number | null; ms: number }> {
+  (s as any).panePidValue = pid;
   const started = Date.now();
   (s as any).checkLiveness();
   const deadline = Date.now() + 5000;
@@ -111,8 +111,10 @@ describe("liveness exit after a socket drop", () => {
     "redials: takes the code when the socket comes back a second after the exit is seen",
     async () => {
       const { session: s, sockPath } = session();
+      // Spawned before the timer is set: `ms` must not lose the time the spawn takes.
+      const pid = deadPid();
       setTimeout(() => fakeMagmux(sockPath, "dead-with-code", 3), 1000);
-      const { exitCode, ms } = await livenessExit(s);
+      const { exitCode, ms } = await livenessExit(s, pid);
       expect(exitCode).toBe(3);
       expect(ms).toBeGreaterThanOrEqual(900);
     },
