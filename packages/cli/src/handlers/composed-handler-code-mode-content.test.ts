@@ -81,7 +81,7 @@ function conversation(
   handlers.push(handler);
   const session = crypto.randomUUID();
 
-  const send = async (messages: Message[]) => {
+  const send = async (messages: Message[], extra: object = {}) => {
     const app = new Hono();
     app.post("/", (c) =>
       handler.handle(c, {
@@ -98,8 +98,11 @@ function conversation(
         ],
         metadata: { user_id: JSON.stringify({ session_id: session }) },
         messages: structuredClone(messages),
+        ...extra,
       })
     );
+    // At "debug" the handler also logs the last user message.
+    const level = spyOn(logger, "getLogLevel").mockReturnValue("info");
     const logged = spyOn(logger, "log");
     try {
       const response = await app.request("/", { method: "POST" });
@@ -107,6 +110,7 @@ function conversation(
       return { reply, lines: logged.mock.calls.map((call) => String(call[0])) };
     } finally {
       logged.mockRestore();
+      level.mockRestore();
     }
   };
   return { sent, send };

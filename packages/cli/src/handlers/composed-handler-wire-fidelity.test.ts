@@ -319,9 +319,15 @@ interface Route {
 /**
  * Sends one request and returns the parsed body sent to the wire endpoint and
  * the log lines written on the way. A non-vision route first calls the vision
- * proxy; only the call to the transport's endpoint is the wire body.
+ * proxy; only the call to the transport's endpoint is the wire body. At "debug"
+ * the handler also logs the last user message, so the level is fixed here and
+ * not left to what ran before in the process.
  */
-async function wire(format: Route, request: unknown): Promise<{ body: any; lines: string[] }> {
+async function wire(
+  format: Route,
+  request: unknown,
+  logLevel: "debug" | "info" = "info"
+): Promise<{ body: any; lines: string[] }> {
   const sent: { url: string; body: string }[] = [];
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     sent.push({ url: String(url), body: String(init?.body ?? "") });
@@ -338,6 +344,7 @@ async function wire(format: Route, request: unknown): Promise<{ body: any; lines
     8080,
     { ...(adapter && { adapter }), ...format.options }
   );
+  const level = spyOn(logger, "getLogLevel").mockReturnValue(logLevel);
   const logged = spyOn(logger, "log");
   try {
     await handler.handle(makeContext(), request);
@@ -349,6 +356,7 @@ async function wire(format: Route, request: unknown): Promise<{ body: any; lines
     };
   } finally {
     logged.mockRestore();
+    level.mockRestore();
   }
 }
 
@@ -2147,19 +2155,15 @@ describe("documents: a file where the connection takes files, else a note", () =
   });
 
   test("the debug log names a file by its type only", async () => {
-    const level = spyOn(logger, "getLogLevel").mockReturnValue("debug");
-    try {
-      const { lines } = await wire(
-        connected(RESPONSES, "responses", FILES),
-        ask(text("SEE"), pdf("TITLE-MARK.pdf"))
-      );
-      const [line] = lines.filter((l) => l.includes("Last user message"));
-      expect(line).toContain("SEE");
-      expect(line).toContain('{"type":"file"}');
-      expect(lines.filter((l) => /TITLE-MARK|UERGLURBVEE|base64/.test(l))).toEqual([]);
-    } finally {
-      level.mockRestore();
-    }
+    const { lines } = await wire(
+      connected(RESPONSES, "responses", FILES),
+      ask(text("SEE"), pdf("TITLE-MARK.pdf")),
+      "debug"
+    );
+    const [line] = lines.filter((l) => l.includes("Last user message"));
+    expect(line).toContain("SEE");
+    expect(line).toContain('{"type":"file"}');
+    expect(lines.filter((l) => /TITLE-MARK|UERGLURBVEE|base64/.test(l))).toEqual([]);
   });
 
   test("the catalog is asked only for a request with a PDF, and once", async () => {
