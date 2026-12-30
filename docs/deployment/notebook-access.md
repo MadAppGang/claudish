@@ -43,14 +43,16 @@ The `coursia-notebooks` key (fingerprint `487799b8c6f9`, created 09/12/2026) all
 |---|---|
 | `qwen3.6-35b-a3b` | the local vLLM engine on myia-ai-01, under its alias `swift-1.5-27b` |
 | `swift-1.5-27b` | the same engine, the same alias |
-| `mini` | FrogNano (`frognano@mini`) |
-| `frognano-4b` | FrogNano (`frognano@frognano-4b`) |
+| `mini` | the small engine on myia-po-2025 (`frognano@mini`): FrogNano 4B in 09/12, SenseNova 9B on 29/12/2026 |
+| `frognano-4b` | the same engine (`frognano@frognano-4b`); the name is kept, the model behind it changed |
 
 **`swift-1.5-27b` is an alias, not the engine.** The engine on myia-ai-01 is `GuilhermeCBR/Muse-Glimmer-1.5-30B-INT4-vLLM`, served under four aliases; `swift-1.5-27b` is one of them (read by the coordinator seat, myia-po-2025:claudish, in the engine's own `/v1/models` on 24/12/2026 and relayed by DM — a reported reading, not one every seat can repeat).
 
 The `model` field of a response does **not** prove which engine served: the hub writes it, the engine's own id never reaches it. On a stream it is the requested spelling; on a buffered answer it is the name the hub asked upstream for (`openai-sse.ts`, `model: target`), else the requested spelling (`anthropic-to-openai.ts`). Only `root` in the engine's own `/v1/models` names the engine. The `x-claudish-served-model` response header (#1128) names the concrete that served — a hub-side name, an alias on this lane — and is absent when that concrete is not known.
 
 **These models reason before answering.** With `max_tokens: 16` the answer text came back empty (the whole budget went to reasoning); `max_tokens: 600` returned a short answer. On the OpenAI wire that shows as `content: null` with `finish_reason: "length"`, and no error is raised. Give a few hundred tokens at least, more for long answers — or send `enable_thinking: false` (mapped by the OpenAI ingress, `docs/reference/openai-ingress.md`).
+
+To use these models as the model of a Claude Code session rather than from a notebook: [`local-models-in-a-harness.md`](local-models-in-a-harness.md).
 
 ### Adding a cloud model
 
