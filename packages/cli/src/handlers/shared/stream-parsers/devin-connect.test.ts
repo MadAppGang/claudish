@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { Context } from "hono";
+import { bytes, envelope, msg } from "../../../providers/devin/proto-codec.js";
 import {
   CONTENT_PREFIX,
   midStreamError,
 } from "../../../test-fixtures/devin/stream-replay.test-helper.js";
-import { bytes, envelope, msg } from "../../../providers/devin/proto-codec.js";
 import { createDevinConnectStream } from "./devin-connect.js";
 
 async function sseEvents(response: Response) {
