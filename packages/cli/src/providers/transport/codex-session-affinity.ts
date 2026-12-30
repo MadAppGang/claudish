@@ -157,7 +157,9 @@ export function codexPrefixAffinityId(claudeRequest: any): string | null {
 /**
  * What the wire carries for this request, or null for the pre-#886 wire: the
  * session's id when there is a session, else the prefix's. The headers and the
- * `prompt_cache_key` both come from here, so they cannot disagree.
+ * `prompt_cache_key` both come from here, with one exception: a payload that
+ * already names its own `prompt_cache_key` keeps it (`openai-codex.ts`), so the
+ * two then differ, on purpose.
  */
 export function codexAffinityId(
   claudeRequest: any,
