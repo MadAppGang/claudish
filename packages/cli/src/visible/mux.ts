@@ -48,8 +48,11 @@ export interface Mux {
   split(r: SplitRequest): Promise<SplitResult>;
   /** The ids among `panes` that are certainly gone; a pane that could not be asked for is not. */
   gone(panes: readonly OwnedPane[]): Promise<Set<string>>;
-  /** Closes the pane only when its mark still says it is this one. */
-  close(pane: OwnedPane): Promise<void>;
+  /**
+   * Closes the pane only when its mark still says it is this one. False when the pane could not be
+   * asked for: nothing was closed, and it may still be there.
+   */
+  close(pane: OwnedPane): Promise<boolean>;
 }
 
 /** Why no pane shows the session, as one clause without the closing period. */

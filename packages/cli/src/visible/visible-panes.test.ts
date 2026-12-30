@@ -126,6 +126,107 @@ describe.skipIf(!TMUX)(`tmux (${TMUX ? "private server" : NO_TMUX_MESSAGE})`, ()
     T
   );
 
+  /** tmux answers nobody until the answered function runs. */
+  function silence(tmux: PrivateTmux): () => void {
+    const pid = Number(tmux.run("display-message", "-p", "#{pid}"));
+    process.kill(pid, "SIGSTOP");
+    let silent = true;
+    const answerAgain = () => {
+      if (silent) process.kill(pid, "SIGCONT");
+      silent = false;
+    };
+    cleanups.push(answerAgain);
+    return answerAgain;
+  }
+
+  test(
+    "a tmux that does not answer for a while closes no pane",
+    async () => {
+      const changes: string[] = [];
+      const { tmux, panes } = rig({ onChange: (t, v) => changes.push(`${t} ${v.status}`) });
+      const pane = opened((await panes.open(open("stall"))).visible).pane_id;
+      panes.attached("s:stall");
+      const answerAgain = silence(tmux);
+      // longer than one question to tmux may take, and the second between two questions
+      await Bun.sleep(7_500);
+      answerAgain();
+      await Bun.sleep(1_500);
+      expect(changes).toEqual([]);
+      expect(panes.current("s:stall")?.status).toBe("opened");
+      // the pane is still watched
+      tmux.run("kill-pane", "-t", pane);
+      await until(() => panes.current("s:stall")?.status === "closed", "the closed pane");
+    },
+    T
+  );
+
+  test(
+    "a list of panes that comes back empty or cut short closes no pane",
+    async () => {
+      const tmux = new PrivateTmux();
+      cleanups.push(() => tmux.stop());
+      const root = newRoot();
+      const caller = tmux.panes()[0]?.id as string;
+      // answers the liveness question with what `said` holds, once that file is there
+      writeFileSync(
+        join(root, "tmux"),
+        `#!/bin/sh\ncase "$*" in *"list-panes -a"*) [ -e "${root}/said" ] && exec cat "${root}/said" ;; esac\nexec "${TMUX}" "$@"\n`,
+        { mode: 0o755 }
+      );
+      const env = tmux.envIn(caller);
+      const panes = panesWith({ ...env, PATH: `${root}:${env.PATH}` }, root);
+      const pane = opened((await panes.open(open("cut"))).visible).pane_id;
+      panes.attached("s:cut");
+      for (const said of ["", `${caller}||\n${pane}|${caller}|c`]) {
+        writeFileSync(join(root, "said"), said);
+        await Bun.sleep(2_500);
+        expect(panes.current("s:cut")?.status).toBe("opened");
+      }
+    },
+    T
+  );
+
+  test(
+    "a viewer whose start tmux did not confirm in time keeps its pane",
+    async () => {
+      const tmux = new PrivateTmux();
+      cleanups.push(() => tmux.stop());
+      const root = newRoot();
+      const caller = tmux.panes()[0]?.id as string;
+      // runs every command, and stays silent after the one that starts the viewer
+      writeFileSync(
+        join(root, "tmux"),
+        `#!/bin/sh\n"${TMUX}" "$@" || exit\ncase "$*" in *respawn-pane*) exec sleep 20 ;; esac\n`,
+        { mode: 0o755 }
+      );
+      const env = tmux.envIn(caller);
+      const panes = panesWith({ ...env, PATH: `${root}:${env.PATH}` }, root);
+      const pane = opened((await panes.open(open("slow"))).visible).pane_id;
+      expect(tmux.pane(pane)?.session).toBe("slow");
+    },
+    T
+  );
+
+  test(
+    "a viewer that attaches while tmux does not answer the close of its pane keeps the pane",
+    async () => {
+      const { tmux, panes } = rig({ attachTimeoutMs: 1_000 });
+      const late = opened((await panes.open(open("late"))).visible).pane_id;
+      const never = opened((await panes.open(open("never"))).visible).pane_id;
+      const answerAgain = silence(tmux);
+      await Bun.sleep(3_000);
+      panes.attached("s:late");
+      await Bun.sleep(4_500);
+      answerAgain();
+      // a viewer that never came is still asked for, and its pane goes
+      await until(() => panes.current("s:never")?.status === "none", "the pane without a viewer");
+      expect(tmux.pane(never)).toBeUndefined();
+      expect(panes.current("s:late")?.status).toBe("opened");
+      expect(tmux.pane(late)?.id).toBe(late);
+    },
+    T
+  );
+
   test(
     "a known group of three takes the right half in equal thirds, marked, with the focus unmoved",
     async () => {

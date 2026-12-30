@@ -161,9 +161,12 @@ export class HerdrMux implements Mux {
     return new Set(gone.map((p) => p.id));
   }
 
-  async close(pane: OwnedPane): Promise<void> {
-    if ((await this.look(pane)) === "ours")
+  async close(pane: OwnedPane): Promise<boolean> {
+    const seen = await this.look(pane);
+    if (seen === "unknown") return false;
+    if (seen === "ours")
       await this.herdr.request("pane.close", { pane_id: pane.id }).catch(() => {});
     if (pane.recordPath) removeHerdrRecord(pane.recordPath);
+    return true;
   }
 }

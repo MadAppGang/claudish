@@ -63,6 +63,8 @@ interface Entry {
   /** false once the pane is known to be gone, or was closed */
   alive: boolean;
   attached: boolean;
+  /** no viewer attached in time, and its pane is being closed */
+  closing: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -203,13 +205,17 @@ export class VisiblePanes {
       ...(pane.recordPath ? { record_path: pane.recordPath } : {}),
     };
     const attached = this.opening?.attached === true;
-    const entry: Entry = { target: r.target, pane, alive: true, attached, timer: null };
+    const entry: Entry = {
+      target: r.target,
+      pane,
+      alive: true,
+      attached,
+      closing: false,
+      timer: null,
+    };
     this.entries.push(entry);
     this.answers.set(r.target, visible);
-    if (!attached) {
-      entry.timer = setTimeout(() => void this.attachExpired(entry), this.attachTimeoutMs);
-      entry.timer.unref?.();
-    }
+    if (!attached) this.awaitAttach(entry, this.attachTimeoutMs);
     this.startPolling();
     return { visible, size };
   }
@@ -219,7 +225,7 @@ export class VisiblePanes {
     caller: string,
     group: OpenRequest["group"]
   ): { target: string; direction: "right" | "down"; share: number } {
-    const alive = this.entries.filter((e) => e.alive).map((e) => e.pane.id);
+    const alive = this.entries.filter((e) => e.alive && !e.closing).map((e) => e.pane.id);
     const n = alive.length;
     if (n >= MAX_VISIBLE_PANES) throw new NotVisible(`${MAX_VISIBLE_PANES} session panes are open`);
     if (n === 0) return { target: caller, direction: "right", share: 1 / 2 };
@@ -254,10 +260,24 @@ export class VisiblePanes {
     await (this.mux as Mux).close(e.pane);
   }
 
+  private awaitAttach(e: Entry, ms: number): void {
+    e.timer = setTimeout(() => void this.attachExpired(e), ms);
+    e.timer.unref?.();
+  }
+
   private async attachExpired(e: Entry): Promise<void> {
     e.timer = null;
     if (e.attached || !e.alive || this.stopping.signal.aborted) return;
-    await this.closeEntry(e);
+    e.closing = true;
+    const closed = await (this.mux as Mux).close(e.pane);
+    e.closing = false;
+    if (!e.alive || this.stopping.signal.aborted) return;
+    if (!closed) {
+      // the pane may still be there: its viewer can attach until the pane can be asked for
+      if (!e.attached) this.awaitAttach(e, LIVENESS_MS);
+      return;
+    }
+    e.alive = false;
     this.o.log(`[visible] ${e.target}: no viewer attached in pane ${e.pane.id}`);
     this.become(
       e,
@@ -269,11 +289,11 @@ export class VisiblePanes {
 
   /** Reads which panes are still there; a pane that is gone turns `closed`. */
   private async check(): Promise<void> {
-    const alive = this.entries.filter((e) => e.alive);
+    const alive = this.entries.filter((e) => e.alive && !e.closing);
     if (alive.length === 0 || typeof this.mux === "string") return;
     const gone = await this.mux.gone(alive.map((e) => e.pane));
     for (const e of alive) {
-      if (!e.alive || !gone.has(e.pane.id)) continue;
+      if (!e.alive || e.closing || !gone.has(e.pane.id)) continue;
       e.alive = false;
       if (e.timer) clearTimeout(e.timer);
       e.timer = null;
