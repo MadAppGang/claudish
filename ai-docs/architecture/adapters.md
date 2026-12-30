@@ -620,8 +620,27 @@ Two `Read` calls whose results arrive B first would each get the other's file. T
 therefore remembers the Claude call id behind each part (`callIdOf`, a `WeakMap`, because the
 parts themselves carry no id) and puts a user turn's responses in the order of the calls before
 it; each response keeps the image parts its tool result carried, and the turn's other parts
-follow. Step 2f already sends them in that order. Ollama Cloud, a text-only wire, writes
-`[Tool Result]: …` with no id or name, so only that order says which call a result answers.
+follow. Step 2f already sends them in that order. Ollama Cloud's results hold the
+tool's name and no id, so there too only that order says which of two calls of one tool a result answers.
+
+**Ollama Cloud's native wire (`OllamaAPIFormat`, `/api/chat`).** It serves `oc@` only when no catalog
+connection is readable; with one, the request goes to the OpenAI-compatible `/v1` endpoint through the
+wire handler.
+
+- `tools` holds the same function definitions as Chat Completions. An assistant message holds
+  `tool_calls: [{function: {name, arguments}}]` with `arguments` as an object, and a result is
+  `{role: "tool", tool_name, content}`. `tool_name` comes from the nearest call before it with the
+  result's id. A result with no call is user text, `[Tool Result]: …`.
+- `content` is always a string. A result's text items are joined with a line break. The converter writes
+  an image or a document it is given directly as the note of that type, never as JSON.
+- `max_tokens` goes out as `options.num_predict` and `temperature` as `options.temperature`. A request
+  without them sends neither.
+- The API documents no `tool_choice`, so a forced call is not sent.
+
+*Not proven:* that the cloud host (`https://ollama.com/api/chat`) accepts tools and answers with tool calls.
+The request follows Ollama's API documentation, which does not say whether the cloud host supports them;
+no live request was made. A model that takes no tools may now refuse a request it answered before, when
+no tools were sent.
 
 The local adapter's `mlx` mode is text only too, and labels both sides: `[Tool Call: Read #1]: {…}`
 and `[Tool Result: Read #1]: …`. Calls are numbered per tool name from the start of the history, in
@@ -633,9 +652,7 @@ after the label, and an image-only failure reads
 
 Pinned as limits in the test, not decided here: `cache_control` on the system prompt is gone
 on every wire (step 1, above); a `tool_addition` block reaches no wire (step 2c moves only the text
-of a system message; the log line counts it);
-Gemini drops a tool result's `document` items with no log; Ollama Cloud skips a top-level
-image with no note and sends no tool definitions; the error flag of an `is_error` result exists
+of a system message; the log line counts it); the error flag of an `is_error` result exists
 only on the Anthropic-shaped wire (every other wire says it in the text, step 2f above).
 
 Tests: `identity-filter.test.ts` (the rules on a captured prompt, the reader rename and the names

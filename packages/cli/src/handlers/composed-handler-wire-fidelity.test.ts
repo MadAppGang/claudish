@@ -491,22 +491,25 @@ const geminiPairs: PairReader = (body) => {
 };
 
 /**
- * Text-only wires write calls and results as text with no id. Calls and
- * results can only pair by order: the n-th `[Tool Call: X]: {args}` with the
- * n-th `[Tool Result]: …`. Keyed by position.
+ * Ollama's calls and results carry no id: the results of a round are the `tool`
+ * messages right after its calls, in call order, each with the call's name.
+ * Keyed `<message>:<position>`.
  */
-const textPairs: PairReader = (body) => {
-  const text = body.messages.map((m: any) => flat(m.content)).join("\n");
-  const calls = [...text.matchAll(/\[Tool Call: (\w+)\]: (\{[^\n]*\})/g)];
-  // A result runs to the end of its paragraph, never into a later turn.
-  const results = body.messages
-    .flatMap((m: any) => flat(m.content).split("\n\n"))
-    .filter((p: string) => p.startsWith("[Tool Result]: "))
-    .map((p: string) => p.slice("[Tool Result]: ".length));
-  expect(results).toHaveLength(calls.length);
+const ollamaPairs: PairReader = (body) => {
   const out: Record<string, Pair> = {};
-  calls.forEach((call, i) => {
-    out[String(i)] = { name: call[1], args: JSON.parse(call[2]), result: results[i] };
+  body.messages.forEach((m: any, turn: number) => {
+    const calls = m.tool_calls ?? [];
+    const after = body.messages.slice(turn + 1);
+    const end = after.findIndex((next: any) => next.role !== "tool");
+    if (calls.length > 0) expect(end < 0 ? after.length : end).toBe(calls.length);
+    calls.forEach((call: any, i: number) => {
+      expect(after[i].tool_name).toBe(call.function.name);
+      out[`${turn}:${i}`] = {
+        name: call.function.name,
+        args: call.function.arguments,
+        result: after[i].content,
+      };
+    });
   });
   return out;
 };
@@ -559,7 +562,8 @@ const CALL_B: Pair = { name: "Grep", args: { pattern: "x" }, result: M.RESULT_B 
 const BY_ID = { toolu_A: CALL_A, toolu_B: CALL_B };
 // The calls are in `contents[1]`, the second turn.
 const BY_GEMINI_TURN = { "1:0": CALL_A, "1:1": CALL_B };
-const BY_POSITION = { "0": CALL_A, "1": CALL_B };
+// The calls are in `messages[2]`, after the system prompt and the first user turn.
+const BY_OLLAMA_TURN = { "2:0": CALL_A, "2:1": CALL_B };
 const BY_LABEL = { "Read #1": CALL_A, "Grep #1": CALL_B };
 
 const chat = (
@@ -698,18 +702,15 @@ const FORMATS: Format[] = [
     model: "llama4",
     adapter: () => new OllamaAPIFormat("llama4"),
     conversation: (b) => b.messages.slice(1),
-    pairs: textPairs,
-    expectedPairs: BY_POSITION,
+    pairs: ollamaPairs,
+    expectedPairs: BY_OLLAMA_TURN,
     limits: {
       THINKING: NO_THINKING_TEXT,
-      IMAGE:
-        "REPORTED: OllamaAPIFormat.processUserMessage skips a top-level image with no note and no log, before the handler's vision check could put one in its place",
-      TOOL_DESC_READ: "OllamaAPIFormat.convertTools sends no tool definitions",
-      TOOL_DESC_GREP: "OllamaAPIFormat.convertTools sends no tool definitions",
-      SCHEMA_DEEP: "OllamaAPIFormat.convertTools sends no tool definitions",
+      IMAGE: "this wire's messages are strings; step 2e puts a note in its place",
     },
-    outOfOrder:
-      "REPORTED: a [Tool Result] text carries no call id or name, so results pair with calls by order",
+    standIns: [IMAGE_NOTE],
+    imageIsNoted: true,
+    outOfOrder: true,
     carriesErrorFlag: false,
   },
 ];
@@ -849,13 +850,11 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
             return;
           }
           const result = onlyResultText(format, body);
-          // The text-block join is the converter's own; Ollama writes an array as JSON.
+          // The text-block join is the converter's own.
           if (label === "two text blocks") {
             expect(result).toContain(`${FAILED}boom`);
             expect(result).toContain("bang");
             expect(result?.split(FAILED)).toHaveLength(2);
-          } else if (result?.startsWith("[{")) {
-            expect(JSON.parse(result)).toEqual([text(expected)]);
           } else {
             expect(result).toBe(expected);
           }
@@ -1456,7 +1455,7 @@ function timeline(format: Format, body: any): string[] {
       return [...said(m.role, m.text), ...(m.toolCall ? [pathOf(m.toolCall.argumentsJson)] : [])];
     });
   }
-  if (format.pairs === chatPairs) {
+  if (format.pairs === chatPairs || format.pairs === ollamaPairs) {
     return conversation.flatMap((m: any) => {
       if (m.role === "tool") return [`result ${m.content}`];
       const parts = Array.isArray(m.content) ? m.content : [{ text: m.content }];
@@ -1747,7 +1746,7 @@ const PAIRING: { label: string; messages: unknown[]; expected: string[] }[] = [
 
 describe("tool results and their calls on every converted wire", () => {
   for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
-    const textOnly = ![chatPairs, responsesPairs, geminiPairs, devinPairs].includes(format.pairs);
+    const textOnly = format.pairs === labelledPairs;
     const linesFor = async (messages: unknown[]) =>
       timeline(format, await wireBody(format, pairingRequest(format.model, messages)));
     /** `lines` as this wire can state them. */
@@ -2164,5 +2163,184 @@ describe("documents: a file where the connection takes files, else a note", () =
     const chat = convertMessagesToOpenAI(request, "m");
     expect(chat.find((m: any) => m.role === "tool").content).toBe(DOCUMENT_NOTE);
     expect(chat.at(-1).content[0].type).toBe("file");
+  });
+});
+
+describe("Ollama Cloud: tools, tool rounds and sampling on the native chat wire", () => {
+  const MODEL = "llama4";
+  // 65 characters, one more than the OpenAI-shaped wires allow.
+  const LONG_NAME = "mcp__plugin_browser-use_browser-use__retry_with_browser_use_agent";
+  const route: Route = {
+    provider: "ollamacloud",
+    model: MODEL,
+    adapter: () => new OllamaAPIFormat(MODEL),
+  };
+  const send = (messages: unknown[], extra = {}) =>
+    wire(route, { ...pairingRequest(MODEL, messages), ...extra });
+  /** The conversation part of the body, without the system prompt. */
+  const sentFor = async (messages: unknown[]) => (await send(messages)).body.messages.slice(1);
+  const called = (path: string) => ({
+    function: { name: "Read", arguments: { file_path: path } },
+  });
+  const answered = (content: string) => ({ role: "tool", tool_name: "Read", content });
+
+  test("the tools are declared as functions, with the request's limits as options", async () => {
+    const { body } = await send([user(text("GO"))], { max_tokens: 512, temperature: 0 });
+    expect(body).toEqual({
+      model: MODEL,
+      messages: [
+        { role: "system", content: "BASE-SYSTEM" },
+        { role: "user", content: "GO" },
+      ],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "Read",
+            description: "Reads a file.",
+            parameters: { type: "object", properties: { file_path: { type: "string" } } },
+          },
+        },
+      ],
+      options: { num_predict: 512, temperature: 0 },
+      stream: true,
+    });
+  });
+
+  test("a request with no tools and no limits sends neither field", async () => {
+    const { body } = await send([user(text("GO"))], { tools: undefined, max_tokens: undefined });
+    expect(Object.keys(body).sort()).toEqual(["messages", "model", "stream"]);
+  });
+
+  test("two calls of one tool: object arguments, and results in call order, not in arrival order", async () => {
+    const sent = await sentFor([
+      user(text("GO")),
+      assistant(text("SAID"), readCall("a"), readCall("b")),
+      user(resultOf("b", "OF-B"), resultOf("a", "OF-A"), text("LATER")),
+    ]);
+    expect(sent).toEqual([
+      { role: "user", content: "GO" },
+      { role: "assistant", content: "SAID", tool_calls: [called("/a"), called("/b")] },
+      answered("OF-A"),
+      answered("OF-B"),
+      { role: "user", content: "LATER" },
+    ]);
+  });
+
+  test("a failed result says so one time, and its neighbour does not", async () => {
+    const sent = await sentFor([
+      user(text("GO")),
+      assistant(readCall("a"), readCall("b")),
+      user(resultOf("a", [text("boom"), text("bang")], true), resultOf("b", "fine")),
+    ]);
+    expect(sent.slice(1)).toEqual([
+      { role: "assistant", content: "", tool_calls: [called("/a"), called("/b")] },
+      answered(`${FAILED}boom\nbang`),
+      answered("fine"),
+    ]);
+  });
+
+  test("a call id used again by another tool: each result has the name of its own call", async () => {
+    const grep = { type: "tool_use", id: "call_0", name: "Grep", input: { pattern: "x" } };
+    const sent = await sentFor([
+      user(text("GO")),
+      assistant(readCall("call_0")),
+      user(resultOf("call_0", "OF-READ")),
+      assistant(grep),
+      user(resultOf("call_0", "OF-GREP")),
+    ]);
+    expect(sent.filter((m: any) => m.role === "tool")).toEqual([
+      answered("OF-READ"),
+      { role: "tool", tool_name: "Grep", content: "OF-GREP" },
+    ]);
+  });
+
+  for (const [label, source] of [
+    ["base64", { type: "base64", media_type: "image/png", data: IMAGE_DATA }],
+    ["URL", { type: "url", url: "https://images.test/URL-MARK" }],
+  ] as const) {
+    test(`a ${label} image becomes a note at its position, and the vision proxy is not asked`, async () => {
+      const image = { type: "image", source };
+      const { body, lines } = await send([
+        user(text("before"), image, text("after")),
+        assistant(readCall("a")),
+        user(resultOf("a", [text("shot"), image])),
+      ]);
+      expect(body.messages.slice(1)).toEqual([
+        { role: "user", content: `before\n\n${IMAGE_NOTE}\n\nafter` },
+        { role: "assistant", content: "", tool_calls: [called("/a")] },
+        answered(`shot\n${IMAGE_NOTE}`),
+      ]);
+      expect(lines.filter((line) => /vision proxy|URL-MARK/.test(line))).toEqual([]);
+    });
+  }
+
+  test("the converter alone writes a note of the block's own type, never its data", () => {
+    const pdf = {
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: M.DOCUMENT },
+    };
+    const messages = new OllamaAPIFormat(MODEL).convertMessages({
+      messages: [
+        user(PNG, pdf),
+        assistant(readCall("a")),
+        user(resultOf("a", [text("page"), pdf, PNG]), resultOf("gone", "ORPHAN")),
+      ],
+    });
+    expect(messages).toEqual([
+      { role: "user", content: `${IMAGE_NOTE}\n\n${DOCUMENT_NOTE}` },
+      { role: "assistant", content: "", tool_calls: [called("/a")] },
+      answered(`page\n${DOCUMENT_NOTE}\n${IMAGE_NOTE}`),
+      { role: "user", content: "[Tool Result]: ORPHAN" },
+    ]);
+  });
+
+  test("a name over 64 characters goes out whole, and its call comes back under it", async () => {
+    const provider = {
+      name: "ollamacloud",
+      baseUrl: "http://wire.test",
+      apiPath: "/api/chat",
+      apiKeyEnvVar: "",
+      prefixes: [],
+    } as RemoteProvider;
+    const handler = new ComposedHandler(
+      new OllamaProviderTransport(provider, "test-key"),
+      MODEL,
+      MODEL,
+      8080,
+      { adapter: new OllamaAPIFormat(MODEL) }
+    );
+    const sent: any[] = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      sent.push(body);
+      const call = { function: { name: body.tools?.[0].function.name, arguments: { x: 1 } } };
+      const answer = [
+        { message: { role: "assistant", content: "", tool_calls: [call] }, done: false },
+        { done: true, done_reason: "stop", prompt_eval_count: 1, eval_count: 1 },
+      ];
+      return new Response(answer.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    }) as unknown as typeof fetch;
+    const response = await handler.handle(makeContext(), {
+      ...pairingRequest(MODEL, [
+        user(text("GO")),
+        assistant({ type: "tool_use", id: "a", name: LONG_NAME, input: { x: 0 } }),
+        user(resultOf("a", "DONE")),
+      ]),
+      stream: true,
+      tools: [{ name: LONG_NAME, description: "Retries.", input_schema: { type: "object" } }],
+    });
+    const events = (await response.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: {"))
+      .map((line) => JSON.parse(line.slice(6)));
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].tools?.[0].function.name).toBe(LONG_NAME);
+    expect(sent[0].messages[2].tool_calls[0].function.name).toBe(LONG_NAME);
+    expect(sent[0].messages[3].tool_name).toBe(LONG_NAME);
+    const block = events.find((e) => e.content_block?.type === "tool_use").content_block;
+    expect(block.name).toBe(LONG_NAME);
+    expect(events.find((e) => e.type === "message_delta").delta.stop_reason).toBe("tool_use");
   });
 });

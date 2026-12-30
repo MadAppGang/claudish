@@ -631,9 +631,10 @@ Refusals, in order:
 
 1. `CLAUDE_CODE_DISABLE_ADVISOR_TOOL` is true in the child env (strict boolean).
 2. A main-model path that drops every tool. `formatCarriesTools` probes the resolved transport's
-   pinned format with a one-tool request; `OllamaAPIFormat.convertTools` returns `[]`, so
-   OllamaCloud refuses. There is no model list, so a format that learns tools lifts the refusal
-   with no edit. `resolveMainModelFact` checks `nativeRouteFor` first, per the CLAUDE.md invariant.
+   pinned format with a one-tool request. OllamaCloud is the one transport with a pinned format, and
+   that format sends tools, so no provider is refused here today. There is no model list, so a format
+   that stops sending tools brings the refusal back with no edit. `resolveMainModelFact` checks
+   `nativeRouteFor` first, per the CLAUDE.md invariant.
 3. An empty panel.
 4. Any panel member that cannot be called (`advisorMemberRefusal`, `advisor-startup.ts:299`):
    a refused plan (routing's no-route cause with its reason and hint, a wire-marker error, a
@@ -728,7 +729,7 @@ S10 that the design had asserted was impossible:
   monitor is a bundle of behaviours; a pinned chain collapses; `extractUpstreamStatus` is the
   wrong instrument on a bare `fetch`.
 - v2 (2 FAIL, 2 CONDITIONAL): decoupling breaks A at launch; the decorator never sees C's stream
-  unless it tees; OllamaCloud cannot carry any tool; delete-on-consume loses turn-two advice; two
+  unless it tees; OllamaCloud could not carry any tool then; delete-on-consume loses turn-two advice; two
   functions are named `extractSessionId`.
 
 Assume a third route exists. A green suite without a test that FAILS when origin is stubbed is

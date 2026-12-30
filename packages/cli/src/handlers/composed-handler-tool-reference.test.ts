@@ -173,13 +173,11 @@ describe("a ToolSearch result that holds only a tool reference", () => {
     expect(functionResponses(body)).toEqual([`Loaded: ${sent}. It is in your tool list now.`]);
   });
 
-  test("Ollama Cloud, which sends no tool definitions: the sentence says it is not loaded", async () => {
-    const body = await sentBody("ollamacloud", "kimi-k3", "WebFetch", "ollama");
-    expect(body.tools).toBeUndefined();
-    expect(JSON.stringify(body.messages)).toContain(
-      "Not loaded: WebFetch. It is not in your tool list."
-    );
-    expect(JSON.stringify(body.messages)).not.toContain("Loaded: WebFetch. It is in");
+  test("Ollama Cloud, a name over 64 characters: the sentence uses it whole, as declared", async () => {
+    const long = "mcp__plugin_browser-use_browser-use__retry_with_browser_use_agent";
+    const body = await sentBody("ollamacloud", "kimi-k3", long, "ollama");
+    expect(body.tools?.map((t: any) => t.function.name)).toEqual(["ToolSearch", long]);
+    expect(toolMessages(body)).toEqual([`Loaded: ${long}. It is in your tool list now.`]);
   });
 
   test("a tool past the converter's tool-count cap: the sentence says it is not loaded", async () => {

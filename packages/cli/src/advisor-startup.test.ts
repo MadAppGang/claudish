@@ -153,6 +153,15 @@ describe("resolveMainModelFact", () => {
       wireFormat: undefined,
     });
   });
+
+  it("reads Ollama Cloud's fixed wire format as one that carries tools", () => {
+    expect(resolveMainModelFact("oc@llama4")).toEqual({
+      model: "oc@llama4",
+      providerName: "OllamaCloud",
+      carriesTools: true,
+      wireFormat: "OllamaAPIFormat",
+    });
+  });
 });
 
 describe("decideAdvisorStartup", () => {

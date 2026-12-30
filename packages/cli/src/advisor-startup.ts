@@ -100,8 +100,8 @@ export interface ToolSchemaConverter {
 /**
  * Pure: does this format put ANY tool on the wire? Probes `convertTools` with a
  * one-tool request shaped like the advisor tool claudish swaps in. An empty
- * result means every tool is stripped (`OllamaAPIFormat.convertTools` returns
- * `[]`), so an advisor tool can never reach the model.
+ * result means the format strips every tool, so an advisor tool can never reach
+ * the model.
  *
  * Fails OPEN on a throw: a probe that breaks must not block every launch on
  * that path.
@@ -132,8 +132,8 @@ export function formatCarriesTools(format: ToolSchemaConverter): boolean {
  * `null` means the format is chosen per model or per request (every other
  * transport) and all of those convert tools; the path is then treated as
  * tool-capable. Whether the pinned format carries tools is NOT asserted here —
- * `formatCarriesTools` probes it, so a future Ollama format that learns tools
- * lifts the refusal without anyone editing this file.
+ * `formatCarriesTools` probes it, so a format that stops or starts sending tools
+ * changes the refusal without anyone editing this file.
  */
 export function pinnedFormatForTransport(
   transport: TransportType,
