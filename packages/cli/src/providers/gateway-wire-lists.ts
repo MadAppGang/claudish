@@ -15,7 +15,7 @@
 import { credentials } from "../auth/credentials/authority.js";
 import { log } from "../logger.js";
 import { isMovingPointer } from "./catalog-client.js";
-import { CATALOG_ROUTE_BINDINGS } from "./catalog-route-bindings.js";
+import { catalogRouteForProvider } from "./catalog-route-bindings.js";
 import { type RouteRegistry, routeProfile } from "./connection-wire.js";
 import { ensureEndpointsRegistered } from "./endpoint-registration.js";
 import { OPENROUTER_MODELS_URL, fetchGatewayModelIds } from "./gateway-models-list.js";
@@ -47,7 +47,7 @@ const runningFetches = new Map<string, Promise<ReadonlySet<string> | null>>();
  * is never one, whatever its tier.
  */
 export function isGatewayBound(provider: string, registry: RouteRegistry): boolean {
-  const binding = CATALOG_ROUTE_BINDINGS[provider];
+  const binding = catalogRouteForProvider(provider);
   return binding !== undefined && routeProfile(registry, binding)?.kind === "gateway";
 }
 

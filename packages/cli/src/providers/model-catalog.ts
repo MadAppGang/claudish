@@ -1,4 +1,4 @@
-import { catalogRouteMatchesProvider, providerForCatalogRoute } from "./catalog-route-bindings.js";
+import { catalogRouteMatchesSlug, providerForCatalogRoute } from "./catalog-route-bindings.js";
 /**
  * CatalogClient — single entry point for all Firebase-backed model catalog
  * questions. Replaces the three independent slug maps and per-provider
@@ -253,7 +253,7 @@ function filterToServedByProvider(
     // A connection is a MAPPED aggregator entry; a route on any other status is
     // not a way to call the model.
     const served = slim?.aggregators?.some(
-      (agg) => agg.routeStatus === "mapped" && catalogRouteMatchesProvider(agg.route, slug)
+      (agg) => agg.routeStatus === "mapped" && catalogRouteMatchesSlug(agg.route, slug)
     );
     if (served) {
       kept.push({ ...model, aggregators: slim?.aggregators ?? model.aggregators });
@@ -377,7 +377,7 @@ export function createCatalogClient(deps: CatalogClientDeps = {}): CatalogClient
       if (aggregatorProviderSlugs(_readSlimCache).has(slug)) {
         const { entries } = readSlimCacheWithFreshness(_readSlimCache);
         const matches = entries.filter((entry) =>
-          entry.aggregators?.some((agg) => catalogRouteMatchesProvider(agg.route, slug))
+          entry.aggregators?.some((agg) => catalogRouteMatchesSlug(agg.route, slug))
         );
         return matches.map(slimEntryToCatalogModel);
       }
@@ -436,7 +436,7 @@ export function createCatalogClient(deps: CatalogClientDeps = {}): CatalogClient
         // route binding.
         if (
           entry.aggregators?.some(
-            (agg) => agg.routeStatus === "mapped" && catalogRouteMatchesProvider(agg.route, slug)
+            (agg) => agg.routeStatus === "mapped" && catalogRouteMatchesSlug(agg.route, slug)
           )
         ) {
           out.push(slimEntryToCatalogModel(entry));
