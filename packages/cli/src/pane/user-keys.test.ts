@@ -3,13 +3,20 @@
  */
 
 import { expect, test } from "bun:test";
-import { KEY_PAUSE_MS, type KeyRoute, MAX_HELD_BYTES, UserKeys } from "./user-keys.js";
+import {
+  KEY_PAUSE_MS,
+  type KeyRoute,
+  type KeyTarget,
+  MAX_HELD_BYTES,
+  UserKeys,
+} from "./user-keys.js";
 
 function rig() {
   const written: string[] = [];
-  const state = { route: "pass" as KeyRoute, ok: true };
+  const state = { route: "pass" as KeyRoute, target: "box" as KeyTarget, ok: true };
   const keys = new UserKeys({
     route: () => state.route,
+    target: () => state.target,
     write: async (text) => {
       await Bun.sleep(1);
       written.push(text);
@@ -176,6 +183,7 @@ test("a control key keeps a moment's distance from the write beside it; other ke
   const at: Array<[string, number]> = [];
   const keys = new UserKeys({
     route: () => "pass",
+    target: () => "box",
     write: async (text) => {
       at.push([text, performance.now()]);
       return true;
@@ -198,4 +206,33 @@ test("a control key keeps a moment's distance from the write beside it; other ke
   for (let i = 0; i < 50; i++) await keys.input(Buffer.from("x"));
   expect(at).toHaveLength(50);
   expect(performance.now() - start).toBeLessThan((50 * KEY_PAUSE_MS) / 2);
+});
+
+test("keys typed for the box stop where something covers it, a lone Escape too; keys typed at a dialog go in", async () => {
+  const r = rig();
+  r.state.target = "unsure";
+  const early = r.type("at once");
+  expect(await early).toEqual({ accepted: true });
+  expect(r.text()).toBe("at once");
+  r.state.target = "box";
+  const line = r.type("yes\r");
+  r.state.target = "unsure";
+  await Bun.sleep(KEY_PAUSE_MS * 4);
+  expect(r.keys.pending).toBe(true);
+  r.state.target = "cover";
+  expect(await line).toEqual({ accepted: true });
+  expect(r.text()).not.toContain("\r");
+  expect(r.keys.dropped).toBe(true);
+  // the end of a piece that may become a longer sequence is written a moment later
+  r.written.length = 0;
+  r.state.target = "box";
+  await r.type("\x1b");
+  r.state.target = "cover";
+  await r.done();
+  expect(r.text()).toBe("");
+  await r.type("\x1b");
+  await r.done();
+  await r.type("1\r");
+  expect(r.text()).toBe("\x1b1\r");
+  expect(r.keys.dropped).toBe(false);
 });

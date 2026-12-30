@@ -871,6 +871,107 @@ describe("keys while claudish has the box", () => {
   );
 });
 
+describe("a dialog the gate has no name for", () => {
+  const dropped = (p: AttachedPane) => p.session.snapshot().paneKeys === "dropped";
+
+  /** claudish's own prompt is on its way, so keys wait. */
+  async function sending(): Promise<AttachedPane> {
+    const p = await idle();
+    p.holdSends = true;
+    p.session.send("PLUM");
+    await p.until(() => p.release !== null, "the send");
+    return p;
+  }
+
+  test(
+    "keys held behind claudish's prompt never answer it; keys typed while it is there do",
+    async () => {
+      const p = await sending();
+      await p.type("next\r");
+      p.unnamed = true;
+      await p.until(() => dropped(p), "the note");
+      p.release?.();
+      await Bun.sleep(300);
+      expect(p.typed).toBe("");
+      expect(await p.type("2\r")).toEqual({ accepted: true });
+      expect(p.typed).toBe("2\r");
+      expect(p.session.snapshot().paneKeys).toBeNull();
+    },
+    T
+  );
+
+  test(
+    "keys held during the start never answer one that opens as the box comes up",
+    async () => {
+      const p = pane({ shape: "interactive" });
+      p.attach();
+      await p.type("say ONE\r");
+      p.unnamed = true;
+      p.tick();
+      p.boot();
+      await p.until(() => dropped(p), "the note");
+      p.unnamed = false;
+      await Bun.sleep(300);
+      expect(p.typed).toBe("");
+    },
+    T
+  );
+
+  for (const kind of ["unnamed", "dialog"] as const)
+    test(
+      `an Enter still on its way behind its text does not answer it (${kind})`,
+      async () => {
+        const p = await idle();
+        p.onKeys = (text) => {
+          if (text !== "yes") return;
+          p[kind] = true;
+          p.tick();
+        };
+        expect(await p.type("yes\r")).toEqual({ accepted: true });
+        await p.until(() => dropped(p), "the note");
+        expect(p.typed).toBe("yes");
+        expect(await p.type("\r")).toEqual({ accepted: true });
+        expect(p.typed).toBe("yes\r");
+      },
+      T
+    );
+
+  test(
+    "held keys wait while the screen shows no box and the gate still does, then go in or are dropped",
+    async () => {
+      for (const opens of [false, true]) {
+        const p = await sending();
+        await p.type("next");
+        p.viewFollows = false;
+        p.unnamed = true;
+        await Bun.sleep(50);
+        p.holdSends = false;
+        p.release?.();
+        await Bun.sleep(400);
+        expect([p.typed, dropped(p)]).toEqual(["", false]);
+        p.unnamed = opens;
+        p.viewFollows = true;
+        if (opens) await p.until(() => dropped(p), "the note");
+        else await p.until(() => p.typed === "next", "the keys");
+        expect(p.typed).toBe(opens ? "" : "next");
+      }
+    },
+    T
+  );
+
+  test(
+    "a box claudish cannot find on the screen, and the gate keeps seeing, gets its held keys",
+    async () => {
+      const p = await sending();
+      await p.type("next");
+      p.boxHidden = true;
+      p.release?.();
+      await p.until(() => p.typed === "next", "the keys");
+    },
+    T
+  );
+});
+
 describe("a conversation left for another", () => {
   const LEFT = { reason: "conversation_left" };
 

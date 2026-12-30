@@ -662,6 +662,16 @@ the viewer detached, because a panel may be left open; with no viewer the end is
 after the settle rule's 32 s grace. Boot dialogs have gate reasons of their own and are never panels.
 While a panel is open the user's keys go in; keys that were held when it opened are dropped.
 
+**A dialog with no name.** Claude Code can open one that neither magmux nor `CHOICE_DIALOGS` knows, such as
+its offer to install an LSP plugin: the gate says `no_input_box`. `keyTarget` therefore asks whether the box
+is there, not only whether a dialog is. Keys typed for the box go in only while it is: held keys, the Enter
+that waits `KEY_PAUSE_MS` behind its text, and a lone Escape waiting for its rest are each checked right before
+they are written. Where the screen (`locateBox`) and the gate agree that there is no box, or a dialog is
+known, the keys are dropped with the row's note. Where they disagree, the keys wait, since one frame of a
+redraw can miss the box and the gate reads later than the screen; after 1.5 s (`BOX_DOUBT_MS`) the gate
+decides. Keys typed while something covers the box go to it. A dialog that opens after the check, while the
+write is on its way, can still get that one key.
+
 **When a one-shot session finishes.** The settle rule decides, as without a pane, when a turn ended. A
 settled turn is then published through `onTurnRecorded`, so `get_output` and the slot's response file have
 the answer, and the verdict waits (`paneHold`, `pane/user-pane.ts`) until all of this is true:

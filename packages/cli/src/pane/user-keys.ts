@@ -10,7 +10,9 @@
  *
  * The owner says for each piece whether it goes in now, waits, or is refused (`KeyRoute`). Waiting
  * keys go in later in the order typed, or are dropped when a dialog opened meanwhile: typed for the
- * input box, they would answer that dialog. No key is logged.
+ * input box, they would answer that dialog. The same holds for keys already on their way, which wait
+ * for the write before them: each one typed for the box is written only while the box is there
+ * (`KeyTarget`). Keys typed at a dialog go to it. No key is logged.
  */
 
 import { StringDecoder } from "node:string_decoder";
@@ -33,6 +35,8 @@ const SEQUENCE_REST_MS = 40;
  * machine, none of 12. A person's own keys are further apart than this.
  */
 export const KEY_PAUSE_MS = 20;
+/** How often keys on their way ask again what they would reach. */
+const TARGET_POLL_MS = 20;
 
 /** ctrl-z as a byte, and as the two escape sequences of an extended keyboard protocol. */
 const SUSPEND_SEQUENCES = ["\x1b[122;5u", "\x1b[27;5;122~"] as const;
@@ -43,8 +47,13 @@ export type KeyAnswer = { accepted: true } | { accepted: false; reason: KeyRefus
 /** What happens to a piece that arrives now. */
 export type KeyRoute = "pass" | "hold" | "ended" | "busy";
 
+/** What a key written now would reach: the input box, a dialog or panel over it, or not known yet. */
+export type KeyTarget = "box" | "cover" | "unsure";
+
 export interface UserKeysOwner {
   route(): KeyRoute;
+  /** `unsure` is never the answer for long. */
+  target(): KeyTarget;
   /** False when the text may not have reached the pane. */
   write(text: string): Promise<boolean>;
   /** What `held` or `dropped` say has changed. */
@@ -72,6 +81,8 @@ export class UserKeys {
   /** the end of the last piece, while it may still become a ctrl-z sequence */
   private open = "";
   private openTimer: ReturnType<typeof setTimeout> | null = null;
+  /** the box was there when `open` was typed */
+  private openForBox = false;
   private paste = new PasteMarks();
   private held: TypedText[] = [];
   private heldBytes = 0;
@@ -102,7 +113,7 @@ export class UserKeys {
     return this.held.length > 0;
   }
 
-  /** Held keys were dropped because a dialog opened, and nothing was typed since. */
+  /** Keys typed for the box were dropped because a dialog opened, and nothing was typed since. */
   get dropped(): boolean {
     return this.droppedNote;
   }
@@ -123,13 +134,15 @@ export class UserKeys {
       this.droppedNote = false;
       this.owner.changed();
     }
+    const forBox = this.owner.target() === "box";
     const text = this.take(this.open + this.decoder.write(Buffer.from(bytes)));
+    this.openForBox = forBox;
     if (!text) return { accepted: true };
     if (waits) {
       this.hold(text);
       return { accepted: true };
     }
-    return (await this.send(this.paste.parts(text)))
+    return (await this.send(this.paste.parts(text), forBox))
       ? { accepted: true }
       : { accepted: false, reason: "lost" };
   }
@@ -139,7 +152,7 @@ export class UserKeys {
     if (this.held.length === 0) return;
     const held = this.held;
     this.forgetHeld();
-    void this.send(held);
+    void this.send(held, true);
     this.owner.changed();
   }
 
@@ -148,6 +161,10 @@ export class UserKeys {
     if (this.held.length === 0) return;
     this.forgetHeld();
     this.restart();
+    this.noteDropped();
+  }
+
+  private noteDropped(): void {
     this.droppedNote = true;
     this.owner.changed();
   }
@@ -191,7 +208,7 @@ export class UserKeys {
     if (!text) return;
     const route = this.owner.route();
     if (route === "hold" || this.held.length > 0) this.hold(text);
-    else if (route === "pass") void this.send(this.paste.parts(text));
+    else if (route === "pass") void this.send(this.paste.parts(text), this.openForBox);
   }
 
   private hold(text: string): void {
@@ -204,12 +221,22 @@ export class UserKeys {
     this.owner.changed();
   }
 
-  /** One write after another, whoever asked: the pane gets the keys in the order typed. */
-  private send(typed: TypedText[]): Promise<boolean> {
+  /**
+   * One write after another, whoever asked: the pane gets the keys in the order typed. Those typed
+   * `forBox` end where something else opened over it.
+   */
+  private send(typed: TypedText[], forBox: boolean): Promise<boolean> {
     this.writing++;
     const sent = this.line.then(async () => {
       try {
-        for (const part of typed.flatMap(writesOf)) if (!(await this.put(part))) return false;
+        for (const part of typed.flatMap(writesOf)) {
+          await this.keepDistance(part);
+          if (forBox && !(await this.boxThere())) {
+            this.noteDropped();
+            return true;
+          }
+          if (!(await this.put(part))) return false;
+        }
         return true;
       } finally {
         this.writing--;
@@ -220,9 +247,21 @@ export class UserKeys {
     return sent.catch(() => false);
   }
 
-  private async put({ text, control }: KeyWrite): Promise<boolean> {
+  private async boxThere(): Promise<boolean> {
+    let target = this.owner.target();
+    while (target === "unsure") {
+      await Bun.sleep(TARGET_POLL_MS);
+      target = this.owner.target();
+    }
+    return target === "box";
+  }
+
+  private async keepDistance({ control }: KeyWrite): Promise<void> {
     const early = this.lastWrite.at + KEY_PAUSE_MS - Date.now();
     if ((control || this.lastWrite.control) && early > 0) await Bun.sleep(early);
+  }
+
+  private async put({ text, control }: KeyWrite): Promise<boolean> {
     try {
       return await this.owner.write(text);
     } finally {

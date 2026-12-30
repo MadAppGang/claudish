@@ -206,7 +206,7 @@ import {
   type Witness,
 } from "./transcript-follower.js";
 import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
-import { type KeyAnswer, type KeyRoute, UserKeys } from "./user-keys.js";
+import { type KeyAnswer, type KeyRoute, type KeyTarget, UserKeys } from "./user-keys.js";
 import {
   type GateAndRecord,
   QUEUE_REST_MS,
@@ -339,6 +339,12 @@ const GATE_POLL_MS = 250;
 const GATE_REPLY_MS = 1_000;
 /** A gate reading older than this, or any reading while disconnected, is unknown. */
 const GATE_STALE_MS = 1_000;
+/**
+ * How long the screen and the gate may say different things about the input box before the gate is
+ * believed. Frames come at once and the gate's reading up to two polls later, so a difference that
+ * lasts this long is no delay.
+ */
+const BOX_DOUBT_MS = 1_500;
 /**
  * The most gate corroboration may delay a transcript-closed turn (architecture-v2 §7.1,
  * Jack's decision J2): after this much chat quiet it settles with `settle_gate_unconfirmed`.
@@ -1099,6 +1105,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
 
   /* the pane the user has this session open in (`setPaneAttached`) */
   private paneAttached = false;
+  /** since when the screen and the gate disagree about the input box; 0 while they agree */
+  private boxDoubtSince = 0;
   private paneEverAttached = false;
   private readonly userKeys: UserKeys;
   /** a one-shot's settled turn that waits for the user, in IDLE: its verdict is still to come */
@@ -1159,6 +1167,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     );
     this.userKeys = new UserKeys({
       route: () => this.keyRoute(),
+      target: () => this.keyTarget(),
       write: (text) => this.writeUserKeys(text),
       changed: () => this.scheduleChange(),
     });
@@ -4244,6 +4253,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   setPaneAttached(on: boolean): void {
     if (on === this.paneAttached || isTerminalPhase(this.phase)) return;
     this.paneAttached = on;
+    this.boxDoubtSince = 0;
     if (on) {
       this.paneEverAttached = true;
       this.follower.userCanType();
@@ -4260,6 +4270,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
 
   /** Bytes the user typed in the pane. Neither they nor their number are kept or logged. */
   humanInput(bytes: Uint8Array): Promise<KeyAnswer> {
+    // keys held for a box that is covered now must not make the answer to its dialog wait
+    this.tendUserKeys();
     return this.userKeys.input(bytes);
   }
 
@@ -4271,10 +4283,33 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (this.phase === "DIALOG")
       return this.answeringDialog || this.dialogKeyPending ? "busy" : "pass";
     if (!this.paneAttached || !this.trustedConnection()) return "hold";
-    if (boxWait || this.dialogOpen()) return "pass";
+    if (boxWait || this.keyTarget() === "cover") return "pass";
     // nothing more is typed for a prompt whose Enter was pressed: only its record is awaited
     const typing = adm !== null && (adm.inFlight || adm.submittedUnproven === null);
     return typing || this.initialDelivery || this.controlPending ? "hold" : "pass";
+  }
+
+  /**
+   * What a key of the user's reaches now. A dialog nothing here has a name for is only a box that is
+   * not there: `cover` once the screen and the gate agree on that. One frame or one reading alone is
+   * no proof, since a redraw can miss the box and the gate reads later than the screen.
+   */
+  private keyTarget(): KeyTarget {
+    const drawn = locateBox(this.screen) !== null;
+    const gate = this.gateSeesBox();
+    const agreed = gate === null ? drawn : gate === drawn;
+    if (agreed) this.boxDoubtSince = 0;
+    else this.boxDoubtSince ||= Date.now();
+    if (this.dialogOpen()) return "cover";
+    if (!agreed && Date.now() - this.boxDoubtSince < BOX_DOUBT_MS) return "unsure";
+    return (gate ?? drawn) ? "box" : "cover";
+  }
+
+  /** null: the gate says nothing about the box now. */
+  private gateSeesBox(): boolean | null {
+    const g = this.gateNow();
+    if (!g || g.reason === "starting" || g.reason === "terminal_not_ready") return null;
+    return g.reason !== "no_input_box" && !g.reason?.startsWith("dialog:");
   }
 
   /** A dialog that a key typed for the input box would answer. */
@@ -4286,12 +4321,20 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
 
   /**
    * Held keys go in once Claude Code's box is ready and claudish's send is over, or are dropped once
-   * a dialog opened.
+   * a dialog opened. While Claude Code starts, a box that is not there yet is no dialog.
    */
   private tendUserKeys(): void {
+    if (!this.paneAttached) return;
+    if (this.phase === "BOOTING") {
+      this.boxDoubtSince = 0;
+      if (this.dialogOpen()) this.userKeys.drop();
+      return;
+    }
+    // read at every step, so that a doubt is as old as what caused it
+    const target = this.keyTarget();
     if (!this.userKeys.holding) return;
-    if (this.dialogOpen()) this.userKeys.drop();
-    else if (this.keyRoute() === "pass") this.userKeys.release();
+    if (target === "cover") this.userKeys.drop();
+    else if (target === "box" && this.keyRoute() === "pass") this.userKeys.release();
   }
 
   private async writeUserKeys(text: string): Promise<boolean> {

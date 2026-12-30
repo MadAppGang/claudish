@@ -67,6 +67,16 @@ function permissionScreen(): ScreenState {
   return screenOf(rows, { x: 0, y: 15 });
 }
 
+/** A dialog neither magmux nor claudish has a name for, over the box. */
+function unnamedScreen(): ScreenState {
+  const rows: string[] = [];
+  rows[13] = "─".repeat(COLS);
+  rows[14] = " Install this LSP plugin?";
+  rows[16] = " ❯ 1. Yes, install it";
+  rows[17] = "   2. No, not now";
+  return screenOf(rows, { x: 1, y: 16 });
+}
+
 function panelScreen(): ScreenState {
   const rows: string[] = [];
   rows[2] = " Settings";
@@ -95,6 +105,12 @@ export class AttachedPane {
   question = false;
   /** a permission dialog of the running turn */
   dialog = false;
+  /** a dialog of Claude Code's own that the gate reads as `no_input_box` */
+  unnamed = false;
+  /** the box is not drawn where the cursor is, whatever the gate says */
+  boxHidden = false;
+  /** runs right after the user's keys `text` were written */
+  onKeys: ((text: string) => void) | null = null;
   /** a background shell of an earlier turn still runs */
   shell = false;
   /** false: the published view still says what it said before the last key */
@@ -364,6 +380,7 @@ export class AttachedPane {
   private view(): Json {
     if (this.dialog)
       return { ready: false, reason: "dialog:permission", dialog: "permission", detail: null };
+    if (this.unnamed) return { ready: false, reason: "no_input_box", dialog: null, detail: null };
     if (this.question || this.panel)
       return {
         ready: false,
@@ -375,16 +392,21 @@ export class AttachedPane {
     return { ready: true, reason: null, dialog: null, detail: null };
   }
 
-  private tick(): void {
+  /** What Claude Code shows now reaches claudish; also runs on its own every `TICK_MS`. */
+  tick(): void {
     const any = this.inside;
     this.record();
     if (this.viewFollows || !this.published) this.published = this.view();
     if (this.gateReads) any.gate = { ...this.published, receivedAt: Date.now() };
     const drawn = this.dialog
       ? permissionScreen()
-      : this.panel || this.question
-        ? panelScreen()
-        : boxScreen(this.box);
+      : this.unnamed
+        ? unnamedScreen()
+        : this.panel || this.question
+          ? panelScreen()
+          : this.boxHidden
+            ? screenOf([], { x: 0, y: 0 })
+            : boxScreen(this.box);
     if (any.screen.lines.join() !== drawn.lines.join()) any.screen = drawn;
     if (any.phase !== "BOOTING") any.step(() => any.evaluate());
   }
@@ -411,7 +433,7 @@ export class AttachedPane {
       await new Promise<void>((resolve) => {
         this.release = resolve;
       });
-    if (this.box || this.panel || this.question || this.dialog) {
+    if (this.box || this.panel || this.question || this.dialog || this.unnamed) {
       const v = this.view();
       return { ok: false, code: "busy", reason: String(v.reason), error: "not ready" };
     }
@@ -421,6 +443,11 @@ export class AttachedPane {
 
   private keysIn(text: string): void {
     this.typed += text;
+    this.takeKeys(text);
+    this.onKeys?.(text);
+  }
+
+  private takeKeys(text: string): void {
     if (text === "\x1b" && this.busy) {
       if (this.unanswered && !this.box) this.withdraw();
       else this.interrupt();
