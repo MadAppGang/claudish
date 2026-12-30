@@ -305,13 +305,19 @@ export function createStreamingResponseHandler(
     new ReadableStream(
       cancelEndsUpstreamWork<Uint8Array>(upstream, {
         async start(controller) {
-          /** The client got text the user can see. */
+          /**
+           * Text the user can see, or a text block that is finished: Claude Code stops an
+           * interactive session on an error after one, white space included.
+           */
           let visibleText = false;
           let blockFinished = false;
           const send = (e: string, d: any) => {
             if (!isClosed) {
-              if (e === "content_block_delta" && d.delta.type === "text_delta") visibleText = true;
-              if (e === "content_block_stop") blockFinished = true;
+              if (d.delta?.type === "text_delta" && d.delta.text.trim()) visibleText = true;
+              if (e === "content_block_stop") {
+                blockFinished = true;
+                if (writer.openRef?.kind === "text") visibleText = true;
+              }
               // Observe every tool call HERE, at the single frame writer, rather than at
               // the `content_block_start` sites. (Those now all run through
               // `block-writer.ts`, which is itself a single site — but this hook stays
@@ -565,7 +571,11 @@ export function createStreamingResponseHandler(
               // text-based tool-call recovery reads `accumulatedText`, so a held
               // fragment is part of the text recovery scans rather than arriving
               // after it.
-              emitSplitContent(thinkSplitter.flush());
+              //
+              // What it holds came before a call that is still open, and the text block
+              // for it would close that call.
+              const undecided = thinkSplitter.flush();
+              if (writer.openRef?.kind !== "tool_use") emitSplitContent(undecided);
 
               // Argument fragments whose `function.name` never arrived. A call with
               // no name is not a call — there is nothing to dispatch and no schema to

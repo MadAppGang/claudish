@@ -95,6 +95,11 @@ describe("a Gemini stream that stops without a finishReason", () => {
     });
   }
 
+  test("text that is only white space is nothing visible", async () => {
+    const r = await replay(parts([{ text: "\n" }]));
+    expect(r.events).toEqual(["open0:text", "delta0", expect.stringMatching(/^error:api_error:/)]);
+  });
+
   test("a last line without a line break is read", async () => {
     const r = await replay(TEXT + finish("STOP").trimEnd());
     expect(r.events).toEqual([...TEXT_BLOCK, "end:end_turn", "message_stop"]);

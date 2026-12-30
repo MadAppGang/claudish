@@ -190,7 +190,7 @@ export function createGeminiSseStream(
             ? brokenEnding({
                 errorType,
                 completeToolCall: toolCalls.size > 0,
-                visibleText: textIdx !== -1,
+                visibleText: accumulatedText.trim() !== "",
               })
             : null;
 

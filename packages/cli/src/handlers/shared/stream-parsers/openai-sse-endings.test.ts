@@ -233,6 +233,27 @@ describe("an error the provider puts inside a chat stream", () => {
   });
 });
 
+describe("text that is only white space", () => {
+  const BLANK = chunk({ content: "\n \n" });
+
+  test("in an open block it is nothing: the client asks again", async () => {
+    const r = await replay(BLANK);
+    expect(r.events).toEqual(["open0:text", "delta0", expect.stringMatching(/^error:api_error:/)]);
+  });
+
+  test("in a closed block the turn is cut off: an error there would stop the session", async () => {
+    const r = await replay(chunk({ content: "</think>\n\n" }) + CUT_CALL, NO_SCHEMAS);
+    expect(r.events).toEqual([...TEXT_BLOCK, "open1:tool_use", "delta1", ...CUT_OFF]);
+  });
+
+  test("before a cut call it does not close that call", async () => {
+    const cut = ["open0:tool_use", "delta0"];
+    expect((await replay(BLANK + CUT_CALL, NO_SCHEMAS)).events).toEqual([...cut, RETRYABLE]);
+    const limited = await replay(BLANK + CUT_CALL + chunk({}, "length"), NO_SCHEMAS);
+    expect(limited.events).toEqual([...cut, ...CUT_OFF]);
+  });
+});
+
 describe("a tool call the provider cut at its own limit", () => {
   for (const [reason, end] of [
     ["length", "end:max_tokens"],

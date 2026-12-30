@@ -239,6 +239,15 @@ describe("a failure that is not retried", () => {
   }
 });
 
+test("white space is retried in the turn, and then ends max_tokens, because its block is closed", async () => {
+  const blank = () => dropAfter(CREATED + text("\n"));
+  const turn = startTurn(blank(), [blank, blank]);
+  const events = await finishTurn(turn);
+  expect(turn.issuedAt).toHaveLength(2);
+  expect(ofType(events, "error")).toEqual([]);
+  expect(stopReasons(events)).toEqual(["max_tokens"]);
+});
+
 describe("a tool call that was cut off stays unclosed", () => {
   const CUT = toolStart("cut") + toolArgs("cut", '{"command":"rm -rf /tmp/x');
 

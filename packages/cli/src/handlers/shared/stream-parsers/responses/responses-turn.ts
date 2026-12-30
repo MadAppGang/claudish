@@ -710,7 +710,9 @@ class ResponsesTurn {
     const ending = brokenEnding({
       errorType: failure.type,
       completeToolCall: this.sink.hasCompletedToolBlock,
-      visibleText: this.sink.hasVisibleText,
+      // Claude Code stops an interactive session on an error after a finished text
+      // block, white space included. After max_tokens it goes on by itself.
+      visibleText: this.sink.hasVisibleText || this.sink.hasFinishedText,
     });
     log(`[ResponsesTurn] ${failure.message} → ${ending}`);
     this.opts.onApiError?.(failure.code, failure.detail);

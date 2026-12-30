@@ -40,6 +40,7 @@ export class ClaudeSseSink {
   private ended = false;
   /** A content block of the message was stopped. */
   private hasFinishedBlock = false;
+  private finishedText = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastActivity = Date.now();
   private readonly toolBlocks = new Map<number, ToolBlockState>();
@@ -83,6 +84,11 @@ export class ClaudeSseSink {
   get hasVisibleText(): boolean {
     for (const text of this.texts.values()) if (text.trim() !== "") return true;
     return false;
+  }
+
+  /** A text block was stopped, white space included. */
+  get hasFinishedText(): boolean {
+    return this.finishedText;
   }
 
   /** At least one tool block was stopped with its final arguments sent. */
@@ -160,6 +166,7 @@ export class ClaudeSseSink {
 
   stopBlock(index: number): void {
     this.hasFinishedBlock = true;
+    if (this.texts.has(index)) this.finishedText = true;
     this.send("content_block_stop", { type: "content_block_stop", index });
   }
 

@@ -1058,8 +1058,16 @@ chosen by what the client already holds. The first row that matches decides:
 | the provider's stop reason was already forwarded | `message_stop`; not a failure |
 | a terminal error (policy, invalid request, permission, rejected login, spent balance or quota, unknown model, context overflow) and no complete tool call | an empty closed text block when no block is finished, then SSE `invalid_request_error` with the provider's message |
 | a complete tool call | `tool_use` |
-| visible text | the text is closed, `max_tokens` |
-| nothing visible (hidden or shown thinking is nothing) | SSE error: the provider's type through an allow-list, else `api_error` |
+| visible text, or a finished text block of any content | the text is closed, `max_tokens` |
+| nothing visible (hidden or shown thinking is nothing, and so is white space in an open block) | SSE error: the provider's type through an allow-list, else `api_error` |
+
+White space is not text the user can see, on any wire: a turn whose only text is `\n\n` asks again.
+The one exception is a text block that is already **closed**. An interactive session stops on an
+error after a finished text block, an empty one included, so such a turn ends `max_tokens`, after
+which Claude Code goes on by itself. The Responses parser closes its text at the end of every leg,
+so there this holds for every white-space turn, after its own retries in the turn are spent.
+White space (or half a `<think>` tag) that the chat parser still holds when the turn ends is dropped
+when a tool block is open: the text block for it would close a cut call, and Claude Code would run it.
 
 Measured on Claude Code 2.1.358, in `-p` and interactive mode:
 
@@ -1139,7 +1147,7 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 |---|---|
 | no complete tool call, and an error that fails again on every attempt (policy refusal, billing, context overflow) | SSE `invalid_request_error`; an empty text block is opened and closed first when no block is finished |
 | a complete tool call | `tool_use`; a cut call beside it stays open |
-| visible text | `max_tokens`: Claude Code keeps the text and continues, at most 3 times |
+| visible text, or a finished text block of white space | `max_tokens`: Claude Code keeps the text and continues, at most 3 times |
 | nothing visible (thinking does not count) | SSE `overloaded_error` or `api_error`: Claude Code asks again |
 
 **Why the finished block.** Measured on 2.1.358: Claude Code sends the request again for an SSE error that arrives before any finished content block, whatever its type. After one, an empty text block included, `invalid_request_error` gives one request and the message on screen. The message is `<code>: <provider's message>`, or the `Context limit reached` text with its `/clear` advice for an overflow. Until this rule the parser wrote `[API Error: <code> <message>]` as assistant text ending `end_turn`: the error read as the model's answer, and stayed in the conversation as one.

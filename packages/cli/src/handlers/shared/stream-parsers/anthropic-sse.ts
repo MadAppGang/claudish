@@ -125,7 +125,10 @@ export function createAnthropicPassthroughStream(
    * tells whether the provider cut the call at its output limit.
    */
   let heldToolStop: { data: any; frame: string } | null = null;
-  /** The client got text the user can see. */
+  /**
+   * The client got text the user can see, or a finished text block: Claude Code stops an
+   * interactive session on an error after one, white space included.
+   */
   let visibleText = false;
   /** A data line went out whose blank separator has not. */
   let insideFrame = false;
@@ -164,10 +167,11 @@ export function createAnthropicPassthroughStream(
         break;
       case "content_block_start":
         if (emittedIndex !== null) openBlocks.set(emittedIndex, String(data.content_block?.type));
-        if (data.content_block?.type === "text" && data.content_block.text) visibleText = true;
+        if (data.content_block?.type === "text" && data.content_block.text?.trim())
+          visibleText = true;
         break;
       case "content_block_delta":
-        if (data.delta?.type === "text_delta" && data.delta.text) visibleText = true;
+        if (data.delta?.type === "text_delta" && data.delta.text?.trim()) visibleText = true;
         if (emittedIndex !== null && data.delta?.type === "input_json_delta") {
           toolArguments.set(
             emittedIndex,
@@ -178,6 +182,7 @@ export function createAnthropicPassthroughStream(
       case "content_block_stop":
         if (emittedIndex !== null) {
           if (openBlocks.get(emittedIndex) === "tool_use") completeToolCall = true;
+          if (openBlocks.get(emittedIndex) === "text") visibleText = true;
           openBlocks.delete(emittedIndex);
         }
         blockFinished = true;

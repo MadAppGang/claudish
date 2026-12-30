@@ -162,6 +162,17 @@ for (const filterThinking of [false, true]) {
       });
     }
 
+    test("white space in an open block is nothing: the client asks again", async () => {
+      const r = await run([START, openText(0), text(0, "\n \n")]);
+      expect(r.events.slice(0, -1)).toEqual(["message_start", "open0:text", "delta0"]);
+      expect(r.events.at(-1)).toMatch(/^error:api_error:/);
+    });
+
+    test("white space in a closed block cuts the turn off: an error there would stop the session", async () => {
+      const r = await run([START, openText(0), text(0, "\n"), stop(0), openTool(1)]);
+      expect(r.events.slice(-2)).toEqual(TAIL("max_tokens"));
+    });
+
     test("a call cut at the output limit stays open although the provider stops it", async () => {
       const cut = [START, openTool(0), json(0, CUT_CALL), stop(0)];
       const alone = await run([...cut, messageDelta("max_tokens"), MESSAGE_STOP]);
