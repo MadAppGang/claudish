@@ -82,7 +82,10 @@ and by `deadlineAt` specifically, **not** by `PER_ATTEMPT_CONNECT_CAP_MS`:
 
 Bun's 255 s stops binding because `c.env.timeout(c.req.raw, 0)` **works** — measured, a request
 given `0` survived **6×** its `idleTimeout` where the un-disarmed control died at 1.6×. That call is
-made inside the `catch`, never on a healthy request.
+made for every request, where its deadline starts (`handleSigned`), before the first fetch. A
+provider that takes the call and stays silent is no connection failure until the 270 s deadline
+ends it; with the limit lifted only inside the recovery hold, Bun reset the connection at 255 s and
+the 504 below never went out. A stream that is running keeps itself alive with its 1 s ping.
 
 ### Silent is not unreachable: the 504
 
