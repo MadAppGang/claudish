@@ -79,11 +79,14 @@ interface SliceRun {
 }
 
 /** The pids of the watcher processes ci-tests.ts started for the slice led by `leader`. */
-function watchersOf(leader: number | undefined): number[] {
+async function watchersOf(leader: number | undefined): Promise<number[]> {
   if (leader === undefined) return [];
-  const ps = Bun.spawnSync(["/bin/ps", "-A", "-o", "pid=,command="], { env: { ...process.env } });
-  return ps.stdout
-    .toString()
+  const ps = Bun.spawn(["/bin/ps", "-A", "-o", "pid=,command="], {
+    env: { ...process.env },
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  return (await new Response(ps.stdout).text())
     .split("\n")
     .filter((line) => line.includes(`--watch-slice ${leader} `))
     .map((line) => Number.parseInt(line, 10));
@@ -131,6 +134,7 @@ async function slice(
     [TEST_SLOT_DIR_ENV]: join(dir, "slots"),
     PIDFILE: pidFile,
     CHILDFILE: childFile,
+    LOOKEDFILE: join(dir, `${name}.looked`),
   };
   delete env[TEST_SLOT_HELD_ENV];
   for (const marker of AGENT_MARKERS) delete env[marker];
@@ -143,11 +147,28 @@ async function slice(
     if (how.watched) {
       const until = Date.now() + BOUND_MS;
       while (pidIn(pidFile) === undefined && Date.now() < until) await Bun.sleep(10);
-      watcherSeen = watchersOf(pidIn(pidFile)).length === 1;
+      // The runner starts the stand-in first, so the watcher can come up later than the pid.
+      // The stand-in waits `BOUND_MS` from its own start, which is after `until` was set: a
+      // look still running at `until` is given up, so it always hears that the look is over.
+      do {
+        watcherSeen = await Promise.race([
+          watchersOf(pidIn(pidFile)).then((pids) => pids.length === 1),
+          Bun.sleep(Math.max(0, until - Date.now())).then(() => false),
+        ]);
+        if (!watcherSeen) await Bun.sleep(10);
+      } while (!watcherSeen && Date.now() < until);
+      writeFileSync(join(dir, `${name}.looked`), "");
     }
     if (how.interrupt) {
       const until = Date.now() + BOUND_MS;
       while (pidIn(childFile) === undefined && Date.now() < until) await Bun.sleep(10);
+      // A runner killed before it started the watcher leaves nothing to stop the slice.
+      while (
+        how.interrupt === "kill" &&
+        (await watchersOf(pidIn(pidFile))).length === 0 &&
+        Date.now() < until
+      )
+        await Bun.sleep(10);
       signalled = Date.now();
       proc.kill(how.interrupt === "kill" ? "SIGKILL" : "SIGTERM");
     }
@@ -173,7 +194,7 @@ async function slice(
         .map(([what]) => what);
     while (returned && left().length > 0 && Date.now() < gone) await Bun.sleep(10);
     const alive = left();
-    const watchersLeft = watchersOf(standIns["test process"]);
+    const watchersLeft = await watchersOf(standIns["test process"]);
     for (const pid of watchersLeft) killQuietly(pid);
     killQuietly(proc.pid);
     for (const pid of Object.values(standIns)) killQuietly(pid);
@@ -226,6 +247,19 @@ test("leaves a child", () => {
 ${LEAVE_A_CHILD}});
 `;
 
+/** A test file that writes its own pid and passes once its watcher has been looked for. */
+const WAITS_FOR_THE_LOOK = `import { test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+test("passes once looked at", async () => {
+  writeFileSync(process.env.PIDFILE as string, String(process.pid));
+  const until = Date.now() + ${BOUND_MS};
+  while (!existsSync(process.env.LOOKEDFILE as string)) {
+    if (Date.now() > until) throw new Error("nobody looked");
+    await Bun.sleep(10);
+  }
+}, ${BOUND_MS + 5_000});
+`;
+
 /** A test file that writes its own pid and passes `PASS_MS` later. */
 const PASS_MS = 300;
 const PASSES = `import { test } from "bun:test";
@@ -266,8 +300,14 @@ const STAND_INS = {
       { deadlineMs: 60_000, graceMs: GRACE_MS },
       { interrupt: "kill" }
     ),
-  passes: () =>
-    slice("passes", PASSES, { deadlineMs: 60_000, graceMs: GRACE_MS }, { watched: true }),
+  passes: () => slice("passes", PASSES, { deadlineMs: 60_000, graceMs: GRACE_MS }),
+  watched: () =>
+    slice(
+      "watched",
+      WAITS_FOR_THE_LOOK,
+      { deadlineMs: 60_000, graceMs: GRACE_MS },
+      { watched: true }
+    ),
 };
 let runs: Record<keyof typeof STAND_INS, Promise<SliceRun>> | undefined;
 let watcherRun: Promise<WatcherRun> | undefined;
@@ -464,10 +504,15 @@ describe.skipIf(process.env[NESTED] === "1")("a slice that does not end", () => 
   test(
     "a slice that passes is watched while it runs, is not kept waiting, and leaves no watcher",
     async () => {
-      const r = await run("passes");
-      expect({ code: r.code, watcherSeen: r.watcherSeen, watchersLeft: r.watchersLeft }).toEqual({
+      const w = await run("watched");
+      expect({ code: w.code, watcherSeen: w.watcherSeen, watchersLeft: w.watchersLeft }).toEqual({
         code: "0",
         watcherSeen: true,
+        watchersLeft: [],
+      });
+      const r = await run("passes");
+      expect({ code: r.code, watchersLeft: r.watchersLeft }).toEqual({
+        code: "0",
         watchersLeft: [],
       });
       // The test body takes PASS_MS; the rest is the start and end of one `bun test`.
