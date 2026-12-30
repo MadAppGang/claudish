@@ -1155,6 +1155,333 @@ describe("a panel met by a command of claudish's", () => {
     },
     T
   );
+
+  for (const [name, dropped] of [
+    ["dropped when its panel opened", true],
+    ["lost with the user's pane", false],
+  ] as const)
+    test(
+      `one is left open after a key held behind its Enter was ${name}, and the pane came back`,
+      async () => {
+        const p = await idle();
+        p.footers = [...CONFIG];
+        p.onCommandTyped = () => {
+          p.holdSends = true;
+        };
+        p.session.send("/config");
+        await p.until(() => p.release !== null, "the Enter on its way");
+        expect(await p.type("x")).toEqual({ accepted: true });
+        if (!dropped) p.attach(false);
+        p.release?.();
+        await p.until(() => p.panel, "the command's panel");
+        if (dropped) {
+          await p.until(() => p.session.snapshot().paneKeys === "dropped", "the note");
+          p.attach(false);
+        }
+        p.attach();
+        await Bun.sleep(1_500);
+        expect([p.typed, p.escapes, p.panel, p.activity]).toEqual(["", 0, true, PANEL_WAITING]);
+      },
+      T
+    );
+
+  test(
+    "one is left open when a key from before its Enter reached it",
+    async () => {
+      const p = await idle();
+      p.footers = [...CONFIG];
+      const late = Promise.withResolvers<void>();
+      p.keysAfter = late.promise;
+      const key = p.type(DOWN);
+      p.attach(false);
+      p.session.send("/config");
+      await p.until(() => p.panel, "the command's panel");
+      p.attach();
+      late.resolve();
+      expect(await key).toEqual({ accepted: true });
+      await Bun.sleep(2_000);
+      expect([p.typed, p.escapes, p.panel, p.activity]).toEqual([DOWN, 0, true, PANEL_WAITING]);
+    },
+    T
+  );
+
+  test(
+    "one the user moved in stays theirs when the clock went back after it opened",
+    async () => {
+      const real = Date.now;
+      try {
+        const p = await commandPanel();
+        // Claude Code's record of the panel is written with the clock as it was
+        await Bun.sleep(100);
+        Date.now = () => real() - 2_000;
+        await p.type(DOWN);
+        await Bun.sleep(4_000);
+        expect([p.escapes, p.panel, p.activity]).toEqual([0, true, PANEL_WAITING]);
+      } finally {
+        Date.now = real;
+      }
+    },
+    T
+  );
+
+  /** `/config` is typed, and a picker opens while its Enter is on the way: that one is refused. */
+  async function pickerMeetsEnter(): Promise<AttachedPane> {
+    const p = await idle();
+    p.panelGate = "dialog:select";
+    p.onCommandTyped = () => {
+      p.onCommandTyped = null;
+      p.holdSends = true;
+    };
+    p.session.send("/config");
+    await p.until(() => p.release !== null, "the Enter on its way");
+    p.viewFollows = false;
+    p.frameFollows = false;
+    p.panel = true;
+    p.holdSends = false;
+    p.release?.();
+    await p.until(() => anomalies(p).includes("gate_dialog_at_admission:select"), "the refusal");
+    return p;
+  }
+
+  test(
+    "one closed at once, before its Enter was pressed, does not keep the Enter back",
+    async () => {
+      const p = await pickerMeetsEnter();
+      p.panel = false;
+      p.viewFollows = true;
+      p.frameFollows = true;
+      expect([p.entered, p.box]).toEqual([[], "/config"]);
+      await p.until(() => p.entered.length > 0, "the Enter");
+      expect([p.entered, p.prompts]).toEqual([["/config"], ["/config"]]);
+    },
+    T
+  );
+
+  test(
+    "one closed before its Enter was pressed, and the box emptied: the command is not typed again",
+    async () => {
+      const p = await pickerMeetsEnter();
+      p.viewFollows = true;
+      p.frameFollows = true;
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      p.panel = false;
+      await p.type("\x15");
+      expect(p.box).toBe("");
+      await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the command");
+      expect([p.entered, p.prompts, p.escapes, p.cleared]).toEqual([[], ["/config"], 0, 0]);
+    },
+    T
+  );
+
+  test(
+    "one closed before its Enter was pressed, and the command run by the user: it runs once",
+    async () => {
+      const p = await pickerMeetsEnter();
+      p.viewFollows = true;
+      p.frameFollows = true;
+      await p.until(() => p.activity === PANEL_WAITING, "the wait");
+      p.gateReads = false;
+      await p.type("\x1b");
+      await Bun.sleep(60);
+      p.panelGate = "dialog:question";
+      await p.type("\r");
+      p.gateReads = true;
+      expect([p.ran, p.panel]).toEqual([["/config"], true]);
+      await Bun.sleep(600);
+      await p.type("\x1b");
+      await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the command");
+      expect([p.ran, p.entered, p.prompts]).toEqual([["/config"], [], ["/config"]]);
+    },
+    T
+  );
+
+  test(
+    "a box missing for a moment, in a terminal that cannot be read after it, is no panel to wait for",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.gateReason = "no_input_box";
+      };
+      p.session.send("/config");
+      await endsUnread(p);
+      expect(p.entered).toEqual([]);
+    },
+    T
+  );
+
+  test(
+    "nor before the text of a prompt",
+    async () => {
+      const p = await idle();
+      p.gateReason = "no_input_box";
+      p.session.send("PLUM");
+      await endsUnread(p);
+      expect([p.box, p.typed]).toEqual(["", ""]);
+    },
+    T
+  );
+
+  test(
+    "nor after a command's Enter, when neither the record nor a footer names a panel",
+    async () => {
+      const p = await idle({ timings: { unprovenRecordWaitMs: 0 } });
+      p.panelRecorded = false;
+      p.panelGate = "no_input_box";
+      p.footers = [""];
+      p.session.send("/config");
+      await endsUnread(p);
+      expect(p.entered).toEqual(["/config"]);
+    },
+    T
+  );
+
+  /** The box is missing, then nothing can be read: claudish's send still ends at its deadline. */
+  async function endsUnread(p: AttachedPane): Promise<void> {
+    await p.until(() => p.activity === PANEL_WAITING, "the missing box");
+    p.gateReason = "terminal_not_ready";
+    await Bun.sleep(1_500);
+    expect(p.activity).not.toBe(PANEL_WAITING);
+    p.spendDeadline();
+    await p.until(() => anomalies(p).includes("send_not_accepted"), "its end");
+    expect([p.escapes, p.cleared]).toEqual([0, 0]);
+  }
+
+  test(
+    "a gate reading from before the Enter was refused does not send it again",
+    async () => {
+      const p = await pickerMeetsEnter();
+      p.gateReads = false;
+      const sends = p.sends.length;
+      await Bun.sleep(600);
+      expect(p.sends.length).toBe(sends);
+      expect([p.entered, p.panel]).toEqual([[], true]);
+    },
+    T
+  );
+
+  const LOST = {
+    "the session record is missing": (p, on) => {
+      p.recordGone = on;
+    },
+    "the gate's reading is old": (p, on) => {
+      p.gateReads = !on;
+    },
+    "the gate cannot read the terminal": (p, on) => {
+      p.gateReason = on ? "terminal_not_ready" : null;
+    },
+  } satisfies Record<string, (p: AttachedPane, on: boolean) => void>;
+
+  for (const [name, unread, why, reason] of [
+    [
+      "a terminal the gate cannot read",
+      (p) => {
+        p.gateReason = "terminal_not_ready";
+      },
+      (p) => p.session.diagnostics().lastSend?.reason,
+      "terminal_not_ready",
+    ],
+    [
+      "a question with no session record",
+      (p) => {
+        p.recordGone = true;
+        p.question = true;
+      },
+      (p) => anomalies(p).find((a) => a.startsWith("gate_dialog")),
+      "gate_dialog_at_admission:question",
+    ],
+  ] satisfies [
+    string,
+    (p: AttachedPane) => void,
+    (p: AttachedPane) => string | null | undefined,
+    string,
+  ][])
+    test(
+      `a prompt that met ${name}, and no panel, ends at its deadline`,
+      async () => {
+        const p = await idle();
+        unread(p);
+        await Bun.sleep(1_500);
+        p.session.send("PLUM");
+        await p.until(() => why(p) === reason, "what it waits for", 5_000);
+        p.spendDeadline();
+        await p.until(() => anomalies(p).includes("send_not_accepted"), "its end");
+        expect([p.state, p.box, p.typed, p.cleared, p.escapes]).toEqual([
+          "AWAITING_INPUT",
+          "",
+          "",
+          0,
+          0,
+        ]);
+      },
+      T
+    );
+
+  /** Every activity the row shows in `ms`. */
+  async function shown(p: AttachedPane, ms: number): Promise<(string | null)[]> {
+    const seen = new Set<string | null>();
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) seen.add(p.activity);
+    return [...seen];
+  }
+
+  for (const [name, lose] of Object.entries(LOST)) {
+    test(
+      `the wait for one the user touched goes on while ${name}`,
+      async () => {
+        const p = await commandPanel();
+        await p.type(DOWN);
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        lose(p, true);
+        const { deadline } = p;
+        expect(await shown(p, 2_500)).toEqual([PANEL_WAITING]);
+        expect(p.deadline).toBeGreaterThan(deadline + 2_000);
+        expect([p.escapes, p.panel]).toEqual([0, true]);
+        lose(p, false);
+        p.panel = false;
+        await p.until(() => anomalies(p).includes("panel_command"), "the end of the command");
+      },
+      T
+    );
+
+    test(
+      `a prompt that waits for one the user opened types nothing while ${name}`,
+      async () => {
+        const p = await idle();
+        p.panel = true;
+        p.session.send("PLUM");
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        lose(p, true);
+        // one send went before the gate saw the panel, and typed nothing
+        expect(p.box).toBe("");
+        const before = p.sends.length;
+        expect(await shown(p, 2_500)).toEqual([PANEL_WAITING]);
+        expect(p.sends.length).toBe(before);
+        lose(p, false);
+        p.panel = false;
+        await p.until(() => p.state === "RUNNING" && p.sends.length > before, "the prompt");
+        expect(p.sends.length).toBe(before + 1);
+      },
+      T
+    );
+
+    test(
+      `a prompt queued behind one the user opened stays there while ${name}`,
+      async () => {
+        const p = await idle();
+        p.panel = true;
+        await p.until(() => p.activity === PANEL, "the panel");
+        p.session.send("PLUM");
+        await p.until(() => p.activity === PANEL_WAITING, "the wait");
+        lose(p, true);
+        expect(await shown(p, 2_500)).toEqual([PANEL_WAITING]);
+        expect(p.sends).toEqual([]);
+        lose(p, false);
+        p.panel = false;
+        await p.until(() => p.prompts.length > 0, "the prompt");
+        expect(p.prompts).toEqual(["PLUM"]);
+      },
+      T
+    );
+  }
 });
 
 describe("the Enter of a command of claudish's", () => {

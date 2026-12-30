@@ -659,7 +659,7 @@ interface PanelEscape {
   footer: string;
   /** when magmux answered that it was written; infinite until then */
   writtenAt: number;
-  /** since when Claude Code's record waited on the panel it was sent to (`ownPanel`) */
+  /** since when Claude Code's record waited on the panel it was sent to (`panelSince`) */
   waitingSince: number | null;
 }
 
@@ -687,6 +687,8 @@ interface Admission {
     escaped: false | PanelEscape;
     /** when the send whose Enter reached the pane began (`unconfirmed`); null: none did (`busy dialog:select`) */
     enteredAt: number | null;
+    /** `UserKeys.used` when that send began; null: a key of the user's was on its way then */
+    keysAtEnter: number | null;
     /** the last step at which it was left to the user (`leavesPanelToUser`), and the first in a row */
     leftAt: number | null;
     leftSince: number | null;
@@ -1039,6 +1041,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * did. While it is still the same, whatever stands there is claudish's (`ownTextLeft`).
    */
   private keysAtText = -1;
+  /** a panel covered the box at the last reading that says anything about it (`panelOverBox`) */
+  private panelLastOver = false;
   /** when `list` first showed pane 0 dead with no `exit` event yet; 0 = not dead */
   private gateDeadSince = 0;
   /** the last gated send's outcome (`get_diagnostics`) */
@@ -1916,7 +1920,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       (g.dialog === "permission" || g.dialog === "plan" || g.dialog === "question") &&
         choiceDialog(this.screen) === null &&
         !this.panelCovers() &&
-        this.panelFooter(g, 0) === null,
+        this.panelFooter(g, 0, rec) === null,
       now
     );
   }
@@ -2689,7 +2693,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     const timeout = sendBudgetMs({ ...shape.budget, readyTimeoutMs: rt }) + SEND_CLIENT_SLACK_MS;
     // from its first send on, a record of its own line may be this turn's
     this.follower.holdTurn(false);
-    const keys = this.userKeys.used;
+    const { used: keys, writes } = this.userKeys;
     const sentAt = Date.now();
     adm.inFlight = true;
     adm.attempts++;
@@ -2707,7 +2711,12 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.keysAtText = keys;
     // the witness accepted it, or the session ended, while the send was out
     if (!this.admitting(adm)) return false;
-    await this.onSendOutcome(adm, out, step, { client: c, at: sentAt, until: sentAt + timeout });
+    await this.onSendOutcome(adm, out, step, {
+      client: c,
+      at: sentAt,
+      until: sentAt + timeout,
+      keys: writes ? null : keys,
+    });
     return true;
   }
 
@@ -2719,7 +2728,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm: Admission,
     out: SendOutcome,
     step: SubmitStep,
-    sent: { client: MagmuxClient; at: number; until: number }
+    sent: { client: MagmuxClient; at: number; until: number; keys: number | null }
   ): Promise<void> {
     switch (out.kind) {
       case "accepted":
@@ -2739,7 +2748,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         await this.onBusy(adm, out, step);
         return;
       case "not_accepted":
-        await this.onNotAccepted(adm, out, step, sent.at);
+        await this.onNotAccepted(adm, out, step, sent);
         return;
       case "bad_request":
         // nothing was written: a claudish bug (planDelivery emits printable text only)
@@ -2808,7 +2817,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (out.dialog === "select" && step === "enter" && adm.plan.mode === "command") {
       // the command's own Enter met a picker or panel: dismiss it (§5.4 `panelStep`)
       this.noteOnce(adm, "gate_dialog_at_admission:select");
-      adm.panel = newPanel(null);
+      adm.panel = newPanel(null, null);
       return;
     }
     if (out.dialog) {
@@ -2946,7 +2955,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm: Admission,
     out: Extract<SendOutcome, { kind: "not_accepted" }>,
     step: SubmitStep,
-    sentAt: number
+    sent: { at: number; keys: number | null }
   ): Promise<void> {
     switch (out.reason) {
       case "text_mismatch":
@@ -2993,7 +3002,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
         // Enter was pressed with no attributable evidence: never retyped
         this.anomaly("gate_unconfirmed");
         adm.submittedUnproven = "unconfirmed";
-        if (step === "enter" && adm.plan.mode === "command") adm.panel = newPanel(sentAt);
+        if (step === "enter" && adm.plan.mode === "command")
+          adm.panel = newPanel(sent.at, sent.keys);
         return;
       default:
         assertNever(out.reason);
@@ -3768,19 +3778,22 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * record agree there is one; null otherwise. The gate sees no box, a `select` dialog, or a
    * `question`: magmux reports that kind for any record that says `waiting` over a screen with
    * no box, so a 2.1.358 panel reads as one. `question` alone is therefore no evidence of a
-   * panel: the record, read now, must say `dialog open` since `since` or later (an older or
+   * panel: the record `rec`, read now, must say `dialog open` since `since` or later (an older or
    * missing one proves nothing). Under any gate reading a record that says `busy` is a running
    * turn, which an Escape would interrupt, and one that waits for something else is a turn's
    * dialog, whatever the screen shows. It says what is on the screen, not who opened it: in a pane
    * the user has, `ownPanel` has to hold too.
    */
-  private panelFooter(g: GateInput | null, since: number): string | null {
+  private panelFooter(
+    g: GateInput | null,
+    since: number,
+    rec: RegistryRecord | null
+  ): string | null {
     const select = g?.dialog === "select";
     const question = g?.dialog === "question";
     if (!select && !question && g?.reason !== "no_input_box") return null;
     const footer = dismissablePanel(this.screen, select);
     if (footer === null) return null;
-    const rec = this.registry.read();
     if (rec?.status === "busy") return null;
     if (rec?.status !== "waiting") return question ? null : footer;
     if (rec.waitingFor !== PANEL_WAITING_FOR) return null;
@@ -3798,16 +3811,26 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    */
   private panelStep(adm: Admission): void {
     const p = adm.panel;
-    if (!p || this.leavesPanelToUser(adm, p)) return;
-    const g = this.gateNow();
+    if (!p) return;
+    // one reading for all that this step decides and remembers
+    const seen: GateAndRecord = { gate: this.gateNow(), record: this.registry.read() };
+    if (this.leavesPanelToUser(adm, p, seen)) return;
+    const g = seen.gate;
+    // the panel is gone and the command's Enter was never pressed: the loop goes on with it, or
+    // gives it up when the user emptied the box. The gate has to have looked after the refusal
+    const back = g?.reason === "box_not_empty" || (g?.ready === true && !p.escaped);
+    if (p.enteredAt === null && back && g.receivedAt > this.lastInputAt + GATE_POLL_MS) {
+      adm.panel = null;
+      return;
+    }
     if (!p.escaped && !p.left) {
-      this.panelEscapeStep(adm, p, g);
+      this.panelEscapeStep(adm, p, seen);
       return;
     }
     if (!g) return;
     // in a pane the user has, text in the box after the panel is their own
     const draft = this.paneAttached && p.enteredAt !== null && g.reason === "box_not_empty";
-    if (g.ready || draft) {
+    if ((g.ready && (p.enteredAt !== null || p.escaped)) || draft) {
       this.admission = null;
       this.anomaly("panel_command");
       if (adm.initial)
@@ -3818,13 +3841,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       else this.fire("admit_abandoned");
       return;
     }
-    // Esc closed a menu, not a panel, and the command (whose Enter was never pressed) is
-    // still in the box: the loop presses its Enter through the gate again
-    if (p.enteredAt === null && g.reason === "box_not_empty") {
-      adm.panel = null;
-      return;
-    }
-    if (!p.escaped || p.escaped.count < PANEL_ESCAPES_MAX) this.panelEscapeStep(adm, p, g);
+    if (!p.escaped || p.escaped.count < PANEL_ESCAPES_MAX) this.panelEscapeStep(adm, p, seen);
   }
 
   /**
@@ -3833,12 +3850,15 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * while that is so. A box missing for a moment is no panel yet (`PANEL_SETTLE_MS`), and only one
    * the record or its footer vouches for makes the command over when it is gone.
    */
-  private leavesPanelToUser(adm: Admission, p: NonNullable<Admission["panel"]>): boolean {
-    const seen = this.gateAndRecord();
-    // no reading: what was last known holds
-    const covers = seen.gate
-      ? panelOpen(seen) && seen.record?.status !== "busy" && !this.ownPanel(p)
-      : adm.waitsForUser;
+  private leavesPanelToUser(
+    adm: Admission,
+    p: NonNullable<Admission["panel"]>,
+    seen: GateAndRecord
+  ): boolean {
+    // nothing read: what was last known holds
+    const covers = this.boxUnread(seen)
+      ? adm.waitsForUser && p.left
+      : panelOpen(seen) && seen.record?.status !== "busy" && !this.ownPanel(p, seen.record);
     if (!this.paneAttached || !covers) {
       p.leftAt = p.leftSince = null;
       adm.waitsForUser = false;
@@ -3851,24 +3871,21 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     p.showingSince = null;
     if (now - p.leftSince < PANEL_SETTLE_MS) return true;
     adm.waitsForUser = true;
-    p.left ||=
-      seen.record?.waitingFor === PANEL_WAITING_FOR ||
-      dismissablePanel(this.screen, seen.gate?.dialog === "select") !== null;
+    p.left ||= this.panelVouched(seen);
     return true;
   }
 
   /**
    * Proof, in a pane the user has, that the open panel is the one claudish's own command opened and
-   * that they have not touched it: Claude Code's record, read now, waits on a panel since a moment
-   * after that command's Enter was sent, and no key of theirs was written, held or dropped since.
-   * After an Escape it still has to be the same wait: another panel starts a new one.
+   * that they have not touched it: Claude Code's record waits on a panel since a moment after that
+   * command's Enter was sent, and no key of theirs was used, or waits to be, since. Keys are counted,
+   * not timed: neither a clock set back nor a pane that went and came again hides one. After an
+   * Escape it still has to be the same wait: another panel starts a new one.
    */
-  private ownPanel(p: NonNullable<Admission["panel"]>): boolean {
-    const { lastKeyAt, pending, dropped } = this.userKeys;
-    if (p.enteredAt === null || pending || dropped || lastKeyAt >= p.enteredAt) return false;
-    const rec = this.registry.read();
-    if (rec?.status !== "waiting" || rec.waitingFor !== PANEL_WAITING_FOR) return false;
-    const since = rec.statusUpdatedAt;
+  private ownPanel(p: NonNullable<Admission["panel"]>, rec: RegistryRecord | null): boolean {
+    const { used, pending } = this.userKeys;
+    if (p.enteredAt === null || pending || used !== p.keysAtEnter) return false;
+    const since = panelSince(rec);
     if (since === null || since < p.enteredAt) return false;
     return !p.escaped || p.escaped.waitingSince === since;
   }
@@ -3879,14 +3896,15 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * reading published after it was written, and another footer than the one it was sent to
    * (`/config`: `esc to go back` leaves the search field, then `esc to close`). Any other row
    * can change on its own. Without both, a slow Claude Code could read the second Escape on its
-   * idle box or in a new turn.
+   * idle box or in a new turn. And Claude Code's record has to wait on a panel since the same moment
+   * as at the first Escape: with another time it is another panel, and with none nothing is known.
    */
   private panelEscapeStep(
     adm: Admission,
     p: NonNullable<Admission["panel"]>,
-    g: GateInput | null
+    { gate: g, record }: GateAndRecord
   ): void {
-    const footer = this.panelFooter(g, adm.startedAt);
+    const footer = this.panelFooter(g, adm.startedAt, record);
     const last = p.escaped;
     // the published view trails the pane by up to one refresh
     const answered =
@@ -3900,12 +3918,14 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (now - p.showingSince < PANEL_SETTLE_MS) return;
     // past the deadline only the record is waited for: no key
     if (this.keysWithheld() || now >= adm.deadline) return;
-    if (this.paneAttached && !this.ownPanel(p)) return;
+    if (this.paneAttached && !this.ownPanel(p, record)) return;
+    const waitingSince = panelSince(record);
+    if (last && (waitingSince === null || waitingSince !== last.waitingSince)) return;
     const sent: PanelEscape = {
       count: last ? last.count + 1 : 1,
       footer,
       writtenAt: Number.POSITIVE_INFINITY,
-      waitingSince: this.registry.read()?.statusUpdatedAt ?? null,
+      waitingSince,
     };
     p.escaped = sent;
     p.showingSince = null;
@@ -4505,7 +4525,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     const gate = this.gateNow();
     // an older record may be from before the panel or the question opened
     if (gate?.dialog === "question" && this.registryReadAt <= gate.receivedAt) this.readRegistry();
-    return { gate, record: this.registryRec };
+    const seen = { gate, record: this.registryRec };
+    // while nothing is read, only a panel that something vouched for is waited out
+    if (!this.boxUnread(seen))
+      this.panelLastOver = panelOpen(seen) && (this.panelLastOver || this.panelVouched(seen));
+    return seen;
   }
 
   /** The gate's dialog is a panel, whoever opened it, or one closed since the gate last looked. */
@@ -4521,7 +4545,29 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
 
   /** What a prompt of claudish's waits for. */
   private waitActivity(): string {
-    return panelOpen(this.gateAndRecord()) ? WAITS_FOR_PANEL : WAITS_FOR_DRAFT;
+    return this.panelOverBox() ? WAITS_FOR_PANEL : WAITS_FOR_DRAFT;
+  }
+
+  /** Nothing about the box in this reading: no gate that says, or a question no record explains. */
+  private boxUnread({ gate, record }: GateAndRecord): boolean {
+    return this.gateSeesBox() === null || (gate?.dialog === "question" && record === null);
+  }
+
+  /** The record or a footer says that it is a panel: a box missing in one reading may be a redraw. */
+  private panelVouched({ gate, record }: GateAndRecord): boolean {
+    const footer = () => dismissablePanel(this.screen, gate?.dialog === "select");
+    return record?.waitingFor === PANEL_WAITING_FOR || footer() !== null;
+  }
+
+  /** Nothing is read now, and a panel covered the box when something last was. */
+  private panelUnread(): boolean {
+    return this.boxUnread(this.gateAndRecord()) && this.panelLastOver;
+  }
+
+  /** A panel covers the box; while nothing is read, whether one last did. */
+  private panelOverBox(): boolean {
+    const seen = this.gateAndRecord();
+    return this.boxUnread(seen) ? this.panelLastOver : panelOpen(seen);
   }
 
   private userAtPane(): UserAtPane {
@@ -4685,7 +4731,9 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     // what waits in Claude Code's queue runs first; a count that never comes down is given up on
     const queueStuck = Date.now() - this.queueMovedAt >= this.t("gateGraceMs", GATE_GRACE_MS);
     if (this.claudeQueueOpen() && !queueStuck) return false;
-    return this.gateNow() !== null && this.boxHolderNow() !== "user";
+    // with no gate reading nothing is sent; one that says nothing holds a prompt back only for a panel
+    if (this.gateNow() === null || this.panelUnread()) return false;
+    return this.boxHolderNow() !== "user";
   }
 
   /**
@@ -4739,7 +4787,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.leaveBoxToUser(adm);
       return "waited";
     }
-    const open = () => panelOpen(this.gateAndRecord());
+    const open = () => this.panelOverBox();
     if (open()) {
       await this.waitOutUser(adm, open);
       return this.admitting(adm) ? "waited" : "stopped";
@@ -4831,10 +4879,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm.deadline = Math.max(adm.deadline, Date.now() + this.admitBoundMs(adm.initial));
   }
 
-  private async waitOutUser(
-    adm: Admission,
-    inTheWay = () => this.boxHolderNow() === "user" || this.userRunsBefore(adm)
-  ): Promise<void> {
+  private async waitOutUser(adm: Admission, inTheWay = this.boxInUse(adm)): Promise<void> {
     const from = Date.now();
     adm.waitsForUser = true;
     this.step(() => {});
@@ -4847,6 +4892,20 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm.startedAt += waited;
     adm.deadline += waited;
     if (adm.initial) this.bootClockFrom = this.bootClock() + waited;
+  }
+
+  /**
+   * The user has the box, or their turn runs. That nothing is read ends no wait for their text or for
+   * a panel something vouched for (`panelVouched`).
+   */
+  private boxInUse(adm: Admission): () => boolean {
+    let held = false;
+    return () => {
+      const seen = this.gateAndRecord();
+      const unread = this.boxUnread(seen);
+      if (!unread) held = this.panelLastOver || !panelOpen(seen);
+      return this.boxHolderNow() === "user" || (unread && held) || this.userRunsBefore(adm);
+    };
   }
 
   /** The user sent a prompt of their own while this one waited: their turn runs first. */
@@ -4878,8 +4937,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private idleActivity(): string | null {
     if (!this.paneAttached) return null;
     if (this.ownTextLeft()) return OWN_TEXT_LEFT;
-    if (this.controlBoxWait || (callerCount(this.q) > 0 && this.boxHolderNow() === "user"))
-      return this.waitActivity();
+    const waits = callerCount(this.q) > 0 && (this.panelUnread() || this.boxHolderNow() === "user");
+    if (this.controlBoxWait || waits) return this.waitActivity();
     if (this.turnInterrupted()) return "interrupted in the pane";
     return boxActivity(this.gateAndRecord());
   }
@@ -6247,12 +6306,22 @@ function menuOnOther(s: ScreenState, top: number, name: string): boolean {
   return menuOpen && menuItem !== name;
 }
 
-/** The panel state of an admission; `enteredAt` as in `Admission.panel`. */
-function newPanel(enteredAt: number | null): NonNullable<Admission["panel"]> {
+/** Since when Claude Code's record waits on a panel; null: it does not, or it does not say. */
+function panelSince(rec: RegistryRecord | null): number | null {
+  const waits = rec?.status === "waiting" && rec.waitingFor === PANEL_WAITING_FOR;
+  return waits ? rec.statusUpdatedAt : null;
+}
+
+/** The panel state of an admission; `enteredAt` and `keysAtEnter` as in `Admission.panel`. */
+function newPanel(
+  enteredAt: number | null,
+  keysAtEnter: number | null
+): NonNullable<Admission["panel"]> {
   return {
     showingSince: null,
     escaped: false,
     enteredAt,
+    keysAtEnter,
     leftAt: null,
     leftSince: null,
     left: false,

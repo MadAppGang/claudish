@@ -133,10 +133,16 @@ export class AttachedPane {
   viewFollows = true;
   /** false: no new gate reading arrives */
   gateReads = true;
+  /** the gate's answer when it says nothing about the box, whatever Claude Code shows */
+  gateReason: "terminal_not_ready" | "no_input_box" | null = null;
+  /** true: Claude Code's session record is not there */
+  recordGone = false;
   /** false: no new frame arrives, so the screen claudish has trails the pane */
   frameFollows = true;
   /** true: magmux answers nothing to the user's keys, which may still land later */
   losesKeys = false;
+  /** the user's keys reach the pane only once this is done */
+  keysAfter: Promise<void> | null = null;
   /** what Claude Code draws of claudish's text instead of it; magmux then withholds the Enter */
   drawsInstead: string | null = null;
   /** holds a gated send open until it is called */
@@ -408,10 +414,12 @@ export class AttachedPane {
     if (status !== this.statusText) this.statusAt = Date.now();
     this.statusText = status;
     const state = { status, statusUpdatedAt: this.statusAt, ...(waitingFor ? { waitingFor } : {}) };
-    const text = JSON.stringify({ pid: process.pid, sessionId, ...state });
+    const text = this.recordGone ? "" : JSON.stringify({ pid: process.pid, sessionId, ...state });
     if (text === this.recordText) return;
     this.recordText = text;
-    writeFileSync(join(this.root, "config", "sessions", `${process.pid}.json`), text);
+    const file = join(this.root, "config", "sessions", `${process.pid}.json`);
+    if (text) writeFileSync(file, text);
+    else rmSync(file);
   }
 
   private waitingFor(): string | null {
@@ -421,6 +429,8 @@ export class AttachedPane {
   }
 
   private view(): Json {
+    if (this.gateReason)
+      return { ready: false, reason: this.gateReason, dialog: null, detail: null };
     if (this.dialog)
       return { ready: false, reason: "dialog:permission", dialog: "permission", detail: null };
     if (this.unnamed) return { ready: false, reason: "no_input_box", dialog: null, detail: null };
@@ -472,6 +482,7 @@ export class AttachedPane {
   private async request(message: Json): Promise<MagmuxReply> {
     if (message.type === "call" && message.op === "input") {
       if (this.losesKeys) return { ok: false, code: "client_lost", error: "no reply" };
+      await this.keysAfter;
       this.keysIn(String((message.args as Json).text));
       return { ok: true, result: {} };
     }
@@ -486,7 +497,8 @@ export class AttachedPane {
       await new Promise<void>((resolve) => {
         this.release = resolve;
       });
-    const covered = this.panel || this.question || this.dialog || this.unnamed;
+    const covered =
+      this.panel || this.question || this.dialog || this.unnamed || this.gateReason !== null;
     if (!covered && this.box && ((message.keys as string[]) ?? []).includes("enter")) {
       const item = this.menu.find((row) => row.includes("❯"))?.match(/\/\S+/)?.[0];
       this.entered.push(item ?? this.box);

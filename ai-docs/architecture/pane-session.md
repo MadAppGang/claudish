@@ -741,18 +741,32 @@ While a panel is open the user's keys go in; keys that were held when it opened 
 
 `ownPanel` holds only when the Enter was pressed, the record read now says `waiting` and `dialog open`
 with a `statusUpdatedAt` no older than the start of the send that pressed it, and no key of the user's
-was written, is waiting or was dropped since. Then the panel gets its Escapes as in a session nobody
-sees ("Prompt delivery"). Each Escape is checked again, and the second also needs the
-`statusUpdatedAt` of the first: another panel starts a new wait. A panel that opened from a key read
-more than 1.5 s late, after the Enter, is the one case this cannot tell from claudish's own.
+was used since, or waits to be. The keys are counted (`UserKeys.used`, kept in `keysAtEnter`) and not
+timed: a clock set back, or a viewer that left and came again, would hide one. Then the panel gets its
+Escapes as in a session nobody sees ("Prompt delivery"). Each Escape is checked again, and the second
+also needs the `statusUpdatedAt` of the first: another panel starts a new wait. What a step decides and
+what it remembers come from one reading of the gate and the record. The Escape itself goes after that
+reading, so another panel that opens in between can still get it. A panel that opened from a key read
+more than 1.5 s late, after the Enter, or that took the place of claudish's own before the first Escape,
+cannot be told from claudish's own.
 
 A panel left open gets no key from claudish and costs the admission none of its time, and after 500 ms
 `activity` says `waiting: a panel is open in the pane`. Once it is gone, with the box ready or holding a
-draft, the command ends as `panel_command`; a command whose Enter was not pressed gets it then. When the
+draft, the command ends as `panel_command`. A command whose Enter was not pressed goes on instead: it
+gets its Enter when the box still holds it alone, and is given up when the user emptied the box. That
+needs a gate reading from after the refusal. When the
 viewer detaches while the admission is open, the rules of "Prompt delivery" hold again and the panel
 gets its Escapes, touched or not. `panelStep` runs only within an admission. The Escape of `menuCheck`
 is another one: it closes the `/` menu over the command's own text (`/cost` highlights another name on
 2.1.358), needs the input box on the screen, and goes before the Enter.
+
+A reading that says nothing about the box ends no wait (`boxUnread`): no fresh gate, a gate that says
+`starting` or `terminal_not_ready`, or a `question` with no session record to explain it. What was last
+known holds: no key goes, nothing is typed, the wait costs no time, and the row keeps its text. A wait
+begins only because of the user, and goes on in this way only for their text or for a panel that the
+record or a footer named (`panelVouched`): a box missing in one reading may be a redraw, and the deadline
+runs on. A prompt that meets such a reading with no panel seen before it is sent,
+and ends at its deadline with magmux's last reply as the reason (`panelUnread`).
 
 **A dialog with no name.** Claude Code can open one that neither magmux nor `CHOICE_DIALOGS` knows, such as
 its offer to install an LSP plugin: the gate says `no_input_box`. `keyTarget` therefore asks whether the box
@@ -1649,8 +1663,11 @@ and `/status` closed by Escape end through `panel_command`.
 
 `/config` on 2.1.358 takes two Escapes: the first leaves its search field and changes the footer to
 `esc to close`, the second closes it. The second goes only after a gate reading published since the
-first was written, with a footer other than the one the first was sent to, up for another 500 ms;
-two per admission at most. Time alone proves nothing: a slow Claude Code that has not read the first
+first was written, with a footer other than the one the first was sent to, up for another 500 ms, and
+only while Claude Code's record waits on `dialog open` since the same `statusUpdatedAt` as at the first,
+in every session: another time is another panel, and no record says nothing. Two per admission at most.
+A `/config` whose session record is missing therefore stays open after its first Escape, and the
+command ends at its deadline. Time alone proves nothing: a slow Claude Code that has not read the first
 Escape would read the second on its idle box or in a new turn. A panel whose footer never changes
 gets one, and the admission runs to its deadline.
 

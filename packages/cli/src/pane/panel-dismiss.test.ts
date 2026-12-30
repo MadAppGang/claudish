@@ -210,7 +210,7 @@ describe("panelStep", () => {
       text: "/config",
       startedAt: now,
       deadline: now + 30_000,
-      panel: { showingSince: null, escaped: false, enteredAt: now },
+      panel: { showingSince: null, escaped: false, enteredAt: now, keysAtEnter: 0 },
     };
   });
 
@@ -329,12 +329,20 @@ describe("panelStep", () => {
     expect(escapes).toBe(1);
   });
 
-  test("a record that says idle leaves the screen and the gate to decide", async () => {
+  test("a record that says idle leaves the first Escape to the screen and the gate", async () => {
     record(null, now, "idle");
-    await firstEscape();
+    await firstEscape(false);
   });
 
-  async function firstEscape(): Promise<void> {
+  test("a session with no record gets the first Escape and not the second", async () => {
+    await firstEscape(false);
+    s.screen = loadScreen("config-panel-2.1.358-esc1");
+    await watch();
+    expect(escapes).toBe(1);
+  });
+
+  async function firstEscape(recorded = true): Promise<void> {
+    if (recorded) record("dialog open");
     s.screen = loadScreen("config-panel-2.1.358");
     await step(0);
     await step(499);
@@ -397,6 +405,21 @@ describe("panelStep", () => {
     expect(s.snapshot().anomalies).toContain("picker_dismissed");
   });
 
+  for (const [name, write] of [
+    ["another panel in its place", () => record("dialog open")],
+    ["no session record any more", () => rmSync(join(root, "sessions"), { recursive: true })],
+    ["a record that lost its time", () => record("dialog open", null)],
+    ["a record that no longer waits", () => record(null, adm.startedAt, "idle")],
+  ] as const)
+    test(`with ${name} after the first Escape there is no second`, async () => {
+      await firstEscape();
+      now++;
+      write();
+      s.screen = loadScreen("config-panel-2.1.358-esc1");
+      await watch();
+      expect(escapes).toBe(1);
+    });
+
   describe("while the user has the pane", () => {
     const GATES = ["question", "select", undefined];
     beforeEach(() => {
@@ -421,9 +444,12 @@ describe("panelStep", () => {
 
       for (const [name, change] of [
         ["whose command had no Enter", () => Object.assign(adm.panel, { enteredAt: null })],
-        ["the user pressed a key in", () => Object.assign(s.userKeys, { lastKey: now + 1 })],
+        ["the user pressed a key in", () => Object.assign(s.userKeys, { count: 1 })],
         ["while a key is on its way", () => Object.assign(s.userKeys, { writing: 1 })],
-        ["after held keys were dropped", () => Object.assign(s.userKeys, { droppedNote: true })],
+        [
+          "with a key on its way at the Enter",
+          () => Object.assign(adm.panel, { keysAtEnter: null }),
+        ],
         ["open since before the Enter", () => record("dialog open", now - 1)],
         ["with no time in the record", () => record("dialog open", null)],
       ] as const)
@@ -438,7 +464,7 @@ describe("panelStep", () => {
         });
 
       for (const [name, change] of [
-        ["a key of the user's", () => Object.assign(s.userKeys, { lastKey: now })],
+        ["a key of the user's", () => Object.assign(s.userKeys, { count: 1 })],
         ["another panel", () => record("dialog open", now)],
       ] as const)
         test(`${name} after the first Escape keeps back the second, ${under}`, async () => {
@@ -452,8 +478,24 @@ describe("panelStep", () => {
         });
     }
 
+    for (const reads of [1, 2, 3])
+      test(`a panel that takes its place as the first Escape goes gets none, after ${reads} reads`, async () => {
+        const own = s.registry.read();
+        const other = { ...own, statusUpdatedAt: own.statusUpdatedAt + 1_000 };
+        await step(0);
+        await step(499);
+        let left = reads;
+        s.registry.read = () => (left-- > 0 ? own : other);
+        await step(1);
+        expect(escapes).toBe(1);
+        left = 0;
+        s.screen = loadScreen("config-panel-2.1.358-esc1");
+        await watch();
+        expect(escapes).toBe(1);
+      });
+
     test("the pane gone, the rules of a session nobody sees close the same panel", async () => {
-      s.userKeys.lastKey = now + 1;
+      s.userKeys.count = 1;
       await watch("question");
       expect(escapes).toBe(0);
       s.paneAttached = false;
