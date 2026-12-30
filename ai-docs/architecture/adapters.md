@@ -848,6 +848,10 @@ the price of the plain OpenRouter gateway connection on the same catalog entry
 estimate. On generation `g-20261229215507409-5c8da712` the DeepSeek, Kimi, Z.ai and Fireworks
 connections publish none. With neither, `getModelPricing` guesses from a provider default or $1/$4.
 An endpoint the user declared always gets the guess, whatever its name (`isUserEndpoint`).
+A request on `openrouter` is priced by the connection with exactly its wire id
+(`openRouterOwnRates`): a listed variant (`:tee`, `:free`) has its own price, an unlisted one
+(`:nitro`) takes the plain id's as an estimate, and a connection without a price gets the guess, not
+another connection's price. claudish reads no billed cost from OpenRouter's usage.
 
 When a chat stream ends without usage, `openai-sse.ts` reports the previous prompt count as the
 context figure and marks it `inputEstimated`. Nobody measured it, so `update` and `updateWithDelta`
@@ -857,6 +861,11 @@ switch, and the stats record does not call a model free for a total of 0 (`hasUn
 whose input price is zero (a subscription, a free model) misses no cost and sets no mark, yet its
 prompt is left out of `billed_input_tokens` too, so a slot's `tokens_in` and the session summary's
 savings are then too low with nothing to say so.
+
+`is_free` in the token file covers the whole session, like `total_cost`: it is true only while nothing
+was charged, by a turn or a side call, and no input is missing from the total. A session that moves
+to a free model or a subscription after a paid turn keeps showing its cost. `is_estimated` covers the
+session too: once a turn was charged at an estimated price (`hasEstimatedCharge`), it stays true.
 
 ## Gemini tool schemas are protobuf, not JSON Schema (`handlers/shared/gemini-schema.ts`)
 

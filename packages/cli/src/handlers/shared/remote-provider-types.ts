@@ -405,7 +405,7 @@ export interface RequestBilling {
  *      tier: a member of CREDENTIAL_DECIDED_PROVIDERS lands here only when the
  *      registered probe says the flat-rate arm signed, and falls through to
  *      steps 2-3 otherwise.
- *   2. Dynamic pricing cache (if registered, populated from OpenRouter API)
+ *   2. The cloud models catalog's published price (`pricing-cache.ts`, if registered)
  *   3. Provider default (isEstimate: true)
  * Steps 2-3 look a provider up under its `METERED_PRICE_NAME`, when it has one.
  *
@@ -435,7 +435,7 @@ export function getModelPricing(
     return { inputCostPer1M: 0, outputCostPer1M: 0, isSubscription: true };
   }
 
-  // 2. Dynamic pricing cache
+  // 2. The catalog's published price
   const priced = METERED_PRICE_NAME[p] ?? p;
   if (_dynamicLookup) {
     const dynamic = _dynamicLookup(priced, modelName);

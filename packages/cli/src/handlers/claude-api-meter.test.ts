@@ -89,7 +89,7 @@ describe("createClaudeApiMeter prices each turn at its published band", () => {
       events.push(event);
     });
     restore = () => spy.mockRestore();
-    // What `warmPricingCache` installs at startup, without its disk read.
+    // What `warmPricingCache` installs at startup.
     registerDynamicPricingLookup(getDynamicPricingSync);
     // The bands the catalog publishes for claude-haiku-5-5 on the Claude API.
     _setCatalogEntriesForTest([

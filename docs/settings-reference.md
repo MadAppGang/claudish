@@ -1343,7 +1343,7 @@ For local Qwen models, setting `CLAUDISH_QWEN_NO_THINK=1` prepends `/no_think` t
 | `.claudish.json` | Local/project config | Profile commands with `--local` |
 | `.env` | Provider API keys and claudish model settings (loaded at startup; every other variable is ignored, see §3) | Manual |
 
-Cache files can be force-refreshed with `claudish --models --models-refresh` or `claudish --models-top --models-refresh`. The `--models-refresh` flag deletes `all-models.json`, `pricing-cache.json`, `recommended-models-cache-v2.json`, and all `litellm-models-*.json` files before fetching fresh data.
+Cache files can be force-refreshed with `claudish --models --models-refresh` or `claudish --models-top --models-refresh`. The `--models-refresh` flag deletes `all-models.json`, `recommended-models-cache-v2.json`, and all `litellm-models-*.json` files before fetching fresh data. It also deletes `pricing-cache.json`, a file of older versions that claudish no longer reads.
 
 ---
 

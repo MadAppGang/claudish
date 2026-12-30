@@ -26,8 +26,7 @@
  *   - We expose a minimal `CatalogEntryQueryResult` shape rather than the
  *     full `SlimModelEntry` so callers don't depend on internal slim-cache
  *     structure (e.g., `sources`). The `aggregators[]` array IS surfaced
- *     because the pricing-cache lookup needs to read each entry's
- *     `(provider, externalId)` routing index without re-fetching the entry.
+ *     as each entry's `(provider, externalId)` routing index.
  */
 
 import { statSync } from "node:fs";
@@ -42,7 +41,7 @@ import {
  * Minimal projection of a slim catalog entry for query consumers.
  *
  * Intentionally narrower than `SlimModelEntry` — only fields current callers
- * (advisor tier resolution, pricing cache) need. New callers
+ * (advisor tier resolution, Vertex discovery) need. New callers
  * should add fields here explicitly with a doc comment rather than reach into
  * the raw `SlimModelEntry` shape.
  */
@@ -66,9 +65,7 @@ export interface CatalogEntryQueryResult {
   releaseDate?: string;
   /**
    * Multi-aggregator routing index. Each entry is `{provider, externalId, confidence}`.
-   * Surfaced for the pricing-cache lookup (item 6.2) which needs to find the
-   * `openrouter` aggregator's `externalId` to consult `pricingMap`. Optional —
-   * older cache files may not include this field.
+   * Optional — older cache files may not include this field.
    */
   aggregators?: AggregatorEntry[];
 }
@@ -88,8 +85,8 @@ function project(entry: SlimModelEntry): CatalogEntryQueryResult {
 // Mtime-keyed memo (commit 6 — resolves review finding F8)
 // ---------------------------------------------------------------------------
 //
-// The pricing-cache lookup runs on every proxied request. Re-reading and
-// JSON-parsing `~/.claudish/cloud-models-catalog-v3.json` each call adds non-trivial
+// A lookup can run on every proxied request. Re-reading and JSON-parsing
+// `~/.claudish/cloud-models-catalog-v3.json` each call adds non-trivial
 // overhead (the slim catalog can hold hundreds of entries). We cache the
 // parsed entries in module scope and invalidate whenever the file's `mtimeMs`
 // changes — that catches both writes from `OpenRouterCatalogResolver`'s

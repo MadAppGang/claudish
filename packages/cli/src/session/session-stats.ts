@@ -38,7 +38,7 @@ export interface SessionStats {
   outputTokens: number;
   totalTokens: number;
   costUsd: number;
-  /** True when the provider bills nothing (local model, free tier). */
+  /** True when nothing in the session was billed (local model, free tier, subscription). */
   isFree: boolean;
   /** True when `costUsd` came from a rate estimate rather than a billed figure. */
   isEstimated: boolean;

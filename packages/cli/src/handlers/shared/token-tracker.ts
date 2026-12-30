@@ -189,6 +189,8 @@ interface TokenFileTotals {
    * total it qualifies.
    */
   hasUnpricedInput?: true;
+  /** Part of `totalCost` was charged at an estimated price, so it stays marked `is_estimated`. */
+  hasEstimatedCharge?: true;
   /**
    * The last in-band API error a request of this file wrote (`recordInBandApiError`),
    * published as `in_band_api_error`. Per file, like the totals, so a /model switch to
@@ -764,14 +766,22 @@ export class TokenTracker {
    * tracker's whole figures, so trackers sharing a file sum without overlap.
    * `inputTokens` is the context of the request being written: this tracker's
    * `total_tokens` share is that context plus its own cumulative output.
+   * `isEstimate` says that the price of what is added is an estimate.
    */
-  private addToFileTotals(path: string, inputTokens: number): TokenFileTotals {
+  private addToFileTotals(
+    path: string,
+    inputTokens: number,
+    isEstimate?: boolean
+  ): TokenFileTotals {
     const totals = this.fileTotals(path);
     totals.startedAt = Math.min(totals.startedAt, this.startedAt);
     totals.totalCost += this.sessionTotalCost - this.reported.totalCost;
     totals.billedInputTokens += this.sessionBilledInputTokens - this.reported.billedInputTokens;
     totals.outputTokens += this.sessionOutputTokens - this.reported.outputTokens;
     if (this.unpricedInput) totals.hasUnpricedInput = true;
+    if (isEstimate && this.sessionTotalCost > this.reported.totalCost) {
+      totals.hasEstimatedCharge = true;
+    }
     const ownTotalTokens = inputTokens + this.sessionOutputTokens;
     totals.totalTokens += ownTotalTokens - this.reported.totalTokens;
     for (const [name, count] of this.toolCallsByName) {
@@ -805,7 +815,7 @@ export class TokenTracker {
     try {
       // The ONE rule the status line and the end-of-session summary read by.
       const outPath = resolveTokenFilePath(this.port);
-      const totals = this.addToFileTotals(outPath, inputTokens);
+      const totals = this.addToFileTotals(outPath, inputTokens, isEstimate);
       const outputTokens = totals.outputTokens;
       const total = totals.totalTokens;
       const cw = this.config.contextWindow;
@@ -840,8 +850,14 @@ export class TokenTracker {
         context_left_percent: leftPct,
         provider_name: this.getDisplayName(),
         updated_at: Date.now(),
-        is_free: isFreeModel && totals.sideCost === 0,
-        is_estimated: isEstimate || totals.hasUnpricedInput || false,
+        // The totals cover the whole session, so a free model or a subscription in use now
+        // does not make a session free that an earlier turn or a side call was charged in.
+        is_free:
+          isFreeModel &&
+          totals.totalCost === 0 &&
+          totals.sideCost === 0 &&
+          !totals.hasUnpricedInput,
+        is_estimated: isEstimate || totals.hasUnpricedInput || totals.hasEstimatedCharge || false,
         // Session-summary fields. The status line ignores both; they exist because
         // the token file is the only durable record of a session that survives the
         // proxy exiting, and the summary is printed AFTER shutdown (see

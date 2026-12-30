@@ -492,8 +492,8 @@ export async function createProxyServer(
 
   // The Claude API launch signs every forwarded request with the user's key, so
   // every one is metered: stats and claudish's cost line, each turn priced by
-  // its own model. The pricing lookup is registered first (a local read), or the
-  // first turn would be priced at the generic estimate.
+  // its own model. The pricing lookup is registered first, or the first turn would
+  // be priced at the generic estimate.
   let claudeApiMeter: ClaudeApiMeter | undefined;
   if (options.nativeSigning?.kind === "launch-key") {
     await warmPricingCache();
@@ -1664,7 +1664,7 @@ export async function createProxyServer(
 
   log(`[Proxy] Server started on port ${resolvedPort}`);
 
-  // Warm pricing cache in background (non-blocking)
+  // Price requests by the catalog (`getModelPricing`)
   warmPricingCache().catch(() => {});
 
   // Warm recommended models from Firebase in background (non-blocking)
