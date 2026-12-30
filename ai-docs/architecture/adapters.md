@@ -518,8 +518,10 @@ after it. Pairing moves the block with its result.
 *Code mode* never sends a file. A PDF the connection would take is still in `claudeRequest` there, so
 `toolResultText` and `InputBuilder.user` write the note when they render it.
 
-*The debug log* prints an attachment of the last user message as its type (`{"type":"file"}`), without
-the name, the data or a URL.
+*The debug log* line `Last user message` holds the client's own last user message as it was before
+step 2c: its text blocks, and every other block as its type only (`{"type":"document"}`,
+`{"type":"tool_result"}`). It is not built from the converted messages, where the text of a document,
+the title and URL of a search result and a tool result are plain text like the user's own.
 
 *Why on the Claude request.* Code mode builds its Responses `input` from `claudeRequest.messages` and
 never reads the converted messages, so a rule in the converters would not reach it. It also keeps

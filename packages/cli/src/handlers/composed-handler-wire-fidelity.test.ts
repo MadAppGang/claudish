@@ -2162,7 +2162,7 @@ describe("documents: a file where the connection takes files, else a note", () =
     );
     const [line] = lines.filter((l) => l.includes("Last user message"));
     expect(line).toContain("SEE");
-    expect(line).toContain('{"type":"file"}');
+    expect(line).toContain('{"type":"document"}');
     expect(lines.filter((l) => /TITLE-MARK|UERGLURBVEE|base64/.test(l))).toEqual([]);
   });
 
@@ -2380,6 +2380,44 @@ describe("a search_result block", () => {
       expect(onlyResultText(format, empty)).toContain("SOURCE-MARK");
     });
   }
+});
+
+describe("the debug log of the last user message", () => {
+  const ATTACHED = ["DOC-DATA", "DOC-BLOCK", "HIT-TITLE", "HIT-URL", "HIT-TEXT", "RESULT"];
+  const attached = [
+    { type: "tool_result", tool_use_id: "toolu_R", content: [text("RESULT-MARK")] },
+    {
+      type: "document",
+      source: { type: "text", media_type: "text/plain", data: "DOC-DATA-MARK" },
+    },
+    { type: "document", source: { type: "content", content: [text("DOC-BLOCK-MARK")] } },
+    {
+      type: "search_result",
+      title: "HIT-TITLE-MARK",
+      source: "https://search.test/HIT-URL-MARK",
+      content: [text("HIT-TEXT-MARK")],
+    },
+  ];
+  for (const format of [...FORMATS, { label: "ag@", ...antigravity() }]) {
+    test(`${format.label}: only the user's own text, and the type of every other block`, async () => {
+      const request = oneResultRequest(format.model, "");
+      (request.messages[2] as { content: unknown }).content = [...attached, text("OWN-MARK")];
+      const { body, lines } = await wire(format, request, "debug");
+      const sent = JSON.stringify(body);
+      for (const mark of ATTACHED) {
+        expect(sent).toContain(`${mark}-MARK`);
+        expect(lines.filter((line) => line.includes(`${mark}-MARK`))).toEqual([]);
+      }
+      const [line] = lines.filter((l) => l.includes("Last user message"));
+      expect(line).toContain("OWN-MARK");
+      expect(line).toContain('{"type":"tool_result"},{"type":"document"},{"type":"document"}');
+    });
+  }
+
+  test("a message that is a string stands as it is", async () => {
+    const { lines } = await wire(FORMATS[0], fullRequest("m"), "debug");
+    expect(lines.filter((l) => l.endsWith(`Last user message: ${M.USER_LAST}`))).toHaveLength(1);
+  });
 });
 
 describe("a last user message with nothing to send", () => {

@@ -400,11 +400,19 @@ function replaceUnsupportedParts(messages: any[], types: readonly string[]): voi
   }
 }
 
-const ATTACHMENT_TYPES = new Set(["file", "document", "image", "image_url"]);
-
-/** A `JSON.stringify` replacer for a log line: an attachment is its type, never its data or URL. */
-function attachmentTypeOnly(_key: string, value: any): unknown {
-  return ATTACHMENT_TYPES.has(value?.type) ? { type: value.type } : value;
+/**
+ * The client's last user message for a log line: its text, and every other block
+ * as its type only. An attachment or a tool result can hold private content.
+ */
+function lastUserMessageSummary(messages: unknown): string | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  const content = messages.findLast((message) => message?.role === "user")?.content;
+  if (!Array.isArray(content)) return typeof content === "string" ? content : undefined;
+  return JSON.stringify(
+    content.map((block) =>
+      block?.type === "text" ? { type: "text", text: block.text } : { type: block?.type }
+    )
+  );
 }
 
 export interface ComposedHandlerOptions {
@@ -1834,6 +1842,11 @@ export class ComposedHandler implements ModelHandler {
     const toolAlias = aliasToolsForProvider(claudeRequest, this.provider.name);
     claudeRequest = toolAlias.request;
 
+    // For the debug line below: read here, because the next steps turn documents,
+    // search results and other blocks into plain text.
+    const lastUserMessage =
+      getLogLevel() === "debug" ? lastUserMessageSummary(claudeRequest.messages) : undefined;
+
     // 2c. Give inline `role: "system"` messages to the model. Claude Code
     // sends the skill list, MCP server instructions and background-task
     // notifications that way, and the Gemini, Chat Completions and Responses
@@ -2014,13 +2027,10 @@ export class ComposedHandler implements ModelHandler {
 
     // Debug logging
     if (getLogLevel() === "debug") {
-      const lastUserMsg = messages.filter((m: any) => m.role === "user").pop();
-      if (lastUserMsg) {
-        const content =
-          typeof lastUserMsg.content === "string"
-            ? lastUserMsg.content
-            : JSON.stringify(lastUserMsg.content, attachmentTypeOnly);
-        log(`[${this.provider.displayName}] Last user message: ${truncateContent(content, 500)}`);
+      if (lastUserMessage !== undefined) {
+        log(
+          `[${this.provider.displayName}] Last user message: ${truncateContent(lastUserMessage, 500)}`
+        );
       }
       if (tools.length > 0) {
         const toolNames = tools.map((t: any) => t.function?.name || t.name).join(", ");
