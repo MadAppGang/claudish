@@ -139,8 +139,8 @@ export const DEFAULT_API_TIMEOUT_MS = 360_000;
  * We never derive a hold longer than this from the environment, however
  * generous `API_TIMEOUT_MS` is. It stops the constant from tracking one Claude
  * Code version's undocumented default, and it keeps the hold inside the range
- * where the other ceilings in this system (Bun's `idleTimeout`, lifted per
- * request but only on the recovery path) were reasoned about.
+ * where the other ceilings in this system (Bun's `idleTimeout`, lifted for
+ * every request where its deadline starts) were reasoned about.
  */
 export const CLIENT_CEILING_CLAMP_MS = 300_000;
 

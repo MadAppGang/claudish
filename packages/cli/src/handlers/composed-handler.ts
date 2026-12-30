@@ -1300,23 +1300,6 @@ export class ComposedHandler implements ModelHandler {
       };
     }
 
-    // Lift Bun's per-request idle timeout so the hold is bounded by OUR
-    // deadline rather than by the server's. `c.env` IS the Bun `Server` and
-    // `c.env.timeout` is a real two-arity function — measured: a request given
-    // `0` survived SIX times its `idleTimeout` where the un-disarmed control
-    // died at 1.6×. Called HERE, inside the catch, and never on a healthy
-    // request.
-    try {
-      (c.env as { timeout?: (req: Request, seconds: number) => void } | undefined)?.timeout?.(
-        c.req.raw,
-        0
-      );
-    } catch {
-      // An older Bun, or a synthesised Context. The deadline still holds; only
-      // the server's own ceiling might cut it short, and that is today's
-      // behaviour rather than a regression.
-    }
-
     const result = await withConnectionRetry(op, first, {
       providerName: this.provider.name,
       providerDisplayName: this.provider.displayName,
@@ -1635,6 +1618,18 @@ export class ComposedHandler implements ModelHandler {
     // the value already there and inherits it, which is the documented intent —
     // the deadline belongs to the inbound request, not to a candidate.
     inboundStartedAtPerf(c);
+    // From here that deadline bounds a silent provider, not the server's idle limit:
+    // the limit is shorter, and Bun then resets the connection before the answer goes
+    // out. `c.env` IS the Bun `Server`, and a request given `0` has no idle limit
+    // (measured: it survived six times the limit, an untouched one died at 1.6 times).
+    try {
+      (c.env as { timeout?: (req: Request, seconds: number) => void } | undefined)?.timeout?.(
+        c.req.raw,
+        0
+      );
+    } catch {
+      // An older Bun, or a synthesised Context: the server's limit stays.
+    }
     // latency_ms = time-to-first-byte (from request send to successful response).
     // Captured here so it is available to the post-stream stats callback below.
     let latencyMs = 0;
