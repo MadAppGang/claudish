@@ -221,6 +221,11 @@ export interface ProviderDefinition {
    * endpoint sets this, and nothing in the registry mentions "vertex".
    */
   buildsOwnEndpoint?: true;
+  /**
+   * The user's account decides which models this provider serves, and no
+   * catalog plan says so. A model without a catalog connection may still be served.
+   */
+  accountSelectsModels?: true;
   /** API path template (e.g., "/v1/chat/completions") */
   apiPath: string;
   /** Primary API key environment variable */
@@ -1046,6 +1051,7 @@ export const BUILTIN_PROVIDERS: TieredProviderDefinition[] = [
     // so the empty baseUrl above is the finished answer. Without this the
     // registry filter drops Vertex entirely (see `buildsOwnEndpoint`).
     buildsOwnEndpoint: true,
+    accountSelectsModels: true,
     apiPath: "",
     // Not an API key: the project ID, paired with Application Default
     // Credentials. It stays on `apiKeyEnvVar` because that is what makes the

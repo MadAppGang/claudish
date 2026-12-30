@@ -737,7 +737,8 @@ export function gatherRouteCandidates(
  *
  * Only ever true for a BACKEND-OWNED route, and the catalog draws that line
  * itself ({@link routeOwnership}). A route whose plan has client or hybrid model
- * discovery is ACCOUNT-SELECTED: the backend cannot enumerate what a seat was given, so
+ * discovery, or whose definition sets `accountSelectsModels`, is
+ * ACCOUNT-SELECTED: the backend cannot enumerate what a seat was given, so
  * absence from a model's connections proves nothing about it. A backend-owned
  * route publishes its connection list, so there absence IS denial.
  *
@@ -844,14 +845,17 @@ export function isUnvouchedOptInWireId(
 export type RouteOwnership = "backend-owned" | "account-selected" | "unknown";
 
 /**
- * Read route ownership out of the disk cloud models catalog: its plans'
- * `modelDiscovery` and its mapped connections, both of one generation.
+ * Read route ownership out of the disk cloud models catalog (its plans'
+ * `modelDiscovery` and its mapped connections, both of one generation) and the
+ * provider definition's `accountSelectsModels`.
  *
  * `backend-owned` needs a mapped connection on the route: the catalog then
  * publishes that route's connections, so a model without one is not on it.
  *
- * `account-selected` needs a client or hybrid plan. A hybrid plan publishes some
- * models, and its account may serve others the catalog does not list.
+ * `account-selected` needs a client or hybrid plan, or a provider definition
+ * with `accountSelectsModels`, whatever the catalog publishes on its route.
+ * A hybrid plan publishes some models, and its account may serve others the
+ * catalog does not list.
  *
  * Only a plan whose route status is `supported` counts. Any other plan may carry
  * no route, or a null one, and says nothing about a route claudish calls.
@@ -872,6 +876,7 @@ export function routeOwnership(provider: string, cachePath?: string): RouteOwner
 
   const definition = getProviderByName(provider);
   if (definition && isCustomEndpointKeyEnvVar(definition.apiKeyEnvVar)) return "unknown";
+  if (definition?.accountSelectsModels) return "account-selected";
 
   const routePlans = plans.filter(
     (plan) => plan.routeStatus === "supported" && catalogRouteMatchesProvider(plan.route, provider)

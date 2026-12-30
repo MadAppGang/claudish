@@ -1197,6 +1197,24 @@ describe("route ownership from the cloud models catalog", () => {
       plans: [{ ...planOn("openrouter", "client"), routeStatus: "unsupported" }],
       expected: "backend-owned",
     },
+    {
+      name: "a metered provider whose account selects the models, with a mapped connection",
+      provider: "vertex",
+      entries: [mappedOn("vertex")],
+      expected: "account-selected",
+    },
+    {
+      name: "a metered provider whose account selects the models, with no mapped connection",
+      provider: "vertex",
+      entries: [mappedOn("openai")],
+      expected: "account-selected",
+    },
+    {
+      name: "a gateway whose definition does not say the account selects the models",
+      provider: "poe",
+      entries: [mappedOn("poe")],
+      expected: "backend-owned",
+    },
   ];
 
   test.each(cases)("$name: $provider is $expected", ({ provider, entries, plans, expected }) => {
@@ -1258,6 +1276,27 @@ describe("route ownership from the cloud models catalog", () => {
       legacyAutoPromoted: false,
     });
     expect(routes.map((hop) => hop.provider)).toEqual(["openai", "openai-codex"]);
+  });
+
+  test("one mapped Vertex connection keeps the Vertex fallback for every other model", () => {
+    const listed = mappedOn("vertex", "listed");
+    const wireId = "publishers/acme/models/listed";
+    for (const row of listed.aggregators ?? []) row.externalModelId = wireId;
+    _setCatalogEntriesForTest([listed, mappedOn("openai", "unlisted")]);
+    const vertexDefault = {
+      provider: "vertex",
+      source: "config-file",
+      legacyAutoPromoted: false,
+    } as const;
+    const chainFor = (model: string) =>
+      buildCatalogChain(model, vertexDefault).routes.map((hop) => hop.provider);
+
+    expect(catalogDeniesProvider("vertex", "unlisted")).toBe(false);
+    expect(chainFor("unlisted")).toEqual(["openai", "vertex"]);
+    expect(gatherRouteCandidates("listed").candidates).toEqual([
+      expect.objectContaining({ provider: "vertex", wireId }),
+    ]);
+    expect(chainFor("listed")).toEqual(["vertex"]);
   });
 
   test("a user endpoint named like a bundled one is unknown, the bundled one backend-owned", () => {

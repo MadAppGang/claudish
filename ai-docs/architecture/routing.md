@@ -555,9 +555,10 @@ whole chain is credential-filtered. Explicit `provider@model` specs are unaffect
 | a matching user rule, e.g. `routing["*"] = []` | none — the rule is verbatim |
 
 **It is not appended when the catalog positively denies it.** The catalog draws the line itself,
-in `routeOwnership`. It reads the disk cloud models catalog only: the plans' `modelDiscovery` and
-the mapped connections. It never reads `probe-models.json`. Only the config TUI's Test All writes
-that file, so a decision based on it differed between two machines with the same catalog.
+in `routeOwnership`. It reads the plans' `modelDiscovery` and the mapped connections from the disk
+cloud models catalog, and `accountSelectsModels` from the provider definition. It never reads
+`probe-models.json`. Only the config TUI's Test All writes that file, so a decision based on it
+differed between two machines with the same catalog.
 
 - **Account-selected:** a plan on the route has `modelDiscovery: "client"` or `"hybrid"`. The account
   decides what the seat serves, so absence from a model's connections proves nothing.
@@ -569,8 +570,11 @@ Only a plan with `routeStatus: "supported"` counts. Any other plan may have a nu
 changes no answer. The bundled recommended list also gives unknown, whether it is read through the
 default path or through that same path passed explicitly.
 
-Three cases need a rule of their own:
+Four cases need a rule of their own:
 
+- **Vertex is account-selected by its definition** (`accountSelectsModels`). It is metered and has no
+  plan in the catalog, and the user's Google Cloud project decides which models it serves, so a mapped
+  Vertex connection for one model denies no other model.
 - **A `hybrid` plan is account-selected** (`openai-codex`, `kimi-coding`, `minimax-coding`), even
   though the catalog maps some models on its route. The account can serve models the catalog does not
   list. The account's list does not always add a candidate for them: claudish keeps no such list for

@@ -3257,6 +3257,48 @@ describe("explainRoute", () => {
     });
   });
 
+  test.each<{ provider: string; withheld?: string; fallbacks: string[] }>([
+    { provider: "vertex", fallbacks: ["vertex"] },
+    { provider: "poe", withheld: "catalog-denies", fallbacks: [] },
+  ])(
+    "$provider as defaultProvider, with a catalog connection for another model only",
+    async ({ provider, withheld, fallbacks }) => {
+      const catalog = makeTempCatalog({ modelId: "unlisted-model" });
+      try {
+        const cache = JSON.parse(readFileSync(catalog.path, "utf8")) as DiskCacheV3;
+        cache.entries.push({
+          modelId: "listed-model",
+          aliases: [],
+          aggregators: [
+            {
+              sourceProviderId: provider,
+              sourceCollectorId: "test",
+              confidence: "aggregator_reported",
+              routeStatus: "mapped",
+              route: catalogRouteForProvider(provider),
+              externalModelId: "publishers/acme/models/listed-model",
+            },
+          ],
+        });
+        writeFileSync(catalog.path, JSON.stringify(cache), "utf8");
+        const explanation = await explainRoute("unlisted-model", {
+          rules: {},
+          defaultProvider: { provider, source: "config-file", legacyAutoPromoted: false },
+          cachePath: catalog.path,
+          network: "background",
+        });
+        expect<string | undefined>(explanation.fallbackWithheld).toBe(withheld);
+        expect(
+          explanation.candidates
+            .filter(({ position }) => position === "fallback")
+            .map((candidate) => candidate.provider)
+        ).toEqual(fallbacks);
+      } finally {
+        catalog.cleanup();
+      }
+    }
+  );
+
   test("keeps membership exclusion on the fallback position", async () => {
     // The catalog maps "plan-less" on the plan's route, and the plan does not include it.
     expect(stage5SandboxResult().membershipFallback).toEqual([

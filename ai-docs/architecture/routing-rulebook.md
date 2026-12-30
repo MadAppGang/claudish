@@ -145,15 +145,17 @@ denied by `catalogDeniesProvider`. A disk catalog that lacks the name (`catalog:
 appends it, with the name resolved by RB-4.
 
 Only a backend-owned route can be denied. `routeOwnership` reads ownership from the disk cloud
-models catalog, never from `probe-models.json`. Only plans with `routeStatus: "supported"` count.
-The first line that holds decides:
+models catalog and the provider definition, never from `probe-models.json`. Only plans with
+`routeStatus: "supported"` count. The first line that holds decides:
 
 1. No disk catalog, or a user `customEndpoints` entry (RB-15): unknown.
-2. A plan on the route has `modelDiscovery: "client"` or `"hybrid"`: account-selected.
-3. A plan on the route states no `modelDiscovery`: unknown.
-4. A subscription provider has no plan on its route: unknown.
-5. Any catalog entry has a mapped connection on the route: backend-owned.
-6. Otherwise: unknown.
+2. The provider definition sets `accountSelectsModels` (`vertex`): account-selected, whatever the
+   catalog publishes on the route.
+3. A plan on the route has `modelDiscovery: "client"` or `"hybrid"`: account-selected.
+4. A plan on the route states no `modelDiscovery`: unknown.
+5. A subscription provider has no plan on its route: unknown.
+6. Any catalog entry has a mapped connection on the route: backend-owned.
+7. Otherwise: unknown.
 
 Unknown and account-selected deny nothing.
 
