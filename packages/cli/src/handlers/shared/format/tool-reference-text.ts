@@ -1,5 +1,6 @@
 /**
- * `tool_reference` items of a tool result, as text for a foreign model.
+ * `tool_reference` items of a tool result, as text for a provider that does not
+ * expand them.
  *
  * Claude Code loads a deferred tool through `ToolSearch`, and the result is a
  * pointer with no text: `{type: "tool_reference", tool_name: "WebFetch"}`. The
@@ -15,6 +16,13 @@
  * sees. Text is the one item every converter carries. A pointer to a tool the
  * request does not declare (the provider's tool limit cut it) gets a sentence
  * that says that instead.
+ *
+ * On a provider that expands the pointer (`keepDeclared`), a pointer to a
+ * declared tool is left as it came. The sentence would hide the definition
+ * there: a tool sent with `defer_loading` is shown to the model only through
+ * its pointer. Anthropic documents a result that holds pointers only, so a
+ * sentence never goes beside a kept one: it becomes a text block of the message,
+ * after its last tool result.
  */
 
 const identity = (name: string) => name;
@@ -29,37 +37,54 @@ export interface ToolReferenceWording {
   nameOf?: (name: string) => string;
   /** Whether this request declares the tool, by its Claude Code name. */
   isDeclared?: (name: string) => boolean;
+  /** Whether the provider expands a pointer to a declared tool, so it is sent as it came. */
+  keepDeclared?: boolean;
 }
 
 const isReference = (item: any) => item?.type === "tool_reference";
+const isNamed = (item: any) => typeof item.tool_name === "string" && item.tool_name !== "";
 
-/** The items of one tool result, or the same array when it holds no reference. */
-function itemsAsText(items: any[], wording: Required<ToolReferenceWording>): any[] {
+/**
+ * The items of one tool result, or the same array when nothing changes. When it
+ * keeps a reference, its sentences are added to `moved` instead.
+ */
+function itemsAsText(items: any[], wording: Required<ToolReferenceWording>, moved: any[]): any[] {
   if (!items.some(isReference)) return items;
+  const isKept = (item: any) =>
+    isReference(item) &&
+    isNamed(item) &&
+    wording.keepDeclared &&
+    wording.isDeclared(item.tool_name);
+  const keepsOne = items.some(isKept);
   const out: any[] = [];
   for (const item of items) {
-    if (!isReference(item)) {
+    if (!isReference(item) || isKept(item)) {
       out.push(item);
       continue;
     }
     // A pointer with no name says nothing a sentence could repeat.
-    if (typeof item.tool_name !== "string" || item.tool_name === "") continue;
+    if (!isNamed(item)) continue;
     const name = wording.nameOf(item.tool_name);
     const text = wording.isDeclared(item.tool_name) ? loadedText(name) : notLoadedText(name);
-    out.push({ type: "text", text });
+    (keepsOne ? moved : out).push({ type: "text", text });
   }
-  return out;
+  return items.every((item) => !isReference(item) || isKept(item)) ? items : out;
 }
 
 function blocksAsText(blocks: any[], wording: Required<ToolReferenceWording>): any[] {
   let changed = false;
+  const moved: any[] = [];
   const out = blocks.map((block: any) => {
     if (block?.type !== "tool_result" || !Array.isArray(block.content)) return block;
-    const content = itemsAsText(block.content, wording);
+    const content = itemsAsText(block.content, wording, moved);
     if (content === block.content) return block;
     changed = true;
     return { ...block, content };
   });
+  if (moved.length > 0) {
+    const last = out.findLastIndex((block: any) => block?.type === "tool_result");
+    out.splice(last + 1, 0, ...moved);
+  }
   return changed ? out : blocks;
 }
 
@@ -72,7 +97,11 @@ export function toolReferencesAsText<T extends { role?: string; content?: unknow
   messages: T[],
   wording: ToolReferenceWording = {}
 ): T[] {
-  const full = { nameOf: wording.nameOf ?? identity, isDeclared: wording.isDeclared ?? always };
+  const full = {
+    nameOf: wording.nameOf ?? identity,
+    isDeclared: wording.isDeclared ?? always,
+    keepDeclared: wording.keepDeclared ?? false,
+  };
   let changed = false;
   const out = messages.map((message) => {
     if (message?.role !== "user" || !Array.isArray(message.content)) return message;

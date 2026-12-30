@@ -406,17 +406,31 @@ For a tool with no declared name, one past the cap, or one the request does not 
 all, the sentence is `Not loaded: <name>. It is not in your tool list.` A new converter with
 its own name rules must override `declaredToolNames`, or the sentence names the default form.
 
-Not handled on the Claude API (`anthropic`) and Vertex Claude routes: Anthropic's own server
-expands a `tool_reference`, so the right request keeps the pointer. `AnthropicAPIFormat`
-removed it for every host before this step existed, and the tool stayed `defer_loading`; the
-model now reads the sentence where it read an empty text, and the definition still does not
-reach it. The Claude subscription is not affected (the native handler forwards the request).
+**Two wires keep the pointer.** Anthropic's own server expands a `tool_reference`, and a tool
+sent with `defer_loading` is shown to the model only through it. So on the Claude API
+(`anthropic`) and on Claude through Vertex, step 2d leaves a pointer to a declared tool as it
+came, and `AnthropicAPIFormat` does not strip it. The converter answers this with
+`expandsToolReferences()`: by provider name, never by model name, so another provider that serves
+a Claude model on the same message shape still gets the sentence. `vertex` is passed only for the
+`anthropic` publisher, and no custom endpoint can take either name. Both places must agree: with
+only one of them the pointer is still lost. The body is proven offline; that the two services
+expand the pointer in a request from claudish is not measured.
+
+A pointer to a tool the request does not declare still becomes the `Not loaded` sentence, because
+Anthropic answers 400 to an undeclared pointer. Anthropic documents a result that holds pointers
+only, and a refused mix would fail every later turn of the conversation. So when a result keeps at
+least one pointer, its sentences become text blocks of the same user message, after the last
+`tool_result`. When it keeps none, the sentence stays in the result. Text that Claude Code itself
+put beside a pointer is not moved.
+
+The Claude subscription is not affected: the native handler forwards the request.
 
 Tests: `tool-reference-text.test.ts` (the rules) and `composed-handler-tool-reference.test.ts`
 (the body sent through `GeminiAPIFormat` and through the Chat Completions converter, the alias
 name, a long name on the OpenAI and the Gemini converter, a name collision, a tool past the cap,
 Ollama Cloud). Without step 2d its Gemini cases read `"OK"` and its Chat Completions case the item's
 JSON, and the Gemini and Anthropic-shaped rows of the wire-fidelity test fail.
+`serve-tool-reference.test.ts` captures the request of a `claudish serve` slot on the Claude API.
 
 **Content the wire has no type for (step 2e, `format/claude-content.ts`).** Every converter handles
 a closed list of block types. What was outside it vanished with no log line (an unknown block in a
@@ -462,7 +476,7 @@ next request's history has none.
 
 *Order.* 2a and 2a' (scrubs) and 2b (tool aliases) come first and do not depend on this step. 2c runs
 before 2e, so another role's blocks get the same rules. 2d runs before 2e, so a `tool_reference` is
-already a sentence and not an unknown block. Conversion follows (3), then the vision check, which
+already a sentence, or stays as it is on the two wires that expand it. Conversion follows (3), then the vision check, which
 replaces the images a converter carried when the model takes none. `--model-params` (5a) works on the
 built payload and is not affected. Code mode reads the result at 5r (resume) and 5d (input).
 
@@ -1674,6 +1688,14 @@ that had already stated the fact, after `RegionError`'s link and MiniMax's plan
 wording. The general lesson: **when the provider ships a structured `code`,
 branch on it before pattern-matching its prose.** Prose heuristics are for
 providers that give you nothing else.
+
+A value below a minimum is the same trap with another code. OpenAI's Responses API
+answers `max_output_tokens: 1` with `integer_below_min_value` ("integer below
+minimum value. Expected a value >= 16"), and the parameter's name again matched the
+size test. `isBelowMinimumError` runs before that test, and
+`isContextOverflowError` excludes it. An overflow can mention a minimum too, so the
+structured code decides first in either direction; when the body has no code,
+overflow wording wins.
 
 Note the status here is safe to branch on: `getRecoveryHint` is called with the
 raw `response.status` at the upstream error site, upstream of the remap

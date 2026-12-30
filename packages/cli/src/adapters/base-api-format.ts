@@ -1023,6 +1023,15 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
   }
 
   /**
+   * Whether the provider replaces a `tool_reference` item of a tool result with
+   * the definition of the tool it names. Where it does not, the handler sends a
+   * sentence instead (`tool-reference-text.ts`).
+   */
+  expandsToolReferences(): boolean {
+    return false;
+  }
+
+  /**
    * Convert Claude-format messages to the target API format.
    * Default: delegates to convertMessagesToOpenAI.
    * Override for non-OpenAI formats (e.g., Gemini parts-based format).

@@ -66,10 +66,19 @@ export function mergeSystem(existing: unknown, hoisted: string[]): unknown {
   return existing;
 }
 
+/**
+ * The providers whose Messages API is Anthropic's own: the Claude API, and
+ * Vertex, which gives its name to this converter only for the `anthropic`
+ * publisher. No custom endpoint can take either name.
+ */
+const EXPANDS_TOOL_REFERENCES: ReadonlySet<string> = new Set(["anthropic", "vertex"]);
+
 export class AnthropicAPIFormat extends BaseAPIFormat {
-  constructor(modelId: string, _providerName?: string) {
+  constructor(
+    modelId: string,
+    private readonly providerName?: string
+  ) {
     super(modelId);
-    // _providerName retained for backward compat with call sites; no longer used.
   }
 
   processTextContent(textContent: string, _accumulatedText: string): AdapterResult {
@@ -93,10 +102,16 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
     return { unknown: "keep", image: "any", thinking: "sent" };
   }
 
+  /** By the provider, never the model: a gateway serving a Claude model expands nothing. */
+  override expandsToolReferences(): boolean {
+    return this.providerName !== undefined && EXPANDS_TOOL_REFERENCES.has(this.providerName);
+  }
+
   /**
    * Pass through Claude messages, stripping Claude-internal content types
    * that non-Anthropic providers don't support (e.g. tool_reference from
-   * the deferred tool loading / ToolSearch system).
+   * the deferred tool loading / ToolSearch system). A provider that expands
+   * tool references gets those of a tool result as they are.
    */
   override convertMessages(claudeRequest: any, _filterFn?: any): any[] {
     const messages = claudeRequest.messages || [];
@@ -110,7 +125,11 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
     const filteredContent = message.content
       .map((block: any) => {
         // Strip tool_reference from tool_result content arrays
-        if (block.type === "tool_result" && Array.isArray(block.content)) {
+        if (
+          block.type === "tool_result" &&
+          Array.isArray(block.content) &&
+          !this.expandsToolReferences()
+        ) {
           const filtered = block.content.filter((c: any) => c.type !== "tool_reference");
           if (filtered.length > 0) return { ...block, content: filtered };
           // `content` is optional, and an empty text block is refused.

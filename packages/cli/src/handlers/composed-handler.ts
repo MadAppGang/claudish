@@ -1750,9 +1750,11 @@ export class ComposedHandler implements ModelHandler {
     }
 
     // 2d. Say in text what a `tool_reference` item of a tool result means.
-    // Claude Code answers `ToolSearch` with that pointer and no text, and no
-    // converter carries it: the Anthropic-shaped one removes it for every
-    // host, the others never read it. So the model read an empty result.
+    // Claude Code answers `ToolSearch` with that pointer and no text. Only the
+    // Claude API and Claude on Vertex expand it into the tool's definition
+    // (`expandsToolReferences`), and there a pointer to a declared tool is left
+    // as it came. Elsewhere no converter carries it: the Anthropic-shaped one
+    // removes it, the others never read it, so the model read an empty result.
     // Outside the `keepIdentity` test: a Claude model behind a gateway or
     // `antigravity` is on the same wires. The sentence names the tool as the
     // body will declare it: after the 2b alias, under the name the converter
@@ -1773,6 +1775,7 @@ export class ComposedHandler implements ModelHandler {
     const withToolReferences = toolReferencesAsText(claudeRequest.messages, {
       nameOf: (name) => sentName(name) ?? toolAlias.forward(name),
       isDeclared: (name) => sentName(name) !== null,
+      keepDeclared: adapter.expandsToolReferences(),
     });
     if (withToolReferences !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: withToolReferences };
@@ -1783,7 +1786,8 @@ export class ComposedHandler implements ModelHandler {
     // a note (`claude-content.ts`). On `claudeRequest`, because code mode (5r,
     // 5d) builds its input from it and never reads the converted messages.
     // After 2c, so another role's blocks follow the same rules, and after 2d,
-    // so a `tool_reference` is already a sentence.
+    // so a `tool_reference` is already a sentence, or stays on a wire that keeps
+    // every block type.
     const sendable = sendableContent(claudeRequest.messages, contentPolicy);
     if (sendable.messages !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: sendable.messages };
