@@ -203,6 +203,9 @@ jobs:
 
       - name: Install git-cliff
         uses: kenji-miyake/setup-git-cliff@v2  # no Node 24 version; covered by FORCE_JAVASCRIPT_ACTIONS_TO_NODE24
+        with:
+          # The git-cliff devDependency's version, which scripts/changelog-footer.test.ts runs.
+          version: 2.14.2
 
       - name: Generate release notes
         run: |

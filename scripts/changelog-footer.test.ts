@@ -10,7 +10,7 @@
  * repository's cliff.toml.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -191,4 +191,22 @@ describe("the breaking lines of the changelog", () => {
       expect(printed.get(c.name)).toBe(c.expected);
     });
   }
+});
+
+/** The `version` input of each setup-git-cliff step in `workflow`; undefined when it has none. */
+function installedCliffVersions(workflow: string): unknown[] {
+  const { jobs } = Bun.YAML.parse(workflow) as {
+    jobs: Record<string, { steps?: { uses?: string; with?: Record<string, unknown> }[] }>;
+  };
+  return Object.values(jobs)
+    .flatMap((job) => job.steps ?? [])
+    .filter((step) => step.uses?.startsWith("kenji-miyake/setup-git-cliff@"))
+    .map((step) => step.with?.version);
+}
+
+test("the release workflow installs the git-cliff version these cases run", () => {
+  const manifest = join(REPO_ROOT, "node_modules", "git-cliff", "package.json");
+  const { version } = JSON.parse(readFileSync(manifest, "utf8"));
+  const workflow = readFileSync(join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
+  expect(installedCliffVersions(workflow)).toEqual([version]);
 });
