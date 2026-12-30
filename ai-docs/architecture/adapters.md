@@ -1443,7 +1443,8 @@ answered. The body does not change.
 - A request answered to a client that is not Claude Code (`claudish serve`) goes through the same
   edge and gets the same JSON error body.
 
-Tests: `handlers/shared/client-status.test.ts`, through a real proxy.
+Tests: `handlers/shared/client-status.test.ts`, through a real proxy. Measurements:
+[`../reports/claude-code-status-and-broken-stream-handling-20261230.md`](../reports/claude-code-status-and-broken-stream-handling-20261230.md).
 
 ## The catalog's endpoint contract has two halves (v9.0.7)
 
