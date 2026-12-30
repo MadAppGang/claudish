@@ -78,7 +78,8 @@ Before `team`, `create_session` or `run_prompt` on an external model:
    with the user and when the task already fixed them.
 4. Pass it: `team(..., models: [...], efforts: {"<model>": "<level>"})` with keys exactly
    as in `models`, or `create_session(..., effort: "<level>")`, or
-   `run_prompt(..., effort: "<level>")`.
+   `run_prompt(..., effort: "<level>")`. In `team` and `create_session` a native Claude model
+   takes only `low`, `medium`, `high`, `xhigh`, `max`.
 
 A model with no row, or `-` in your column, gets no entry: it keeps Claude Code's own effort.
 

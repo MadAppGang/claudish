@@ -115,15 +115,28 @@ knows its task, so it chooses (Jack, 2026-10-22):
    can come from the user or be fixed by the task; the lookup is the same.
 3. It passes one effort per model: `team` `efforts: {"<model>": "<level>"}` (keys exactly as in
    `models`), `create_session` `effort`, `run_prompt` `effort`.
-4. `team` and `create_session` append claudish's own `--effort-override <level>` to the child's
-   flags (after `claude_flags`, so it wins). The child's proxy pins that level on every request,
-   as the flag always did. `run_prompt` sends `output_config.effort`, the field Claude Code
+4. `team` and `create_session` turn it into flags of the child (`childFlagsWithEffort`,
+   `child-effort-flags.ts`), chosen from the model spec left after the provider strip:
+   - A native Claude model gets Claude Code's `--effort`, and models mapped in the same session
+     get the level pinned: `--effort-override <level> --effort <level>` after `claude_flags`.
+     `NativeHandler` forwards the request unchanged, so only `--effort` acts there. A role
+     mapping (`--model-haiku`, a profile, the environment) comes before the start model, so a
+     request can reach another handler, where the pin sets the level. The last `--effort-override` wins; an `--effort` in
+     `claude_flags` is removed. Claude Code takes `low`, `medium`, `high`, `xhigh` and `max` and
+     ignores another level with only a warning, so claudish refuses it (`invalid_args:`) before
+     anything starts. `CLAUDE_CODE_EFFORT_LEVEL` in the environment outranks `--effort`.
+   - Any other model, a `+` chain that starts with a Claude name included, gets
+     `--effort-override <level>` after `claude_flags`, so it wins. The child's proxy pins that
+     level on every request.
+
+   `run_prompt` sends `output_config.effort`, the field Claude Code
    sends, and step 5w maps it onto the connection's published levels.
 
 A model with no entry keeps Claude Code's own effort, which is the behaviour from before.
 
 A call with NO effort at all, while one of its models has a row, starts nothing and answers
-`needs_effort:` with those rows (`effortClarification`, `mcp-server.ts`); `efforts: {}` or
+`needs_effort:` with those rows (`effortClarification`, `mcp-server.ts`). A native Claude model is
+never asked. `efforts: {}` or
 `effort: "default"` keeps Claude Code's own level on purpose. Measured why (bench
 `recommended-effort` run9, 2026-10-23): with exact model ids the calling agent went straight
 to `team` / `create_session` in 16/16 sessions, never opened the `claudish-usage` skill (0/8
@@ -131,8 +144,7 @@ with the new skill) and passed no effort; the `efforts` parameter description al
 change that (run2, 0/6). When the user named only a family, it read `list_models` and matched
 the table 8/8. `list_models` names no provider: its old Access line (`oai@gpt-6.1-sol`) was
 copied into calls and bypassed routing (2 of 3 run9 failures). On a
-bare Claude name the effort is ignored: the native passthrough and `run_prompt`'s print path
-never reach step 5w.
+bare Claude name `run_prompt` ignores the effort: its print path never reaches step 5w.
 
 Rejected (built and removed on 2026-10-22): a task classifier inside the proxy that labelled
 each user turn with one call to a lightweight model, plus `--task`, MCP `task_type` and plan-mode

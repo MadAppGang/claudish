@@ -26,6 +26,11 @@ import {
 } from "./auth/accounts/allowance-report-schema.js";
 import { prehydrateCredentialsForSpawn } from "./auth/credentials/prehydrate.js";
 import { setCredentialPromptRole } from "./auth/credentials/prompt-role.js";
+import {
+  CLAUDE_CODE_EFFORT_LEVELS,
+  assertEffortAccepted,
+  childFlagsWithEffort,
+} from "./child-effort-flags.js";
 import { writeFileAtomic } from "./fs-atomic.js";
 import { LOGIN_ONLY_SIGNING } from "./handlers/shared/anthropic-forward.js";
 import { detectFrontEnd } from "./herdr/front-end.js";
@@ -791,7 +796,7 @@ export const KEEP_EFFORT = "default";
  * When a caller sent no effort, the recommended levels of the models that have
  * any, by task type: `{model: {taskType: level}}`, keyed as the caller wrote the
  * model. Undefined when none has a row, so a call with nothing to recommend is
- * never stopped. A native Claude name is skipped: it ignores the effort.
+ * never stopped. A native Claude name is skipped: it is never asked for an effort.
  */
 export function effortClarification(
   specs: readonly string[],
@@ -814,9 +819,8 @@ export function effortClarification(
  * The caller's strings, as given, whose spec after the provider strip is not a
  * native Claude name: `given[i]` is kept when `stripped[i]` is not native. The
  * strip can turn an unrequested `anthropic@claude-haiku-5-5` into the bare native
- * name, which runs on Claude Code's own login and ignores the effort, so asking
- * for one would stop the call for nothing. Keys stay the caller's own strings,
- * as `efforts` keys must read.
+ * name, and a native Claude model is never asked for an effort. Keys stay the
+ * caller's own strings, as `efforts` keys must read.
  */
 export function givenWhereNotNative(
   given: readonly string[],
@@ -2669,10 +2673,14 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
             "Reasoning effort per model for 'run' and 'run-and-judge', e.g. " +
             '{"gpt-6-luna": "high", "kimi-k3": "max"}. Keys must match a \'models\' ' +
             "entry exactly. Take each level from list_models' 'Recommended effort by task " +
-            "type' table: your task's column, the model's row. The slot pins that level on " +
-            "every request (claudish --effort-override); a model without an entry keeps " +
-            "Claude Code's own effort. Omitted while a model has a row, nothing starts and " +
-            "the answer is 'needs_effort' with the rows; {} keeps Claude Code's own for all.",
+            "type' table: your task's column, the model's row. A native Claude model gets " +
+            `Claude Code's --effort (${CLAUDE_CODE_EFFORT_LEVELS.join(", ")}; any other level ` +
+            "is refused), and models mapped in the same session get the level pinned. Any other " +
+            "model gets it pinned on every request. This wins over both effort flags in " +
+            "claude_flags. CLAUDE_CODE_EFFORT_LEVEL in the environment outranks --effort. " +
+            "A model without an entry keeps Claude Code's own effort. Omitted while a " +
+            "model that is not native Claude has a row, nothing starts and the answer is " +
+            "'needs_effort' with the rows; {} keeps Claude Code's own for all.",
         },
         judges: {
           type: "array",
@@ -2872,6 +2880,12 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
 
         const runsModels = mode === "run" || mode === "run-and-judge";
         const runsJudges = mode === "judge" || mode === "run-and-judge";
+        // One refused level refuses the run: no slot starts and no directory is written.
+        if (runsModels) {
+          for (const [spec, level] of Object.entries(efforts ?? {})) {
+            assertEffortAccepted(spec, level);
+          }
+        }
         // The conversation live in the calling window, read once per call for every mode
         // that starts panes (slots and judges alike): each child records it as the usage
         // ledger's `parent`, and `run` also writes it to the run's record.
@@ -3417,8 +3431,12 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           description:
             "Reasoning effort for the whole session. Take it from list_models' " +
             "'Recommended effort by task type' table: your task's column, this model's row. " +
-            "Pinned on every request (claudish --effort-override), over one in claude_flags. " +
-            "Omitted for a model that has a row, nothing starts and the answer is " +
+            "A native Claude model gets Claude Code's --effort " +
+            `(${CLAUDE_CODE_EFFORT_LEVELS.join(", ")}; any other level is refused), and models ` +
+            "mapped in the same session get the level pinned. Any other model gets it pinned on " +
+            "every request. This wins over both effort flags in claude_flags. " +
+            "CLAUDE_CODE_EFFORT_LEVEL in the environment outranks --effort. Omitted for a model " +
+            "that has a row and is not native Claude, nothing starts and the answer is " +
             `'needs_effort' with that row; "${KEEP_EFFORT}" keeps Claude Code's own level.`,
         },
         work_dir: {
@@ -3448,13 +3466,12 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         if (claudeRefusal) return claudeRefusal;
         const taskType = taskTypeArg(args.task_type) ?? undefined;
         const visible = visibleArg(args.visible);
-        const claudishFlags = buildChildClaudeFlags(args.agent, args.claude_flags) ?? [];
+        const callerFlags = buildChildClaudeFlags(args.agent, args.claude_flags) ?? [];
         const effort = effortArg(args.effort);
-        if (effort) claudishFlags.push("--effort-override", effort);
         // Refusals first, before any credential work: reserved or positional flags, then
         // a missing magmux (its message starts with the code word). An unknown --agent is
         // refused by the child itself, before any model request (D11).
-        const flagCheck = checkChildFlags(claudishFlags);
+        const flagCheck = checkChildFlags(callerFlags);
         if (!flagCheck.ok) throw new Error(`invalid_args: ${flagCheck.message}`);
         await assertMagmuxAvailable();
 
@@ -3477,6 +3494,8 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           new Set(args.user_required_provider === true ? [args.model as string] : [])
         );
         const requestedModel = specs[0];
+        // After the strip: removing a provider can make the model a native one.
+        const claudishFlags = childFlagsWithEffort(callerFlags, requestedModel, effort);
         const flagAddresses = modelAddressesInFlags(claudishFlags);
         const choice = await modelChoiceStop(
           [

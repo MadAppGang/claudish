@@ -51,6 +51,11 @@ value-consumption rule (`classifyPassthroughTokens`, pinned against `parseArgs` 
 A refusal is an `invalid_args` error before any credential work. `create_session`'s `agent`
 argument becomes `--agent <name>`; an unknown name is refused by the child itself (FAILED
 `agent_rejected`), so claudish runs no agent probe of its own.
+With `create_session`'s `effort` and `team`'s `efforts`, a native Claude model gets Claude Code's
+`--effort`, and models mapped in the same session get the level pinned (`--effort-override`); any
+other model gets only the pin ([`wire.md`](wire.md) § Recommended effort). A level Claude Code does
+not take is refused as `invalid_args` for a native one, and a native one is never asked with
+`needs_effort`.
 
 **A session is created in this order**: the flag check, `assertMagmuxAvailable` (magmux ≥ 0.18.0,
 else `Error: magmux_unavailable: …`), credential pre-hydration, the parent session read, a pane

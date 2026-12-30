@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import type { EffortLevel } from "./adapters/base-api-format.js";
 import { type SpawnPlan, prehydrateCredentialsForSpawn } from "./auth/credentials/prehydrate.js";
+import { assertEffortAccepted, childFlagsWithEffort } from "./child-effort-flags.js";
 import { ENV } from "./config.js";
 import { writeFileAtomic } from "./fs-atomic.js";
 import { UPSTREAM_ERROR_LOG_ENV } from "./handlers/shared/upstream-error-capture.js";
@@ -237,10 +239,12 @@ export interface TeamRunOptions {
   parentClaudeSessionId?: string;
   /**
    * Reasoning effort per model, keyed by the model string as the run's models give
-   * it. A slot with an entry gets `--effort-override <level>` after `claudeFlags`, so
-   * it wins over one there and its proxy pins that level on every request.
+   * it. A slot with an entry runs at that level, over both effort flags in
+   * `claudeFlags`. A native Claude model gets Claude Code's `--effort` (a level it does
+   * not take is refused), and models mapped in the same session get the level pinned;
+   * any other model gets it pinned on every request (`childFlagsWithEffort`).
    */
-  efforts?: Readonly<Record<string, string>>;
+  efforts?: Readonly<Record<string, EffortLevel>>;
   onStatusChange?: (id: string, status: ModelStatus) => void;
   /**
    * Opt-in stub threshold: below this many answer bytes a settled slot is recorded
@@ -2088,6 +2092,11 @@ async function startModelsIn(
 
   const path = resolve(sessionPath);
   const manifest: TeamManifest = JSON.parse(readFileSync(join(path, "manifest.json"), "utf-8"));
+  // Every slot's level before any credential, magmux or pane work.
+  for (const { model } of Object.values(manifest.models)) {
+    const effort = opts.efforts?.[model];
+    if (effort) assertEffortAccepted(model, effort);
+  }
   const statusPath = join(path, "status.json");
   const inputContent = readSessionInput(path);
   if (inputContent === undefined) throw new Error(`No input.md found at ${path}`);
@@ -2160,10 +2169,8 @@ async function startModelsIn(
   let run: LiveTeamRun | null = null;
   const errorLogPathOf = (id: string) => join(path, "errors", `${id}.log`);
   const upstreamLogOf = (id: string) => upstreamLogPath(path, id);
-  const flagsOf = (e: SlotEntry): string[] => {
-    const effort = opts.efforts?.[e.model];
-    return effort ? [...claudeFlags, "--effort-override", effort] : claudeFlags;
-  };
+  const flagsOf = (e: SlotEntry): string[] =>
+    childFlagsWithEffort(claudeFlags, e.model, opts.efforts?.[e.model]);
   const commandOf = (e: SlotEntry) =>
     [
       "claudish",

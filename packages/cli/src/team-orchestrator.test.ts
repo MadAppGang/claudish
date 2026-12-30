@@ -689,6 +689,26 @@ describe("team-orchestrator", () => {
     });
   });
 
+  describe("runModels — effort validation", () => {
+    it("rejects a level Claude Code does not take before any credential work", async () => {
+      const { runModels, setupSession } = await getOrchestrator();
+      const sessionPath = join(tempDir, "effort-refused");
+      setupSession(sessionPath, ["gpt-6-luna", "claude-haiku-5-5"], "Answer this input.");
+      const spawnPlanner = mock(async () => {
+        throw new Error("credentials were resolved");
+      });
+
+      await expect(
+        runModels(sessionPath, {
+          efforts: { "gpt-6-luna": "minimal", "claude-haiku-5-5": "minimal" },
+          spawnPlanner,
+          hookEngine: async () => null,
+        })
+      ).rejects.toThrow(/^invalid_args: effort "minimal" is not available for claude-haiku-5-5/);
+      expect(spawnPlanner).not.toHaveBeenCalled();
+    });
+  });
+
   // ── Directory names match manifest IDs ───────────────────────────────────
 
   describe("setupSession — work directory names", () => {
