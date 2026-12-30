@@ -1162,8 +1162,12 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
 
   if (probeSpecs) {
     if (notProbed.length > 0) {
+      // Up to the last `@`: a password can hold any character, a `/` or `,` included.
+      const shown = notProbed.map((arg) =>
+        redactSecrets(arg.replace(/:\/\/\S*@/g, "://***REDACTED***@"))
+      );
       console.error(
-        `[claudish] Not probed: ${notProbed.join(", ")}. Put every model directly after --probe.`
+        `[claudish] Not probed: ${shown.join(", ")}. Put every model directly after --probe.`
       );
     }
     startProbeDebugLog(config, args);

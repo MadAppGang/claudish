@@ -277,6 +277,24 @@ describe("a claudish flag after the --probe model list", () => {
   );
 
   test(
+    "the notice shows no password of a web address and no key",
+    async () => {
+      const key = `sk-${"a1".repeat(12)}`;
+      const run = await runCli([
+        ...["--probe", "fake@a", "-d", "https://bob:not/a,real@pw@host.test/v1/m", key],
+        ...OFFLINE,
+      ]);
+      expect({ code: run.code, notices: linesWith(run.stderr, "Not probed") }).toEqual({
+        code: 0,
+        notices: [
+          "[claudish] Not probed: https://***REDACTED***@host.test/v1/m, ***REDACTED***. Put every model directly after --probe.",
+        ],
+      });
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
     "acts as it does before --probe: a rejected value ends the run, --init installs the skill",
     async () => {
       const [badPort, initAfter, initBefore] = await Promise.all([
