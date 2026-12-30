@@ -55,6 +55,8 @@ an inference, not a measurement.
 | an EMPTY finished text block | `invalid_request_error` | 1, message shown | 1, message shown |
 | an EMPTY finished text block | `api_error` | asks again | stops |
 | finished thinking | `api_error` | 3, then the message | 3, then the message |
+| finished thinking | `invalid_request_error` | 1, message shown | 1, message shown |
+| finished thinking | `permission_error` | not run | 1, message shown |
 | a finished tool block | `api_error` | runs the tool and continues | runs the tool and continues |
 
 ## A tool call that was cut
@@ -89,7 +91,8 @@ stop the tool. On 2.1.358 it does not. Only the missing `content_block_stop` doe
 3. A tool block the provider did not close is never closed by claudish.
 4. A final refusal inside a stream needs one finished block in front of it. An empty text block is
    enough.
-5. `refusal` is not used for a provider's refusal: Claude Code shows Anthropic's policy text for it.
+5. `refusal` is wrong for a provider's refusal: Claude Code shows Anthropic's policy text for it. The
+   Gemini parser never sends it. The chat and Responses parsers still map `content_filter` to it.
 
 ## Limits
 

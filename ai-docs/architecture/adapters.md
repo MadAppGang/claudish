@@ -922,8 +922,8 @@ What counts as the provider's own ending, per wire:
   Google's documented shape; the repository has no capture of one. Gemini sends a call whole, so every
   call that arrived is complete.
 
-With a retryable error no open block is closed first, thinking included: a finished block would make
-the client stop instead of asking again.
+With a retryable error no open block is closed first. After finished text an interactive session stops
+instead of asking again, and after finished thinking it asks only 3 times.
 
 ## A stream that dies mid tool-call (`openai-responses-sse.ts`)
 
