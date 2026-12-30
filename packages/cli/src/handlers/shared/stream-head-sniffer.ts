@@ -202,15 +202,22 @@ export async function sniffResponsesStreamHead(
    */
   let sawOutput = false;
 
+  // A read that loses the race against the budget stays pending and still takes
+  // the next chunk off the stream, so it is kept for the replay to finish;
+  // starting a fresh read instead would drop that chunk.
+  let pendingRead: ReturnType<typeof reader.read> | undefined;
+
   /** Rebuild a Response that replays `consumed`, then drains `reader`. */
   const replayResponse = (): Response => {
     const buffered = consumed.slice();
+    let inFlightRead = pendingRead;
     const body = new ReadableStream<Uint8Array>({
       start: async (controller) => {
         try {
           for (const chunk of buffered) controller.enqueue(chunk);
           while (true) {
-            const { done, value } = await reader.read();
+            const { done, value } = await (inFlightRead ?? reader.read());
+            inFlightRead = undefined;
             if (done) break;
             if (value) controller.enqueue(value);
           }
@@ -249,8 +256,9 @@ export async function sniffResponsesStreamHead(
         timer = setTimeout(() => resolve("timeout"), remaining);
       });
       let result: Awaited<ReturnType<typeof reader.read>> | "timeout";
+      pendingRead = reader.read();
       try {
-        result = await Promise.race([reader.read(), timeout]);
+        result = await Promise.race([pendingRead, timeout]);
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -259,6 +267,7 @@ export async function sniffResponsesStreamHead(
         logMsg(`[StreamSniff] budget ${budgetMs}ms elapsed mid-read — streaming through`);
         return { kind: "clean", response: replayResponse() };
       }
+      pendingRead = undefined;
       if (result.done) return { kind: "clean", response: replayResponse() };
       if (!result.value) continue;
 
