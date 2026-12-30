@@ -37,7 +37,7 @@
  * graceful degradation to the previous behaviour, never a hang.
  */
 
-import { parseCodexUsageLimit } from "./codex-usage-limit.js";
+import { type CodexUsageLimit, parseCodexUsageLimit } from "./codex-usage-limit.js";
 
 /** Wall-clock ceiling on withholding response headers while sniffing. */
 export const DEFAULT_SNIFF_BUDGET_MS = 12_000;
@@ -76,10 +76,34 @@ function isOutputEvent(type: string): boolean {
 }
 
 /**
+ * Error codes the same request meets again on every attempt. They are named
+ * because their messages can read like a transient fault ("please retry after
+ * adding credits"), which the message fallback below would accept.
+ */
+const TERMINAL_ERROR_CODES = new Set([
+  "context_length_exceeded",
+  "invalid_prompt",
+  "invalid_request_error",
+  "cyber_policy",
+  "content_policy_violation",
+  "insufficient_quota",
+  "credit_balance_exhausted",
+  "billing_hard_limit_reached",
+  "usage_not_included",
+  "model_not_found",
+]);
+
+/** Error `type` values that are terminal unless the code says otherwise. */
+const TERMINAL_ERROR_TYPES = new Set([
+  "invalid_request_error",
+  "invalid_request",
+  "authentication_error",
+  "permission_error",
+]);
+
+/**
  * Error codes worth retrying: upstream capacity/transient faults. Deliberately
- * narrow — `context_length_exceeded`, `invalid_request_error` and friends are
- * terminal and must keep their existing inline-text treatment, because retrying
- * them burns the backoff budget and still fails.
+ * narrow: retrying anything else burns the backoff budget and still fails.
  */
 const RETRYABLE_ERROR_CODES = new Set([
   "server_is_overloaded",
@@ -89,13 +113,21 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "overloaded",
   "slow_down",
+  "bad_gateway",
+  "service_unavailable",
+  "gateway_timeout",
+  "timeout",
 ]);
+
+/** An HTTP 5xx written as an error code: `503`, `http_502`. */
+const SERVER_STATUS_CODE = /^(?:http_)?5\d\d$/;
 
 /** Error `type` values that are retryable regardless of the code field. */
 const RETRYABLE_ERROR_TYPES = new Set([
   "service_unavailable_error",
   "overloaded_error",
   "api_error",
+  "server_error",
 ]);
 
 export type StreamHeadVerdict =
@@ -127,12 +159,41 @@ export type StreamHeadVerdict =
  * discovered by other means.
  */
 export function isRetryableStreamError(code: string, type: string, message: string): boolean {
-  if (RETRYABLE_ERROR_CODES.has(code)) return true;
+  if (TERMINAL_ERROR_CODES.has(code)) return false;
+  if (RETRYABLE_ERROR_CODES.has(code) || SERVER_STATUS_CODE.test(code)) return true;
+  if (TERMINAL_ERROR_TYPES.has(type)) return false;
   if (RETRYABLE_ERROR_TYPES.has(type)) return true;
   // Message-shaped fallback: these backends are not consistent about which of
   // code/type carries the meaning, and an overload phrased only in prose should
   // still retry rather than land in the transcript as the model's answer.
   return /overloaded|try again later|temporarily unavailable|please retry/i.test(message);
+}
+
+/** An `error` or `response.failed` event, read the same way at the head and in the parser. */
+export interface StreamErrorReport {
+  code: string;
+  type: string;
+  message: string;
+  /** The subscription window is spent. Tested first: no backoff brings it back. */
+  limit: CodexUsageLimit | null;
+  /** The same request can succeed on another attempt. */
+  retryable: boolean;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Responses events are untyped JSON
+export function readStreamError(event: any): StreamErrorReport {
+  const err = event?.error ?? event?.response?.error ?? {};
+  const code = String(err.code ?? event?.code ?? "");
+  const type = String(err.type ?? event?.error_type ?? "");
+  const message = String(err.message ?? event?.message ?? "Unknown API error");
+  const limit = parseCodexUsageLimit(event);
+  return {
+    code,
+    type,
+    message,
+    limit,
+    retryable: limit === null && isRetryableStreamError(code, type, message),
+  };
 }
 
 /**
@@ -299,10 +360,7 @@ export async function sniffResponsesStreamHead(
         if (PREAMBLE_EVENTS.has(type)) continue;
 
         if (type === "error" || type === "response.failed") {
-          const err = event.error ?? event.response?.error ?? {};
-          const code = String(err.code ?? event.code ?? "");
-          const errType = String(err.type ?? event.error_type ?? "");
-          const message = String(err.message ?? event.message ?? "Unknown API error");
+          const report = readStreamError(event);
 
           // QUOTA IS TESTED FIRST, IN BOTH MODES, AND THE ORDER IS LOAD-BEARING.
           //
@@ -314,7 +372,7 @@ export async function sniffResponsesStreamHead(
           //
           // The classification runs even when rotation is off: an unmarked
           // exhaustion cannot appear in the all-accounts message later.
-          const limit = sawOutput ? null : parseCodexUsageLimit(event);
+          const limit = sawOutput ? null : report.limit;
           if (limit) {
             void reader.cancel().catch(() => {});
             logMsg(
@@ -333,12 +391,16 @@ export async function sniffResponsesStreamHead(
             };
           }
 
-          if (isRetryableStreamError(code, errType, message)) {
+          if (report.retryable) {
             // Drop the dead connection; the caller re-issues the request.
             void reader.cancel().catch(() => {});
-            return { kind: "retryable", code: code || errType || "unknown", message };
+            return {
+              kind: "retryable",
+              code: report.code || report.type || "unknown",
+              message: report.message,
+            };
           }
-          // Terminal error — let the parser surface it inline as it does today.
+          // Terminal error: the parser ends the message with it.
           return { kind: "clean", response: replayResponse() };
         }
 

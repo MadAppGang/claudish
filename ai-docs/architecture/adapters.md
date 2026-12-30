@@ -861,7 +861,7 @@ Every retry hook in claudish keys off the HTTP **status** (`anthropic-compat.ts`
 
 `sniffResponsesStreamHead()` peeks at the stream head in `composed-handler.ts` step **7b**, which is the only window where the status code is still ours to choose (once Hono flushes the 200, a 503 is no longer expressible):
 
-- **Retryable** (`server_is_overloaded`, `server_error`, `service_unavailable_error`, prose "overloaded"/"try again later") → re-issue upstream with **progressive** backoff `3s → 15s → 30s` (`STREAM_RETRY_DELAYS_MS`). Progressive, not tight: the outage that motivated this ran ~6.5 minutes, so only the late attempts recover anything.
+- **Retryable** (`server_is_overloaded`, `rate_limit_exceeded`, `server_error` as code OR as type, `bad_gateway`, `timeout`, any HTTP 5xx written as a code, `service_unavailable_error`, prose "overloaded"/"try again later"). Codes that fail again on every attempt (`credit_balance_exhausted`, `insufficient_quota`, `cyber_policy`, `context_length_exceeded`, …) are terminal whatever their message says, and a spent usage window is read first. `readStreamError` is the one reader; the parser uses it too → re-issue upstream with **progressive** backoff `3s → 15s → 30s` (`STREAM_RETRY_DELAYS_MS`). Progressive, not tight: the outage that motivated this ran ~6.5 minutes, so only the late attempts recover anything.
 - **All retries exhausted** → HTTP **503** `overloaded_error`. For a pinned `provider@model` (no `FallbackHandler`) it reaches Claude Code, which runs its own retry loop. Inside a bare-name chain, `isRetryableError` advances on it to the next candidate (since 2026-09-24, see "An unavailable endpoint advances the chain" below).
 - **Terminal** in-stream errors (`context_length_exceeded`, `invalid_request_error`) are NOT retried — they keep the existing inline-text treatment, which is the actionable path for them.
 - **Anything else** (any content event) → `clean`, and the consumed bytes are **replayed byte-identically** so the real parser sees an unchanged stream.
@@ -920,14 +920,19 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 
 **The head sniffer cannot cover this.** `stream-head-sniffer.ts` decides while the status code is still ours, which is the first seconds of the stream. This failure landed 93 s in, deep in the body. Once content bytes are flowing there is no retry claudish can perform on the client's behalf.
 
-**`max_tokens` does not rescue it.** v7.12.7 reports `stop_reason: "max_tokens"` for a turn cut off by `response.incomplete`, on the stated contract that the client then discards the partial block. It does not. Claude Code **2.1.217** executed a `max_tokens`-terminated `Write` and returned the same `InputValidationError` (passflow session, 2026-07-22 13:27:31Z — six days after that fix shipped). The `max_output_tokens` path keeps the label anyway: it is the honest one, and that truncation is *deterministic*, so an `error` event there would only make the client retry a request that truncates again at the same place.
+**What Claude Code does with the block decides the ending.** Measured on 2.1.358: a tool block that got its `content_block_stop` RUNS, truncated JSON included, whatever follows it: `end_turn`, `max_tokens` (97 requests in a loop) or an SSE `error` after a complete block. A block that never got its stop is dropped, and a complete call beside it runs once. (On 2.1.217 and in September 2026 an SSE `error` was enough; see [`../reports/truncated-toolcall-live-verification.md`](../reports/truncated-toolcall-live-verification.md).)
 
-**VERIFIED against a real client (2026-09-10).** Claude Code does honour a mid-stream `error` event: it discards the partial `tool_use` and retries the turn. Measured before/after against one mock upstream — released v9.0.8 executed the truncated `Write` and returned `InputValidationError`, the fixed build executed no tool at all. This was measured rather than argued precisely because the `max_tokens` assumption above turned out to be false. Method, traps and raw logs: [`../reports/truncated-toolcall-live-verification.md`](../reports/truncated-toolcall-live-verification.md).
+**The fix:** the leg sends no `content_block_stop` for a call that never reached `output_item.done` (`closeAll` in `responses-leg.ts`); the sink keeps it as an incomplete block. This also covers `response.incomplete` (`max_output_tokens`): the label stays `max_tokens` and the cut call no longer runs.
 
-**The fix:** when `openToolBlocks` is non-empty in the parser's catch block, end the turn with an SSE `error` event instead of `end_turn`. No completed `tool_use` reaches the client, and a dead socket is transient, so the client's own retry is the right remedy. `devin-connect.ts` ends a mid-stream fault the same way. With no tool call in flight the inline `[Stream error: ...]` text block is kept — partial prose is harmless and visible.
+**How a broken Responses turn ends** (`endBroken` in `responses-turn.ts`, by the shared `broken-ending.ts`). Broken means: an error event, a dropped socket, or a body that ends with no terminal event (`response.completed`, `.done`, `.incomplete`, `.failed`, `error`, or `[DONE]`, which custom endpoints may send alone). A socket that drops AFTER a terminal event is a finished turn.
 
-Since the leg/turn split the catch block is `responses-leg.ts` (it reports `stream-error` with
-`openToolBlock`) and the ending is chosen in `responses-turn.ts`; the rule is unchanged.
+| what Claude Code holds | ending |
+|---|---|
+| a complete tool call | `tool_use`; a cut call beside it stays open |
+| visible text | `max_tokens`: Claude Code keeps the text and continues, at most 3 times |
+| nothing visible (thinking does not count) | SSE `overloaded_error` or `api_error`: Claude Code asks again |
+
+Each of them calls `onApiError`, so stats and the usage ledger record a failure. A code-mode exec cut mid-input always ends with the SSE error: it was never a block and never ran.
 
 ## Codex tool calls: zero-delta arguments, the `parallel` wrapper, retry within the turn
 
@@ -991,21 +996,20 @@ legitimate repetitive Write content.
 
 A degenerate leg is retried by re-sending the SAME body while the downstream message stays open
 (`responses-turn.ts`); the next leg continues at the next block index on the same `ClaudeSseSink`.
-`MAX_LEG_RETRIES = 2` (3 attempts). Tool blocks have three states on the sink (started, arguments
-complete, stopped), and a leg is issued only while no tool_use was emitted:
+`MAX_LEG_RETRIES = 2` (3 attempts). What is retried, and while the message holds what:
 
-| state of the message when the trigger fires | action |
-|---|---|
-| `message_start` + pings, or closed text/thinking only | retry (repeated commentary is possible, cosmetic, logged) |
-| ≥ 1 tool_use stopped with its arguments, none cut off | no retry: end `stop_reason: tool_use` for those calls — re-emitting could run a side-effecting Bash twice |
-| any tool_use started but cut off | no retry: SSE `error` (the cut-off rule above) |
-| retries exhausted | SSE `error`: `degenerate parallel tool wrapper after 3 attempts` / `no output for 300 s after 3 attempts` |
+| trigger | retried while | wait before the retry |
+|---|---|---|
+| degenerate wrapper, stall | no tool_use was started (repeated commentary is possible, cosmetic, logged) | none |
+| transient error event, dropped socket, body with no terminal event | no tool_use was started and no text is visible; closed thinking is allowed | 3 s, then 15 s, ended at once when the client leaves |
+
+A started tool_use is never followed by a retry: re-emitting could run a side-effecting Bash twice. A failure that is not retried, or that outlived its retries, takes the ending table of the previous section; the messages are `degenerate parallel tool wrapper after 3 attempts`, `no output for 300 s after 3 attempts`, `<code>: <message> (after 3 attempts)`. A turn that recovered is a success: `onApiError` does not fire, `leg_retries` counts it.
 
 Log: `[ResponsesTurn] <stall 150s|degenerate NB> — retry k/2`.
 
 **Why the parser layer, and nowhere else.** Not 7b: the status is already flushed. Not
 `FallbackHandler`: a model fault must never move a subscription user onto a metered hop. Not the
-transport. After the flush every failure ends with an SSE `error`; no status is invented, no
+transport. After the flush every failure ends by the ending table; no status is invented, no
 network-recovery hold starts, and the five auth sites are untouched.
 
 **Legs 2..n** come from `createLegIssuer` (`handlers/shared/responses-leg-issuer.ts`), built in
@@ -1087,8 +1091,7 @@ call arrived, `max_tokens` when text did, and otherwise an `api_error`, never an
 **Scope is every parser, deliberately.** openai-responses-sse, openai-sse, gemini-sse,
 ollama-jsonl, devin-connect and anthropic-sse all emit SSE `error` from their terminal failure path,
 so the contract reaches all of them: the non-streamed 200-with-partial-content was the
-inconsistent case, not the new one. The Responses parser's non-tool stream error (an inline text
-block, `end_turn`) emits no SSE `error` and still returns 200.
+inconsistent case, not the new one.
 
 **Why a marker.** A stream-failure answer is not a provider's verdict on the request and must never
 advance a routing chain. A status cannot hold it, because `isRetryableError` reads quota wording

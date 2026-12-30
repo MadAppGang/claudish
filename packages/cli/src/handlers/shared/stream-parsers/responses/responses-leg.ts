@@ -10,8 +10,9 @@
  * message lifecycle and tool block states belong to the turn and live on the
  * sink.
  *
- * Every leg closes the blocks it opened before it returns, so the driver
- * always starts the next leg, or writes the ending, from a clean slate. How
+ * Every leg closes the blocks it opened before it returns, except a tool call
+ * that was cut off, so the driver always starts the next leg, or writes the
+ * ending, from a clean slate. How
  * the MESSAGE ends is the driver's decision, never the leg's.
  *
  * The Responses API events handled:
@@ -31,6 +32,7 @@ import {
 import type { ResponsesItem } from "../../../../code-mode/types.js";
 import type { RawStreamTap } from "../../../../hooks/raw.js";
 import { getLogLevel, log } from "../../../../logger.js";
+import { readStreamError } from "../../stream-head-sniffer.js";
 import type { UsageCacheDetail } from "../../token-tracker.js";
 import { formatRawSseLogPayload } from "../openai-sse.js";
 import { sseDataPayload } from "../sse-line.js";
@@ -61,6 +63,15 @@ export interface Usage {
  */
 export const EXEC_DRAIN_MS = 10_000;
 
+/** The events that say the provider is done with the response. */
+const TERMINAL_EVENTS = new Set([
+  "response.completed",
+  "response.done",
+  "response.incomplete",
+  "response.failed",
+  "error",
+]);
+
 /** Why a `parallel` wrapper was judged degenerate. */
 export type DegenerateReason = "unparseable" | "shape" | "empty" | "incomplete";
 
@@ -89,11 +100,20 @@ export type LegOutcome =
       reason: DegenerateReason;
       usage?: Usage;
     }
-  | { kind: "api-error"; code: string; message: string; usage?: Usage }
   | {
+      kind: "api-error";
+      code: string;
+      message: string;
+      /** The same request can succeed on another attempt (`readStreamError`). */
+      transient: boolean;
+      /** The provider said it is out of capacity. */
+      overloaded: boolean;
+      usage?: Usage;
+    }
+  | {
+      /** The socket died, or the body ended before the response was finished. */
       kind: "stream-error";
       error: unknown;
-      openToolBlock: boolean;
       /** Code mode: the socket died while the exec input streamed (never a block, never run). */
       openExec?: boolean;
       usage?: Usage;
@@ -227,6 +247,8 @@ class ResponsesLeg {
   /** A degenerate wrapper held until the terminal event (`holdDegenerate`). */
   private heldDegenerate: { reason: DegenerateReason; bytes: number } | undefined;
   private cancelReader: (() => void) | undefined;
+  /** The provider finished the response: a terminal event or `[DONE]` was read. */
+  private sawTerminal = false;
 
   constructor(private readonly ctx: ResponsesLegContext) {}
 
@@ -312,7 +334,7 @@ class ResponsesLeg {
   async run(response: Response): Promise<LegOutcome> {
     const reader = response.body?.getReader();
     if (!reader) {
-      return { kind: "stream-error", error: new Error("No response body"), openToolBlock: false };
+      return { kind: "stream-error", error: new Error("No response body") };
     }
     const signal = this.sink.signal;
     const onAbort = () => {
@@ -360,30 +382,21 @@ class ResponsesLeg {
         buffer = lines.pop() || "";
 
         for (const line of lines) {
-          const data = sseDataPayload(line);
-          if (data === null || data === "[DONE]") continue;
-          // Raw capture, greppable into test data — same contract as
-          // [SSE:openai] / [SSE:anthropic] in the sibling parsers.
-          if (getLogLevel() === "debug") {
-            log(`[SSE:responses] ${formatRawSseLogPayload(data)}`);
-          }
-          // A malformed frame, or a handler or raw hook that throws on one
-          // event, costs that event only, never the turn.
-          let stop: Stop | undefined;
-          try {
-            const event = JSON.parse(data);
-            if (guard?.armed && isOutputBearingEvent(event?.type)) guard.disarm();
-            stop = await this.dispatch(event);
-          } catch (parseError) {
-            log(`[ResponsesSSE] Parse error: ${parseError}`);
-            continue;
-          }
+          const stop = await this.readLine(line, guard);
           if (stop) {
             this.closeAll();
             // Awaited: the next leg is never issued while this stream is open.
             await reader.cancel().catch(() => {});
             return stop.stop;
           }
+        }
+      }
+      // A last event with no newline after it is still an event.
+      if (!signal.aborted && stalledAfterMs === undefined) {
+        const stop = await this.readLine(buffer + decoder.decode(), guard);
+        if (stop) {
+          this.closeAll();
+          return stop.stop;
         }
       }
     } catch (error) {
@@ -398,18 +411,12 @@ class ResponsesLeg {
       // The wrapper was already judged; the drain only waited for usage.
       if (this.heldDegenerate) return this.endHeldDegenerate();
       log(`[ResponsesSSE] Stream error: ${error}`);
-      this.closeReasoning();
-      this.closeText();
-      // A tool block still open here had its argument JSON cut mid-object: the
-      // socket died between `output_item.added` and `output_item.done`. Its
-      // content_block_start is already on the wire, so how the turn ENDS decides
-      // what the client does with the fragment (see the driver).
-      const openToolBlock = this.openToolBlocks.size > 0;
-      this.closeTools();
+      // The provider had finished: only the closing of the socket went wrong.
+      if (this.sawTerminal) return this.endOfBody();
+      this.closeAll();
       return {
         kind: "stream-error",
         error,
-        openToolBlock,
         ...(this.heldExec ? { openExec: true } : {}),
         usage: this.usage,
       };
@@ -423,6 +430,33 @@ class ResponsesLeg {
     return stalled() ?? this.endOfBody();
   }
 
+  /**
+   * One line of the body. A malformed frame, or a handler or raw hook that
+   * throws on one event, costs that event only, never the turn.
+   */
+  private async readLine(line: string, guard: StallGuard | undefined): Promise<Stop | undefined> {
+    const data = sseDataPayload(line);
+    if (data === null) return undefined;
+    if (data === "[DONE]") {
+      this.sawTerminal = true;
+      return undefined;
+    }
+    // Raw capture, greppable into test data: the same contract as
+    // [SSE:openai] / [SSE:anthropic] in the sibling parsers.
+    if (getLogLevel() === "debug") {
+      log(`[SSE:responses] ${formatRawSseLogPayload(data)}`);
+    }
+    try {
+      const event = JSON.parse(data);
+      if (guard?.armed && isOutputBearingEvent(event?.type)) guard.disarm();
+      if (TERMINAL_EVENTS.has(event?.type)) this.sawTerminal = true;
+      return await this.dispatch(event);
+    } catch (parseError) {
+      log(`[ResponsesSSE] Parse error: ${parseError}`);
+      return undefined;
+    }
+  }
+
   /** The body ended without a stop: how the leg ended. */
   private endOfBody(): LegOutcome {
     if (this.heldDegenerate) return this.endHeldDegenerate();
@@ -434,7 +468,6 @@ class ResponsesLeg {
       return {
         kind: "stream-error",
         error: new Error("the stream ended inside the exec call"),
-        openToolBlock: false,
         openExec: true,
         usage: this.usage,
       };
@@ -449,6 +482,14 @@ class ResponsesLeg {
     }
 
     this.closeAll();
+    if (!this.sawTerminal) {
+      log("[ResponsesSSE] stream ended with no terminal event");
+      return {
+        kind: "stream-error",
+        error: new Error("the provider's stream ended before the response was finished"),
+        usage: this.usage,
+      };
+    }
     return {
       kind: "done",
       usage: this.usage,
@@ -507,11 +548,18 @@ class ResponsesLeg {
         return undefined;
       case "error":
       case "response.failed": {
-        const err = event.error || event.response?.error || {};
-        const message = err.message || event.message || "Unknown API error";
-        const code = err.code || event.code || "";
-        log(`[ResponsesSSE] API error: ${code} - ${message}`);
-        return { stop: { kind: "api-error", code, message, usage: this.usage } };
+        const { code, type, message, retryable } = readStreamError(event);
+        log(`[ResponsesSSE] API error: ${code || type} - ${message}`);
+        return {
+          stop: {
+            kind: "api-error",
+            code: code || type,
+            message,
+            transient: retryable,
+            overloaded: /overloaded|slow_down/.test(`${code} ${type}`),
+            usage: this.usage,
+          },
+        };
       }
       default:
         return undefined;
@@ -830,22 +878,16 @@ class ResponsesLeg {
     }
   }
 
-  private closeTools(): void {
-    for (const fnCall of this.openToolBlocks) {
-      // A call that never reached output_item.done (truncated or failed
-      // stream) has already streamed its fragments. What the client then DOES
-      // with malformed JSON is decided by how the turn ends: only an `error`
-      // event reliably stops Claude Code executing the fragment. The block
-      // stays not-ARGS-COMPLETE on the sink.
-      this.sink.stopToolBlock(fnCall.index);
-    }
-    this.openToolBlocks.clear();
-  }
-
+  /**
+   * The leg is over. A call that never reached `output_item.done` has already
+   * streamed its fragments, and gets no `content_block_stop`: Claude Code runs a
+   * stopped block, truncated JSON included, and drops an open one. The sink keeps
+   * it as an incomplete block.
+   */
   private closeAll(): void {
     this.closeReasoning();
     this.closeText();
-    this.closeTools();
+    this.openToolBlocks.clear();
   }
 }
 

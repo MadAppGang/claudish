@@ -121,3 +121,26 @@ describe("sniffResponsesStreamHead quota verdict", () => {
     // content delta as metadata that remains eligible for rotation.
   });
 });
+
+describe("sniffResponsesStreamHead: transient or terminal", () => {
+  const verdictOf = async (error: Record<string, unknown>) =>
+    (await sniffResponsesStreamHead(eventResponse({ type: "error", error }))).kind;
+
+  test("a server fault is retryable by its type or by an HTTP 5xx code", async () => {
+    expect(
+      await verdictOf({ type: "server_error", code: null, message: "An error occurred" })
+    ).toBe("retryable");
+    for (const code of ["bad_gateway", "gateway_timeout", "timeout", "503", 502, "http_529"]) {
+      expect(await verdictOf({ code, message: "x" })).toBe("retryable");
+    }
+  });
+
+  test("a billing or policy refusal is terminal whatever its message says", async () => {
+    for (const code of ["credit_balance_exhausted", "insufficient_quota", "cyber_policy"]) {
+      expect(await verdictOf({ type: "api_error", code, message: "please retry" })).toBe("clean");
+    }
+    expect(await verdictOf({ type: "invalid_request_error", message: "try again later" })).toBe(
+      "clean"
+    );
+  });
+});

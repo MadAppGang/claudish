@@ -257,7 +257,7 @@ describe("OpenAI Responses SSE stream error with a truncated tool call", () => {
     return (event.data.delta as { stop_reason?: string } | undefined)?.stop_reason;
   }
 
-  test("a tool call cut off mid-arguments ends the turn with an error event", async () => {
+  test("a tool call cut off mid-arguments after text stays unclosed and ends max_tokens", async () => {
     const parsedResponse = createResponsesStreamHandler(
       createMockContext(),
       truncatedToolCallResponse(),
@@ -265,43 +265,32 @@ describe("OpenAI Responses SSE stream error with a truncated tool call", () => {
     );
     const events = await parseClaudeSseStream(parsedResponse);
 
-    const errorEvent = events.find((event) => event.data.type === "error");
-    expect(errorEvent).toBeDefined();
-    expect((errorEvent?.data as { error?: { type?: string } }).error?.type).toBe("api_error");
+    expect(events.filter((event) => event.data.type === "error")).toEqual([]);
+    expect(events.map(stopReason).filter(Boolean)).toEqual(["max_tokens"]);
+    expect(extractText(events)).not.toBe("");
 
-    const endTurn = events.find(
-      (event) => event.data.type === "message_delta" && stopReason(event) === "end_turn"
-    );
-    expect(endTurn).toBeUndefined();
-
-    const toolStarts = events.filter(
-      (event) =>
-        event.data.type === "content_block_start" &&
-        (event.data as { content_block?: { type?: string } }).content_block?.type === "tool_use"
-    );
-    expect(toolStarts.length).toBeGreaterThan(0);
-
-    const startIndices = events
+    const blocks = events
       .filter((event) => event.data.type === "content_block_start")
-      .map((event) => (event.data as { index?: number }).index);
+      .map((event) => event.data as { index?: number; content_block?: { type?: string } });
+    expect(blocks.some((block) => block.content_block?.type === "tool_use")).toBe(true);
     const stopIndices = events
       .filter((event) => event.data.type === "content_block_stop")
       .map((event) => (event.data as { index?: number }).index);
-    for (const index of startIndices) {
-      expect(stopIndices.filter((stopIndex) => stopIndex === index)).toHaveLength(1);
+    // Claude Code runs a stopped block, truncated JSON included, and drops an open one.
+    for (const block of blocks) {
+      const stops = stopIndices.filter((index) => index === block.index);
+      expect(stops).toHaveLength(block.content_block?.type === "tool_use" ? 0 : 1);
     }
   });
 
-  test("a stream error with no tool call in flight keeps the inline text and end_turn", async () => {
+  test("a stream error with no tool call in flight keeps the partial text and ends max_tokens", async () => {
     const parsedResponse = createResponsesStreamHandler(createMockContext(), midTextResponse(), {
       modelName: "gpt-5.6-sol",
     });
     const events = await parseClaudeSseStream(parsedResponse);
 
-    const endTurn = events.find(
-      (event) => event.data.type === "message_delta" && stopReason(event) === "end_turn"
-    );
-    expect(endTurn).toBeDefined();
-    expect(extractText(events)).toContain("[Stream error:");
+    expect(events.map(stopReason).filter(Boolean)).toEqual(["max_tokens"]);
+    expect(extractText(events)).not.toBe("");
+    expect(extractText(events)).not.toContain("[Stream error:");
   });
 });

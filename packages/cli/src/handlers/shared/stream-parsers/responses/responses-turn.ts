@@ -12,23 +12,29 @@
  * About 1% of ChatGPT Codex turns end with a degenerate `parallel` wrapper
  * (parallel-wrapper.ts), usually after a 361-484 s keepalive-only stall. With
  * `retry.stall` armed (stall-guard.ts), a leg with no output item 150 s after
- * its headers is cut off too. When the caller passes `retry`, such a leg is retried
- * by issuing the same body again while the downstream message stays open; the
- * next leg continues at the next block index. A leg is issued only while no
- * tool_use has been emitted in this message:
+ * its headers is cut off too. A provider can also fail inside the 200 stream: an
+ * overload or server error event, a dropped socket, a body that stops with no
+ * terminal event. When the caller passes `retry`, such a leg is retried by
+ * issuing the same body again while the downstream message stays open; the next
+ * leg continues at the next block index:
  *
- *   | state of the message when the trigger fires        | action                    |
- *   |----------------------------------------------------|---------------------------|
- *   | message_start + pings, or closed text/thinking only | retry                     |
- *   | ≥ 1 tool_use stopped with its arguments, none cut   | no retry: end `tool_use`  |
- *   |   off (re-emitting could run a side-effecting Bash  |   for the stopped calls   |
- *   |   twice)                                            |                           |
- *   | any tool_use started but cut off                    | no retry: SSE `error`     |
- *   | retries exhausted                                   | SSE `error`               |
+ *   | trigger                     | retried while the message holds | wait        |
+ *   |-----------------------------|---------------------------------|-------------|
+ *   | degenerate wrapper, stall   | no tool_use                     | none        |
+ *   | transient error, cut stream | no tool_use and no visible text | 3 s, 15 s   |
+ *
+ * A started tool_use is never followed by a retry: re-emitting could run a
+ * side-effecting Bash twice.
+ *
+ * ── A BROKEN TURN ────────────────────────────────────────────────────────────
+ *
+ * A failure that is not retried, or that outlived its retries, ends by the one
+ * rule every parser shares (broken-ending.ts), and is reported through
+ * `onApiError` so the caller records the turn as failed.
  *
  * NOT done in 7b (the status is already flushed), NOT in FallbackHandler (a
  * model fault must never move a subscription user onto a metered hop), NOT in
- * the transport. After the flush every failure ends with an SSE `error`.
+ * the transport.
  *
  * ── CODE MODE (`openai-codex`, `codeMode` hooks present) ─────────────────────
  *
@@ -55,6 +61,7 @@ import { formatInBandApiError } from "../../../../in-band-api-error.js";
 import { log } from "../../../../logger.js";
 import type { LegResponse } from "../../responses-leg-issuer.js";
 import type { UsageCacheDetail } from "../../token-tracker.js";
+import { brokenEnding } from "../broken-ending.js";
 import type { ClaudeSseSink } from "./claude-sse-sink.js";
 import {
   type LegOutcome,
@@ -68,6 +75,13 @@ import { type StallClock, type StallPolicy, systemStallClock } from "./stall-gua
 export const MAX_LEG_RETRIES = 2;
 
 /**
+ * The wait before each retry of a transient failure: the head sniffer's first two
+ * waits. A stall or a degenerate wrapper is retried at once, because the provider
+ * was working and has capacity.
+ */
+const TRANSIENT_RETRY_DELAYS_MS = [3_000, 15_000];
+
+/**
  * Code mode: upstream legs one downstream message may use — continuations
  * after an exec that did not block AND retries. It also bounds the execs
  * answered inside one message, since each of those adds a leg. Reaching it
@@ -76,28 +90,72 @@ export const MAX_LEG_RETRIES = 2;
 export const MAX_LEGS_PER_TURN = 6;
 export const CODE_MODE_STOP_TEXT = `\n\n[claudish: stopped after ${MAX_LEGS_PER_TURN} upstream requests in one code-mode turn]`;
 
-type RetryDecision =
-  | { action: "finish" }
-  | { action: "retry" }
-  | { action: "end-tool-use" }
-  | { action: "stop-attempts" }
-  | { action: "error"; message: string };
+type RetryDecision = "finish" | "retry" | "stop-attempts";
+
+/** An outcome that leaves the message without the provider's own finish. */
+type BrokenOutcome = Extract<
+  LegOutcome,
+  { kind: "api-error" | "stream-error" | "degenerate-wrapper" | "stall" }
+>;
+
+/** What broke, for the caller's record (`code`, `detail`) and for the client (`message`). */
+interface TurnFailure {
+  code: string;
+  detail: string;
+  message: string;
+  type: "api_error" | "overloaded_error";
+}
 
 /** The next leg's response, or undefined when the turn has ended instead. */
 type NextLeg = { response: Response; headersAt: number } | undefined;
 
 /** The trigger in words, for the log line and the exhaustion error. */
-function triggerLabel(outcome: LegOutcome): string {
+function triggerLabel(outcome: BrokenOutcome): string {
   if (outcome.kind === "stall") return `stall ${Math.round(outcome.afterMs / 1000)}s`;
   if (outcome.kind === "degenerate-wrapper") return `degenerate ${outcome.bytes}B`;
-  return outcome.kind;
+  if (outcome.kind === "api-error") return `upstream ${outcome.code}`;
+  return `stream error (${outcome.error})`;
 }
 
-function exhaustedMessage(outcome: LegOutcome, attempts: number): string {
-  if (outcome.kind === "stall") {
-    return `no output for ${Math.round(outcome.afterMs / 1000)} s after ${attempts} attempts`;
+/** The outcomes another attempt can fix only after a wait. An exec call cut off is not one: Claude Code asks again. */
+function isTransientFailure(outcome: BrokenOutcome): boolean {
+  if (outcome.kind === "api-error") return outcome.transient;
+  return outcome.kind === "stream-error" && !outcome.openExec;
+}
+
+/** The model or its backend got stuck: another attempt is worth making at once. */
+function isModelFault(outcome: BrokenOutcome): boolean {
+  return outcome.kind === "degenerate-wrapper" || outcome.kind === "stall";
+}
+
+function failureOf(outcome: BrokenOutcome, attempts: number): TurnFailure {
+  const suffix = attempts > 1 ? ` after ${attempts} attempts` : "";
+  const failure = (code: string, message: string): TurnFailure => ({
+    code,
+    detail: message,
+    message: message + suffix,
+    type: "api_error",
+  });
+  switch (outcome.kind) {
+    case "stall":
+      return failure("stream_stalled", `no output for ${Math.round(outcome.afterMs / 1000)} s`);
+    case "degenerate-wrapper":
+      return failure(
+        "degenerate_tool_call",
+        attempts > 1
+          ? "degenerate parallel tool wrapper"
+          : `degenerate parallel tool wrapper (${outcome.reason}, ${outcome.bytes} bytes)`
+      );
+    case "stream-error":
+      return failure("stream_error", `Stream error: ${outcome.error}`);
+    case "api-error":
+      return {
+        code: outcome.code,
+        detail: outcome.message,
+        message: `${outcome.code}: ${outcome.message}${suffix && ` (${suffix.trim()})`}`,
+        type: outcome.overloaded ? "overloaded_error" : "api_error",
+      };
   }
-  return `degenerate parallel tool wrapper after ${attempts} attempts`;
 }
 
 function sum(values: number[]): number {
@@ -203,16 +261,10 @@ function apiErrorText(code: string, message: string, opts: ResponsesTurnOptions)
  * Anthropic's contract for a cut-off turn is stop_reason "max_tokens", which is
  * the honest label here.
  *
- * KNOWN GAP: "max_tokens" does not actually stop Claude Code executing the
- * partial block. Verified against 2.1.217 (passflow session, 2026-07-22, six
- * days after v7.12.7 shipped this): the client ran the truncated Write and
- * reported InputValidationError anyway. A mid-stream socket failure uses an
- * `error` event, which does stop it — but that is only safe there because a
- * dead socket is transient. max_output_tokens is deterministic, so an error
- * event would make the client retry a request that truncates again. Capping
- * the budget is the real fix and the codex backend rejects max_output_tokens
- * ("Unsupported parameter"), so the label stays honest and the execution stays
- * unprevented.
+ * The label alone does not stop Claude Code from running the partial call; the
+ * leg leaves that block without a `content_block_stop`, and Claude Code drops an
+ * open block. An `error` event would be wrong here: max_output_tokens is
+ * deterministic, so the client would retry a request that truncates again.
  */
 function stopReasonFor(incomplete: string | undefined, hasToolUse: boolean): string {
   if (incomplete) return incomplete === "content_filter" ? "refusal" : "max_tokens";
@@ -341,54 +393,30 @@ class ResponsesTurn {
   }
 
   /** A leg that did not end on an exec call: finish, retry, or end the message otherwise. */
-  private async afterLeg(outcome: LegOutcome): Promise<NextLeg> {
-    const decision = this.retryDecision(outcome);
-    if (decision.action === "finish") {
-      await this.finish(outcome);
+  private async afterLeg(outcome: Exclude<LegOutcome, { kind: "exec" }>): Promise<NextLeg> {
+    if (outcome.kind === "done") {
+      await this.finishDone(outcome);
       return undefined;
     }
-    if (decision.action === "end-tool-use") {
-      // The calls already stopped stand; the trigger's leg is dropped.
-      log(`[ResponsesTurn] ${triggerLabel(outcome)} after tool_use blocks — ending tool_use`);
-      this.recordTurn([]);
-      await this.finishCompleted("tool_use");
-      return undefined;
-    }
-    if (decision.action === "stop-attempts") {
-      await this.stopAttempts();
-      return undefined;
-    }
-    if (decision.action === "error") {
-      log(`[ResponsesTurn] ${decision.message} → error event`);
-      this.sink.endWithError(decision.message);
+    if (outcome.kind === "cancelled") {
       this.reportUsage();
       return undefined;
     }
-    return this.issueRetry(outcome);
+    const decision = this.retryDecision(outcome);
+    if (decision === "retry") return this.issueRetry(outcome);
+    if (decision === "stop-attempts") await this.stopAttempts();
+    else await this.finishBroken(outcome);
+    return undefined;
   }
 
-  private retryDecision(outcome: LegOutcome): RetryDecision {
-    if (outcome.kind !== "degenerate-wrapper" && outcome.kind !== "stall") {
-      return { action: "finish" };
-    }
+  private retryDecision(outcome: BrokenOutcome): RetryDecision {
     const retry = this.opts.retry;
-    if (!retry) return { action: "finish" };
-    if (this.sink.hasIncompleteToolBlock) {
-      // Never a tool_use finish over an incomplete block: the cut-off rule.
-      return {
-        action: "error",
-        message: `${triggerLabel(outcome)} with a tool call cut off`,
-      };
-    }
-    if (this.sink.hasCompletedToolBlock) return { action: "end-tool-use" };
-    const max = retry.maxLegRetries ?? MAX_LEG_RETRIES;
-    if (this.positionRetries >= max) {
-      return { action: "error", message: exhaustedMessage(outcome, this.positionRetries + 1) };
-    }
-    if (this.opts.codeMode && this.legUsages.length >= MAX_LEGS_PER_TURN) {
-      return { action: "stop-attempts" };
-    }
-    return { action: "retry" };
+    if (!retry || this.sink.hasToolUse) return "finish";
+    const transient = isTransientFailure(outcome);
+    if (transient ? this.sink.hasVisibleText : !isModelFault(outcome)) return "finish";
+    if (this.positionRetries >= (retry.maxLegRetries ?? MAX_LEG_RETRIES)) return "finish";
+    if (this.opts.codeMode && this.legUsages.length >= MAX_LEGS_PER_TURN) return "stop-attempts";
+    return "retry";
   }
 
   // ─── code mode ──────────────────────────────────────────────────────
@@ -549,7 +577,15 @@ class ResponsesTurn {
     }
     const leg = await retry.issueLeg(body, this.sink.signal);
     if (leg.kind === "ok") return { response: leg.response, headersAt: leg.headersAt };
-    if (leg.kind === "error") this.sink.endWithError(leg.message);
+    if (leg.kind === "error") {
+      await this.endBroken({
+        code: "retry_failed",
+        detail: leg.message,
+        message: leg.message,
+        type: "api_error",
+      });
+      return undefined;
+    }
     this.reportUsage();
     return undefined;
   }
@@ -574,96 +610,115 @@ class ResponsesTurn {
   }
 
   /** Re-send the current leg's body (the primary one until a code-mode continuation). */
-  private async issueRetry(outcome: LegOutcome): Promise<NextLeg> {
+  private async issueRetry(outcome: BrokenOutcome): Promise<NextLeg> {
     const retry = this.opts.retry;
     if (!retry) return undefined;
     this.legRetries++;
     this.positionRetries++;
     const max = retry.maxLegRetries ?? MAX_LEG_RETRIES;
-    log(`[ResponsesTurn] ${triggerLabel(outcome)} — retry ${this.positionRetries}/${max}`);
+    const delays = TRANSIENT_RETRY_DELAYS_MS;
+    const waitMs = isTransientFailure(outcome)
+      ? delays[Math.min(this.positionRetries, delays.length) - 1]
+      : 0;
+    log(
+      `[ResponsesTurn] ${triggerLabel(outcome)} — retry ${this.positionRetries}/${max}${waitMs ? ` in ${waitMs / 1000}s` : ""}`
+    );
+    if (waitMs > 0) await this.waitBeforeRetry(waitMs);
     return this.issue(this.currentBody);
   }
 
+  /** Wait on the stall guard's clock; a client that leaves ends the wait at once. */
+  private waitBeforeRetry(ms: number): Promise<void> {
+    const clock = this.opts.retry?.stallClock ?? systemStallClock;
+    const signal = this.sink.signal;
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clock.clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = clock.setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
   /**
-   * A completed turn: `message_delta` + `message_stop`, usage, then the raw
-   * `providerStreamEnd` hooks. Never a `tool_use` finish over a cut-off block (the cut-off rule),
-   * whichever path got here: an SSE `error` instead, so Claude Code runs none
-   * of the message's tools and retries.
+   * A completed turn. A `tool_use` finish over a call whose arguments never
+   * became whole is a broken turn, whichever path got here.
    */
   private async finishCompleted(stopReason: string): Promise<void> {
     if (stopReason === "tool_use" && this.sink.hasIncompleteToolBlock) {
-      log("[ResponsesTurn] tool_use finish over a cut-off tool block → error event");
-      this.sink.endWithError("a tool call was cut off mid-arguments");
-      this.reportUsage();
+      const message = "a tool call was cut off mid-arguments";
+      await this.endBroken({
+        code: "tool_call_cut_off",
+        detail: message,
+        message,
+        type: "api_error",
+      });
       return;
     }
+    await this.endMessage(stopReason);
+  }
+
+  /** `message_delta` + `message_stop`, usage, then the raw `providerStreamEnd` hooks. */
+  private async endMessage(stopReason: string): Promise<void> {
     this.sink.endMessage(stopReason, this.wireUsage);
     this.reportUsage();
     if (this.opts.raw) await this.opts.raw.streamEnd();
   }
 
-  private async finish(outcome: LegOutcome): Promise<void> {
-    switch (outcome.kind) {
-      case "done": {
-        const stopReason = stopReasonFor(outcome.incomplete, this.sink.hasToolUse);
-        if (outcome.incomplete) {
-          log(
-            `[ResponsesSSE] Truncated response (${outcome.incomplete}) → stop_reason=${stopReason}`
-          );
-        }
-        this.recordTurn(outcome.items ?? []);
-        await this.finishCompleted(stopReason);
-        return;
-      }
-      case "api-error":
-        // Signal the terminal error so the caller records this turn as a
-        // failure (the error rides an HTTP 200 stream, invisible to status).
-        this.opts.onApiError?.(outcome.code, outcome.message);
-        this.sink.endWithText(
-          apiErrorText(outcome.code, outcome.message, this.opts),
-          this.wireUsage
-        );
-        this.reportUsage();
-        return;
-      case "stream-error":
-        // A tool block that was open when the socket died had its argument JSON
-        // cut mid-object, and `end_turn` makes Claude Code run the tool on it:
-        //   InputValidationError: Write was called with input that could not
-        //   be parsed as JSON. You sent (first 200 of 9437 bytes): {"file_pa…
-        // `max_tokens` does not rescue it either (Claude Code 2.1.217 ran a
-        // max_tokens-terminated call anyway). Only an `error` event ends the
-        // message with no completed tool_use, and it is the honest report — the
-        // turn did fail. devin-connect ends a mid-stream fault the same way.
-        // With no tool call in flight the inline text keeps partial prose visible.
-        // Code mode: an exec cut mid-input is a tool call in flight too. It was
-        // never a block and never ran, so Claude Code's retry is safe — and
-        // `end_turn` would stop the agent where classic mode retries.
-        if (outcome.openToolBlock || outcome.openExec) {
-          log("[ResponsesSSE] tool arguments cut off mid-stream → error event");
-          this.sink.endWithError(`Stream error: ${outcome.error}`);
-        } else {
-          this.sink.endWithText(`\n\n[Stream error: ${outcome.error}]`, this.wireUsage);
-        }
-        this.reportUsage();
-        return;
-      case "degenerate-wrapper":
-        // Only reached without `retry`. Never shown to Claude Code: the error
-        // event makes it discard the message and retry the turn, and no tool_use
-        // of it runs.
-        log("[ResponsesSSE] degenerate parallel wrapper → error event");
-        this.sink.endWithError(
-          `degenerate parallel tool wrapper (${outcome.reason}, ${outcome.bytes} bytes)`
-        );
-        this.reportUsage();
-        return;
-      case "stall":
-        this.sink.endWithError(`no output for ${Math.round(outcome.afterMs / 1000)} s`);
-        this.reportUsage();
-        return;
-      case "cancelled":
-        this.reportUsage();
-        return;
+  private async finishDone(outcome: Extract<LegOutcome, { kind: "done" }>): Promise<void> {
+    const stopReason = stopReasonFor(outcome.incomplete, this.sink.hasToolUse);
+    if (outcome.incomplete) {
+      log(`[ResponsesSSE] Truncated response (${outcome.incomplete}) → stop_reason=${stopReason}`);
     }
+    this.recordTurn(outcome.items ?? []);
+    await this.finishCompleted(stopReason);
+  }
+
+  private async finishBroken(outcome: BrokenOutcome): Promise<void> {
+    if (outcome.kind === "api-error" && !outcome.transient) {
+      // Signal the terminal error so the caller records this turn as a
+      // failure (the error rides an HTTP 200 stream, invisible to status).
+      this.opts.onApiError?.(outcome.code, outcome.message);
+      this.sink.endWithText(apiErrorText(outcome.code, outcome.message, this.opts), this.wireUsage);
+      this.reportUsage();
+      return;
+    }
+    const failure = failureOf(outcome, this.positionRetries + 1);
+    if (outcome.kind === "stream-error" && outcome.openExec && !this.sink.hasToolUse) {
+      // Code mode: the exec call never became a block and never ran, so the
+      // message holds no trace of it. Claude Code's own retry asks for it again.
+      this.opts.onApiError?.(failure.code, failure.detail);
+      this.sink.endWithError(failure.message);
+      this.reportUsage();
+      return;
+    }
+    // Code mode: the calls that did complete stand, so their history does too.
+    if (this.sink.hasCompletedToolBlock) this.recordTurn([]);
+    await this.endBroken(failure);
+  }
+
+  /**
+   * End a message the provider did not finish, by what Claude Code already holds
+   * (broken-ending.ts). A tool block cut mid-arguments is already on the wire
+   * without its stop, and stays that way.
+   */
+  private async endBroken(failure: TurnFailure): Promise<void> {
+    const ending = brokenEnding({
+      errorType: failure.type,
+      completeToolCall: this.sink.hasCompletedToolBlock,
+      visibleText: this.sink.hasVisibleText,
+    });
+    log(`[ResponsesTurn] ${failure.message} → ${ending}`);
+    this.opts.onApiError?.(failure.code, failure.detail);
+    if (ending === "tool_use" || ending === "max_tokens") {
+      await this.endMessage(ending);
+      return;
+    }
+    this.sink.endWithError(failure.message, failure.type);
+    this.reportUsage();
   }
 }
 

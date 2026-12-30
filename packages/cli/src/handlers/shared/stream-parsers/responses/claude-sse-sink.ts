@@ -18,7 +18,7 @@ import { log } from "../../../../logger.js";
 import { redactForClient } from "../../../../redact.js";
 import { messageStartUsage } from "../message-start-usage.js";
 
-/** STARTED → ARGS-COMPLETE → STOPPED. A block stopped without ARGS-COMPLETE was cut off. */
+/** STARTED → ARGS-COMPLETE → STOPPED. A block that never got there was cut off, and stays open on the wire. */
 interface ToolBlockState {
   name: string;
   argsComplete: boolean;
@@ -71,9 +71,15 @@ export class ClaudeSseSink {
     return this.toolBlocks.size > 0;
   }
 
-  /** A tool block was started and either is still open or was stopped without its final arguments. */
+  /** A tool block was started and never got its final arguments. */
   get hasIncompleteToolBlock(): boolean {
     for (const t of this.toolBlocks.values()) if (!t.argsComplete) return true;
+    return false;
+  }
+
+  /** The message shows text to the user. Thinking is not text. */
+  get hasVisibleText(): boolean {
+    for (const text of this.texts.values()) if (text.trim() !== "") return true;
     return false;
   }
 
