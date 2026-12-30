@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { probeModelsUrl } from "./catalog-endpoints.js";
-import { catalogReadProvidersForRoute } from "./catalog-route-bindings.js";
+import { catalogReadProvidersForRoute, isUserEndpoint } from "./catalog-route-bindings.js";
 import { CATALOG_V3_ACCEPT, parseCatalogV3Envelope } from "./catalog-v3.js";
 import { isOptInWireId } from "./content-use.js";
 
@@ -212,13 +212,18 @@ async function fetchAndCacheProbeModels(): Promise<FetchOutcome> {
  * Null for a content-use opt-in wire id as well (`content-use.ts`): a probe is
  * a request claudish chooses to send, and it never opts the user's content in.
  * The caller then asks the endpoint's own list, which applies the same rule.
+ *
+ * Null for a user endpoint too: the map is keyed by name, and the pick under
+ * that name is another host's model.
  */
 export function getProbeModel(claudishSlug: string): string | null {
+  if (isUserEndpoint(claudishSlug)) return null;
   const value = readProbeModelsCache()?.providers[claudishSlug];
   return typeof value === "string" && value.length > 0 && !isOptInWireId(value) ? value : null;
 }
 
 export function getProbeUnavailability(claudishSlug: string): string | null {
+  if (isUserEndpoint(claudishSlug)) return null;
   return readProbeModelsCache()?.unavailable[claudishSlug] ?? null;
 }
 
