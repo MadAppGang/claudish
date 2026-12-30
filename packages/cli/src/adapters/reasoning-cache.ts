@@ -26,8 +26,18 @@
  * attach a signature to. The proxy process outlives the whole session, so we key
  * the items by the tool call they preceded and re-insert them on replay.
  *
+ * Who gets an item back: each entry names its origin, the provider name and the
+ * wire model id. An item with `encrypted_content` goes back only to the origin
+ * that made it, because only that host can read it; after a switch of provider
+ * or model, or a fallback hop, it is left out. An item without
+ * `encrypted_content` is plain text that any host can read, and a host that
+ * needs reasoning before a continued tool call must not lose it, so it goes to
+ * every origin.
+ *
  * The cache is best-effort: a miss simply reproduces the previous behaviour
- * (the model re-reasons), so a proxy restart degrades rather than breaks.
+ * (the model re-reasons), so a proxy restart degrades rather than breaks. A
+ * request whose encrypted items were left out has the same shape as one after a
+ * restart.
  */
 
 import { log } from "../logger.js";
@@ -61,8 +71,14 @@ interface ReplayRecord {
  */
 const MAX_ENTRIES = 500;
 
+/** The reasoning before one tool call, and who sent it (absent when the caller named nobody). */
+interface ReasoningEntry {
+  origin: string | undefined;
+  items: CachedReasoningItem[];
+}
+
 /** tool call id (as seen by the client) → reasoning items that preceded it */
-const cache = new Map<string, CachedReasoningItem[]>();
+const cache = new Map<string, ReasoningEntry>();
 
 /** tool call id (as seen by the client) → every item that preceded it, when one is a note */
 const records = new Map<string, ReplayRecord>();
@@ -83,14 +99,27 @@ function insertBounded<V>(map: Map<string, V>, key: string, value: V): void {
  * Associate reasoning items with the tool call they immediately preceded.
  * Called with the client-facing call id, which is what comes back on replay.
  */
-export function rememberReasoningForCall(callId: string, items: CachedReasoningItem[]): void {
+export function rememberReasoningForCall(
+  callId: string,
+  items: CachedReasoningItem[],
+  origin?: string
+): void {
   if (!callId || items.length === 0) return;
-  insertBounded(cache, callId, items);
+  insertBounded(cache, callId, { origin, items });
 }
 
-/** Reasoning items to replay immediately before this tool call, if any. */
-export function reasoningForCall(callId: string): CachedReasoningItem[] | undefined {
-  return cache.get(callId);
+/**
+ * Reasoning items to replay to `origin` immediately before this tool call, if
+ * any. Encrypted items from another origin are left out.
+ */
+export function reasoningForCall(
+  callId: string,
+  origin?: string
+): CachedReasoningItem[] | undefined {
+  const entry = cache.get(callId);
+  if (!entry || entry.origin === origin) return entry?.items;
+  const readable = entry.items.filter((item) => !item.encrypted_content);
+  return readable.length > 0 ? readable : undefined;
 }
 
 /**

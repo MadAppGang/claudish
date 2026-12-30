@@ -56,6 +56,7 @@ export class CodexAPIFormat extends BaseAPIFormat {
   /**
    * Who receives this body: provider name and wire model id. Notes recorded from
    * the same origin are replayed in place, with their phase. Unset ⇒ none are.
+   * Encrypted reasoning also goes only to the origin that made it.
    */
   replayOrigin?: string;
 
@@ -207,7 +208,8 @@ export class CodexAPIFormat extends BaseAPIFormat {
             // function outputs so the model continues its chain of thought
             // instead of re-deriving it (see reasoning-cache.ts for the measured
             // ~6x reduction in reasoning tokens).
-            const preceding = recorded?.get(toolCall.id) ?? reasoningForCall(toolCall.id);
+            const preceding =
+              recorded?.get(toolCall.id) ?? reasoningForCall(toolCall.id, this.replayOrigin);
             if (preceding?.length) result.push(...preceding);
 
             result.push({

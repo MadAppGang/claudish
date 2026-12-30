@@ -10,12 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { CodexAPIFormat } from "../adapters/codex-api-format.js";
+import { clearReasoningCache } from "../adapters/reasoning-cache.js";
 import { getCodeModeStores, resetCodeModeStores } from "../code-mode/stores.js";
 import { toolResultText } from "../code-mode/tool-results.js";
 import * as logger from "../logger.js";
 import { clearCodexModelsMemo } from "../providers/codex-models-discovery.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
+import { itemEvents, nextInput, readCapture, sseBody } from "../test-helpers/responses-replay.js";
 import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
 
 const readData = (path: string) =>
@@ -266,6 +268,23 @@ describe("code mode: content the wire has no type for", () => {
       expect(notSentLines(lines)[0]).toContain("thinking x1");
       expect(lines.filter((line) => line.includes("THINKING-MARK"))).toEqual([]);
     }
+  }, 20_000);
+});
+
+describe("code mode: a classic request after a script", () => {
+  test("the script's encrypted reasoning is replayed to the same origin and to no other", async () => {
+    clearReasoningCache();
+    const reasoning = itemEvents(
+      readCapture("muse-wonder-full-1.0-commentary-then-call.sse"),
+      "reasoning"
+    );
+    const { send } = conversation([sseBody(reasoning) + EXEC_TURN]);
+    const { reply } = await send([{ role: "user", content: "ask" }]);
+    const reasoningFor = (origin: string) =>
+      nextInput(reply.content, origin).filter((item) => item.type === "reasoning");
+    expect(reasoningFor(`openai-codex|${MODEL}`)).toHaveLength(1);
+    expect(reasoningFor("openai-codex|gpt-6.1-luna")).toEqual([]);
+    clearReasoningCache();
   }, 20_000);
 });
 

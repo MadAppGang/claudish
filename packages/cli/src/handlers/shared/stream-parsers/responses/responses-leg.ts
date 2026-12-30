@@ -148,8 +148,9 @@ export interface ResponsesLegContext {
    */
   codeMode?: boolean;
   /**
-   * Who sends this response: provider name and wire model id. The notes before a
-   * tool call are recorded under it for the next request. Absent ⇒ not recorded.
+   * Who sends this response: provider name and wire model id. The reasoning and
+   * the notes before a tool call are recorded under it for the next request.
+   * Absent ⇒ the notes are not recorded, and the reasoning names no origin.
    */
   replayOrigin?: string;
   /** The clock of the EXEC_DRAIN_MS drain; tests inject a fake one. Default wall clock. */
@@ -732,7 +733,7 @@ class ResponsesLeg {
     // Bind the reasoning that led to this call, keyed by the id the client
     // will echo back, so the next request can replay it.
     if (this.pendingReasoning.length > 0) {
-      rememberReasoningForCall(callId, this.pendingReasoning);
+      rememberReasoningForCall(callId, this.pendingReasoning, this.ctx.replayOrigin);
       this.pendingReasoning = [];
     }
     this.rememberItems(callId, this.takePendingItems());
@@ -878,7 +879,7 @@ class ResponsesLeg {
       this.sink.markToolArgsComplete(index);
       this.sink.stopToolBlock(index);
       if (k === 0 && held.reasoning.length > 0) {
-        rememberReasoningForCall(id, held.reasoning);
+        rememberReasoningForCall(id, held.reasoning, this.ctx.replayOrigin);
       }
       if (k === 0) this.rememberItems(id, held.items);
     });

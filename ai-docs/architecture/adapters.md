@@ -1246,6 +1246,17 @@ Claude Code gets the two notes as one text block). Item ids are not restored, an
 `call_` id: the call goes back under Claude Code's id. Code mode does not use these records; its
 turn records already keep the items in order.
 
+The cached reasoning of the older shape names its origin too. A reasoning item with
+`encrypted_content` goes back only to the origin that made it, since no other host can read it. After
+a switch of provider or model, or a fallback hop in a routing chain, that item is left out and the
+rest of the message is unchanged; a switch back replays it again. The body without it has the same
+shape as after a restart, when nothing is cached. A reasoning item without `encrypted_content`
+(plaintext `reasoning_text`, DeepSeek and DashScope) is replayed to every origin: any host can read
+it, and a host that refuses a continued tool call without reasoning must not lose it. Code mode
+records its reasoning under the same origin (`responses-leg.ts` for a function call,
+`code-mode/relay.ts` for a script's first nested call), so a classic request to that origin after a
+code-mode turn still gets it.
+
 ## Codex tool calls: zero-delta arguments, the `parallel` wrapper, retry within the turn
 
 `cx@` sessions (claudish provider `openai-codex`, the ChatGPT Codex backend) failed parallel tool

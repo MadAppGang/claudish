@@ -5,6 +5,7 @@ import {
   type ResponsesJson,
   claudeContentOf,
   itemEvents,
+  modelItems,
   nextInput,
   readCapture,
   terminalEvent,
@@ -47,22 +48,47 @@ function withNote(content: ClaudeBlock[], text: string): ClaudeBlock[] {
   return content.map((block) => (block.type === "text" ? { ...block, text } : block));
 }
 
+/** A plaintext reasoning item (no encrypted_content) before a captured tool call. */
+function plaintextReasoningThenCall(): ResponsesJson[] {
+  const dashscope = readCapture("dashscope-qwen3.8-max-0902-bare-data-lines.sse");
+  return [
+    ...itemEvents(dashscope, "reasoning"),
+    ...itemEvents(capture(), "function_call"),
+    terminalEvent(capture()),
+  ];
+}
+
 describe("a recorded note is replayed only to its origin and only unchanged", () => {
   beforeEach(clearReasoningCache);
   afterEach(clearReasoningCache);
 
-  test("a record from another provider is not used", async () => {
+  test("another provider gets the note without phase and no encrypted reasoning", async () => {
     const content = await claudeContentOf(capture(), ORIGIN);
-    expect(nextInput(content, "meta|muse-wonder-full-1.0")).toEqual(
-      plainInput(content, NOTE, [REASONING])
+    expect(nextInput(content, "meta|muse-wonder-full-1.0")).toEqual(plainInput(content, NOTE, []));
+  });
+
+  test("another model of the same provider gets no encrypted reasoning", async () => {
+    const content = await claudeContentOf(capture(), ORIGIN);
+    expect(nextInput(content, "meta-muse-code|muse-spark-1.3")).toEqual(
+      plainInput(content, NOTE, [])
     );
   });
 
-  test("a record from another model of the same provider is not used", async () => {
+  test("a body for another origin equals the body after a restart", async () => {
     const content = await claudeContentOf(capture(), ORIGIN);
-    expect(nextInput(content, "meta-muse-code|muse-spark-1.3")).toEqual(
-      plainInput(content, NOTE, [REASONING])
-    );
+    const elsewhere = nextInput(content, "meta|muse-wonder-full-1.0");
+    clearReasoningCache();
+    expect(elsewhere).toEqual(nextInput(content, ORIGIN));
+  });
+
+  test("plaintext reasoning goes to every origin, right before its call", async () => {
+    const content = await claudeContentOf(plaintextReasoningThenCall(), "qwen|qwen3.8-max");
+    for (const origin of ["qwen|qwen3.8-max", "deepseek|deepseek-flash"]) {
+      const items = modelItems(nextInput(content, origin));
+      expect(items.map((item) => item.type)).toEqual(["reasoning", "function_call"]);
+      expect(items[0].content[0].type).toBe("reasoning_text");
+      expect(items[0].content[0].text).toContain("Say hi in one word");
+    }
   });
 
   test("changed note text is sent first, as the client has it, without phase", async () => {

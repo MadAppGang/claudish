@@ -76,6 +76,11 @@ export interface CodeModeTurnContext {
    * text-only message answered (its anchor). Never a trailing system message.
    */
   previousMessage: ClaudeMessage | undefined;
+  /**
+   * Who sends this response: provider name and wire model id. A classic request
+   * gets the script's encrypted reasoning back only when it goes to the same one.
+   */
+  replayOrigin?: string;
   /** Test seam: the sandbox module. Default `loadQuickJSModule`. */
   loadModule?: () => Promise<QuickJSModuleLease | undefined>;
   /** Test seam: sandbox limits. */
@@ -235,7 +240,8 @@ class CodeModeTurn implements CodeModeTurnHooks {
     if (record.reasoningItems) {
       rememberReasoningForCall(
         blocks[0].id,
-        record.reasoningItems as unknown as CachedReasoningItem[]
+        record.reasoningItems as unknown as CachedReasoningItem[],
+        this.ctx.replayOrigin
       );
     }
     return { kind: "emit-tool-uses", blocks };

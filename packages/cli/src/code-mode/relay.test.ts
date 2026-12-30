@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Hono } from "hono";
+import { clearReasoningCache } from "../adapters/reasoning-cache.js";
 import { sseResponseToJson } from "../handlers/shared/collect-sse-message.js";
 import {
   createResponsesStreamHandler,
@@ -13,6 +14,13 @@ import { type HookDefinition, act } from "../hooks/public.js";
 import { HookRegistry } from "../hooks/registry.js";
 import { RequestHooks } from "../hooks/request-stage.js";
 import { applyResponseSeam } from "../hooks/response-seam.js";
+import {
+  itemEvents,
+  modelItems,
+  nextInput,
+  readCapture,
+  sseBody,
+} from "../test-helpers/responses-replay.js";
 import { accountKeyFromBinding, sessionKeyFor } from "./ids.js";
 import { createCodeModeTurnHooks } from "./relay.js";
 import { loadQuickJSModule, resetQuickJSLoaderForTests } from "./sandbox/quickjs-loader.js";
@@ -133,7 +141,7 @@ function toolUses(events: Event[]) {
     input: JSON.parse(json || "{}"),
   }));
 }
-async function hooks() {
+async function hooks(replayOrigin?: string) {
   const stores = { scripts: new ScriptStore({ now: () => 1000 }), turns: new TurnRecords() };
   storesToClear.push(stores);
   const module = await loadQuickJSModule();
@@ -148,6 +156,7 @@ async function hooks() {
     previousMessage: undefined,
     loadModule: async () => module,
     limits: { cpuMs: 100 },
+    replayOrigin,
   });
 }
 afterEach(() => {
@@ -181,6 +190,23 @@ describe("T4 code-mode relay through the public Responses handler", () => {
       input_tokens: 30678,
       output_tokens: 134,
     });
+  }, 20000);
+
+  test("a classic request after a script gets its encrypted reasoning only at the same origin", async () => {
+    clearReasoningCache();
+    const origin = "openai-codex|gpt-6.1-sol";
+    const reasoning = itemEvents(
+      readCapture("muse-wonder-full-1.0-commentary-then-call.sse"),
+      "reasoning"
+    );
+    // The captured exec turn with a captured reasoning item in front of its other items.
+    const body = wire([execFrames[0], ...frames(sseBody(reasoning)), ...execFrames.slice(1)]);
+    const events = await stream(upstream(body), await hooks(origin), { replayOrigin: origin });
+    const content = toolUses(events).map((use) => ({ type: "tool_use", ...use }));
+    const types = (to: string) => modelItems(nextInput(content, to)).map((item) => item.type);
+    expect(types(origin)).toEqual(["reasoning", "function_call", "function_call"]);
+    expect(types("openai-codex|gpt-6.1-luna")).toEqual(["function_call", "function_call"]);
+    clearReasoningCache();
   }, 20000);
 
   test("REQ-21 the captured answer turn keeps text and finishes without inventing tools", async () => {

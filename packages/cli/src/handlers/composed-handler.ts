@@ -4230,6 +4230,7 @@ export class ComposedHandler implements ModelHandler {
               // the message before a text-only answer (a trailing system
               // message would anchor the turn record where no render looks).
               previousMessage: conversationMessages(claudeRequest?.messages).at(-1),
+              replayOrigin: this.replayOrigin,
             })
           : undefined,
       };

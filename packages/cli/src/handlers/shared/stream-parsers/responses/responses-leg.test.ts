@@ -442,7 +442,7 @@ describe("the next request replays a response's items as the provider sent them"
     expect(items[1].phase).toBe("commentary");
   });
 
-  test("a response read in code mode is not recorded for a classic request", async () => {
+  test("a call read in code mode replays only its reasoning, and only to its origin", async () => {
     const response = translated(muse(), {
       replayOrigin: MUSE,
       codeMode: {
@@ -457,6 +457,22 @@ describe("the next request replays a response's items as the provider sent them"
     const items = modelItems(nextInput(content, MUSE));
     expect(types(items)).toEqual(["message", "reasoning", "function_call"]);
     expect("phase" in items[0]).toBe(false);
+    const elsewhere = modelItems(nextInput(content, "meta|muse-wonder-full-1.0"));
+    expect(types(elsewhere)).toEqual(["message", "function_call"]);
+  });
+
+  test("a parallel wrapper's encrypted reasoning goes back only to its origin", async () => {
+    const wrapper = readCapture("codex-parallel-valid-DERIVED.sse");
+    const events = [
+      ...itemEvents(muse(), "reasoning"),
+      ...itemEvents(wrapper, "function_call"),
+      terminalEvent(wrapper),
+    ];
+    const content = await claudeContentOf(events, "openai-codex|gpt-6.1-sol");
+    const reasoningFor = (origin: string) =>
+      nextInput(content, origin).filter((item) => item.type === "reasoning");
+    expect(reasoningFor("openai-codex|gpt-6.1-sol")).toHaveLength(1);
+    expect(reasoningFor("openai|gpt-6.1-sol")).toEqual([]);
   });
 
   test("a call id used again replays the later response's reasoning, not the earlier one's", async () => {

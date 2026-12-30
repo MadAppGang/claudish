@@ -58,6 +58,32 @@ describe("reasoning-cache", () => {
   });
 });
 
+describe("encrypted reasoning belongs to the origin that made it", () => {
+  const PLAINTEXT = {
+    type: "reasoning" as const,
+    content: [{ type: "reasoning_text", text: "The user wants the file." }],
+    summary: [],
+  };
+
+  test("only the same origin gets an encrypted item back", () => {
+    rememberReasoningForCall("toolu_call_1", [REAL_REASONING], "host-a|model");
+    expect(reasoningForCall("toolu_call_1", "host-a|model")).toEqual([REAL_REASONING]);
+    expect(reasoningForCall("toolu_call_1", "host-b|model")).toBeUndefined();
+    expect(reasoningForCall("toolu_call_1")).toBeUndefined();
+  });
+
+  test("an encrypted item with no origin is not sent to a named one", () => {
+    rememberReasoningForCall("toolu_call_1", [REAL_REASONING]);
+    expect(reasoningForCall("toolu_call_1", "host-a|model")).toBeUndefined();
+  });
+
+  test("another origin gets the plaintext items beside an encrypted one", () => {
+    rememberReasoningForCall("toolu_call_1", [REAL_REASONING, PLAINTEXT], "host-a|model");
+    expect(reasoningForCall("toolu_call_1", "host-b|model")).toEqual([PLAINTEXT]);
+    expect(reasoningForCall("toolu_call_1", "host-a|model")).toEqual([REAL_REASONING, PLAINTEXT]);
+  });
+});
+
 describe("CodexAPIFormat replays cached reasoning before its function_call", () => {
   const claudeRequest = {
     model: "gpt-5.6-sol",

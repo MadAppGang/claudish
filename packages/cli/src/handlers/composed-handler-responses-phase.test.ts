@@ -45,6 +45,14 @@ const muse = () =>
   new Response(sseBody(readCapture("muse-wonder-full-1.0-commentary-then-call.sse")), {
     headers: { "content-type": "text/event-stream" },
   });
+/** The same response from another host: its own call id and its own encrypted reasoning. */
+const other = () =>
+  new Response(
+    sseBody(readCapture("muse-wonder-full-1.0-commentary-then-call.sse"))
+      .replaceAll("ENCRYPTED_REASONING_PLACEHOLDER", "OTHER_ENCRYPTED_REASONING")
+      .replaceAll("call_01a2c588985477c389670265df23000e", "call_other"),
+    { headers: { "content-type": "text/event-stream" } }
+  );
 const forbidden = (what: string) => () => {
   throw new Error(`${what} is forbidden in this test`);
 };
@@ -213,6 +221,23 @@ async function send(handler: ModelHandler, messages: unknown[]): Promise<ClaudeB
   return (await collectSseMessage(response, MODEL)).content;
 }
 
+/** The encrypted reasoning a request carries. */
+function encryptedIn(input: ResponsesJson[]): unknown[] {
+  return input.flatMap((item) => (item.encrypted_content ? [item.encrypted_content] : []));
+}
+
+/** Every function_call is directly followed by the output that answers it. */
+function expectEveryCallAnswered(input: ResponsesJson[]): void {
+  const calls = input.filter((item) => item.type === "function_call");
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) {
+    expect(input[input.indexOf(call) + 1]).toMatchObject({
+      type: "function_call_output",
+      call_id: call.call_id,
+    });
+  }
+}
+
 const firstMessages = [{ role: "user", content: [{ type: "text", text: "Read the docs" }] }];
 
 test("muse@ gets its reasoning, commentary note and call back in the order it sent them", async () => {
@@ -234,7 +259,7 @@ test("muse@ gets its reasoning, commentary note and call back in the order it se
   ]);
 });
 
-test("another model of the same provider gets the note first and without its phase", async () => {
+test("another model of the same provider gets the note without phase and no encrypted reasoning", async () => {
   answers = [muse, muse];
   const first = museHandler();
   const second = museHandler("muse-spark-1.3");
@@ -244,11 +269,11 @@ test("another model of the same provider gets the note first and without its pha
 
   expect(requests.map((r) => r.body.model)).toEqual([MODEL, "muse-spark-1.3"]);
   const items = modelItems(requests[1].body.input);
-  expect(items.map((item) => item.type)).toEqual(["message", "reasoning", "function_call"]);
+  expect(items.map((item) => item.type)).toEqual(["message", "function_call"]);
   expect(items.filter((item) => "phase" in item)).toEqual([]);
 });
 
-test("a fallback from a host with phase to one without sends none", async () => {
+test("a fallback to another host sends it the note and the call, but no phase and no encrypted reasoning", async () => {
   const missing = () =>
     Response.json({ error: { message: "model not found", type: "not_found" } }, { status: 404 });
   answers = [muse, missing, muse];
@@ -261,7 +286,38 @@ test("a fallback from a host with phase to one without sends none", async () => 
   await send(handler, nextClaudeMessages(content));
 
   expect(requests.map((r) => r.path)).toEqual(["/muse", "/muse", "/other"]);
-  const items = modelItems(requests[2].body.input);
-  expect(items.map((item) => item.type)).toEqual(["message", "reasoning", "function_call"]);
+  // The host that refused was sent its own reasoning.
+  expect(encryptedIn(requests[1].body.input)).toEqual(["ENCRYPTED_REASONING_PLACEHOLDER"]);
+  const { input } = requests[2].body;
+  expect(JSON.stringify(input)).not.toContain("encrypted_content");
+  const items = modelItems(input);
+  expect(items.map((item) => item.type)).toEqual(["message", "function_call"]);
+  expect(items[0].content).toEqual([
+    { type: "output_text", text: "Now I will read 01-overview.md." },
+  ]);
   expect(items.filter((item) => "phase" in item)).toEqual([]);
+  expectEveryCallAnswered(input);
+});
+
+test("after a switch away and back each host gets only the reasoning it made", async () => {
+  answers = [muse, other, muse];
+  const first = museHandler();
+  const second = otherHandler();
+  open.push(first, second);
+  const afterFirst = nextClaudeMessages(await send(first, firstMessages));
+  const answer = await send(second, afterFirst);
+  await send(first, [...afterFirst, ...nextClaudeMessages(answer).slice(1)]);
+
+  expect(requests.map((r) => r.path)).toEqual(["/muse", "/other", "/muse"]);
+  expect(encryptedIn(requests[1].body.input)).toEqual([]);
+  const { input } = requests[2].body;
+  expect(modelItems(input).map((item) => [item.type, item.phase])).toEqual([
+    ["reasoning", undefined],
+    ["message", "commentary"],
+    ["function_call", undefined],
+    ["message", undefined],
+    ["function_call", undefined],
+  ]);
+  expect(encryptedIn(input)).toEqual(["ENCRYPTED_REASONING_PLACEHOLDER"]);
+  expectEveryCallAnswered(input);
 });
