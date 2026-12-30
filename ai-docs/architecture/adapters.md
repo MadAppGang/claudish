@@ -1259,14 +1259,15 @@ instead of asking again, and after finished thinking it asks only 3 times.
 ## A stream that stays open and sends no content (`stream-parsers/stream-stall.ts`)
 
 A provider can answer 200, send some text or none, and then only keepalives. claudish pings Claude
-Code while it waits, so nothing on either side ended such a turn. Each of the five parsers below now
-ends a stream that had no content for 300 s. `CLAUDISH_STREAM_STALL_MS` changes the limit, and `0`
-turns it off.
+Code while it waits, so nothing on either side ended such a turn. Each of the parsers below now ends a
+stream that had no content for 300 s. `CLAUDISH_STREAM_STALL_MS` changes the limit, and `0` turns it
+off.
 
-**The parser's input is watched, not its output.** The clock starts with the parser and again at each
-piece of content the parser decodes. Suppressed thinking, buffered tool arguments, hidden
-`reasoning_details` and a lone `thoughtSignature` show the client nothing while the provider works,
-so a limit on the output would cut healthy turns.
+**The parser's input is watched, not its output.** The clock starts with the parser (on the Responses
+wire with the first output, see below) and again at each piece of content the parser decodes.
+Suppressed thinking, buffered tool arguments, hidden `reasoning_details` and a lone
+`thoughtSignature` show the client nothing while the provider works, so a limit on the output would cut
+healthy turns.
 
 | Parser | Content | Not content |
 |---|---|---|
@@ -1275,6 +1276,7 @@ so a limit on the output would cut healthy turns.
 | `gemini-sse.ts` | any part of the first candidate | a chunk with no parts, usage |
 | `ollama-jsonl.ts` | a non-empty `content`, `thinking`, `tool_calls` or `images` in the message | an empty message |
 | `devin-connect.ts` | bytes in field 3 (text), 6 (tool call) or 9 (reasoning) | every other field: each frame carries ids and other metadata |
+| `responses/responses-leg.ts` | after the first output: a `*.delta` with a non-empty `delta`, and any other event with an `item` or `item_id` (item added or done, whole arguments, a hosted tool's steps) | an empty delta, `response.created`, `in_progress`, `keepalive`, `response.metadata` |
 
 Some of these fields the parser does not show (`refusal`, `function_call`, `images`, `audio`). They
 count because the provider is working.
@@ -1292,10 +1294,43 @@ close it), while an abort closes it on each of them. The watch stops as soon as 
 ended, so an end hook that takes longer than the limit cannot set it off.
 
 **Why 300 s.** Bun's `fetch` already ends a socket with no bytes at all after about 300 s (observed:
-304 s). A higher value therefore helps only a stream that still sends keepalives. There is no latency
-data for these providers, so the limit is that existing one and not a measured healthy maximum. A
-provider that thinks for more than 300 s and sends only keepalives meanwhile is cut: nothing in the
-stream tells it from a stall. On a metered route the retry is billed again.
+304 s). A higher value therefore helps only a stream that still sends keepalives. The Responses wire is
+the only one with latency data (below), so the limit is that existing one and not a measured healthy
+maximum. A provider that thinks for more than 300 s and sends only keepalives meanwhile is cut: nothing
+in the stream tells it from a stall. On a metered route the retry is billed again.
+
+**On the Responses wire** each leg has the limit from its first output-bearing event to its terminal
+event, or to its end without one. The clock does not run while a code-mode script runs or while a retry waits. A stalled leg is treated as a
+connection that dropped there (`stream-error`, "Retry within the turn"): with no visible text and no
+started tool call the leg is sent again after 3 s, then 15 s; otherwise the ending table decides. It is
+not the `stall` outcome of the guard before the first output, because that one is retried even when the
+user has text, which would repeat it. A whole `exec` call still runs. Each leg has an abort signal of its
+own, so closing a stalled leg's socket leaves the next leg's request alone.
+
+- *What restarts the clock* is wider than what starts it. A call's arguments can arrive only in
+  `function_call_arguments.done`, and a hosted tool reports its steps in events that are not deltas
+  (`response.web_search_call.searching`), so every event about an output item counts. An empty delta
+  carries nothing and does not count. The start stays the rule of the guard before the first output
+  (`isOutputBearingEvent`).
+- *After the terminal event* (`response.completed`, `.done`, `.incomplete` or `[DONE]`) the clock stops.
+  Events can still follow and are read: a later usage, `response.subscription_usage` for the raw hooks.
+  When the connection stays open, the leg stops reading after `EXEC_DRAIN_MS` (10 s) and ends normally
+  with its usage. This does not depend on the limit, so it also holds with `0` and for local models.
+- *Before the first output this limit does not run*, also where the guard of 150 s is off (`openai@`,
+  the `openai-codex` API key, custom endpoints): there is no data on the silence before the first output
+  there. That guard (`responses/stall-guard.ts`, `CLAUDISH_RESPONSES_STALL_MS`) and this limit are
+  independent, and `0` in one variable does not turn the other off.
+- *Measured:* Responses streams recorded in debug logs, 2,488 finished streams: 2,402 from GPT models
+  on Codex, efforts low to xhigh, and 86 from Muse at high and max. The longest wait between two events
+  that restart the clock, per stream:
+
+  | p50 | p90 | p99 | p99.9 | max |
+  |---|---|---|---|---|
+  | 4.0 s | 8.5 s | 21.4 s | 30.6 s | 32.0 s |
+
+  Every one of the longest waits is before or between reasoning summaries, and no stream was left without an
+  end. So 300 s is more than 9 times the longest healthy wait. Not measured: effort max on GPT models, and
+  other providers on this wire.
 
 **No limit for local models**, also when the variable is set: a local server can read a long prompt
 for minutes. Local is a builtin or runtime provider with `isLocal`, a model named by its web address
@@ -1304,11 +1339,11 @@ local-only host name (`isLocalNetworkAddress` in `connection-error.ts`). The add
 a custom endpoint has no field that declares it local. A user's own server at a public address
 cannot be recognised and gets the limit.
 
-**Not covered.** The Responses wire has its own guard, `responses/stall-guard.ts`, with its own
-limit, variable and retry. A request on the native passthrough (`native-handler.ts`) reaches none of
-the five parsers: that is the Claude subscription (a bare Claude name, `claude@`) and a top-level
-session on the Claude API (`anthropic@`, `a@`, `api@` as the main model). `anthropic@` as a tier, a
-chain hop or a pane child goes through `anthropic-sse.ts` and has the limit.
+**Not covered.** The wait before the first output on the Responses wire, as above. A request on the
+native passthrough (`native-handler.ts`) reaches none of these parsers: that is the Claude subscription
+(a bare Claude name, `claude@`) and a top-level session on the Claude API (`anthropic@`, `a@`, `api@`
+as the main model). `anthropic@` as a tier, a chain hop or a pane child goes through
+`anthropic-sse.ts` and has the limit.
 
 `composed-handler.ts` resolves the limit once per request; a caller that passes none gets none.
 
@@ -1464,7 +1499,7 @@ A degenerate leg is retried by re-sending the SAME body while the downstream mes
 | trigger | retried while | wait before the retry |
 |---|---|---|
 | degenerate wrapper, stall | no tool_use was started (repeated commentary is possible, cosmetic, logged) | none |
-| transient error event, dropped socket, body with no terminal event | no tool_use was started and no text is visible; closed thinking is allowed | 3 s, then 15 s, ended at once when the client leaves |
+| transient error event, dropped socket, body with no terminal event, no content for the limit after the first output | no tool_use was started and no text is visible; closed thinking is allowed | 3 s, then 15 s, ended at once when the client leaves |
 
 A started tool_use is never followed by a retry: re-emitting could run a side-effecting Bash twice. A failure that is not retried, or that outlived its retries, takes the ending table of the previous section; the messages are `degenerate parallel tool wrapper after 3 attempts`, `no output for 300 s after 3 attempts`, `<code>: <message> (after 3 attempts)`. A turn that recovered is a success: `onApiError` does not fire, `leg_retries` counts it.
 
@@ -1498,6 +1533,9 @@ stall scope (subscription) this is $0. StatsEvent `leg_retries` (absent when 0) 
 `eventToLogRecord` as `llm.leg_retries`.
 
 ### The stall guard (`stall-guard.ts`)
+
+It covers the wait before a leg's first output only. Silence after that has the limit of "A stream that
+stays open and sends no content".
 
 The leak's keepalive-only wait (361–484 s) is not bounded by `API_TIMEOUT_MS`, which does not bound
 a flushed, pinging stream (the leak ran 472 s). A leg with no output-bearing event

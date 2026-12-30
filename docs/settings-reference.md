@@ -183,7 +183,7 @@ The **control variables** steer claudish itself: `CLAUDISH_CONFIG`, `CLAUDISH_PA
 | `CLAUDISH_LOCAL_QUEUE_ENABLED` | Enable/disable local model request queue (`false` or `0` to disable) | `true` |
 | `CLAUDISH_LOCAL_MAX_PARALLEL` | Max concurrent local model requests (integer 1–8; values above 8 are capped) | `1` |
 | `CLAUDISH_QWEN_NO_THINK` | Prepend `/no_think` to system prompt for Qwen local models (set to `"1"`) | none |
-| `CLAUDISH_STREAM_STALL_MS` | How long, in milliseconds, a cloud provider's stream may go without sending content before claudish ends it. An answer with visible text ends as cut off. One with no text and no complete tool call ends with an error that Claude Code retries. `0` turns the limit off. It does not cover local models, OpenAI Responses streams (Codex), the Claude subscription, or a session started on the Claude API. See [environment variables](advanced/environment.md#claudish_stream_stall_ms) | `300000` |
+| `CLAUDISH_STREAM_STALL_MS` | How long, in milliseconds, a cloud provider's stream may go without sending content before claudish ends it. An answer with visible text ends as cut off. One with no text and no complete tool call ends with an error that Claude Code retries. `0` turns the limit off. On the OpenAI Responses API (Codex) it applies after the first output only. It does not cover local models, the Claude subscription, or a session started on the Claude API. See [environment variables](advanced/environment.md#claudish_stream_stall_ms) | `300000` |
 | `CLAUDISH_DISABLE_BUNDLED_LIST` | Set to `1` to turn off the bundled recommended list, so a bare model name with no catalog file is refused instead. See [No catalog available](#no-catalog-available) | none |
 
 #### No catalog available

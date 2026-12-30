@@ -150,6 +150,62 @@ test("the connection to the provider is closed", async () => {
   }
 }, 5_000);
 
+test("a Responses turn closes each stalled connection and the next request still goes out", async () => {
+  // The two waits before a retry (3 s and 15 s) end at once.
+  const withLimits = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) =>
+    withLimits(fn, ms === 3_000 || ms === 15_000 ? 0 : ms, ...(rest as []))) as typeof setTimeout;
+  const event = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+  const reasoning = event({
+    type: "response.output_item.added",
+    item: { type: "reasoning", id: "rs_1" },
+  });
+  const healthy =
+    event({ type: "response.output_text.delta", delta: "RECOVERED" }) +
+    event({ type: "response.completed", response: { usage: {} } });
+  const closed: number[] = [];
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch: () => {
+      const n = ++requests;
+      const headers = { "content-type": "text/event-stream" };
+      if (n === 3) return new Response(healthy, { headers });
+      const body = new ReadableStream({
+        start: (controller) => controller.enqueue(new TextEncoder().encode(reasoning)),
+        cancel: () => void closed.push(n),
+      });
+      return new Response(body, { headers });
+    },
+  });
+  const until = async (isTrue: () => boolean) => {
+    while (!isTrue()) await Bun.sleep(1);
+  };
+  try {
+    const { response, close } = await request(
+      "stall-cloud",
+      CLOUD,
+      "openai-responses-sse",
+      (init) => realFetch(server.url, init)
+    );
+    const answer = response.text();
+    for (const n of [1, 2]) {
+      await until(() => limits.length === n);
+      limits[n - 1]();
+      await until(() => closed.length === n);
+    }
+    expect(await answer).toContain("RECOVERED");
+    expect(await answer).not.toContain('"type":"error"');
+    expect(closed).toEqual([1, 2]);
+    expect(requests).toBe(3);
+    await close();
+  } finally {
+    server.stop(true);
+  }
+}, 10_000);
+
 test("a local server has no limit", async () => {
   registerRuntimeProvider({ name: "Stall-Box", isLocal: true } as never);
   for (const [name, endpoint] of [

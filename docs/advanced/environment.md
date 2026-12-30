@@ -198,7 +198,7 @@ Local models never have this limit: Ollama, LM Studio, vLLM, MLX, a model named 
 
 The limit covers the streams claudish translates or relays for a provider. It does not cover:
 
-- OpenAI Responses streams (Codex), which have a limit of their own.
+- The wait before the first output on the OpenAI Responses API (Codex, `openai@`, Responses custom endpoints). After the first output the limit applies there too, and claudish itself sends a request that has shown nothing up to twice more before Claude Code gets the error. Before it, only Codex on a ChatGPT subscription is limited by default, to 150 seconds, or 300 on the last of three attempts. For the others we have no data on how long a normal wait is. `CLAUDISH_RESPONSES_STALL_MS` changes this: a value above `0` (milliseconds) puts a first-output limit on every Responses route, `openai@` and custom endpoints included, with twice the value on the last attempt, and `0` turns it off everywhere. The two settings are independent: `0` in one does not turn the other off.
 - Claude models that claudish passes straight to Anthropic: the Claude subscription (a bare Claude name or `claude@`), and a session you start on the Claude API (`--model anthropic@…`, `a@…`, `api@…`). An `anthropic@` model used inside another session, for example in a fallback chain or for one model tier, does have the limit.
 
 ---

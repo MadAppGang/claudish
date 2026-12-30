@@ -25,6 +25,7 @@ import {
   type TurnBilledUsage,
   runResponsesTurn,
 } from "./responses/responses-turn.js";
+import type { StreamStall } from "./stream-stall.js";
 import { type ParserSource, cancelEndsUpstreamWork } from "./upstream-cancel.js";
 
 export type { ResponsesRetryOptions, TurnBilledUsage } from "./responses/responses-turn.js";
@@ -155,6 +156,8 @@ export function createResponsesStreamHandler(
      * the request adapter holds. Absent ⇒ notes are not recorded for replay.
      */
     replayOrigin?: string;
+    /** The limit on silence after a leg's first output; absent is no limit. */
+    streamStall?: StreamStall;
   }
 ): Response {
   if (!response.body) {
@@ -186,6 +189,7 @@ export function createResponsesStreamHandler(
         onTurnBilled: opts.onTurnBilled,
         codeMode: opts.codeMode,
         replayOrigin: opts.replayOrigin,
+        streamStall: opts.streamStall,
       });
     },
     // Downstream went away (client disconnect, abort, or timeout). The

@@ -39,6 +39,8 @@ import { readStreamError } from "../../stream-head-sniffer.js";
 import type { UsageCacheDetail } from "../../token-tracker.js";
 import { formatRawSseLogPayload } from "../openai-sse.js";
 import { sseDataPayload } from "../sse-line.js";
+import { StallWatch, type StreamStall, isFilled } from "../stream-stall.js";
+import type { UpstreamReaderSlot } from "../upstream-cancel.js";
 import type { ClaudeSseSink } from "./claude-sse-sink.js";
 import {
   type ParallelWrapperCall,
@@ -61,8 +63,9 @@ export interface Usage {
 }
 
 /**
- * How long a leg keeps reading after its exec call completed, for the
- * terminal event's usage (R1: it arrives milliseconds after the exec item).
+ * How long a leg keeps reading once its outcome is decided: after a whole exec call for the
+ * terminal event's usage (it arrives milliseconds later), after a terminal event for the
+ * end of the body.
  */
 export const EXEC_DRAIN_MS = 10_000;
 
@@ -142,6 +145,12 @@ export interface ResponsesLegContext {
    * output-bearing event arrived first. Absent or 0 ⇒ unarmed.
    */
   stall?: { thresholdMs: number; headersAt: number; clock?: StallClock };
+  /**
+   * The limit on silence AFTER this leg's first output, independent of `stall`; absent is
+   * no limit. A leg it ends is a dropped connection, not a `stall` outcome: that one is
+   * retried even when the user has text, which would repeat it.
+   */
+  streamStall?: StreamStall;
   /**
    * Code mode is on for this turn: a `custom_tool_call` named `exec` is held
    * (never a block) and ends the leg as an `exec` outcome. Off ⇒ such items are
@@ -229,6 +238,15 @@ function readUsage(raw: ResponsesEvent, prior?: Usage, keepPrior = false): Usage
   return usage;
 }
 
+/**
+ * Whether an event after the first output shows the provider at work: a delta that carries
+ * something, or any other event about an output item (whole arguments, a hosted tool's steps).
+ */
+function isProgress(event: ResponsesEvent): boolean {
+  if (String(event?.type).endsWith(".delta")) return isFilled(event.delta);
+  return isFilled(event?.item_id) || isFilled(event?.item);
+}
+
 class ResponsesLeg {
   private textIdx = -1;
   private reasoningIdx = -1;
@@ -268,6 +286,8 @@ class ResponsesLeg {
   /** A degenerate wrapper held until the terminal event (`holdDegenerate`). */
   private heldDegenerate: { reason: DegenerateReason; bytes: number } | undefined;
   private cancelReader: (() => void) | undefined;
+  /** Runs from the first output-bearing event to the terminal event or the end of the leg. */
+  private silence: StallWatch | undefined;
   /** The provider finished the response: a terminal event or `[DONE]` was read. */
   private sawTerminal = false;
 
@@ -289,15 +309,22 @@ class ResponsesLeg {
   }
 
   /**
-   * The leg's outcome is decided (a whole exec call, a degenerate wrapper):
-   * keep reading only for the terminal event's usage, at most EXEC_DRAIN_MS.
+   * The leg's outcome is decided (a whole exec call, a degenerate wrapper, a terminal
+   * event): keep reading only for the usage and for trailing events, at most EXEC_DRAIN_MS.
    */
   private startDrain(what: string): void {
     if (this.drainTimer !== undefined) return;
     this.drainTimer = this.drainClock.setTimeout(() => {
-      log(`[ResponsesSSE] no terminal event ${EXEC_DRAIN_MS} ms after the ${what}; using it`);
+      log(`[ResponsesSSE] stream still open ${EXEC_DRAIN_MS} ms after the ${what}; ending the leg`);
       this.cancelReader?.();
     }, EXEC_DRAIN_MS);
+  }
+
+  /** The provider finished the response: silence is no stall now, and the socket may stay open. */
+  private onTerminal(): void {
+    this.sawTerminal = true;
+    this.silence?.stop();
+    this.startDrain("terminal event");
   }
 
   /**
@@ -397,6 +424,8 @@ class ResponsesLeg {
     try {
       while (true) {
         const { done, value } = await reader.read();
+        // A cancelled reader answers `done`; the catch below treats it as a dropped socket.
+        if (done && this.silence?.message) throw new Error(this.silence.message);
         if (done) break;
         this.sink.touch();
 
@@ -405,7 +434,7 @@ class ResponsesLeg {
         buffer = lines.pop() || "";
 
         for (const line of lines) {
-          const stop = await this.readLine(line, guard);
+          const stop = await this.readLine(line, reader, guard);
           if (stop) {
             this.closeAll();
             // Awaited: the next leg is never issued while this stream is open.
@@ -416,7 +445,7 @@ class ResponsesLeg {
       }
       // A last event with no newline after it is still an event.
       if (!signal.aborted && stalledAfterMs === undefined) {
-        const stop = await this.readLine(buffer + decoder.decode(), guard);
+        const stop = await this.readLine(buffer + decoder.decode(), reader, guard);
         if (stop) {
           this.closeAll();
           return stop.stop;
@@ -439,12 +468,13 @@ class ResponsesLeg {
       this.closeAll();
       return {
         kind: "stream-error",
-        error,
+        error: this.silence?.message ?? error,
         ...(this.heldExec ? { openExec: true } : {}),
         usage: this.usage,
       };
     } finally {
       guard?.disarm();
+      this.silence?.stop();
       signal.removeEventListener("abort", onAbort);
       if (this.drainTimer !== undefined) this.drainClock.clearTimeout(this.drainTimer);
     }
@@ -457,11 +487,15 @@ class ResponsesLeg {
    * One line of the body. A malformed frame, or a handler or raw hook that
    * throws on one event, costs that event only, never the turn.
    */
-  private async readLine(line: string, guard: StallGuard | undefined): Promise<Stop | undefined> {
+  private async readLine(
+    line: string,
+    reader: UpstreamReaderSlot["reader"],
+    guard: StallGuard | undefined
+  ): Promise<Stop | undefined> {
     const data = sseDataPayload(line);
     if (data === null) return undefined;
     if (data === "[DONE]") {
-      this.sawTerminal = true;
+      this.onTerminal();
       return undefined;
     }
     // Raw capture, greppable into test data: the same contract as
@@ -471,7 +505,13 @@ class ResponsesLeg {
     }
     try {
       const event = JSON.parse(data);
-      if (guard?.armed && isOutputBearingEvent(event?.type)) guard.disarm();
+      const isOutput = isOutputBearingEvent(event?.type);
+      if (isOutput) guard?.disarm();
+      if (this.silence) {
+        if (isProgress(event)) this.silence.content();
+      } else if (isOutput && !this.sawTerminal) {
+        this.silence = new StallWatch(this.ctx.streamStall, { reader });
+      }
       return await this.dispatch(event);
     } catch (parseError) {
       log(`[ResponsesSSE] Parse error: ${parseError}`);
@@ -530,7 +570,7 @@ class ResponsesLeg {
     // committed object, and every read below is of it. The Responses API has
     // no `delta` object of its own, so the event stands in for both.
     const event = this.ctx.raw ? this.ctx.raw.chunk(parsed, (e: ResponsesEvent) => e) : parsed;
-    if (TERMINAL_EVENTS.has(event?.type)) this.sawTerminal = true;
+    if (TERMINAL_EVENTS.has(event?.type)) this.onTerminal();
     if (getLogLevel() === "debug" && event.type) {
       log(`[ResponsesSSE] Event: ${event.type}`);
     }

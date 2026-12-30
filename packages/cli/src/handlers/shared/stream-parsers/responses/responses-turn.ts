@@ -23,6 +23,8 @@
  *   | degenerate wrapper, stall   | no tool_use                     | none        |
  *   | transient error, cut stream | no tool_use and no visible text | 3 s, 15 s   |
  *
+ * Silence after a leg's first output (`streamStall`) counts as a cut stream.
+ *
  * A started tool_use is never followed by a retry: re-emitting could run a
  * side-effecting Bash twice.
  *
@@ -106,7 +108,7 @@ interface TurnFailure {
 }
 
 /** The next leg's response, or undefined when the turn has ended instead. */
-type NextLeg = { response: Response; headersAt: number } | undefined;
+type NextLeg = { response: Response; headersAt: number; release: () => void } | undefined;
 
 /** The trigger in words, for the log line and the exhaustion error. */
 function triggerLabel(outcome: BrokenOutcome): string {
@@ -133,6 +135,7 @@ function failureOf(
   opts: ResponsesTurnOptions
 ): TurnFailure {
   const suffix = attempts > 1 ? ` after ${attempts} attempts` : "";
+  const inBrackets = suffix && ` (${suffix.trim()})`;
   const failure = (code: string, message: string): TurnFailure => ({
     code,
     detail: message,
@@ -150,7 +153,10 @@ function failureOf(
           : `degenerate parallel tool wrapper (${outcome.reason}, ${outcome.bytes} bytes)`
       );
     case "stream-error":
-      return failure("stream_error", `Stream error: ${outcome.error}`);
+      return {
+        ...failure("stream_error", `Stream error: ${outcome.error}`),
+        message: `Stream error: ${outcome.error}${inBrackets}`,
+      };
     case "api-error":
       if (!outcome.transient) {
         return {
@@ -163,7 +169,7 @@ function failureOf(
       return {
         code: outcome.code,
         detail: outcome.message,
-        message: withCode(outcome.code, outcome.message) + (suffix && ` (${suffix.trim()})`),
+        message: withCode(outcome.code, outcome.message) + inBrackets,
         type: outcome.overloaded ? "overloaded_error" : "api_error",
       };
   }
@@ -363,6 +369,7 @@ class ResponsesTurn {
   async run(firstResponse: Response): Promise<void> {
     try {
       let response = firstResponse;
+      let release = this.opts.streamStall?.release;
       let headersAt =
         this.opts.retry?.firstHeadersAt ?? (this.opts.retry?.stallClock ?? systemStallClock).now();
       while (true) {
@@ -370,6 +377,7 @@ class ResponsesTurn {
           ...this.opts,
           sink: this.sink,
           stall: this.stallFor(headersAt),
+          streamStall: this.opts.streamStall && { ...this.opts.streamStall, release },
           codeMode: this.opts.codeMode !== undefined,
           // The drain runs on the stall guard's clock, so one fake clock drives both.
           drainClock: this.opts.retry?.stallClock,
@@ -380,6 +388,7 @@ class ResponsesTurn {
         if (!next) return;
         response = next.response;
         headersAt = next.headersAt;
+        release = next.release;
       }
     } catch (error) {
       this.failTurn(error);
@@ -589,8 +598,16 @@ class ResponsesTurn {
       this.reportUsage();
       return undefined;
     }
-    const leg = await retry.issueLeg(body, this.sink.signal);
-    if (leg.kind === "ok") return { response: leg.response, headersAt: leg.headersAt };
+    // This leg's own: a stall that closes its connection leaves the next leg's alone.
+    const stalled = new AbortController();
+    const leg = await retry.issueLeg(body, AbortSignal.any([this.sink.signal, stalled.signal]));
+    if (leg.kind === "ok") {
+      return {
+        response: leg.response,
+        headersAt: leg.headersAt,
+        release: () => stalled.abort(),
+      };
+    }
     if (leg.kind === "error") {
       await this.endBroken({
         code: "retry_failed",

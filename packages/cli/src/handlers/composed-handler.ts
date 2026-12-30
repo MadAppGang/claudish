@@ -2713,7 +2713,7 @@ export class ComposedHandler implements ModelHandler {
     addSigningSecrets(c, transportSecrets(binding));
     const deadlineAt = state.deadlineAt;
     let activeEndpoint = endpoint;
-    /** Fired only when the answer's stream had no content for its limit. */
+    /** Fired only when this answer's stream had no content for its limit; a retry leg has its own. */
     const streamStalled = new AbortController();
     let activeHeaders = headers;
     const pooledAccount = (): AccountRef | undefined => {
@@ -4760,7 +4760,7 @@ export class ComposedHandler implements ModelHandler {
     restoreToolName?: (name: string) => string,
     /** Undoes this request's tool-argument alias on the same call. */
     restoreToolArguments?: (wireName: string, args: unknown) => unknown,
-    /** The limit on a stream without content. A Responses turn has its own (`responsesTurn`). */
+    /** The limit on a stream without content; a Responses leg has it after its first output. */
     stall?: StreamStall
   ): Response {
     // Local mutable copy so we can null it out after firing (prevents double-firing)
@@ -4889,6 +4889,7 @@ export class ComposedHandler implements ModelHandler {
           onTurnBilled: onBilled,
           codeMode: responsesTurn?.codeMode,
           replayOrigin: this.replayOrigin,
+          streamStall: stall,
         });
 
       case "anthropic-sse":
