@@ -1,4 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  identifyAgyBinary,
+  saveAgyClientVersion,
+} from "./auth/antigravity-client-version-store.js";
 import { _resetAgyClientVersion } from "./auth/antigravity-client-version.js";
 import {
   type AgyRefreshOutcome,
@@ -405,6 +412,48 @@ describe("subscription models raw command output", () => {
       }
     );
   }
+
+  test.skipIf(process.platform !== "darwin")(
+    "S3-stored: sends the stored version of an unchanged agy and names why the read failed",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudish-models-agy-"));
+      try {
+        const agy = join(dir, "agy");
+        const file = join(dir, "version.json");
+        writeFileSync(agy, "an unchanged agy");
+        const binary = identifyAgyBinary(agy);
+        if (!binary) throw new Error("The temporary agy could not be identified");
+        saveAgyClientVersion(file, { version: "1.6.5", build: "1021519450", binary });
+        const harness = makeHarness();
+        harness.tokenDeps.readAgyVersion = () => ({ kind: "timeout" });
+        harness.tokenDeps.agyVersionStore = { file: () => file, locateAgy: () => agy };
+        const requests = installFetch();
+
+        const exit = await subscriptionModelsCommand(VALID_ARGS, harness.deps);
+
+        expect(exit).toBe(0);
+        expectEnvelope(harness, {
+          ...baseEnvelope(),
+          ...answeredFields(),
+          clientVersion: "1.6.5",
+          clientVersionSource: "agy",
+          body: newCaptureText,
+        });
+        expect(requests).toHaveLength(2);
+        for (const request of requests) {
+          expect(request.headers.get("User-Agent")).toStartWith("antigravity/cli/1.6.5 ");
+        }
+        expectStderr(
+          harness,
+          "",
+          "[claudish] [Antigravity] agy --version timed out after 5 s; " +
+            "using version 1.6.5 from the last good read.\n"
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   test.skipIf(process.platform !== "darwin")(
     "S4: reports a requested refresh and sends the reminted token",

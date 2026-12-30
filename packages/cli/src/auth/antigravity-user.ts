@@ -15,7 +15,12 @@
 
 import { log } from "../logger.js";
 import { antigravityFetch } from "../providers/transport/antigravity-fetch.js";
-import { getAgyClientBuild, getAgyClientVersion } from "./antigravity-client-version.js";
+import {
+  AGY_FALLBACK_CLIENT_VERSION,
+  getAgyClientBuild,
+  getAgyClientVersion,
+  isAgyClientVersionConfirmed,
+} from "./antigravity-client-version.js";
 import { antigravityAccountCalls, sendAntigravitySideCalls } from "./antigravity-side-calls.js";
 import {
   currentAntigravityTokenLineage,
@@ -96,10 +101,10 @@ function makeTerminalSetupError(message: string): Error {
   return err;
 }
 
-/** A floor for when agy cannot be read — not a pinned target; the version comes from agy. */
-const AGY_FALLBACK_CLIENT_VERSION = "1.1.9";
-
-/** Where the presented client version came from: agy's own, or the floor. */
+/**
+ * "agy": the installed agy's version. "fallback": not confirmed as such, either
+ * an earlier agy's stored version or the floor.
+ */
 export type AntigravityClientVersionSource = "agy" | "fallback";
 
 /** The client version this process presents, and which source it came from. */
@@ -109,20 +114,21 @@ export interface AntigravityClientVersion {
 }
 
 /**
- * The client version this process presents: agy's own, else the floor.
+ * The client version this process presents: the one read from agy, else the one
+ * an earlier process stored, else the floor.
  *
- * `source: "fallback"` is not cosmetic: the 1.1.9 floor hides every
- * `gemini-4-argon-*` id from `fetchAvailableModels`, so a reader of that answer
- * must be told it was asked with the floor.
+ * `source: "fallback"` is not cosmetic: a version older than the installed agy's
+ * hides newer models from `fetchAvailableModels` (the 1.1.9 floor hides every
+ * `gemini-4-argon-*` id), so a reader of that answer must be told.
  */
 export function resolveAntigravityClientVersion(): AntigravityClientVersion {
   const agy = getAgyClientVersion();
   return agy
-    ? { version: agy, source: "agy" }
+    ? { version: agy, source: isAgyClientVersionConfirmed() ? "agy" : "fallback" }
     : { version: AGY_FALLBACK_CLIENT_VERSION, source: "fallback" };
 }
 
-/** The client version this process presents: agy's own, else the floor. */
+/** The client version this process presents. */
 function antigravityClientVersion(): string {
   return resolveAntigravityClientVersion().version;
 }

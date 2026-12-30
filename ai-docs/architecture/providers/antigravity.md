@@ -130,7 +130,7 @@ models old enough to predate every version claudish ever sent.
 **The version is read from agy, once per auth session.** agy auto-updates, and
 claudish already depends on it for the token, so the installed agy's version is
 the one value that cannot drift. `auth/antigravity-token.ts` runs `agy --version`
-(prints `1.3.5`, 0.04 s) whenever `getValidAntigravityAccessToken` or
+(prints `1.3.5`) whenever `getValidAntigravityAccessToken` or
 `forceRefreshAntigravityToken` hands out an access token that differs from the
 one the last read was made for — a new token means agy just ran, which is when it
 may have updated. Same token → the cached value, at the cost of a string compare.
@@ -139,8 +139,41 @@ reads it.
 
 - **A failed read keeps the previous good version.** It never demotes a session to
   the floor, and it is not retried until the token changes.
-- **`1.1.9` remains only as a floor** for when agy cannot be read at all (not
-  installed, broken). It is not a target; nothing ever pins to it again.
+- **The last good version outlives the process.** After a good read,
+  `auth/antigravity-client-version-store.ts` keeps `{version, build, binary}` in
+  `~/.claudish/antigravity-client-version.json`; `binary` is agy's real path, size
+  and mtime. It is written only when something changed, and only when the binary is
+  the same before and after the read: a self-update in between would store the old
+  version under the new binary. A failed write is a log line and nothing more. A version
+  that the loader would reject is not written.
+- **The stored version is used only when the read failed and this process holds no
+  version.** With the same binary and a stored build it is the installed agy's
+  version, so the source is `"agy"`. In every other case it is still sent, since it
+  is newer than the floor in practice, but the source is `"fallback"`: the installed
+  agy may be newer, and a list asked for with an old version must not pass as
+  complete.
+- **A wrapper script never confirms a stored version.** If `agy` on PATH is a
+  wrapper, its file stays the same while the real agy updates, so an unchanged file
+  proves nothing. The build tells the two apart: only the agy binary carries the
+  `changelist <n> with baseline` stamp, so a wrapper's version is stored with
+  `build: null` and is reported as `"fallback"`. A binary whose stamp could not be
+  read is treated the same way. For the same reason agy is always asked first:
+  skipping the read for an unchanged file would pin a wrapper's version.
+- **A version already in memory keeps its source.** When a later read fails in a
+  long-lived process, the version and its source both stay: one read from agy is still
+  reported as `"agy"`, even if agy was updated since. The store is not consulted.
+- **A failed read prints one stderr line** with its cause and the version used
+  instead, for example `[Antigravity] agy --version timed out after 5 s; using
+  version 1.6.5 from the last good read.` The causes: not found, timed out, exited
+  with a code, stopped by a signal, printed no version, could not be started. It
+  never repeats agy's output or an error message. When the version is the floor, the
+  line says that newer models are missing from the list.
+- **The read is slow on a loaded Mac.** `agy --version` takes 0.04 s on an idle Mac
+  and took 1.0 to 4.85 s on a loaded one, close to its 5 s limit. The limit is not
+  raised: the read blocks the event loop, and a refresh (12 s) plus a read already
+  exceeds the 15 s deadline of the TUI probe.
+- **`1.1.9` remains only as a floor** for when agy cannot be read and no earlier
+  version is stored. It is not a target; nothing ever pins to it again.
 - **The served-models cache is keyed to the version.** `getServedAntigravityModels`
   drops a cache fetched under another version, because that answer is a different
   dynamic models catalog, not a stale copy of the same one.
@@ -373,7 +406,7 @@ tokenRefreshed, httpStatus?, failure?, body?
 |---|---|
 | `provider` | the provider was determined: every exit except a usage error and the `index.ts` catch |
 | `tokenRefreshed` | always. True when this run asked agy to refresh, even if that refresh failed |
-| `clientVersion`, `clientVersionSource` | a valid token was obtained. The value is the version in the User-Agent actually sent. `"fallback"` means the 1.1.9 floor, which hides every `gemini-4-argon-*` id |
+| `clientVersion`, `clientVersionSource` | a valid token was obtained. The value is the version in the User-Agent actually sent. `"agy"` means the installed agy's version. `"fallback"` means a version not confirmed as that: a stored one whose agy binary has changed, cannot be read or has no build stamp (a wrapper script), or the 1.1.9 floor, which hides every `gemini-4-argon-*` id. Newer models may be missing from the list |
 | `sourceUrl` | `fetchAvailableModels` was attempted. It is `antigravityHost()` (honours `AICODE_ENDPOINT_URL`) with any userinfo stripped |
 | `fetchedAt`, `httpStatus` | `fetchAvailableModels` answered with a status |
 | `body` | success only. A STRING: the 2xx response text exactly as `res.text()` read it, byte for byte, untrimmed |
@@ -457,7 +490,8 @@ synchronous read, which has no deadline. This is accepted and recorded as risk R
 `locateAgyBinary()` runs `which agy`, then `~/.local/bin/agy`. launchd's default PATH has no
 Homebrew prefix. An `agy` installed only under `/opt/homebrew/bin` is therefore invisible to a
 LaunchAgent, with two effects:
-- the version reads as `clientVersionSource: "fallback"`;
+- the version read fails, so `clientVersionSource` is `"fallback"`, with the last stored version or
+  the 1.1.9 floor, and stderr says that agy was not found;
 - an expired token fails as `agy_missing`.
 
 **The plist must set PATH** to include the directory `agy` lives in.
@@ -478,7 +512,8 @@ LaunchAgent, with two effects:
   body-free `internal`/`secret_guard` line instead.
 - `log()` writes only to files, and only after `initLogger`, which this command never calls. The
   project-id log lines in `antigravity-user.ts` therefore go nowhere.
-- stderr carries only fixed lines.
+- stderr carries only fixed lines. The line for a failed `agy --version` adds an exit code and a
+  version, both checked: a number, and digits with dots.
 
 The write is awaited before `process.exit`. Measured: an unawaited `process.stdout.write` of the
 200 KB line followed by `process.exit` reaches a pipe as exactly 65,536 bytes, 3 runs of 3. Awaiting
@@ -539,7 +574,7 @@ Differences:
 | Field | Present when |
 |---|---|
 | `model` | the argv parsed: the `--model` value, sent unchanged |
-| `clientVersion`, `clientVersionSource` | a valid token was obtained, as in the model-list schema (so also on a `load_code_assist_*` failure). Once `generateContent` was attempted, the version that request presented |
+| `clientVersion`, `clientVersionSource` | a valid token was obtained, with the meanings of the model-list schema: `"fallback"` is a version not confirmed as the installed agy's (present also on a `load_code_assist_*` failure). Once `generateContent` was attempted, the version that request presented |
 | `sourceUrl` | `generateContent` was attempted: `<host>/v1internal:generateContent`, userinfo stripped |
 | `fetchedAt`, `httpStatus` | `generateContent` answered |
 | `body` | it answered, 2xx OR NOT, within the cap. The response text as read, apart from redaction. A non-2xx answer is exit 0 with its body: the vendor's error is evidence |
