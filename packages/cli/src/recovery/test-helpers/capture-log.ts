@@ -7,58 +7,71 @@
  * test FILES, which has broken this suite's e2e files before. So the capture
  * goes through the logger's own debug-log path instead of replacing it.
  *
- * `noLogs: true` is deliberate: it suppresses the ALWAYS-ON log, which lives in
- * `~/.claudish/logs`. A test must not write to the user's real home. The debug
- * log lands in `<cwd>/logs`, which is gitignored, and is deleted on stop.
+ * The debug log is opened in write-through mode: each line is in the file before
+ * `log()` returns, so a read needs no wait, and a line that is absent from
+ * `capturedLines()` was not logged. The logger's buffered mode cannot promise
+ * that: its appends are asynchronous and land whenever the disk allows.
  *
- * ─── WHY THERE IS A MARKER, WHICH LOOKS LIKE OVER-ENGINEERING AND IS NOT ───
+ * `capturedLines()` throws when it cannot tell what was logged: no capture is
+ * running, the logger no longer writes to the capture file, or the file or its
+ * marker is gone. An empty answer there would satisfy every "must not contain"
+ * assertion without having checked anything.
  *
- * `logger.log()` is ASYNCHRONOUSLY BUFFERED. It pushes onto a module-level
- * `logBuffer` and a 100 ms interval writes that buffer to whatever
- * `logFilePath` holds **at flush time** — not at push time:
+ * Opening the debug log alone leaves the ALWAYS-ON log, which lives in
+ * `~/.claudish/logs`, as it was. A captured line must not reach the user's home,
+ * and the logger has no call that closes an open always-on log, so
+ * `startLogCapture()` refuses to start beside one. The debug log lands in
+ * `<cwd>/logs`, which is gitignored, and is deleted on stop.
  *
- *     function flushLogBuffer() {
- *       if (!logFilePath || logBuffer.length === 0) return;   // ← early return
- *       appendFile(logFilePath, logBuffer.join(""), …);       //   KEEPS the buffer
- *     }
+ * ─── WHY THERE IS A MARKER ───
  *
- * So lines pushed while capture file A was installed, but not yet flushed when
- * `stopLogCapture()` set `logFilePath` to null, are NOT discarded: they sit in
- * the buffer and are appended to capture file B the moment the next test
- * installs one. A whole test file's trailing log lines can therefore surface
- * inside the NEXT file's capture — which is exactly what happened: the C-17
- * "exactly one episode id" assertion passed alone and saw two ids when
- * `composed-handler-recovery.test.ts` ran before it in the same process.
+ * A test that used the logger's buffered mode can leave lines in the module-level
+ * `logBuffer`: a flush with no log path set keeps the buffer. The first line
+ * logged after a capture starts flushes that buffer into the capture file, so an
+ * earlier test file's trailing lines would read as this test's own.
  *
- * That is a property of the production logger, not a bug this helper
- * introduced, and it is not worth changing the logger for. The fix here is to
- * stamp a unique marker through the SAME buffer at capture start and read only
- * what follows it: the buffer is FIFO, so anything stale was pushed earlier and
- * lands ahead of the marker.
+ * The marker is that first line. The buffer is FIFO, so everything stale lands
+ * ahead of the marker, and only what follows it is returned.
  */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { getLogFilePath, initLogger, log } from "../../logger.js";
+import {
+  getAlwaysOnLogPath,
+  getLogFilePath,
+  initLogger,
+  initWriteThroughDebugLog,
+  log,
+} from "../../logger.js";
 
 let capturePath: string | null = null;
 let marker = "";
 
 export function startLogCapture(): void {
-  initLogger(true, "debug", true);
+  const alwaysOn = getAlwaysOnLogPath();
+  if (alwaysOn) {
+    throw new Error(`startLogCapture: an always-on log is open (${alwaysOn})`);
+  }
+  initWriteThroughDebugLog("debug");
   capturePath = getLogFilePath();
   marker = `[CaptureMarker] ${randomUUID()}`;
-  // Through `log()`, so it enters the same FIFO buffer the stale lines are in.
+  // Through `log()`, so it follows the stale lines out of the same FIFO buffer.
   log(marker);
 }
 
-/** Everything written since `startLogCapture`. Waits out the 100 ms flush. */
+/** Everything logged since `startLogCapture`. Throws when the capture cannot be read. */
 export async function capturedLines(): Promise<string[]> {
-  await new Promise((r) => setTimeout(r, 250));
-  if (!capturePath || !existsSync(capturePath)) return [];
+  if (!capturePath) throw new Error("capturedLines: no log capture is running");
+  if (!existsSync(capturePath)) {
+    throw new Error(`capturedLines: the capture file is missing (${capturePath})`);
+  }
+  if (getLogFilePath() !== capturePath) {
+    throw new Error(`capturedLines: the logger no longer writes to ${capturePath}`);
+  }
   const all = readFileSync(capturePath, "utf-8").split("\n").filter(Boolean);
   const at = all.findLastIndex((l) => l.includes(marker));
-  return at >= 0 ? all.slice(at + 1) : all;
+  if (at < 0) throw new Error(`capturedLines: the start marker is not in ${capturePath}`);
+  return all.slice(at + 1);
 }
 
 /** Lines carrying `[Recovery]`, with the ISO timestamp prefix left intact. */
@@ -70,12 +83,13 @@ export function stopLogCapture(): void {
   const path = capturePath;
   capturePath = null;
   marker = "";
+  // Turns write-through and the debug log off, and clears a flush timer an earlier test left.
   initLogger(false, "info", true);
   if (path) {
     try {
       rmSync(path, { force: true });
     } catch {
-      // A pending async append can hold it briefly; the directory is gitignored.
+      // A file that cannot be removed fails no test: its directory is gitignored.
     }
   }
 }
