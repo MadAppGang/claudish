@@ -95,6 +95,27 @@ function contextFor(req: Request): { c: Context; captured: { status?: number; bo
   return { c, captured };
 }
 
+/**
+ * The log line of failed attempt `n`, or "" when `request` settled, or 4 s went by, without one.
+ * The ladder logs it and starts the next wait in the same turn of the event loop, so once this
+ * returns a line the request is parked. No fixed delay promises that on a loaded machine.
+ */
+async function failureOfAttempt(request: Promise<unknown>, n: number): Promise<string> {
+  let settled = false;
+  const settle = () => {
+    settled = true;
+  };
+  request.then(settle, settle);
+  const giveUpAt = performance.now() + 4_000;
+  for (;;) {
+    // Read before the log, so a line written just before the end is not missed.
+    const ended = settled || performance.now() > giveUpAt;
+    const line = (await capturedRecoveryLines()).find((l) => l.includes(`attempt ${n} failed`));
+    if (line || ended) return line ?? "";
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // C-9
 // ───────────────────────────────────────────────────────────────────────────
@@ -116,7 +137,7 @@ describe("C-9 — a client disconnect stops the retry loop within a second", () 
 
     // Let the first attempt fail and the ladder park on its 5 s first rung,
     // then go away — the shape of Claude Code being killed mid-outage.
-    await new Promise((r) => setTimeout(r, 120));
+    await failureOfAttempt(p, 1);
     expect(episodeCount()).toBe(1);
 
     const abortedAt = performance.now();
@@ -293,7 +314,7 @@ describe("shouldSkipTier1 — three gates, and no loopback carve-out", () => {
     const { c } = contextFor(req);
 
     const p = handler.handle(c, PAYLOAD);
-    await new Promise((r) => setTimeout(r, 120));
+    await failureOfAttempt(p, 1);
 
     // 127.0.0.1, refused, recovery UI OFF — and still held.
     expect(episodeCount()).toBe(1);
@@ -362,30 +383,11 @@ describe("every ladder attempt gets a FRESH transport init", () => {
       signal: ac.signal,
     });
     const { c } = contextFor(req);
-    let settled = false;
-    const p = handler.handle(c, PAYLOAD).then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      }
-    );
-    /** The log line of a failed attempt, or "" when the request ended without one. */
-    const failureOfAttempt = async (n: number): Promise<string> => {
-      const giveUpAt = performance.now() + 4_000;
-      for (;;) {
-        // Read before the log, so a line written just before the end is not missed.
-        const ended = settled || performance.now() > giveUpAt;
-        const line = (await capturedRecoveryLines()).find((l) => l.includes(`attempt ${n} failed`));
-        if (line || ended) return line ?? "";
-        await new Promise((r) => setTimeout(r, 5));
-      }
-    };
+    const p = handler.handle(c, PAYLOAD);
 
     // Attempt 1 is refused by the socket while its signal is live, and the
     // ladder parks on its 5 s rung.
-    expect(await failureOfAttempt(1)).toMatch(
+    expect(await failureOfAttempt(p, 1)).toMatch(
       /attempt 1 failed: (?:ConnectionRefused|ECONNREFUSED) \(/
     );
     expect(episodeCount()).toBe(1);
@@ -396,7 +398,7 @@ describe("every ladder attempt gets a FRESH transport init", () => {
 
     // Fire the rung. Attempt 2 runs here.
     await clock.advance(5_000);
-    const attempt2 = await failureOfAttempt(2);
+    const attempt2 = await failureOfAttempt(p, 2);
 
     // THE ASSERTION. A refused connection (`ConnectionRefused` in Bun 1.3.10,
     // `ECONNREFUSED` in Bun 1.5.0) is the runtime saying it reached the network
@@ -417,7 +419,7 @@ describe("every ladder attempt gets a FRESH transport init", () => {
     expect(sentSignals[1]?.aborted).toBe(true);
 
     ac.abort(new DOMException("done", "AbortError"));
-    await p;
+    await p.catch(() => {});
   });
 });
 
