@@ -30,13 +30,15 @@
  *     Code derives the transcript directory from the cwd, so a profile `cd` would move
  *     the transcript out of the place the server reads it from.
  *
- * The markers come only from the parent claudish that spawned the pane, through the
- * spawn environment (`buildPaneEnv`). Nothing in the working directory can set them:
- * Bun's env-file autoload is off on every launch path, `launch-guard.ts` drops them
- * when a launch left it on, and claudish's own `.env` load never sets them
- * (`launch-env.ts`). That is what lets `isPaneChild` read a plain variable.
+ * The markers are set by the parent claudish that spawned the pane, through the spawn
+ * environment (`buildPaneEnv`). No env file in the working directory can set them: Bun's
+ * env-file autoload is off on every launch path, `launch-guard.ts` drops them when a launch
+ * left it on, and claudish's own `.env` load never sets them (`launch-env.ts`). A project's
+ * Claude Code settings can set the plain markers, but not the snapshot:
+ * `project-config-guard.ts` stops claudish when `CLAUDISH_PANE_ENV` came from there, so no
+ * project chooses the environment applied here.
  *
- * This module is imported by the CLI entry (`index.ts`) right after `launch-guard.ts`,
+ * This module is imported by the CLI entry (`index.ts`) right after those two guards,
  * before `.env` loading and before any module that reads the environment at import
  * time. Its one side effect is `bootstrapPaneChild()` at the bottom, which is a no-op
  * outside the pane child.

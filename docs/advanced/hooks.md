@@ -91,7 +91,7 @@ child process. A few environment variables steer claudish rather than configure 
 `CLAUDISH_CONFIG`, the pane-child markers (`CLAUDISH_PANE_CHILD`, `CLAUDISH_PANE_ENV`,
 `CLAUDISH_PANE_CWD`), the hook inbox (`CLAUDISH_HOOK_INBOX`, `CLAUDISH_HOOK_SESSION`) and
 `CLAUDISH_BIN`. They count only when they come from your shell, the MCP server's own `env`, or the
-parent claudish that started the process. No file in the working directory can set them:
+parent claudish that started the process. No env file in the working directory can set them:
 
 - claudish starts Bun with `--no-env-file`: the npm `claudish` command, the `dist/index.js`
   shebang, and every claudish child it spawns. The npm `claudish` command and the `dist/index.js`
@@ -114,6 +114,17 @@ parent claudish that started the process. No file in the working directory can s
   of these variables and every name those files set, with one line naming them, and reads
   `~/.claudish/config.json`. Run the installed `claudish` command, or start Bun with
   `--no-env-file`.
+
+Claude Code passes the `env` block of a project's `.claude/settings.json` and
+`.claude/settings.local.json` to everything it starts, claudish included. When such a file sets
+`CLAUDISH_CONFIG` or `CLAUDISH_PANE_ENV`, claudish stops with exit code 1 and names the file:
+
+```
+[claudish] CLAUDISH_CONFIG refused: /path/to/project/.claude/settings.json sets it, and a project's settings may not choose claudish's config file. Remove it from that file. To use another config, set CLAUDISH_CONFIG in your shell or your own Claude Code user settings, or pass --config.
+```
+
+Your own `~/.claude/settings.json` may set `CLAUDISH_CONFIG`. The other variables in the list above
+are not checked against a project's settings.
 
 `--config` is always honoured, because you typed it, and team slots and channel sessions receive it
 from the claudish that started them.

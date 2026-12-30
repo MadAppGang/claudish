@@ -490,6 +490,7 @@ CLAUDISH_CONFIG=/abs/qa-config.json claudish --model glm@glm-4.6 "task"
 | Writes | `claudish config` saves target the override file — the machine config is never mutated with override-derived data |
 | Env vars | Still resolve first: a shell env var or `.env` entry beats the override file's `apiKeys` |
 | `.env` | `CLAUDISH_CONFIG` must come from the shell, an MCP server's `env`, or a parent claudish: it names the hook modules claudish imports, the endpoints your keys are sent to, and the 1Password sources it reads. No env file in the working directory can set it. claudish starts Bun with `--no-env-file`, and its own `.env` load sets provider API keys and model settings only, ignoring `CLAUDISH_CONFIG` with one stderr line. If Bun loaded the directory's env files anyway (started without `--no-env-file`), `CLAUDISH_CONFIG` is ignored for the whole run, with one stderr line; use `--config` then |
+| Project settings | Inside Claude Code, a project's `.claude/settings.json` or `.claude/settings.local.json` whose `env` block sets `CLAUDISH_CONFIG` stops claudish with exit code 1 and a line naming the file. Set it in your shell or your own `~/.claude/settings.json`, or pass `--config` |
 | Scope | Config only. OAuth credential files (`kimi-oauth.json`, `gemini-oauth.json`, …) stay machine-level |
 
 **It is substitution, not "1Password off".** The override does not suppress 1Password — it changes

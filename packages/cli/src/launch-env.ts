@@ -11,6 +11,11 @@
  *   shell, an MCP host's `env`, or the parent claudish that spawned it — and NEVER
  *   from an env file in the working directory.
  *
+ * Inside Claude Code the real environment also holds the `env` block of the project's
+ * settings files, which no check here can see. `project-config-guard.ts` stops claudish when
+ * such a block chose the config file, directly or through the pane snapshot. The other
+ * control variables are not checked against those files.
+ *
  * The working directory is often a checkout the user has not reviewed, and Claude
  * Code starts the claudish MCP server there before its folder-trust dialog. Two
  * loaders read env files from it, and each is closed at its source:

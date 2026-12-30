@@ -12,7 +12,11 @@ import { resolveProvider } from "./accounts-cli/capabilities.js";
 import { isAccountVerbInvocation } from "./accounts-cli/grammar.js";
 import { droppedAtLaunch } from "./launch-guard.js";
 
-// SECOND: in an MCP pane child it restores the server's exact environment and cwd at
+// SECOND: stops claudish when a project's Claude Code settings chose its config file. Before
+// the pane child below, whose snapshot variable can carry that choice.
+import "./project-config-guard.js";
+
+// THIRD: in an MCP pane child it restores the server's exact environment and cwd at
 // import time — before `.env` loading and before any module below reads the
 // environment while it is being evaluated. A no-op everywhere else.
 import {
@@ -318,8 +322,9 @@ async function applyOpImport(): Promise<void> {
 // env→config chain, so it can carry literal provider keys directly.
 async function applyConfigOverride(): Promise<void> {
   const { planConfigOverride, setConfigFileOverride } = await import("./config-override.js");
-  // CLAUDISH_CONFIG here is the real environment's: no env file in the working
-  // directory can set it (launch-guard.ts and loadDotenvText above).
+  // CLAUDISH_CONFIG here is the user's or a parent claudish's: no env file in the working
+  // directory can set it (launch-guard.ts and loadDotenvText above), and a value from a
+  // project's Claude Code settings has already stopped the launch (project-config-guard.ts).
   const plan = planConfigOverride(process.argv.slice(2), process.env, {
     resolve,
     exists: existsSync,

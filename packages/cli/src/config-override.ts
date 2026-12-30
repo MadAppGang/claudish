@@ -133,8 +133,9 @@ export function planConfigOverride(
     }
     path = flag.value;
   } else {
-    // Trusted as the real environment's: no env file in the working directory can
-    // set a control variable (launch-env.ts).
+    // The user's own choice: no env file in the working directory can set a control
+    // variable (launch-env.ts), and a value a project's Claude Code settings set has
+    // already stopped the launch (project-config-guard.ts).
     path = env.CLAUDISH_CONFIG || undefined;
   }
   if (!path) return { kind: "none" };
@@ -147,6 +148,11 @@ export function planConfigOverride(
   const rest = argv.slice();
   if (flag) rest.splice(flag.dropAt, flag.dropCount);
   return { kind: "apply", path: resolved, argv: rest, fromFlag: flag !== null };
+}
+
+/** True when argv carries `--config` in either spelling, which wins over `CLAUDISH_CONFIG`. */
+export function hasConfigFlag(argv: string[]): boolean {
+  return scanConfigFlag(argv) !== null;
 }
 
 /** Where `--config` sits in argv and how many tokens it occupies, or null if absent. */

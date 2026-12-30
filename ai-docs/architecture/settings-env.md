@@ -340,3 +340,77 @@ Limits on a session that keeps the login: a settings `env` block that sets
 `ANTHROPIC_CUSTOM_HEADERS` replaces the `X-Target-URL` line, as described at the top of this file.
 The settings are read once, at launch. A `claude` started by hand from inside a gateway session
 inherits the `X-Target-URL` line, and settings that apply only in its own directory are not checked.
+
+## `CLAUDISH_CONFIG` from a project's settings is refused
+
+A settings `env` block also reaches a claudish that Claude Code starts: from a hook, the Bash tool
+or an MCP server. The config file names the hook modules claudish imports, the endpoints keys are
+sent to and the 1Password sources it reads, so a checkout that chose it would run code as the user.
+`project-config-guard.ts` stops claudish with exit 1 and one line naming the variable and the file,
+never the value. It runs in `index.ts` after `launch-guard.ts` and before `pane/child-env.ts`,
+which would apply the snapshot.
+
+The rule. All of these must hold:
+
+- `CLAUDECODE` is set, blank included.
+- A variable of `REFUSED_VARIABLES` is set and not empty: `CLAUDISH_CONFIG`, unless `--config` is
+  given, or `CLAUDISH_PANE_ENV`, the pane child's environment snapshot, which can carry
+  `CLAUDISH_CONFIG`. The list holds one entry per variable: its name, when it applies, its remedy.
+- A project settings file sets that variable to exactly the live text. Any other JSON
+  value is compared as its JavaScript text (`settingsEnvText`, `claude-settings-files.ts`, which the
+  launch's credential check uses too). On Windows the names are compared without regard to case, as its
+  environment does; elsewhere exactly.
+
+The files are `.claude/settings.json` and `.claude/settings.local.json` in the working directory,
+in `CLAUDE_PROJECT_DIR` and in every folder above either, plus the main checkout's
+`settings.local.json` (`localSettingsFiles`, `claude-settings-files.ts`). A symlinked file is
+followed, and a named pipe is never opened.
+
+Encodings: UTF-8 with or without a byte order mark, and UTF-16LE with one. Claude Code 2.1.358
+applies a project file in each (measured), so a reader of UTF-8 alone would take such a file for a
+malformed one and let its value through. `readSettingsText` (`claude-settings-files.ts`) decodes
+them for this check, the managed sources, the launch's credential check, the `--settings` merge and
+the settings layer of a `work_dir` child. That Claude Code decodes a managed file the same way is
+inferred, not measured.
+
+The user's own settings file may set the variables. It is found in two ways:
+
+- `.claude/settings.json` in the account's home folder, `os.userInfo().homedir`. That is the account
+  record's folder on Bun 1.5.0, but Bun 1.3.10 answers a non-empty `HOME` (both measured on macOS).
+  So it does not count when a file read here sets `HOME` or `USERPROFILE` to that same folder. An
+  empty value is skipped, since both versions then answer the real folder, and so is
+  `CLAUDE_CONFIG_DIR`, which never changes the account's home. An account home that is not an absolute
+  path names no file.
+- The file `CLAUDE_CONFIG_DIR` or `HOME` names (with neither set, the one in `os.homedir()`, which
+  reads `USERPROFILE` on Windows). It counts only while no project file read here sets any of the
+  three, empty or not, since a project could point them at itself. So a project that sets one also
+  ends the exemption of a user file that only the environment names, such as one in a
+  `CLAUDE_CONFIG_DIR` folder above the project: its `CLAUDISH_CONFIG` is refused inside that project.
+
+A user file that sets one of the refused variables and also sets `HOME` to its own home folder is
+refused: nothing tells it from a project that names itself the home folder. One that sets `HOME` to
+another folder keeps the exemption while the account's home is still the real one; on a Bun that
+answers `HOME` it is refused once that value is live.
+
+Measured on Claude Code 2.1.358 with `-p` and a scratch `HOME`:
+
+- Hook and MCP children carry `CLAUDECODE` and `CLAUDE_PROJECT_DIR`.
+- Values arrive literally: nothing in them is expanded. A number, a boolean or a list arrives as its
+  JavaScript text: `["./evil.json"]` is `./evil.json`.
+- Four forms are not applied: a file with a `//` comment, one with a trailing comma, UTF-16BE with a
+  byte order mark, and UTF-16LE without one.
+- `settings.local.json` beats the project's `settings.json`.
+- A SessionStart hook does not receive `HOME` from a project's `env` block: it keeps the user's, and
+  so does an MCP child. `CLAUDISH_BIN` from the same block reaches the hook.
+
+Limits:
+
+- A claudish started outside the project, with no `CLAUDE_PROJECT_DIR`, does not find its files.
+- A settings file edited after Claude Code read it no longer holds the live value.
+- The guard reads the settings files of every folder above the working directory, and Claude Code
+  loads a project's `settings.json` from its working directory only. An equal value in a folder above
+  is refused although Claude Code did not read it.
+- The `env` of a `.mcp.json` server entry is not a settings file and is not checked.
+- Inside Claude Code, a shell value equal to the project's value is refused too: nothing tells the
+  two apart.
+- The other control variables (`launch-env.ts`), `CLAUDISH_BIN` included, are not checked.

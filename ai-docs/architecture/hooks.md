@@ -618,7 +618,10 @@ continues the *same* turn, which a driver reads as a re-wake.
   The same holds for a repository choosing the config **file**, or posing as a pane child. The
   **control variables** (`CLAUDISH_CONFIG`, `CLAUDISH_PANE_CHILD`, `CLAUDISH_PANE_ENV`,
   `CLAUDISH_PANE_CWD`, `CLAUDISH_HOOK_INBOX`, `CLAUDISH_HOOK_SESSION`, `CLAUDISH_BIN`;
-  `launch-env.ts`) come only from the real environment of the process, never from a file in its cwd.
+  `launch-env.ts`) come only from the real environment of the process, never from an env file in its
+  cwd. Inside Claude Code that environment also holds the `env` block of the project's settings, so
+  `project-config-guard.ts` stops claudish when such a block set `CLAUDISH_CONFIG` or
+  `CLAUDISH_PANE_ENV` (`settings-env.md` § `CLAUDISH_CONFIG` from a project's settings is refused).
   Bun loads the cwd's `.env`, `.env.local`, `.env.<NODE_ENV>` and `.env.<NODE_ENV>.local` before any
   claudish code runs, merged into `process.env` with no provenance (measured, Bun 1.4.0: under
   `NODE_ENV=test` too, `.env.test.local` loads). A `bun build --compile` binary does the same unless
