@@ -3,9 +3,9 @@
  * upstream Responses legs.
  *
  * The leg parser (`responses-leg.ts`) turns one upstream body into Claude SSE
- * and reports how it ended; this decides how the MESSAGE ends: the stop_reason,
- * the in-band error text tail, or an SSE `error`, and fires the usage callback
- * that records the request's stats exactly once.
+ * and reports how it ended; this decides how the MESSAGE ends (the stop_reason or
+ * an SSE `error`) and fires the usage callback that records the request's stats
+ * exactly once.
  *
  * ── RETRY WITHIN THE TURN ────────────────────────────────────────────────────
  *
@@ -57,7 +57,6 @@ import {
   type ResponsesItem,
   relayNestedInput,
 } from "../../../../code-mode/types.js";
-import { formatInBandApiError } from "../../../../in-band-api-error.js";
 import { log } from "../../../../logger.js";
 import type { LegResponse } from "../../responses-leg-issuer.js";
 import type { UsageCacheDetail } from "../../token-tracker.js";
@@ -103,7 +102,7 @@ interface TurnFailure {
   code: string;
   detail: string;
   message: string;
-  type: "api_error" | "overloaded_error";
+  type: "api_error" | "overloaded_error" | "invalid_request_error";
 }
 
 /** The next leg's response, or undefined when the turn has ended instead. */
@@ -128,7 +127,11 @@ function isModelFault(outcome: BrokenOutcome): boolean {
   return outcome.kind === "degenerate-wrapper" || outcome.kind === "stall";
 }
 
-function failureOf(outcome: BrokenOutcome, attempts: number): TurnFailure {
+function failureOf(
+  outcome: BrokenOutcome,
+  attempts: number,
+  opts: ResponsesTurnOptions
+): TurnFailure {
   const suffix = attempts > 1 ? ` after ${attempts} attempts` : "";
   const failure = (code: string, message: string): TurnFailure => ({
     code,
@@ -149,10 +152,18 @@ function failureOf(outcome: BrokenOutcome, attempts: number): TurnFailure {
     case "stream-error":
       return failure("stream_error", `Stream error: ${outcome.error}`);
     case "api-error":
+      if (!outcome.transient) {
+        return {
+          code: outcome.code,
+          detail: outcome.message,
+          message: terminalMessage(outcome.code, outcome.message, opts),
+          type: "invalid_request_error",
+        };
+      }
       return {
         code: outcome.code,
         detail: outcome.message,
-        message: `${outcome.code}: ${outcome.message}${suffix && ` (${suffix.trim()})`}`,
+        message: withCode(outcome.code, outcome.message) + (suffix && ` (${suffix.trim()})`),
         type: outcome.overloaded ? "overloaded_error" : "api_error",
       };
   }
@@ -229,22 +240,26 @@ export interface ResponsesRetryOptions {
   primaryBody?: () => unknown;
 }
 
-/** The in-band text for an in-stream API error; context overflow gets an actionable message. */
-function apiErrorText(code: string, message: string, opts: ResponsesTurnOptions): string {
+/** `<code>: <text>`, or the text alone when the provider named no code. */
+function withCode(code: string, text: string): string {
+  return code ? `${code}: ${text}` : text;
+}
+
+/** What the user reads for a terminal error; context overflow gets an actionable message. */
+function terminalMessage(code: string, message: string, opts: ResponsesTurnOptions): string {
   // Context-overflow gets an actionable message (with the real per-backend cap
   // when known) instead of the bare error code — otherwise the user just sees a
   // cryptic `context_length_exceeded` and a stuck session (/compact re-sends the
-  // same oversized input). It stays inside the marker, so a session classifier
-  // reads it as an api_error like every other in-stream error (MTL-237).
+  // same oversized input).
   const isCtxOverflow =
     code === "context_length_exceeded" ||
     /context (length|window)|exceeds? the context|too long|maximum context/i.test(message);
-  if (!isCtxOverflow) return formatInBandApiError(code, message);
+  if (!isCtxOverflow) return withCode(code, message);
   const cap =
     opts.contextWindow && opts.contextWindow > 0
       ? ` ~${Math.round(opts.contextWindow / 1000)}K tokens`
       : "";
-  return formatInBandApiError(
+  return withCode(
     code,
     `Context limit reached. This model's backend enforces a smaller context window${cap} than its API spec. ` +
       "Run /clear to start fresh (/compact will also fail — it re-sends the full conversation), " +
@@ -678,15 +693,7 @@ class ResponsesTurn {
   }
 
   private async finishBroken(outcome: BrokenOutcome): Promise<void> {
-    if (outcome.kind === "api-error" && !outcome.transient) {
-      // Signal the terminal error so the caller records this turn as a
-      // failure (the error rides an HTTP 200 stream, invisible to status).
-      this.opts.onApiError?.(outcome.code, outcome.message);
-      this.sink.endWithText(apiErrorText(outcome.code, outcome.message, this.opts), this.wireUsage);
-      this.reportUsage();
-      return;
-    }
-    const failure = failureOf(outcome, this.positionRetries + 1);
+    const failure = failureOf(outcome, this.positionRetries + 1, this.opts);
     if (outcome.kind === "stream-error" && outcome.openExec && !this.sink.hasToolUse) {
       // Code mode: the exec call never became a block and never ran, so the
       // message holds no trace of it. Claude Code's own retry asks for it again.
@@ -717,7 +724,8 @@ class ResponsesTurn {
       await this.endMessage(ending);
       return;
     }
-    this.sink.endWithError(failure.message, failure.type);
+    if (ending === "terminal-error") this.sink.endWithTerminalError(failure.message);
+    else this.sink.endWithError(failure.message, failure.type);
     this.reportUsage();
   }
 }

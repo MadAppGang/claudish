@@ -66,7 +66,11 @@ rule is the team's own (`oneShotVerdictOf` passes the turn's `lastResponseEnd` a
 token file's `in_band_api_error`), so a turn whose last API response ends in a text block that is
 only an in-band API error marker, which the session's proxy recorded during the turn, is
 `api_error` after any progress text; without that record the block is the model's text. An
-interactive session continues after each turn and fails only on an API-error turn (D20); a turn
+interactive session continues after each turn and fails only on an API-error turn (D20), a
+provider's terminal in-stream error included: a policy refusal, a billing failure or a context
+overflow ends an interactive `create_session` as FAILED `api_error`, with the provider's message
+in the detail. Before, such a refusal was assistant text and the session went on to
+AWAITING_INPUT with the refusal as its answer. A turn
 whose task file was not fully read records a `prompt_not_read` anomaly in `events.jsonl`. A question or a permission dialog waits for `send_input` (team fails it instead).
 Terminal states are absorbing: a late pane exit can never upgrade or overturn a CANCELLED or
 TIMEOUT already recorded.

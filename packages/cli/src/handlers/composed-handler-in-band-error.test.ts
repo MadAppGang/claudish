@@ -1,10 +1,9 @@
 /**
- * The proxy's proof of an in-band API error. A terminal error inside an HTTP 200 stream is
- * written to Claude Code as an ordinary text block (`[API Error: <code> <message>]`), which a
- * model can also write; so the request that wrote it records `in_band_api_error: {code, at}`
- * in its token file, and a team slot or one-shot session reads an `api_error` only with that
- * record. Driven through `ComposedHandler.handle` with a canned Responses stream, so the
- * record is proved to come from the parser's `onApiError` on a real request.
+ * The proxy's record of an API error inside an HTTP 200 stream: the request that met it writes
+ * `in_band_api_error: {code, at}` in its token file. A team slot or one-shot session needs that
+ * record to tell an error written as answer text from a model quoting one. Driven through
+ * `ComposedHandler.handle` with a canned Responses stream, so the record is proved to come from
+ * the parser's `onApiError` on a real request.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -14,7 +13,6 @@ import { join } from "node:path";
 import { Hono } from "hono";
 
 import { OpenAIAPIFormat } from "../adapters/openai-api-format.js";
-import { parseInBandApiError } from "../in-band-api-error.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
 import { ComposedHandler } from "./composed-handler.js";
 
@@ -94,13 +92,13 @@ describe("ComposedHandler — the in-band API error record in the token file", (
     const tokenFile = tempTokenFile();
     const before = Date.now();
     const wire = await runOneRequest(tokenFile, `${opening}\n\ndata: ${ERROR_FRAME}\n\n`);
-    // the marker did reach Claude Code as text
-    const text = wire
+    // the error did reach Claude Code
+    const [error] = wire
       .split("\n")
-      .filter((l) => l.startsWith("data: ") && l.includes("text_delta"))
-      .map((l) => JSON.parse(l.slice(6)).delta.text)
-      .join("");
-    expect(parseInBandApiError(text)?.code).toBe("context_length_exceeded");
+      .filter((l) => l.startsWith("data: ") && l.includes('"type":"error"'))
+      .map((l) => JSON.parse(l.slice(6)).error);
+    expect(error.type).toBe("invalid_request_error");
+    expect(error.message).toStartWith("context_length_exceeded: ");
 
     const file = JSON.parse(readFileSync(tokenFile, "utf8"));
     expect(file.in_band_api_error.code).toBe("context_length_exceeded");

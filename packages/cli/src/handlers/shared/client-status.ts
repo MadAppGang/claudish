@@ -17,12 +17,16 @@
  * | `upstream_status` 429                  | 429 with `x-should-retry: false`  |
  * | type `all_providers_failed`            | 424                               |
  * | the connection-fault marker            | 424                               |
+ * | the stream-failure marker              | 424                               |
+ *
+ * The stream-failure marker is on a non-streamed answer built from a stream that
+ * ended in an error; with a 400 the provider refused the request itself.
  *
  * Never 401: Claude Code takes one for a failure of its own login. The body is
  * unchanged, so the provider's message and `upstream_status` still arrive.
  */
 import { extractUpstreamStatus } from "./anthropic-error.js";
-import { hasConnectionFaultMarker } from "./recovery-marker.js";
+import { hasConnectionFaultMarker, hasStreamFailureMarker } from "./recovery-marker.js";
 import { CONTEXT_OVERFLOW_PHRASE } from "./request-shape.js";
 
 const FINAL_STATUS = 424;
@@ -48,7 +52,7 @@ export async function withClientStatus(
 function clientStatusOf(headers: Headers, body: string): number | undefined {
   // Claude Code recognises an oversized prompt by this phrase and handles it itself.
   if (body.includes(CONTEXT_OVERFLOW_PHRASE)) return undefined;
-  if (hasConnectionFaultMarker(headers)) return FINAL_STATUS;
+  if (hasConnectionFaultMarker(headers) || hasStreamFailureMarker(headers)) return FINAL_STATUS;
   switch (extractUpstreamStatus(body)) {
     case 401:
     case 402:

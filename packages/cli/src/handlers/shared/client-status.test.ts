@@ -15,7 +15,12 @@ import {
 } from "../../recovery-contract/fixtures.js";
 import { serveProxyOptions } from "../../serve-command.js";
 import { withClientStatus } from "./client-status.js";
-import { CONNECTION_FAULT_HEADER, connectionFaultHeaders } from "./recovery-marker.js";
+import {
+  CONNECTION_FAULT_HEADER,
+  connectionFaultHeaders,
+  hasStreamFailureMarker,
+  streamFailureHeaders,
+} from "./recovery-marker.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -228,6 +233,23 @@ describe("withClientStatus", () => {
     for (const answer of answers) expect(await withClientStatus(answer, undefined)).toBe(answer);
     // The body was only peeked at.
     expect(await answers.at(-1)?.text()).toBe("not json");
+  });
+
+  test("a non-streamed turn whose stream ended in a terminal error is answered 424", async () => {
+    const refused = { type: "invalid_request_error", message: "cyber_policy: flagged" };
+    const answer = await withClientStatus(refusal(refused, 400, streamFailureHeaders()), undefined);
+    expect(answer.status).toBe(424);
+    expect(hasStreamFailureMarker(answer.headers)).toBe(true);
+    expect((await answer.json()).error).toEqual(refused);
+
+    const overflow = refusal(
+      { type: "invalid_request_error", message: "prompt is too long: 300000 tokens" },
+      400,
+      streamFailureHeaders()
+    );
+    expect(await withClientStatus(overflow, undefined)).toBe(overflow);
+    const retryable = refusal({ type: "api_error", message: "cut" }, 500, streamFailureHeaders());
+    expect(await withClientStatus(retryable, undefined)).toBe(retryable);
   });
 
   test("keeps the body bytes and the headers of an answer it rewrites", async () => {

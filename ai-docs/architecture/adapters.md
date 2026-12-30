@@ -863,10 +863,10 @@ Every retry hook in claudish keys off the HTTP **status** (`anthropic-compat.ts`
 
 - **Retryable** (`server_is_overloaded`, `rate_limit_exceeded`, `server_error` as code OR as type, `bad_gateway`, `timeout`, any HTTP 5xx written as a code, `service_unavailable_error`, prose "overloaded"/"try again later"). Codes that fail again on every attempt (`credit_balance_exhausted`, `insufficient_quota`, `cyber_policy`, `context_length_exceeded`, …) are terminal whatever their message says, and a spent usage window is read first. `readStreamError` is the one reader; the parser uses it too → re-issue upstream with **progressive** backoff `3s → 15s → 30s` (`STREAM_RETRY_DELAYS_MS`). Progressive, not tight: the outage that motivated this ran ~6.5 minutes, so only the late attempts recover anything.
 - **All retries exhausted** → HTTP **503** `overloaded_error`. For a pinned `provider@model` (no `FallbackHandler`) it reaches Claude Code, which runs its own retry loop. Inside a bare-name chain, `isRetryableError` advances on it to the next candidate (since 2026-09-24, see "An unavailable endpoint advances the chain" below).
-- **Terminal** in-stream errors (`context_length_exceeded`, `invalid_request_error`) are NOT retried — they keep the existing inline-text treatment, which is the actionable path for them.
+- **Terminal** in-stream errors (`context_length_exceeded`, `invalid_request_error`) are NOT retried — the parser ends the message with an SSE `invalid_request_error` after a finished content block (see "How a broken Responses turn ends"), which Claude Code shows once and does not retry.
 - **Anything else** (any content event) → `clean`, and the consumed bytes are **replayed byte-identically** so the real parser sees an unchanged stream.
 
-This is **one of two** places the 400-not-503 doctrine (`composed-handler.ts`'s `respondConnectionError`) is deliberately inverted. That rule exists because a 503 makes Claude Code show "API error · Retrying · attempt N/10" with the real reason buried — correct for **terminal** faults, where retrying is theatre. An upstream overload is the opposite: genuinely transient, and the retry banner is the appropriate behaviour because retrying is the actual remedy. Terminal → 400 inline; transient-after-our-own-retries → 503.
+This is **one of two** places the 400-not-503 doctrine (`composed-handler.ts`'s `respondConnectionError`) is deliberately inverted. That rule exists because a 503 makes Claude Code show "API error · Retrying · attempt N/10" with the real reason buried — correct for **terminal** faults, where retrying is theatre. An upstream overload is the opposite: genuinely transient, and the retry banner is the appropriate behaviour because retrying is the actual remedy. Terminal → a final answer (an SSE `invalid_request_error`, or the status in "The status Claude Code gets"); transient-after-our-own-retries → 503.
 
 The second inversion is network recovery's tier-2 handoff, which earns the same 503 by a different argument — not "the banner is the remedy" but "a pane is painting the reason, so the status no longer has to carry it". See [`network-recovery.md`](network-recovery.md).
 
@@ -928,9 +928,12 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 
 | what Claude Code holds | ending |
 |---|---|
+| no complete tool call, and an error that fails again on every attempt (policy refusal, billing, context overflow) | SSE `invalid_request_error`; an empty text block is opened and closed first when no block is finished |
 | a complete tool call | `tool_use`; a cut call beside it stays open |
 | visible text | `max_tokens`: Claude Code keeps the text and continues, at most 3 times |
 | nothing visible (thinking does not count) | SSE `overloaded_error` or `api_error`: Claude Code asks again |
+
+**Why the finished block.** Measured on 2.1.358: Claude Code sends the request again for an SSE error that arrives before any finished content block, whatever its type. After one, an empty text block included, `invalid_request_error` gives one request and the message on screen. The message is `<code>: <provider's message>`, or the `Context limit reached` text with its `/clear` advice for an overflow. Until this rule the parser wrote `[API Error: <code> <message>]` as assistant text ending `end_turn`: the error read as the model's answer, and stayed in the conversation as one.
 
 Each of them calls `onApiError`, so stats and the usage ledger record a failure. A code-mode exec cut mid-input always ends with the SSE error: it was never a block and never ran.
 
@@ -1431,6 +1434,7 @@ answered. The body does not change.
 | `upstream_status` 429 (a spent allowance) | 429 with `x-should-retry: false` |
 | type `all_providers_failed` (an exhausted chain) | 424 |
 | `x-claudish-connection-error: 1` | 424 |
+| `x-claudish-stream-failure: 1` (a non-streamed turn whose stream ended in a terminal SSE error) | 424 |
 
 - **Never 401.** Claude Code takes a 401 for a failure of its own login.
 - **Everything inside claudish still sees the 400.** `extractUpstreamStatus`, `decideHopFailure`,
@@ -1438,7 +1442,7 @@ answered. The body does not change.
   `x-claudish-no-recovery` (the probe, the advisor) gets the 400 too.
 - **Left alone:** a context overflow (Claude Code recognises `prompt is too long`), a real upstream
   400, every status other than 400 (the markers' 503s included), a 400 claudish builds without one
-  of the four signs (no credential, no route, a refused marker), and Anthropic's own answers, which
+  of the five signs (no credential, no route, a refused marker), and Anthropic's own answers, which
   carry none of them.
 - A request answered to a client that is not Claude Code (`claudish serve`) goes through the same
   edge and gets the same JSON error body.

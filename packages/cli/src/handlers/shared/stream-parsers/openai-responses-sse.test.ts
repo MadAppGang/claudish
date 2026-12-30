@@ -1,6 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parseInBandApiError } from "../../../in-band-api-error.js";
 
 import { createResponsesStreamHandler } from "./openai-responses-sse.js";
 
@@ -11,6 +10,7 @@ interface ClaudeEvent {
       type?: string;
       text?: string;
     };
+    error?: { type: string; message: string };
   };
 }
 
@@ -56,6 +56,11 @@ async function parseClaudeSseStream(response: Response): Promise<ClaudeEvent[]> 
     .map((data) => ({ data }));
 }
 
+/** The SSE `error` events, each as `{type, message}`. */
+function extractErrors(events: ClaudeEvent[]) {
+  return events.filter((event) => event.data.type === "error").map((event) => event.data.error);
+}
+
 function extractText(events: ClaudeEvent[]): string {
   return events
     .filter(
@@ -67,7 +72,7 @@ function extractText(events: ClaudeEvent[]): string {
 }
 
 describe("OpenAI Responses SSE — Context limit reached", () => {
-  test("emits actionable text with the backend cap and signals the API error", async () => {
+  test("sends an actionable error with the backend cap and signals the API error", async () => {
     const onApiError = mock((_code: string, _message: string) => {});
     const parsedResponse = createResponsesStreamHandler(
       createMockContext(),
@@ -79,20 +84,17 @@ describe("OpenAI Responses SSE — Context limit reached", () => {
       }
     );
 
-    const text = extractText(await parseClaudeSseStream(parsedResponse));
+    const events = await parseClaudeSseStream(parsedResponse);
 
-    const error = parseInBandApiError(text);
+    expect(extractText(events)).toBe("");
+    const [error] = extractErrors(events);
     expect(error).toEqual({
-      code: "context_length_exceeded",
-      text: expect.stringContaining("Context limit reached"),
+      type: "invalid_request_error",
+      message: expect.stringContaining("context_length_exceeded: Context limit reached"),
     });
-    expect(error?.text).toContain("/clear");
-    expect(error?.text).toContain("oai@gpt-5.6-sol");
-
-    expect(text).toContain("Context limit reached");
-    expect(text).toContain("/clear");
-    expect(text).toContain("oai@gpt-5.6-sol");
-    expect(text).toContain("372K");
+    expect(error?.message).toContain("/clear");
+    expect(error?.message).toContain("oai@gpt-5.6-sol");
+    expect(error?.message).toContain("372K");
     expect(onApiError).toHaveBeenCalledTimes(1);
     expect(onApiError).toHaveBeenCalledWith("context_length_exceeded", REAL_ERROR_MESSAGE);
   });
@@ -106,20 +108,18 @@ describe("OpenAI Responses SSE — Context limit reached", () => {
       }
     );
 
-    const text = extractText(await parseClaudeSseStream(parsedResponse));
+    const events = await parseClaudeSseStream(parsedResponse);
 
-    const error = parseInBandApiError(text);
+    expect(extractText(events)).toBe("");
+    const [error] = extractErrors(events);
     expect(error).toEqual({
-      code: "context_length_exceeded",
-      text: expect.stringContaining("Context limit reached"),
+      type: "invalid_request_error",
+      message: expect.stringContaining("context_length_exceeded: Context limit reached"),
     });
-    expect(error?.text).toContain("/clear");
-    expect(error?.text).toContain("oai@gpt-5.6-sol");
-
-    expect(text).toContain("Context limit reached");
-    expect(text).toContain("/clear");
-    expect(text).not.toContain("undefined");
-    expect(text).not.toContain("NaN");
+    expect(error?.message).toContain("/clear");
+    expect(error?.message).toContain("oai@gpt-5.6-sol");
+    expect(error?.message).not.toContain("undefined");
+    expect(error?.message).not.toContain("NaN");
   });
 
   test("preserves the upstream code when only the message identifies a context overflow", async () => {
@@ -132,14 +132,16 @@ describe("OpenAI Responses SSE — Context limit reached", () => {
       { modelName: "gpt-5.6-sol" }
     );
 
-    const text = extractText(await parseClaudeSseStream(parsedResponse));
-    const error = parseInBandApiError(text);
+    const events = await parseClaudeSseStream(parsedResponse);
+
+    expect(extractText(events)).toBe("");
+    const [error] = extractErrors(events);
     expect(error).toEqual({
-      code: "invalid_request_error",
-      text: expect.stringContaining("Context limit reached"),
+      type: "invalid_request_error",
+      message: expect.stringContaining("invalid_request_error: Context limit reached"),
     });
-    expect(error?.text).toContain("/clear");
-    expect(error?.text).toContain("oai@gpt-5.6-sol");
+    expect(error?.message).toContain("/clear");
+    expect(error?.message).toContain("oai@gpt-5.6-sol");
   });
 });
 

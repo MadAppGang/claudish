@@ -285,6 +285,18 @@ describe("classifyRunOutput — in-band API errors", () => {
     expect(result?.detail).not.toContain("credit_balance_exhausted");
   });
 
+  it.each([
+    "API Error: cyber_policy: This content was flagged for possible cybersecurity risk.",
+    "API Error: content_policy_violation: Your request was rejected.",
+    "API Error: 424 The request was refused under the content policy.",
+  ])("names the vendor's content policy for an API error turn: %s", (text) => {
+    const result = classifyRunOutput({ answer: "", apiError: { status: null, text } });
+    expect(result?.state).toBe("FAILED");
+    expect(result?.reason).toBe("api_error");
+    expect(result?.detail).toContain("refused the request under the vendor's content policy");
+    expect(result?.detail).toContain(text);
+  });
+
   it.each([`The provider returned:\n${answer}`, `${answer}\nThis is quoted provider output.`])(
     "keeps prompt_not_read for a marker embedded in a longer answer: %s",
     (text) => {
@@ -443,7 +455,7 @@ describe("classifyRunOutput — in-band API error as the turn's last API respons
   });
 
   it("reports a marker block appended after streamed prose in the same response as api_error", () => {
-    // The proxy's endWithText adds the marker as an extra text block of the response
+    // A proxy that writes the marker adds it as an extra text block of the response
     // whose prose had already streamed: [prose block, marker block].
     const result = classifyRunOutput({
       answer: `${progress}\n\nSee below.\n\n${marker}`,

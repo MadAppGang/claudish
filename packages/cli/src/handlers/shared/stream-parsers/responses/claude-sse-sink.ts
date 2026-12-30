@@ -38,6 +38,8 @@ export class ClaudeSseSink {
   private curIdx = 0;
   private closed = false;
   private ended = false;
+  /** A content block of the message was stopped. */
+  private hasFinishedBlock = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastActivity = Date.now();
   private readonly toolBlocks = new Map<number, ToolBlockState>();
@@ -157,6 +159,7 @@ export class ClaudeSseSink {
   }
 
   stopBlock(index: number): void {
+    this.hasFinishedBlock = true;
     this.send("content_block_stop", { type: "content_block_stop", index });
   }
 
@@ -201,15 +204,17 @@ export class ClaudeSseSink {
   }
 
   /**
-   * The five-event tail of an in-band error: a text block carrying the message,
-   * then a normal `end_turn`.
+   * End with an error Claude Code takes as final: it shows the message and sends no
+   * second request. That holds only once the message has a finished content block, so
+   * an empty text block stands in when there is none.
    */
-  endWithText(text: string, usage: { input_tokens: number; output_tokens: number }): void {
-    const idx = this.nextIndex();
-    this.startBlock(idx, { type: "text", text: "" });
-    this.delta(idx, { type: "text_delta", text: redactForClient(text) });
-    this.stopBlock(idx);
-    this.endMessage("end_turn", usage);
+  endWithTerminalError(message: string): void {
+    if (!this.hasFinishedBlock) {
+      const idx = this.nextIndex();
+      this.startBlock(idx, { type: "text", text: "" });
+      this.stopBlock(idx);
+    }
+    this.endWithError(message, "invalid_request_error");
   }
 
   /**

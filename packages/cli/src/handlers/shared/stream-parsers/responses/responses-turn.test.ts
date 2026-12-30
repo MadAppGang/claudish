@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Context } from "hono";
-import { formatInBandApiError } from "../../../../in-band-api-error.js";
 import { createResponsesStreamHandler } from "../openai-responses-sse.js";
 import { MAX_LEG_RETRIES } from "./responses-turn.js";
 import type { StallClock } from "./stall-guard.js";
@@ -383,7 +382,7 @@ test("REQ-14 TEST-16 H12 throwing onApiError hook produces terminal SSE error", 
   );
 });
 
-test("a terminal billing error emits exactly the shared in-band marker with end_turn", async () => {
+test("a terminal billing error ends the message with invalid_request_error and its text", async () => {
   // Use the same real Responses error-event path as H12 above, with code/message
   // taken from session d9560db8's captured billing error rather than a context overflow.
   const existing = readFileSync(
@@ -417,12 +416,12 @@ test("a terminal billing error emits exactly the shared in-band marker with end_
     .filter((e) => e.delta.type === "text_delta")
     .map((e) => e.delta.text)
     .join("");
-  expect(text).toBe(formatInBandApiError(code, message));
-  expect(text).toBe(`\n\n${marker}`);
+  expect(text).toBe("");
   expect(reported).toEqual([[code, message]]);
-  expect(types(events, "error")).toEqual([]);
-  expect(types(events, "message_delta").map((e) => e.delta.stop_reason)).toEqual(["end_turn"]);
-  expect(types(events, "message_stop")).toHaveLength(1);
+  expect(types(events, "error").map((e) => e.error)).toEqual([
+    { type: "invalid_request_error", message: `${code}: ${message}` },
+  ]);
+  expect(types(events, "message_stop")).toEqual([]);
 });
 
 test("REQ-15 TEST-17 drains degenerate usage and reports earlier billing before one final context update", async () => {

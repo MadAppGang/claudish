@@ -1,17 +1,17 @@
 /**
- * The text claudish writes into an answer when a provider reports a terminal
- * error inside an HTTP 200 stream (the Responses parser, `responses-turn.ts`).
- * It is sent as an ordinary assistant text block ending `end_turn`, because an
- * error event would make Claude Code retry a request that fails again. Claude
- * Code therefore never flags it `isApiErrorMessage`, so a session classifier
- * that reads only that flag reports the next rule instead: a billing failure
- * (`credit_balance_exhausted`) read as `prompt_not_read` (recommended-effort
- * bench, run12). One definition, so the writer and the reader cannot drift.
+ * A provider's terminal error written into an answer as text. The stream parsers
+ * send such an error as an SSE `error` event, which Claude Code flags
+ * `isApiErrorMessage`; this text form is in transcripts that claudish versions
+ * before that wrote, as an ordinary assistant text block ending `end_turn` with no
+ * flag. A session classifier that reads only the flag reports the next rule
+ * instead: a billing failure (`credit_balance_exhausted`) read as
+ * `prompt_not_read`. The format and its reader are defined together here, so they
+ * cannot drift.
  */
 
 import { redactSecrets } from "./redact.js";
 
-/** The in-band text for a terminal in-stream API error. */
+/** The text form of a terminal in-stream API error. */
 export function formatInBandApiError(code: string, message: string): string {
   return `\n\n[API Error: ${code} ${message}]`;
 }

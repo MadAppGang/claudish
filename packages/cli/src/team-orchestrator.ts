@@ -1398,11 +1398,14 @@ type Verdict = {
 /** The in-band error code a vendor's content-policy refusal arrives with. */
 const CONTENT_POLICY_CODE = "cyber_policy";
 
+/** The same refusal in the text of a Claude Code API error. */
+const CONTENT_POLICY_TEXT = /cyber_policy|content[_ ]policy/i;
+
 /**
  * claudish's in-band error marker as the turn's ending. When the last API response is known,
  * its last content block alone decides: a text block whose trimmed text is exactly one marker,
- * AND the proxy's record of an in-band error with that code during this turn. The proxy writes
- * every marker as its own text block (`endWithText`) after prose that already streamed, so
+ * AND the proxy's record of an in-band error with that code during this turn. A proxy that
+ * writes the marker writes it as its own text block after prose that already streamed, so
  * earlier blocks of that response never matter, and a marker followed by any other block (a
  * tool_use) did not end the turn. The marker's message is upstream text that may hold `]` and
  * newlines, so the text cannot tell the writer from a model quoting it; without the record the
@@ -1425,18 +1428,28 @@ function inBandErrorOf(
   return parseInBandApiError(input.answer);
 }
 
+/** The error text of a turn the vendor's content policy refused, else null. */
+function policyRefusalText(
+  apiError: Parameters<typeof classifyRunOutput>[0]["apiError"],
+  inBand: ReturnType<typeof parseInBandApiError>
+): string | null {
+  if (apiError) return CONTENT_POLICY_TEXT.test(apiError.text) ? apiError.text : null;
+  return inBand?.code === CONTENT_POLICY_CODE ? inBand.text : null;
+}
+
 /** The turn's own failure signals: an API error, an unread task file, a refusal. */
 function classifyTurnSignals(input: Parameters<typeof classifyRunOutput>[0]): Verdict | null {
   const { stopReason, promptRead } = input;
-  // An error claudish wrote into the stream as text carries no Claude Code flag.
+  // An error written into the stream as text carries no Claude Code flag.
   const inBand = input.apiError ? null : inBandErrorOf(input);
-  if (inBand?.code === CONTENT_POLICY_CODE) {
+  const refusal = policyRefusalText(input.apiError, inBand);
+  if (refusal !== null) {
     return {
       state: "FAILED",
       reason: "api_error",
       detail:
         "The provider refused the request under the vendor's content policy: " +
-        `${inBand.text.slice(0, 300)}. The refusal comes from the vendor, not from the answer's shape.`,
+        `${refusal.slice(0, 300)}. The refusal comes from the vendor, not from the answer's shape.`,
     };
   }
   const apiError = input.apiError ?? (inBand ? { status: null, text: inBand.text } : null);
