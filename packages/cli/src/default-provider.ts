@@ -111,9 +111,8 @@ const DEFAULT_PROVIDER_FLAG = "--default-provider";
  * Find `--default-provider <name>` (or `--default-provider=<name>`) in argv, before
  * `parseArgs` sees it.
  *
- * Why before: `--probe` runs and exits INSIDE `parseArgs`'s argv loop, so a flag
- * read there, or after it, never reached `--probe` in either argv order. Scanning
- * first gives every path the same answer.
+ * Why before: `--probe` runs and exits inside `parseArgs`, so a flag applied after
+ * `parseArgs` returns never reaches it. Scanning first gives every path the same answer.
  *
  * - Every occurrence is removed; the last one wins, as `parseArgs` did.
  * - `""` is a value, not a missing one: `--default-provider ""` disables the fallback.

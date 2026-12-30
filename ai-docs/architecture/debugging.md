@@ -6,15 +6,20 @@
 
 ## Debug Logging
 
-Debug logging is behind the `--debug` flag and outputs to `logs/` directory. It's disabled by default.
+Debug logging is behind the `--debug-claudish` (`-d`) flag and outputs to `logs/` directory. It's disabled by default.
 Keep full debug logging (including empty chunks, raw deltas) in log files — needed to understand real model streaming behavior. Suppress noise at the registration/initialization level (e.g., conditional middleware), not at the streaming data level.
 
-### `CLAUDISH_UPSTREAM_ERROR_LOG` — the one thing `--debug` being off loses forever
+A probe (`--probe`) writes only this debug log, never the always-on log under `~/.claudish/logs/`.
+It writes each line synchronously (`initWriteThroughDebugLog`), because a probe can end through
+`process.exit` at any moment and an async write in flight is lost there. It has no flush timer:
+Ctrl-C on the probe screen only closes the renderer, and a timer would keep the process alive after it.
+
+### `CLAUDISH_UPSTREAM_ERROR_LOG` — the one thing `--debug-claudish` being off loses forever
 
 A non-ok upstream response short-circuits before the stream parser, so
 `response-capture` never sees it. `composed-handler.ts` reads the body, hands it
 to the classifier, and drops it — and `log()` persists **nothing** unless
-`--debug` set a log file. So on a normal run the literal 429/402 body is gone
+`--debug-claudish` set a log file. So on a normal run the literal 429/402 body is gone
 the instant it has been classified, which is exactly the artifact that
 distinguishes a rate limit worth retrying from a hard quota wall that is not.
 Reported by @jsboige (#184) from a real incident: a GLM coding-plan 5h cap
@@ -23,8 +28,8 @@ saturated, the shape was reconstructable from request counts, the body was not.
 `CLAUDISH_UPSTREAM_ERROR_LOG=<path>` appends one JSON line per non-ok upstream
 response: `{at, provider, model, status, body}`. Unset = off, and off is the
 default **on purpose** — this writes provider error text, which can carry
-account identifiers, to a path the user names. It is not part of `--debug`
-because the two answer different questions: `--debug` is "show me everything
+account identifiers, to a path the user names. It is not part of `--debug-claudish`
+because the two answer different questions: `--debug-claudish` is "show me everything
 about this run", this is "keep the one field I will want next week".
 
 Three properties worth preserving if it is ever touched: the body is capped at
@@ -35,7 +40,7 @@ wrong and a capture facility that can break a request is worse than none.
 
 ### Raw SSE Capture (v5.14.0+)
 
-When `--debug` is active, both stream parsers log raw SSE events:
+When `--debug-claudish` is active, both stream parsers log raw SSE events:
 - `[SSE:openai] {...}` — every OpenAI SSE data line
 - `[SSE:anthropic] {...}` — every Anthropic SSE data line
 
@@ -59,9 +64,9 @@ unverified until it is cross-checked with `grep -a` (`--text`) or a direct read.
 
 When a model produces wrong output (0 bytes, garbled, wrong format), use this workflow:
 
-### 1. Reproduce with --debug
+### 1. Reproduce with --debug-claudish
 ```bash
-claudish --model minimax-m2.5 --debug "say hello"
+claudish --model minimax-m2.5 --debug-claudish "say hello"
 # Debug log written to logs/claudish_YYYY-MM-DD_HH-MM-SS.log
 ```
 

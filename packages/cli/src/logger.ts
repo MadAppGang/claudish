@@ -1,4 +1,12 @@
-import { appendFile, existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFile,
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DiagOutput } from "./diag-output.js";
@@ -12,19 +20,35 @@ let logBuffer: string[] = []; // Buffer for async writes
 let flushTimer: NodeJS.Timeout | null = null;
 const FLUSH_INTERVAL_MS = 100; // Flush every 100ms
 const MAX_BUFFER_SIZE = 50; // Flush if buffer exceeds 50 messages
+let writeThrough = false; // When true, each debug line is on disk before log() returns
 
 // Tier 1: Always-on structural logging state
 let alwaysOnLogPath: string | null = null;
 let alwaysOnBuffer: string[] = [];
 
 /**
- * Flush log buffer to file (async)
+ * Flush log buffer to file (async, or sync under write-through)
  */
 function flushLogBuffer(): void {
   if (!logFilePath || logBuffer.length === 0) return;
 
   const toWrite = logBuffer.join("");
   logBuffer = [];
+
+  if (writeThrough) {
+    try {
+      appendFileSync(logFilePath, toWrite);
+    } catch (err) {
+      // Every later line would fail the same way, so the log ends here: with one
+      // warning, or with none while a screen owns stderr.
+      logFilePath = null;
+      if (!stderrQuiet && !diagOutput) {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.error(`[claudish] Warning: Failed to write to log file: ${reason}`);
+      }
+    }
+    return;
+  }
 
   // Async write (non-blocking)
   appendFile(logFilePath, toWrite, (err) => {
@@ -234,6 +258,33 @@ function logFileStamp(): string {
   return `${timestamp}_${process.pid}`;
 }
 
+/** Create this process's debug log in `logs/` and send `log()` to it. */
+function openDebugLog(level: "debug" | "info" | "minimal"): void {
+  logLevel = level;
+  const logsDir = join(process.cwd(), "logs");
+  if (!existsSync(logsDir)) {
+    mkdirSync(logsDir, { recursive: true });
+  }
+  const path = join(logsDir, `claudish_${logFileStamp()}.log`);
+  writeFileSync(
+    path,
+    `Claudish Debug Log - ${new Date().toISOString()}\nLog Level: ${level}\n${"=".repeat(80)}\n\n`
+  );
+  logFilePath = path;
+}
+
+/**
+ * Start the debug log alone, each line written before `log()` returns.
+ *
+ * For a run that can end at any moment through `process.exit`, which loses an async
+ * write in flight. It starts no flush timer: a timer keeps the event loop alive, so a
+ * screen that closes by letting the loop run empty would hang.
+ */
+export function initWriteThroughDebugLog(level: "debug" | "info" | "minimal"): void {
+  openDebugLog(level);
+  writeThrough = true;
+}
+
 /**
  * Initialize file logging for this session
  */
@@ -249,6 +300,8 @@ export function initLogger(
   // with 20 kept, the files of a failure were gone before anyone read them.
   keep = 20
 ): void {
+  writeThrough = false;
+
   // Tier 1: Always-on structural logging (unless --log-off)
   if (!noLogs) {
     // A log exists for diagnostics: an unwritable ~/.claudish/logs (read-only home,
@@ -273,16 +326,7 @@ export function initLogger(
 
   // Tier 2: Debug verbose logging (existing behavior, only with --debug-claudish)
   if (debugMode) {
-    logLevel = level;
-    const logsDir = join(process.cwd(), "logs");
-    if (!existsSync(logsDir)) {
-      mkdirSync(logsDir, { recursive: true });
-    }
-    logFilePath = join(logsDir, `claudish_${logFileStamp()}.log`);
-    writeFileSync(
-      logFilePath,
-      `Claudish Debug Log - ${new Date().toISOString()}\nLog Level: ${level}\n${"=".repeat(80)}\n\n`
-    );
+    openDebugLog(level);
     scheduleFlush();
   } else {
     logFilePath = null;
@@ -312,8 +356,8 @@ export function log(rawMessage: string, forceConsole = false): void {
     // Add to buffer (non-blocking)
     logBuffer.push(logLine);
 
-    // Flush immediately if buffer is getting large
-    if (logBuffer.length >= MAX_BUFFER_SIZE) {
+    // Flush immediately under write-through, or if buffer is getting large
+    if (writeThrough || logBuffer.length >= MAX_BUFFER_SIZE) {
       flushLogBuffer();
     }
   }

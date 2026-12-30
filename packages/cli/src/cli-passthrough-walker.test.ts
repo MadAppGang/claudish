@@ -129,6 +129,16 @@ describe("classifyPassthroughTokens names the dangerous inputs", () => {
       "passthrough-value",
     ]);
   });
+
+  test("the `--probe` model list ends at a short flag", () => {
+    const walked = classifyPassthroughTokens(["--probe", "a", "-d", "b"]);
+    expect(walked.tokens.map((t) => [t.token, t.kind])).toEqual([
+      ["--probe", "claudish-flag"],
+      ["a", "claudish-value"],
+      ["-d", "claudish-flag"],
+      ["b", "positional"],
+    ]);
+  });
 });
 
 describe("the arity table covers every flag parseArgs matches", () => {

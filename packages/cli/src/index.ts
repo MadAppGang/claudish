@@ -359,9 +359,8 @@ async function applyConfigOverride(): Promise<void> {
 // CLAUDISH_DEFAULT_PROVIDER before parseArgs and every subcommand dispatch. The env
 // variable is the ONE place the flag lives after this: route(), the proxy, `--probe`
 // and every child claudish (team, MCP sessions) read it through
-// `resolveDefaultProvider`. `--probe` is why this cannot wait for parseArgs: it
-// runs and exits inside parseArgs's argv loop, so a flag read there or after it
-// never reached it, in either argv order.
+// `resolveDefaultProvider`. `--probe` is why this cannot wait for parseArgs to
+// return: it runs and exits inside parseArgs.
 //
 // Runs AFTER the two explicit 1Password flags, which overwrite env
 // unconditionally: an --op-env or --op value for CLAUDISH_DEFAULT_PROVIDER must

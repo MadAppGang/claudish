@@ -44,6 +44,7 @@ import {
   resultLinksFrom,
   routingFieldsFrom,
 } from "./probe/probe-chain.js";
+import { startProbeDebugLog } from "./probe/probe-debug-log.js";
 import {
   type ModelResult as PrintableModelResult,
   printProbeResults,
@@ -238,7 +239,7 @@ export function parseAdvisorFlag(value: string): {
  *                   match the flag at all and forwards it to Claude Code.
  * - `optional`    — the next token when it does not start with `-`.
  * - `query`       — the next token when it does not start with `--`.
- * - `variadic`    — every following token up to the next one starting with `--`.
+ * - `variadic`    — every following token up to the next one starting with `-`.
  *
  * The flags in `CLAUDISH_EXITING_FLAGS` end the process inside `parseArgs` (they print
  * and exit), so they are never compared against it; they are listed so the walker
@@ -329,7 +330,7 @@ export const CLAUDISH_FLAG_ARITY: Readonly<Record<string, ClaudishFlagArity>> = 
 /** Flags `parseArgs` also accepts in `--flag=value` form, consuming nothing more. */
 export const CLAUDISH_INLINE_VALUE_FLAGS = ["--default-provider", "--op-env", "--op"] as const;
 
-/** Flags whose branch in `parseArgs` prints and exits, so no comparison can reach past them. */
+/** Flags that make `parseArgs` print and exit, so no comparison can reach past them. */
 export const CLAUDISH_EXITING_FLAGS = [
   "--log-debug",
   "--version",
@@ -394,7 +395,7 @@ function claudishValueCount(
       return next && !next.startsWith("--") ? 1 : 0;
     case "variadic": {
       let n = 0;
-      while (i + 1 + n < tokens.length && !(tokens[i + 1 + n] as string).startsWith("--")) n++;
+      while (i + 1 + n < tokens.length && !(tokens[i + 1 + n] as string).startsWith("-")) n++;
       return n;
     }
     default:
@@ -608,6 +609,10 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
 
   // Every `--model` value, in argv order, for the listing-entry check after the loop.
   const modelValues: string[] = [];
+  // The models of the first `--probe` list. Set: this run is a probe.
+  let probeSpecs: string[] | undefined;
+  // Arguments after that list that a probe leaves out: a later list, prompt text.
+  const notProbed: string[] = [];
 
   // Parse command line arguments
   let i = 0;
@@ -957,7 +962,7 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
       setCredentialPromptRole("never");
       // Probe models — show fallback chain for each model
       const probeModels: string[] = [];
-      while (i + 1 < args.length && !args[i + 1].startsWith("--")) {
+      while (i + 1 < args.length && !args[i + 1].startsWith("-")) {
         probeModels.push(args[++i]);
       }
       // Support comma-separated: --probe minimax-m2.5,kimi-k2.5,gemini-3.1-pro-preview
@@ -979,28 +984,9 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
         console.error(`[claudish] Error: ${rawUrlRefusal}`);
         process.exit(1);
       }
-      const hasJsonFlag = args.includes("--json");
-      const noProbeFlag = args.includes("--no-probe");
-      let probeTimeoutMs = 40000;
-      const probeTimeoutIdx = args.indexOf("--probe-timeout");
-      if (probeTimeoutIdx !== -1 && probeTimeoutIdx + 1 < args.length) {
-        const raw = args[probeTimeoutIdx + 1];
-        const parsed = Number.parseInt(raw, 10);
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          probeTimeoutMs = parsed * 1000;
-        }
-      }
-      // `--probe` exits inside parseArgs, so it never reaches runCli's
-      // registration and never starts a proxy — the two places endpoints are
-      // otherwise registered. Without this a bundled (or user-declared)
-      // endpoint is absent from the very output whose job is to explain how a
-      // model routes, which is the worst possible place for it to be missing.
-      ensureEndpointsRegistered();
-      await probeModelRouting(expandedModels, hasJsonFlag, {
-        live: !noProbeFlag,
-        timeoutMs: probeTimeoutMs,
-      });
-      process.exit(0);
+      // Run after the loop, so the flags that follow the models are parsed too.
+      if (probeSpecs) notProbed.push(...expandedModels);
+      else probeSpecs = expandedModels;
     } else if (arg === "--models-top") {
       // Show recommended/top models (curated Firebase catalog)
       const hasJsonFlag = args.includes("--json");
@@ -1168,9 +1154,41 @@ export async function parseArgs(args: string[]): Promise<ClaudishConfig> {
       //          → claudeArgs = ['hello world']
       config.claudeArgs.push(arg);
       config._hasPositionalPrompt = true;
+      if (probeSpecs) notProbed.push(arg);
     }
 
     i++;
+  }
+
+  if (probeSpecs) {
+    if (notProbed.length > 0) {
+      console.error(
+        `[claudish] Not probed: ${notProbed.join(", ")}. Put every model directly after --probe.`
+      );
+    }
+    startProbeDebugLog(config, args);
+    const hasJsonFlag = args.includes("--json");
+    const noProbeFlag = args.includes("--no-probe");
+    let probeTimeoutMs = 40000;
+    const probeTimeoutIdx = args.indexOf("--probe-timeout");
+    if (probeTimeoutIdx !== -1 && probeTimeoutIdx + 1 < args.length) {
+      const raw = args[probeTimeoutIdx + 1];
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isNaN(parsed) && parsed > 0) {
+        probeTimeoutMs = parsed * 1000;
+      }
+    }
+    // `--probe` exits inside parseArgs, so it never reaches runCli's
+    // registration and never starts a proxy — the two places endpoints are
+    // otherwise registered. Without this a bundled (or user-declared)
+    // endpoint is absent from the very output whose job is to explain how a
+    // model routes, which is the worst possible place for it to be missing.
+    ensureEndpointsRegistered();
+    await probeModelRouting(probeSpecs, hasJsonFlag, {
+      live: !noProbeFlag,
+      timeoutMs: probeTimeoutMs,
+    });
+    process.exit(0);
   }
 
   // A listing entry (`--model devin@`, `--model 'or@*'`) makes this a lineup
@@ -2159,7 +2177,7 @@ async function probeModelRouting(
   // `[claudish] ` prefix, and the rest of that line overwrote the Qwen row above.
   //
   // Suppressed, not redirected: `logStderr` always calls `log()` too, so every
-  // message still reaches the debug log (`--debug`), which is where a probe
+  // message still reaches the debug log (`--debug-claudish`), which is where a probe
   // failure should be read from anyway. The row itself carries the classified
   // reason via `ProbeResult.errorMessage`, so nothing the user needs is lost.
   setStderrQuiet(true);
