@@ -32,7 +32,7 @@ login and add are one verb: an account that exists is logged in again, a new nam
   --enable             turn a disabled account back on (no browser)
   --rename <new>       rename an account (no browser)
   --from-claude-code   add the account Claude Code uses now, with no browser (claude)
-  --ending             log in again to each Claude account whose login ends soon
+  --ending             log in to every Claude account that needs it, one by one
 A Claude login lasts 30 days. claudish tells you 3 days before it ends.
 remove deletes an account, or a single-login provider's login.
   --disable            keep the account but stop using it
@@ -52,8 +52,9 @@ switch claude makes the account active for every Claude Code on this computer, i
   another of your accounts; if that cannot be written, Claude Code asks as before.
 autoswitch asks which provider, listing the providers auto-switch covers (claude), then opens
   its auto-switch screen, turning automatic switching on (needs a terminal). There t sets the
-  default threshold, s the selected account's usage threshold, and ⏎ uses the selected account
-  now. Codex is not covered: its accounts take turns by themselves when one hits its limit.
+  default threshold, s the selected account's usage threshold, ⏎ uses the selected account now,
+  and l logs in to the selected account and g to every one that needs it. Codex is not covered:
+  its accounts take turns by themselves when one hits its limit.
   While auto-switch is on, claudish tells Claude Code not to ask before a session continues in
   another of your accounts; if that cannot be written, Claude Code asks as before.
 usage shows each account's usage now: percent used and time until it resets.

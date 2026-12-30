@@ -25,7 +25,9 @@
  * bytes are fed to the new renderer first, and every key event it makes before
  * the screen's `useKeyboard` is live is recorded and replayed in order. Any
  * other answer releases the terminal to its normal mode before the command
- * goes on.
+ * goes on. A `fresh` screen (`login-step-run.tsx`, the auto-switch screen
+ * after a login) gets none of those keys but a Ctrl+C typed while it starts:
+ * its keys open a browser, so only one typed while it is up may count.
  */
 
 import { createCliRenderer } from "@opentui/core";
@@ -34,6 +36,7 @@ import { type ReactNode, useEffect } from "react";
 import { setStderrQuiet } from "../logger.js";
 import { applyRendererThemeMode } from "../theme/renderer-theme.js";
 import {
+  dropTypedInput,
   holdScreenInput,
   keepRawThroughTeardown,
   releaseScreenInput,
@@ -61,21 +64,26 @@ export const ACCOUNT_SELECTOR_RENDERER_CONFIG = {
 /** The key events a renderer's key input carries. */
 const KEY_EVENTS = ["keypress", "paste"] as const;
 
-interface KeyEvents {
+export interface KeyEvents {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   off(event: string, listener: (...args: unknown[]) => void): unknown;
   emit(event: string, ...args: unknown[]): boolean;
 }
 
+function isCtrlC(event: string, arg: unknown): boolean {
+  const key = arg as { ctrl?: boolean; name?: string } | undefined;
+  return event === "keypress" && key?.ctrl === true && key.name === "c";
+}
+
 /**
  * Records `keys`' events from now until `replay`, which hands them, in order,
- * to the listeners subscribed by then.
+ * to the listeners subscribed by then. `onlyCtrlC`: every other key is dropped.
  */
-function recordKeys(keys: KeyEvents): () => void {
+export function recordKeys(keys: KeyEvents, onlyCtrlC = false): () => void {
   const recorded: Array<{ event: string; args: unknown[] }> = [];
   const recorders = KEY_EVENTS.map((event) => {
     const recorder = (...args: unknown[]) => {
-      recorded.push({ event, args });
+      if (!onlyCtrlC || isCtrlC(event, args[0])) recorded.push({ event, args });
     };
     keys.on(event, recorder);
     return { event, recorder };
@@ -91,7 +99,10 @@ function recordKeys(keys: KeyEvents): () => void {
  * screen's own effects in the same commit, so the screen's `useKeyboard` is
  * subscribed and no key can reach both.
  */
-function OnMounted({ ready, children }: { ready: () => void; children: ReactNode }): ReactNode {
+export function OnMounted({
+  ready,
+  children,
+}: { ready: () => void; children: ReactNode }): ReactNode {
   useEffect(() => {
     ready();
   }, [ready]);
@@ -102,27 +113,31 @@ function OnMounted({ ready, children }: { ready: () => void; children: ReactNode
  * Mounts one screen until it answers, the renderer and stderr restored in a
  * `finally`. `opensScreen` says which answers open another screen next: after
  * one of those the keys typed are held for it; after any other the terminal
- * is released to its normal mode.
+ * is released to its normal mode. `fresh`: every key typed before the screen
+ * listens is dropped instead of handed to it, except Ctrl+C.
  */
-async function runScreen<T>(
+export async function runScreen<T>(
   screen: (onDone: (choice: T) => void) => ReactNode,
-  opensScreen: (choice: T) => boolean
+  opensScreen: (choice: T) => boolean,
+  { fresh = false }: { fresh?: boolean } = {}
 ): Promise<T> {
   setStderrQuiet(true);
-  const held = takeHeldInput();
+  // A fresh screen leaves them to `dropTypedInput`, which looks for a Ctrl+C among them.
+  const held = fresh ? [] : takeHeldInput();
   let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
   let root: ReturnType<typeof createRoot> | undefined;
   let answered: { choice: T } | undefined;
   try {
+    if (fresh) await dropTypedInput();
     renderer = await createCliRenderer({
       ...ACCOUNT_SELECTOR_RENDERER_CONFIG,
       stdin: rendererInput(process.stdin),
     });
     screenOwnsInput();
     // Every key until the screen listens is kept: the held bytes first, then
-    // what is typed while the screen starts.
-    const replay = recordKeys(renderer.keyInput as unknown as KeyEvents);
-    for (const chunk of held) process.stdin.emit("data", chunk);
+    // what is typed while the screen starts. A fresh screen keeps only Ctrl+C.
+    const replay = recordKeys(renderer.keyInput as unknown as KeyEvents, fresh);
+    if (!fresh) for (const chunk of held) process.stdin.emit("data", chunk);
     await applyRendererThemeMode(renderer);
     const mounted = createRoot(renderer);
     root = mounted;
@@ -164,11 +179,18 @@ function selectorOpensScreen(choice: AccountPickerChoice): boolean {
 
 /**
  * The screen's answers that open the selector or the screen again at once. Ctrl+C leaves, and
- * `use` runs a switch first, which may run Claude Code's login in this terminal, as `renew` does:
- * keys are not held across any of them.
+ * `use`, `login` and `login-all` may run Claude Code's login first: keys are not held across any of
+ * them.
  */
+const RELEASES_INPUT: ReadonlySet<AutoSwitchChoice["kind"]> = new Set([
+  "cancel",
+  "use",
+  "login",
+  "login-all",
+]);
+
 function screenOpensScreen(choice: AutoSwitchChoice): boolean {
-  return choice.kind !== "cancel" && choice.kind !== "use" && choice.kind !== "renew";
+  return !RELEASES_INPUT.has(choice.kind);
 }
 
 export function runAccountPicker(
@@ -181,10 +203,12 @@ export function runAccountPicker(
 }
 
 export function runAutoSwitchScreen(
-  props: Omit<AutoSwitchScreenProps, "onDone">
+  props: Omit<AutoSwitchScreenProps, "onDone">,
+  o: { fresh?: boolean } = {}
 ): Promise<AutoSwitchChoice> {
   return runScreen<AutoSwitchChoice>(
     (onDone) => <AutoSwitchScreen {...props} onDone={onDone} />,
-    screenOpensScreen
+    screenOpensScreen,
+    o
   );
 }

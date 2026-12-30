@@ -23,7 +23,7 @@ import { type AccountVerb, type ProviderAccounts, providersSupporting } from "./
 import { AccountCancelled, AccountCommandError } from "./errors.js";
 import type { AccountCommand } from "./grammar.js";
 import { accountHelp } from "./help.js";
-import { renewEndingLogins } from "./login-renewal.js";
+import { type LoginSteps, runLogins } from "./login-renewal.js";
 import { openAccountSelector } from "./selector-gate.js";
 import { LOG_IN_AGAIN } from "./views/account-table.js";
 
@@ -96,12 +96,16 @@ export interface AccountDispatchDeps {
     pending?: PendingSwitch;
     /** Offers the `a` key: a login decides the account, so one can be added. */
     add?: boolean;
+    /** Keys typed before the screen is up are dropped; a Ctrl+C still counts. */
+    fresh?: boolean;
   }): Promise<AutoSwitchChoice>;
   /**
    * The runner that shows a provider's own login inside a dialog titled
    * `title`; used for a login started from a selector.
    */
   loginRunner?(title: string): LoginRunner;
+  /** The screens that ask before each login of a guided run; reached only with a terminal. */
+  loginSteps?(): LoginSteps;
 }
 
 /** The sign-in options of a login started from a selector: the dialog's runner, when there is one. */
@@ -112,6 +116,17 @@ function inDialog(
 ): { fromHarness: false; runLogin?: LoginRunner } {
   const runLogin = deps.loginRunner?.(`${verb} ${entry.key}`);
   return runLogin ? { fromHarness: false, runLogin } : { fromHarness: false };
+}
+
+/** What a run of logins shows itself with: the dialog and the step screens, or nothing without a terminal. */
+function guided(
+  deps: AccountDispatchDeps,
+  entry: ProviderAccounts
+): { runLogin?: LoginRunner; steps?: LoginSteps } {
+  if (!openAccountSelector({ ...deps.terminal, accountGiven: false })) return {};
+  const { runLogin } = inDialog(deps, "login", entry);
+  const steps = deps.loginSteps?.();
+  return { ...(runLogin ? { runLogin } : {}), ...(steps ? { steps } : {}) };
 }
 
 const CANCELLED = "Cancelled; nothing was changed.";
@@ -311,7 +326,7 @@ async function withProvider(
   }
 
   if (command.verb === "login" || command.verb === "add") {
-    if (command.ending) return ok(await renewEndingLogins(backend, { fromHarness: false }));
+    if (command.ending) return ok(await runLogins(backend, guided(deps, entry)));
     if (command.fromClaudeCode) {
       return ok(
         await backend.signIn(command.account === undefined ? {} : { newLabel: command.account }, {
@@ -696,6 +711,26 @@ async function inScreen(
   // session does; otherwise it asks the session that does.
   const switcher = live.switcher;
   await switcher?.claim().catch(() => false);
+  const giveBack = () => switcher?.stop().catch(() => {});
+  const holdForLogin = () => switcher?.claim({ requests: false }).catch(() => false);
+  /**
+   * The step screens of a guided run: while one waits for a key another session may switch, and
+   * while a login runs this one holds the switching and runs no request.
+   */
+  const sharingSwitching = (steps: LoginSteps): LoginSteps => ({
+    ask: async (step) => {
+      await giveBack();
+      const answer = await steps.ask(step);
+      if (answer === "login") await holdForLogin();
+      return answer;
+    },
+    finished: async (lines) => {
+      await giveBack();
+      await steps.finished(lines);
+    },
+  });
+  /** The screen opens after a login: a key typed during it is not meant for the screen. */
+  let dropTypedKeys = false;
   let pending: PendingSwitch | undefined;
   /** Ask the owner to run `kind`; the request this screen then waits on, or undefined to run it here. */
   const ask = async (
@@ -778,7 +813,9 @@ async function inScreen(
         ...(focusId === undefined ? {} : { focusId }),
         ...(pending === undefined ? {} : { pending }),
         ...(backend.loginDecidesAccount === true ? { add: true } : {}),
+        ...(dropTypedKeys ? { fresh: true } : {}),
       });
+      dropTypedKeys = false;
       // A wait goes with the screen that showed it. An action run here has settled before the
       // screen answered; it is awaited again so its lines are recorded before the next one.
       pending = undefined;
@@ -849,10 +886,18 @@ async function inScreen(
         if (fresh) focusId = fresh.id;
         continue;
       }
-      if (choice.kind === "renew") {
+      if (choice.kind === "login" || choice.kind === "login-all") {
         // The logins run in their dialog with the screen closed, one after another.
+        const only = choice.kind === "login" ? { only: choice.id } : {};
+        if (choice.kind === "login") focusId = choice.id;
+        const { runLogin, steps } = guided(deps, entry);
+        await holdForLogin();
         const ran = await runChosen(command, () =>
-          renewEndingLogins(backend, inDialog(deps, "login", entry))
+          runLogins(backend, {
+            ...(runLogin ? { runLogin } : {}),
+            ...(steps ? { steps: sharingSwitching(steps) } : {}),
+            ...only,
+          })
         );
         record(ran);
         line = actionLine(ran);
@@ -861,6 +906,11 @@ async function inScreen(
         } catch {
           /* the screen keeps the rows it had until its refresh reads them */
         }
+        // Read now: `f` here, or another session, may have turned it on or off since.
+        const follow = await live.followState?.().catch(() => undefined);
+        if (follow === "off") await giveBack();
+        else await switcher?.claim().catch(() => false);
+        dropTypedKeys = true;
         continue;
       }
       if (choice.kind === "use") {

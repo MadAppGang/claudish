@@ -19,10 +19,13 @@
  * - `⏎` returns `{ kind: "use" }` for the selected account: Claude Code's
  *   login moves to it now, and the screen opens again. On the account in use
  *   it does nothing, and its hint is not shown.
+ * - `l`, offered while the selected account needs a login, returns `{ kind: "login" }` with its id;
+ *   `g`, offered while more than one account does, returns `{ kind: "login-all" }`. The logins run
+ *   with the screen closed, and the screen opens again.
  * - `a`, offered with `add`, returns `{ kind: "add" }`: a login to another
  *   account runs in its dialog, and the screen opens again.
  * - `f` returns `{ kind: "stop" }` while automatic switching is on (hint
- *   `stop auto-switch`), `{ kind: "start" }` while it is not (`start auto-switch`);
+ *   `stop`), `{ kind: "start" }` while it is not (`start`);
  *   the screen opens again with the new setting, so only `esc` or `q` (`{ kind: "back" }`)
  *   goes back to the selector. Ctrl+C returns `{ kind: "cancel" }`. Each waits for
  *   the refresh in flight (`Finishing the automatic switch…` while a switch runs).
@@ -205,22 +208,24 @@ export function selectedFields(
 
 /**
  * The key hints, in order; `f` names what it does in the current state. `⏎` is left out while the
- * selected account is the one in use (`inUse`); `a` is offered with `add`, `l` with `loginsEnding`.
+ * selected account is the one in use (`inUse`); `a` is offered with `add`, `l` with `login` and `g`
+ * with `loginAll`.
  */
 export function autoSwitchHints(
   follow: LiveFollowState | undefined,
   pinned = false,
   history = false,
-  o: { inUse?: boolean; add?: boolean; loginsEnding?: boolean } = {}
+  o: { inUse?: boolean; add?: boolean; login?: boolean; loginAll?: boolean } = {}
 ) {
   return [
     { key: "↑↓", label: "account" },
-    ...(o.loginsEnding === true ? [{ key: "l", label: "log in again" }] : []),
-    ...(o.inUse === true ? [] : [{ key: "⏎", label: "use now" }]),
+    ...(o.login === true ? [{ key: "l", label: "log in" }] : []),
+    ...(o.loginAll === true ? [{ key: "g", label: "log in all" }] : []),
+    ...(o.inUse === true ? [] : [{ key: "⏎", label: "use" }]),
     ...(o.add === true ? [{ key: "a", label: "add" }] : []),
-    { key: "s", label: "usage threshold" },
+    { key: "s", label: "threshold" },
     { key: "t", label: "default threshold" },
-    { key: "f", label: follow === "on" ? "stop auto-switch" : "start auto-switch" },
+    { key: "f", label: follow === "on" ? "stop" : "start" },
     { key: "esc", label: "back" },
     // Last: a narrow footer cuts these first, never esc.
     ...(history ? [{ key: "h", label: "history" }] : []),
@@ -372,8 +377,8 @@ export interface AutoSwitchScreenProps {
   noticeMs?: number;
   /** Offers the `a` key, which returns `{ kind: "add" }`. */
   add?: boolean;
-  /** Some login ends soon, before the first refresh: offers the `l` key (`{ kind: "renew" }`). */
-  loginsEnding?: boolean;
+  /** How many accounts need a login, before the first refresh: more than one offers the `g` key. */
+  loginsNeeded?: number;
   onDone: (choice: AutoSwitchChoice) => void;
 }
 
@@ -484,7 +489,7 @@ export function AutoSwitchScreen({
   copy,
   noticeMs = NOTICE_MS,
   add = false,
-  loginsEnding: openingLoginsEnding,
+  loginsNeeded: openingLoginsNeeded,
   onDone: done,
 }: AutoSwitchScreenProps): ReactNode {
   const { width: termWidth, height: fullHeight } = useTerminalDimensions();
@@ -644,7 +649,7 @@ export function AutoSwitchScreen({
     return () => clearInterval(timer);
   }, [animating, animationMs]);
   const follow = frame ? frame.follow : openingFollow;
-  const loginsEnding = frame ? frame.loginsEnding : openingLoginsEnding;
+  const loginAll = ((frame ? frame.loginsNeeded : openingLoginsNeeded) ?? 0) > 1;
   const [cursor, setCursor] = useState(() =>
     Math.max(
       0,
@@ -883,8 +888,13 @@ export function AutoSwitchScreen({
       onDone({ kind: "add" });
       return;
     }
-    if (name === "l" && plain(key) && loginsEnding === true) {
-      onDone({ kind: "renew" });
+    if (name === "l" && plain(key)) {
+      const account = accounts[cursorRef.current];
+      if (account?.needsLogin) onDone({ kind: "login", id: account.id });
+      return;
+    }
+    if (name === "g" && plain(key)) {
+      if (loginAll) onDone({ kind: "login-all" });
       return;
     }
     if (name === "t" && plain(key)) {
@@ -1031,7 +1041,8 @@ export function AutoSwitchScreen({
       : autoSwitchHints(follow, view?.priorityPinned === true, live.history !== undefined, {
           inUse: inUseAt(cursor),
           add,
-          loginsEnding: loginsEnding === true,
+          login: chosen?.needsLogin === true,
+          loginAll,
         });
   // The dialog keeps the width of the whole forecast, so switching tabs does not narrow it.
   const widest = Math.max(

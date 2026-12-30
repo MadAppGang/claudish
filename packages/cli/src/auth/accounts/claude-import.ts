@@ -141,11 +141,23 @@ export interface ClaudeImportDeps {
   confirm?: (message: string) => Promise<boolean>;
 }
 
+/** The item no longer holds the login the adoption was started for, or changed while it ran. */
+export class ClaudeLoginChangedError extends ClaudeImportError {
+  /** `added`: the account of the login read first was already added to the account list. */
+  constructor(readonly added: boolean) {
+    super(`Claude Code's login changed while adding. ${added ? "Run this again." : RUN_AGAIN}`);
+  }
+}
+
 /** What an adoption may do beyond binding the item's account. */
 export interface AdoptOptions {
   label?: string;
-  /** Names a new row when no label is given; its answer is checked like a label. */
-  askLabel?: (profile: ClaudeProfile) => Promise<string>;
+  /** The only login to adopt, by its fingerprints; the item holding another one is refused. */
+  login?: { access: string; refresh: string };
+  /** Called with the login's account before anything is saved; throws to refuse it. */
+  check?: (account: ClaudeAccountKey) => void;
+  /** Names a new row when no label is given; its answer is checked like a label. Undefined: derived. */
+  askLabel?: (profile: ClaudeProfile) => Promise<string | undefined>;
   /** A registered row's stored login is replaced by the item's, once the item is bound to it. */
   saveExisting?: boolean;
   /**
@@ -160,12 +172,21 @@ export interface AdoptOptions {
 export interface AdoptResult {
   row: ConfigRow;
   added: boolean;
+  /** Anthropic answered 401 to the saved login; the item's own ids named its account. */
+  rejected?: true;
   displaced: string[];
   lines: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sameFingerprints(
+  a: ReturnType<typeof itemFingerprints>,
+  b: ReturnType<typeof itemFingerprints>
+): boolean {
+  return a?.access === b?.access && a?.refresh === b?.refresh;
 }
 
 function errorText(err: unknown): string {
@@ -446,13 +467,18 @@ export class ClaudeAccountImport {
   }
 
   /** The item's login, its account and its fingerprints; every refusal of step 2. */
-  private async readLogin(binding: ItemBinding): Promise<{
+  private async readLogin(
+    binding: ItemBinding,
+    expected?: AdoptOptions["login"]
+  ): Promise<{
     item: ClaudeCodeItem;
     oauth: Record<string, unknown>;
     tokens: { access: string; refresh: string };
     profile: ClaudeProfile;
     /** The profile read failed, and the item's own ids named the login. */
     byIds: boolean;
+    /** That read was answered 401. */
+    rejected: boolean;
   }> {
     let item: ClaudeCodeItem | null;
     try {
@@ -460,9 +486,13 @@ export class ClaudeAccountImport {
     } catch (err) {
       throw new ClaudeImportError(`${errorText(err)} Nothing changed.`);
     }
+    if (expected && !sameFingerprints(itemFingerprints(item), expected)) {
+      throw new ClaudeLoginChangedError(false);
+    }
     const { oauth, tokens } = importableLogin(item);
     let profile: ClaudeProfile;
     let byIds = false;
+    let rejected = false;
     try {
       profile = await (this.deps.profile ?? fetchClaudeProfile)(tokens.access);
     } catch (err) {
@@ -477,8 +507,9 @@ export class ClaudeAccountImport {
       }
       profile = profileFromIds(this.env, key);
       byIds = true;
+      rejected = err.status === 401;
     }
-    return { item: item as ClaudeCodeItem, oauth, tokens, profile, byIds };
+    return { item: item as ClaudeCodeItem, oauth, tokens, profile, byIds, rejected };
   }
 
   private newId(rows: readonly ConfigRow[]): string {
@@ -533,7 +564,7 @@ export class ClaudeAccountImport {
   private async register(
     login: Awaited<ReturnType<ClaudeAccountImport["readLogin"]>>,
     requested: string | undefined,
-    askLabel?: (profile: ClaudeProfile) => Promise<string>
+    askLabel?: (profile: ClaudeProfile) => Promise<string | undefined>
   ): Promise<{ row: ConfigRow; added: boolean }> {
     const { profile } = login;
     const key = loginKeyOf(profile, login.item);
@@ -823,7 +854,8 @@ export class ClaudeAccountImport {
     }
     const kept = before.handoff ? await this.recover() : undefined;
 
-    const login = await this.readLogin(binding);
+    const login = await this.readLogin(binding, opts.login);
+    opts.check?.(loginKeyOf(login.profile, login.item));
     // When the login now in Claude Code's item was read: a refusal about this account decided
     // before it is about the login it replaced.
     const savedAt = this.now();
@@ -873,9 +905,8 @@ export class ClaudeAccountImport {
           } catch (err) {
             throw new ClaudeImportError(`${errorText(err)} ${RUN_AGAIN}`);
           }
-          const now = itemFingerprints(again);
-          if (now?.access !== fingerprints.access || now.refresh !== fingerprints.refresh) {
-            throw new ClaudeImportError(`Claude Code's login changed while adding. ${RUN_AGAIN}`);
+          if (!sameFingerprints(itemFingerprints(again), fingerprints)) {
+            throw new ClaudeLoginChangedError(added);
           }
           if (!holds()) {
             throw new ClaudeImportError(
@@ -934,7 +965,7 @@ export class ClaudeAccountImport {
       const { clearReloginRefusals } = await import("./claude-follow.js");
       await clearReloginRefusals(this.state, r.id, savedAt);
     }
-    return { row: r, added, displaced, lines };
+    return { row: r, added, ...(login.rejected ? { rejected: true } : {}), displaced, lines };
   }
 
   /** A registered row's stored login replaced by the item's, at generation + 1, read back. */

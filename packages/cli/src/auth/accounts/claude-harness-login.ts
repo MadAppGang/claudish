@@ -12,7 +12,10 @@
  * 2. Claude Code's login runs as a child on this terminal. It refreshes an
  *    expired H as it starts, which ends the tokens saved in step 1, so the
  *    refreshed login is saved in their place.
- * 3. The item is read again; its account (N) is bound as held by Claude Code
+ * 3. The item is read again. The same login as before is no login, nor is the same
+ *    account's with the same end date where Claude Code could refresh the old one at the
+ *    start of step 2. Nothing is adopted then.
+ *    Otherwise that login, and no other, is adopted: its account (N) is bound as held by Claude Code
  *    (a new row, or a registered row whose stored login is replaced), and H,
  *    when it is another account, becomes claudish's in the same commit.
  *
@@ -42,8 +45,10 @@ import { ACCOUNT_LABEL_PATTERN, ACCOUNT_LABEL_RULE, labelTaken } from "./account
 import { captureConfigAccount } from "./claude-config-account.js";
 import { type ClaudeAccountKey, findClaudeRow, sameClaudeAccount } from "./claude-identity.js";
 import {
+  type AdoptResult,
   ClaudeAccountImport,
   type ClaudeImportDeps,
+  ClaudeLoginChangedError,
   ClaudeLoginUnusableError,
   fillClaudeIdentity,
   hasForeignClient,
@@ -87,7 +92,15 @@ export const CURRENT_LOGIN_NOT_SAVED =
 export const MCP_LOGINS_DROPPED =
   "Your MCP logins are gone after this login. Log in to them again in Claude Code.";
 
-/** The current login is watched during the sign-in when it expires within this long. */
+/**
+ * A refresh keeps the date a login ends, within seconds; a browser login moves it by weeks.
+ */
+const SAME_TERM_MS = 60_000;
+
+/**
+ * Claude Code refreshes a login that expires this soon when its sign-in starts: such a current
+ * login is watched during it. One with more time left keeps its tokens.
+ */
 const EXPIRES_SOON_MS = 10 * 60_000;
 /** The watch reads the item this often, for at most this long, each read capped. */
 const WATCH_INTERVAL_MS = 1_000;
@@ -125,8 +138,8 @@ export interface ClaudeHarnessLoginDeps extends Omit<ClaudeImportDeps, "grant"> 
     env: NodeJS.ProcessEnv,
     note?: string
   ) => Promise<number>;
-  /** Asks the name of a new account; `defaultLabel` is the profile's email. */
-  askLabel?: (defaultLabel: string) => Promise<string>;
+  /** Asks the name of a new account; `defaultLabel` is the profile's email. Undefined: a free one is derived. */
+  askLabel?: (defaultLabel: string) => Promise<string | undefined>;
   confirm?: (message: string) => Promise<boolean>;
   /** The wait between two reads of the item during the sign-in. */
   sleep?: (ms: number) => Promise<void>;
@@ -193,10 +206,25 @@ function harnessOf(oauth: Record<string, unknown>): Record<string, unknown> {
   return rest;
 }
 
+/**
+ * Whether one account's login in `after` is a browser login's, not `before`'s refreshed: it ends
+ * later, or the end date was missing before. Undefined without a date to tell by.
+ */
+function startsNewTerm(
+  before: ClaudeCodeItem | null,
+  after: ClaudeCodeItem | null
+): boolean | undefined {
+  const [was, is] = [before, after].map((item) => item?.oauth?.refreshTokenExpiresAt);
+  if (typeof is !== "number") return undefined;
+  return typeof was !== "number" || is > was + SAME_TERM_MS;
+}
+
 /** H: the row the item held before the login, and the access fingerprint it was saved with. */
 interface Held {
   row: ConfigRow;
   access: string;
+  /** The refresh token, by fingerprint, H's login was seen to change to during the sign-in. */
+  refreshed?: string;
   /** H becomes claudish's when N is another account. */
   release: boolean;
 }
@@ -228,8 +256,17 @@ export class ClaudeHarnessLogin {
     return new ClaudeAccountImport({ ...this.deps, print: () => {} });
   }
 
-  /** `note`: a line shown before Claude Code's own output. */
-  async run(opts: { label?: string; note?: string } = {}): Promise<string[]> {
+  /**
+   * `note`: a line shown before Claude Code's own output. `onAccount`: called with the account
+   * the login reached, once it is saved.
+   */
+  async run(
+    opts: {
+      label?: string;
+      note?: string;
+      onAccount?: (login: Pick<AdoptResult, "row" | "added" | "rejected">) => void;
+    } = {}
+  ): Promise<string[]> {
     if (!this.deps.interactive) throw new ClaudeHarnessLoginError(NEEDS_TERMINAL, 2);
     if (opts.label !== undefined && !ACCOUNT_LABEL_PATTERN.test(opts.label)) {
       throw new ClaudeHarnessLoginError(ACCOUNT_LABEL_RULE);
@@ -264,6 +301,7 @@ export class ClaudeHarnessLogin {
     // Step 2. Only the note is printed before Claude Code's own output.
     let code: number;
     let watch: Promise<void> | undefined;
+    const refreshable = this.expiresSoon(before);
     const notes = [opts.note, saved === "not-saved" ? CURRENT_LOGIN_NOT_SAVED : undefined];
     const note = notes.filter((line) => line !== undefined).join(" ");
     try {
@@ -273,7 +311,7 @@ export class ClaudeHarnessLogin {
         this.env,
         note === "" ? undefined : note
       );
-      if (held && before) watch = this.keepRefreshed(held, before, login);
+      if (held && before && refreshable) watch = this.keepRefreshed(held, before, login);
       code = await login;
     } catch (err) {
       if (err instanceof LoginCancelledError) throw err;
@@ -287,7 +325,14 @@ export class ClaudeHarnessLogin {
 
     // Step 3.
     const after = await this.readItem();
-    if (!itemTokens(after)) throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
+    const login = itemFingerprints(after);
+    // The login held before is still there: the browser's login never reached the item.
+    if (!login || login.refresh === itemFingerprints(before)?.refresh) {
+      throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
+    }
+    const account = held?.row.identity ?? itemLoginKey(before);
+    const isNew =
+      !refreshable || (startsNewTerm(before, after) ?? login.refresh !== held?.refreshed);
     // claudish never writes the item here: a key Claude Code's login dropped
     // is reported, never put back, and never shown by value.
     const dropped = keysBefore.filter((key) => !(key in (after?.item ?? {})));
@@ -296,14 +341,33 @@ export class ClaudeHarnessLogin {
     if (others.length > 0) {
       this.warn(`Claude Code's login removed these saved settings: ${others.join(", ")}.`);
     }
-    const result = await this.importer().adopt({
+    const adopting = this.importer().adopt({
+      login,
+      // The account held before, with its login only refreshed.
+      check: (reached) => {
+        if (!isNew && sameClaudeAccount(account, reached)) {
+          throw new ClaudeHarnessLoginError(LOGIN_NOT_FINISHED);
+        }
+      },
       ...(opts.label !== undefined && !this.labelUsed(opts.label) ? { label: opts.label } : {}),
       askLabel: (profile) => this.askLabel(profile),
       saveExisting: true,
       ...(held?.release ? { release: { id: held.row.id, access: held.access } } : {}),
     });
+    const result = await adopting.catch((err: unknown): never => {
+      if (err instanceof ClaudeLoginChangedError) {
+        throw new ClaudeHarnessLoginError(err.added ? err.message : LOGIN_NOT_FINISHED);
+      }
+      throw err;
+    });
     getAccountRegistry().invalidate();
+    opts.onAccount?.(result);
     return [this.summary(result.row, result.added)];
+  }
+
+  private expiresSoon(item: ClaudeCodeItem | null): boolean {
+    const expiresAt = item?.oauth?.expiresAt;
+    return typeof expiresAt === "number" && expiresAt <= this.now() + EXPIRES_SOON_MS;
   }
 
   private labelUsed(label: string): boolean {
@@ -313,7 +377,7 @@ export class ClaudeHarnessLogin {
     );
   }
 
-  private async askLabel(profile: ClaudeProfile): Promise<string> {
+  private async askLabel(profile: ClaudeProfile): Promise<string | undefined> {
     const ask = this.deps.askLabel ?? askLabelDefault;
     return ask(profile.email ?? profile.accountUuid);
   }
@@ -445,6 +509,7 @@ export class ClaudeHarnessLogin {
       const sameLogin = sameClaudeAccount(known, ids) && sameClaudeAccount(identity, ids);
       if (!known?.organizationUuid || !sameLogin) throw new Error("another login");
       if (hasForeignClient(item)) throw new Error("another app's login");
+      held.refreshed = now.refresh;
       const snapshot = this.state().ownershipSnapshot({ force: true });
       const holder = claudeOwnership(snapshot, asRecord(held.row));
       const ours =
@@ -469,8 +534,6 @@ export class ClaudeHarnessLogin {
     before: ClaudeCodeItem,
     login: Promise<unknown>
   ): Promise<ClaudeCodeItem | null> {
-    const expiresAt = before.oauth?.expiresAt;
-    if (typeof expiresAt !== "number" || expiresAt > this.now() + EXPIRES_SOON_MS) return null;
     let over = false;
     const end = () => {
       over = true;

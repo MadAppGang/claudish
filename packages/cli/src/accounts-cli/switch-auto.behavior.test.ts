@@ -152,7 +152,7 @@ test("R1 R3 R7 R8 R15: auto opens a distinct screen, sets shared thresholds, and
     await chooseClaude();
     await see(/2 accounts · auto-switch on/u);
     await see(
-      /↑↓ {2}account\s+⏎ {2}use now\s+a {2}add\s+s {2}usage threshold\s+t {2}default threshold\s+f {2}stop auto-switch\s+esc {2}back/u
+      /↑↓ {2}account\s+⏎ {2}use\s+a {2}add\s+s {2}threshold\s+t {2}default threshold\s+f {2}stop\s+esc {2}back/u
     );
     expect(settings().follow).toBe("on");
     expect(plain()).not.toMatch(/auto (?:on|off)|maximum/iu);

@@ -144,6 +144,7 @@ interface SignIn {
   /** The item the sign-in leaves; N's login by default. */
   leaves?: Record<string, unknown>;
   profile?: typeof profile;
+  onAccount?: (login: { rejected?: boolean }) => void;
 }
 
 /** `add claude new`; the runner runs `during`, then signs in as N, or is cancelled. */
@@ -170,7 +171,7 @@ function adding(s: Setup, opts: SignIn = {}) {
       return 0;
     },
   });
-  return { signIns, run: () => login.run({ label: "new" }) };
+  return { signIns, run: () => login.run({ label: "new", onAccount: opts.onAccount }) };
 }
 
 function adopting(s: Setup, read = profile) {
@@ -273,6 +274,107 @@ describe("add: Claude Code refreshes the current login during the sign-in", () =
       boundAccess: fingerprintOf(RENEWED.access),
     });
     expect(writes(s)).toEqual([]);
+  });
+
+  test("a refresh alone is not a new login, and the refreshed login stays saved", async () => {
+    const s = await setup();
+    expire(s, H_IDS);
+    const leaves = claudeCodeItemFor(
+      { ...RENEWED, expiresAt: Date.now() + 8 * 3_600_000 },
+      { oauth: H_IDS }
+    );
+    const during = async () => {
+      s.fake.setItem(leaves);
+      await letWatchRead(s);
+    };
+    expect(await failure(adding(s, { during, leaves }).run())).toMatchObject({
+      message: "Login didn't finish. Nothing changed.",
+    });
+    expect(await heldAfter(s, H_IDS)).toMatchObject({
+      refresh: RENEWED.refresh,
+      owner: "claude-code",
+    });
+  });
+
+  const ENDS = Date.now() + 2 * 86_400_000;
+  test.each([
+    ["the same date", ENDS, ENDS, false, false],
+    ["the same date but for a second", ENDS, ENDS + 1_000, false, false],
+    ["a later date", ENDS, ENDS + 28 * 86_400_000, false, true],
+    ["a date that was missing", undefined, ENDS, false, true],
+    ["a date that was missing, its change seen", undefined, ENDS, true, true],
+    ["no date, its change seen", undefined, undefined, true, false],
+    ["no date, its change not seen", undefined, undefined, false, true],
+  ] as const)("the same account with %s", async (_name, was, is, seen, isNew) => {
+    const s = await setup();
+    expire(s, { ...H_IDS, refreshTokenExpiresAt: was });
+    const leaves = claudeCodeItemFor(
+      { ...RENEWED, expiresAt: Date.now() + 8 * 3_600_000 },
+      { oauth: { ...H_IDS, refreshTokenExpiresAt: is } }
+    );
+    const during = async () => {
+      if (!seen) return;
+      s.fake.setItem(leaves);
+      await letWatchRead(s);
+    };
+    const reported: unknown[] = [];
+    const onAccount = (login: unknown) => reported.push(login);
+    const err = await failure(adding(s, { during, leaves, onAccount }).run());
+    if (isNew) expect(err).toBeNull();
+    else expect(err).toMatchObject({ message: "Login didn't finish. Nothing changed." });
+    expect(reported).toHaveLength(isNew ? 1 : 0);
+  });
+
+  test("a login with hours left is not refreshed: a second one 20 s later is new", async () => {
+    const s = await setup();
+    const hours = Date.now() + 8 * 3_600_000;
+    const oauth = (ends: number) => ({ oauth: { ...H_IDS, refreshTokenExpiresAt: ends } });
+    s.fake.setItem(claudeCodeItemFor({ ...OLD, expiresAt: hours }, oauth(ENDS)));
+    const leaves = claudeCodeItemFor({ ...RENEWED, expiresAt: hours }, oauth(ENDS + 20_000));
+    const reported: unknown[] = [];
+    const onAccount = (login: unknown) => reported.push(login);
+    expect(await failure(adding(s, { leaves, onAccount }).run())).toBeNull();
+    expect(reported).toHaveLength(1);
+    expect((await heldAfter(s, H_IDS)).refresh).toBe(RENEWED.refresh);
+  });
+
+  test.each([
+    [401, true],
+    [503, undefined],
+  ])("a profile read answered %i: rejected is %p", async (status, rejected) => {
+    const s = await setup();
+    const reported: { rejected?: boolean }[] = [];
+    const fails = async (): Promise<never> => {
+      throw new ClaudeProfileError(`HTTP ${status}`, status);
+    };
+    const leaves = claudeCodeItemFor(N_TOKENS, { oauth: T_IDS });
+    const onAccount = (login: { rejected?: boolean }) => reported.push(login);
+    expire(s, H_IDS);
+    expect(await failure(adding(s, { leaves, profile: fails, onAccount }).run())).toBeNull();
+    expect(reported.map((login) => login.rejected)).toEqual([rejected]);
+    expect(owner(s, T)).toBe("claude-code");
+  });
+
+  test("a browser login to the same account, seen during the sign-in, is a new login", async () => {
+    const s = await setup();
+    const ends = Date.now();
+    expire(s, { ...H_IDS, refreshTokenExpiresAt: ends });
+    const leaves = claudeCodeItemFor(
+      { ...RENEWED, expiresAt: ends + 8 * 3_600_000 },
+      { oauth: { ...H_IDS, refreshTokenExpiresAt: ends + 30 * 86_400_000 } }
+    );
+    const during = async () => {
+      s.fake.setItem(leaves);
+      await letWatchRead(s);
+    };
+    const fails = async (): Promise<never> => {
+      throw new ClaudeProfileError("HTTP 401", 401);
+    };
+    expect(await failure(adding(s, { during, leaves, profile: fails }).run())).toBeNull();
+    expect(await heldAfter(s, H_IDS)).toMatchObject({
+      refresh: RENEWED.refresh,
+      owner: "claude-code",
+    });
   });
 
   test("a failed read is tried again", async () => {

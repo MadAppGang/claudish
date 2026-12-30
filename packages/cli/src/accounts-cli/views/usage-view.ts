@@ -39,7 +39,7 @@ import {
   accountTable,
 } from "./account-table.js";
 
-/** Renews every login that ends soon, one after another. */
+/** Logs in to every account that needs it, one by one. */
 const RENEW_LOGINS_COMMAND = "claudish login claude --ending";
 
 /** The selection strategy a pool has unless its config names another. */

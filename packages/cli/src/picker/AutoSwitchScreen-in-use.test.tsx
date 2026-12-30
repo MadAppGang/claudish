@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/react */
 /**
- * On the auto-switch screen, `⏎ use now` is offered only on an account that is not in use: on the
+ * On the auto-switch screen, `⏎ use` is offered only on an account that is not in use: on the
  * account in use the hint is left out and the key does nothing.
  */
 import { afterAll, expect, test } from "bun:test";
@@ -88,19 +88,19 @@ async function mount(extra: Partial<AutoSwitchScreenProps>) {
   };
 }
 
-test("`use now` is left out of the hints while the selected account is the one in use", () => {
+test("`use` is left out of the hints while the selected account is the one in use", () => {
   const keys = autoSwitchHints("on", false, false, { inUse: true }).map((h) => h.key);
   expect(keys).not.toContain("⏎");
   expect(autoSwitchHints("on").map((h) => h.key)).toContain("⏎");
 });
 
-test("on the account in use, ⏎ does nothing and the footer has no `use now`", async () => {
+test("on the account in use, ⏎ does nothing and the footer has no `use`", async () => {
   const active = report.accounts.findIndex((a) => a.active === true);
   expect(active).toBeGreaterThanOrEqual(0);
   const s = await mount({ focusId: accounts[active]!.id });
   try {
     const frame = await s.until("THIS WEEK");
-    expect(frame).not.toContain("use now");
+    expect(frame).not.toMatch(/⏎ +use\b/u);
     await s.pressEnter();
     expect(s.chosen).toEqual([]);
   } finally {
@@ -108,12 +108,12 @@ test("on the account in use, ⏎ does nothing and the footer has no `use now`", 
   }
 });
 
-test("on another account, the footer offers `use now` and ⏎ answers use with its id", async () => {
+test("on another account, the footer offers `use` and ⏎ answers use with its id", async () => {
   const other = report.accounts.findIndex((a) => a.active !== true);
   const s = await mount({ focusId: accounts[other]!.id });
   try {
     const frame = await s.until("THIS WEEK");
-    expect(frame).toContain("⏎  use now");
+    expect(frame).toContain("⏎  use");
     await s.pressEnter();
     expect(s.chosen).toEqual([{ kind: "use", id: accounts[other]!.id }]);
   } finally {

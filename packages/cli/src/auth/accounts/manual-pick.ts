@@ -1,7 +1,7 @@
 /**
  * The Claude account the user chose by hand (`state.json`, `manualPick` on the Claude provider
  * node): a switch made in the selector, `switch claude <account>` or the auto-switch screen's
- * `use now`, or a login Claude Code got by itself (its own `/login`) that the follow adopted.
+ * `⏎`, or a login Claude Code got by itself (its own `/login`) that the follow adopted.
  *
  * While Claude Code holds the pick, no switch returns to a higher account in the priority order:
  * the user moved there on purpose. A spent pick is still left (its limit, its maximum or the

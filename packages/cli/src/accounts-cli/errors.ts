@@ -23,3 +23,18 @@ export class AccountCancelled extends Error {
     this.name = "AccountCancelled";
   }
 }
+
+export function exitCodeOf(err: unknown): 1 | 2 | 3 {
+  return err instanceof AccountCommandError ? err.exitCode : 1;
+}
+
+export function errorTextOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `err` with the lines printed before it; a cancel stays a cancel. */
+export function withLines(err: unknown, lines: readonly string[]): unknown {
+  if (err instanceof AccountCancelled || lines.length === 0) return err;
+  const own = err instanceof AccountCommandError ? err.stdout : [];
+  return new AccountCommandError(exitCodeOf(err), errorTextOf(err), [...lines, ...own]);
+}

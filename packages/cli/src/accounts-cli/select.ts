@@ -23,7 +23,7 @@ import type {
 } from "./backend.js";
 import type { AccountVerb, ProviderAccounts } from "./capabilities.js";
 import type { AccountChoice, SelectorExtras } from "./dispatch.js";
-import { endingRows } from "./login-renewal.js";
+import { needsLogin, rowsToLogIn } from "./login-renewal.js";
 import {
   type CellStyle,
   LOG_IN_AGAIN,
@@ -279,6 +279,7 @@ function screenAccountOf(row: AccountRow): AutoSwitchAccount {
     ...(row.email ? { email: row.email } : {}),
     ...(row.orgName ? { orgName: row.orgName } : {}),
     ...(row.plan ? { plan: row.plan } : {}),
+    ...(needsLogin(row) ? { needsLogin: true as const } : {}),
   };
 }
 
@@ -322,7 +323,7 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           })
         : refreshed.rows.map(screenAccountOf);
       const event = refreshed.events[refreshed.events.length - 1];
-      const loginsEnding = endingRows(refreshed.rows).length > 0;
+      const loginsNeeded = rowsToLogIn(refreshed.rows).length;
       return {
         kind: "frame",
         frame: {
@@ -332,7 +333,7 @@ export function autoSwitchSourceFor(live: LiveAccounts): {
           ...(event === undefined ? {} : { event }),
           ...(refreshed.alert ? { alert: refreshed.alert } : {}),
           ...(panel?.kind === "failed" ? { panelFailure: panel.reason } : {}),
-          ...(loginsEnding ? { loginsEnding: true as const } : {}),
+          ...(loginsNeeded > 0 ? { loginsNeeded } : {}),
           ...(refreshed.early ? { early: true as const } : {}),
           ...(refreshed.forecastWanted ? { forecastWanted: true as const } : {}),
           ...(lastView && lastAt !== null ? { forecastAt: lastAt } : {}),
@@ -371,12 +372,13 @@ export async function openAutoSwitch(input: {
   focusId?: string;
   pending?: PendingSwitch;
   add?: boolean;
+  fresh?: boolean;
 }): Promise<AutoSwitchChoice> {
   const { runAutoSwitchScreen } = await import("../picker/account-picker-run.js");
   const follow = input.live.followState
     ? await input.live.followState().catch(() => undefined)
     : undefined;
-  return runAutoSwitchScreen({
+  const props = {
     title: autoSwitchTitle(input.entry.key),
     live: autoSwitchSourceFor(input.live),
     accounts: input.rows.map(screenAccountOf),
@@ -386,8 +388,9 @@ export async function openAutoSwitch(input: {
     ...(input.focusId === undefined ? {} : { focusId: input.focusId }),
     ...(input.pending === undefined ? {} : { pending: input.pending }),
     ...(input.add === true ? { add: true } : {}),
-    ...(endingRows(input.rows).length > 0 ? { loginsEnding: true } : {}),
-  });
+    loginsNeeded: rowsToLogIn(input.rows).length,
+  };
+  return runAutoSwitchScreen(props, { fresh: input.fresh === true });
 }
 
 export async function selectProvider(
