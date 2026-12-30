@@ -122,8 +122,13 @@ describe("an error the provider puts inside a Gemini stream", () => {
     }
     const limited = await replay(frame({ error: { code: 429, message: "Quota." } }));
     expect(limited.events).toEqual([expect.stringMatching(/^error:rate_limit_error:/)]);
+    // Never a 401: Claude Code takes that for a failure of its own login.
     const login = await replay(frame({ error: { code: 401, message: "Bad key." } }));
-    expect(login.events).toEqual([expect.stringMatching(/^error:api_error:/)]);
+    expect(login.events).toEqual([
+      "open0:text",
+      "stop0",
+      expect.stringMatching(/^error:invalid_request_error:.*Bad key\./),
+    ]);
   });
 
   test("after text the text is kept, after a call the call runs", async () => {

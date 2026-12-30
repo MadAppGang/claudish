@@ -172,7 +172,7 @@ describe("an error the provider puts inside a chat stream", () => {
       [503, "overloaded_error"],
       [429, "rate_limit_error"],
       [502, "api_error"],
-      [401, "api_error"],
+      ["made_up", "api_error"],
     ] as const) {
       const r = await replay(errorFrame({ code, message: "Provider says no." }));
       expect(r.events).toEqual([
@@ -183,6 +183,31 @@ describe("an error the provider puts inside a chat stream", () => {
     expect((await replay(frame({ error: "gateway died" }))).events).toEqual([
       "error:api_error:gateway died",
     ]);
+  });
+
+  test("an error the same request meets again is shown once, whatever type stands beside it", async () => {
+    for (const code of [
+      "insufficient_quota",
+      "credit_balance_exhausted",
+      "billing_hard_limit_reached",
+      "usage_not_included",
+      "model_not_found",
+      "context_length_exceeded",
+      "invalid_prompt",
+      "authentication_error",
+      401,
+      402,
+      404,
+    ]) {
+      for (const type of [undefined, "api_error", "rate_limit_error"]) {
+        const r = await replay(errorFrame({ type, code, message: "Provider says no." }));
+        expect(r.events).toEqual([
+          "open0:text",
+          "stop0",
+          expect.stringMatching(/^error:invalid_request_error:.*Provider says no\./),
+        ]);
+      }
+    }
   });
 
   test("after text the text is kept as a cut-off answer", async () => {

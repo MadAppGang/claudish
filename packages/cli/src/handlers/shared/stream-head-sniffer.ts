@@ -38,6 +38,7 @@
  */
 
 import { type CodexUsageLimit, parseCodexUsageLimit } from "./codex-usage-limit.js";
+import { TERMINAL_ERROR_CODES, TERMINAL_ERROR_TYPES } from "./stream-parsers/broken-ending.js";
 
 /** Wall-clock ceiling on withholding response headers while sniffing. */
 export const DEFAULT_SNIFF_BUDGET_MS = 12_000;
@@ -74,32 +75,6 @@ function isOutputEvent(type: string): boolean {
     type === "response.incomplete"
   );
 }
-
-/**
- * Error codes the same request meets again on every attempt. They are named
- * because their messages can read like a transient fault ("please retry after
- * adding credits"), which the message fallback below would accept.
- */
-const TERMINAL_ERROR_CODES = new Set([
-  "context_length_exceeded",
-  "invalid_prompt",
-  "invalid_request_error",
-  "cyber_policy",
-  "content_policy_violation",
-  "insufficient_quota",
-  "credit_balance_exhausted",
-  "billing_hard_limit_reached",
-  "usage_not_included",
-  "model_not_found",
-]);
-
-/** Error `type` values that are terminal unless the code says otherwise. */
-const TERMINAL_ERROR_TYPES = new Set([
-  "invalid_request_error",
-  "invalid_request",
-  "authentication_error",
-  "permission_error",
-]);
 
 /**
  * Error codes worth retrying: upstream capacity/transient faults. Deliberately

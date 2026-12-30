@@ -250,7 +250,6 @@ for (const filterThinking of [false, true]) {
       [{ type: "overloaded_error", message: "m" }, "overloaded_error"],
       [{ type: "rate_limit_error", message: "m" }, "rate_limit_error"],
       [{ type: "api_error", message: "m" }, "api_error"],
-      [{ type: "authentication_error", message: "m" }, "api_error"],
       [{ type: "made_up", message: "m" }, "api_error"],
       [{ code: "1305", message: "m" }, "api_error"],
     ])("error event before output: %p is sent as %s", async (error, type) => {
@@ -263,6 +262,10 @@ for (const filterThinking of [false, true]) {
       { type: "invalid_request_error", message: "m" },
       { type: "permission_error", message: "m" },
       { type: "content_filter", message: "m" },
+      { type: "authentication_error", message: "m" },
+      { type: "billing_error", message: "m" },
+      { type: "api_error", code: "insufficient_quota", message: "m" },
+      { type: "error", code: 404, message: "m" },
     ])("terminal error %p ends as invalid_request_error after a finished block", async (error) => {
       const before = await run([START, errorEvent(error)]);
       expect(before.events).toEqual([

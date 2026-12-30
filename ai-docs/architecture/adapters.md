@@ -1056,7 +1056,7 @@ chosen by what the client already holds. The first row that matches decides:
 | State | Ending |
 |---|---|
 | the provider's stop reason was already forwarded | `message_stop`; not a failure |
-| a terminal error (policy, invalid request, permission) and no complete tool call | an empty closed text block when no block is finished, then SSE `invalid_request_error` with the provider's message |
+| a terminal error (policy, invalid request, permission, rejected login, spent balance or quota, unknown model, context overflow) and no complete tool call | an empty closed text block when no block is finished, then SSE `invalid_request_error` with the provider's message |
 | a complete tool call | `tool_use` |
 | visible text | the text is closed, `max_tokens` |
 | nothing visible (hidden or shown thinking is nothing) | SSE error: the provider's type through an allow-list, else `api_error` |
@@ -1071,8 +1071,12 @@ Measured on Claude Code 2.1.358, in `-p` and interactive mode:
   `max_tokens`, and a complete call beside it runs once. So a tool block the provider did not close is
   **never** closed by claudish, and every open block is tracked by its own index.
 
-`authentication_error` is not on the allow-list: the type decides the status of the non-streamed
-answer, and a fault inside a stream must not become a 401. Every row but the first calls
+A rejected login (`authentication_error`, or 401 as the code) is sent as `invalid_request_error`: the
+type decides the status of the non-streamed answer, and a fault inside a stream must not become a
+401. The terminal codes and types are one list, `TERMINAL_ERROR_CODES` and `TERMINAL_ERROR_TYPES` in
+`broken-ending.ts`, which the stream-head sniffer reads too. A terminal code wins over a retryable
+type beside it (`rate_limit_error` with `insufficient_quota`): sent as `api_error`, Claude Code
+repeated the same refused request up to 10 times. An unknown error stays `api_error`. Every row but the first calls
 `onApiError` before `onTokenUpdate`, because the usage report completes the turn's record. The body's
 last line is read even without a line break; one that was cut inside is dropped.
 

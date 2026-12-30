@@ -25,9 +25,46 @@ export type StreamErrorType =
   | "permission_error";
 
 /**
- * Provider spellings of those types. Anything else is an `api_error`. A rejected
- * login is among "anything else": the type decides the status of a non-streamed
- * answer, and a fault inside a stream must not become a 401.
+ * Error codes the same request meets again on every attempt. They are named
+ * because their messages can read like a transient fault ("please retry after
+ * adding credits"), and a provider can put a retryable type beside them.
+ */
+export const TERMINAL_ERROR_CODES: ReadonlySet<string> = new Set([
+  "context_length_exceeded",
+  "invalid_prompt",
+  "invalid_request_error",
+  "cyber_policy",
+  "content_policy_violation",
+  "insufficient_quota",
+  "credit_balance_exhausted",
+  "billing_hard_limit_reached",
+  "usage_not_included",
+  "model_not_found",
+]);
+
+/** Error `type` values that are terminal unless the code says otherwise. */
+export const TERMINAL_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "invalid_request_error",
+  "invalid_request",
+  "authentication_error",
+  "permission_error",
+]);
+
+/** A rejected login, an unpaid account and a missing model, as a status or a type. */
+const TERMINAL_STATUSES = new Set([
+  "401",
+  "402",
+  "404",
+  "authentication_error",
+  "billing_error",
+  "not_found_error",
+]);
+
+/**
+ * Provider spellings of those types. Anything else is an `api_error`, which the client
+ * retries. A terminal error is an `invalid_request_error`, a rejected login too: the
+ * type decides the status of a non-streamed answer, and a fault inside a stream must
+ * not become a 401.
  */
 const ERROR_TYPES = new Map<string, StreamErrorType>([
   ["api_error", "api_error"],
@@ -36,7 +73,7 @@ const ERROR_TYPES = new Map<string, StreamErrorType>([
   ["529", "overloaded_error"],
   ["rate_limit_error", "rate_limit_error"],
   ["429", "rate_limit_error"],
-  ["invalid_request_error", "invalid_request_error"],
+  ["invalid_request", "invalid_request_error"],
   ["400", "invalid_request_error"],
   ["permission_error", "permission_error"],
   ["403", "permission_error"],
@@ -52,7 +89,9 @@ export function streamErrorType(error: unknown): StreamErrorType {
   const labels = [type, code]
     .filter((label) => typeof label === "string" || typeof label === "number")
     .map(String);
-  if (labels.some((label) => POLICY_REFUSAL.test(label))) return "invalid_request_error";
+  const terminal = (label: string) =>
+    POLICY_REFUSAL.test(label) || TERMINAL_ERROR_CODES.has(label) || TERMINAL_STATUSES.has(label);
+  if (labels.some(terminal)) return "invalid_request_error";
   for (const label of labels) {
     const known = ERROR_TYPES.get(label);
     if (known) return known;
