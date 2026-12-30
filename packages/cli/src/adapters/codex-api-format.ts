@@ -16,7 +16,7 @@ import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-to
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
 import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
-import { reasoningForCall } from "./reasoning-cache.js";
+import { reasoningForCall, recordedItemsForCalls } from "./reasoning-cache.js";
 
 /**
  * Normalize model name for ChatGPT backend API.
@@ -52,6 +52,12 @@ export class CodexAPIFormat extends BaseAPIFormat {
    * is written here and writes what the connection publishes.
    */
   private readonly codexExtras: boolean;
+
+  /**
+   * Who receives this body: provider name and wire model id. Notes recorded from
+   * the same origin are replayed in place, with their phase. Unset ⇒ none are.
+   */
+  replayOrigin?: string;
 
   constructor(modelId: string, wireFormat?: StreamFormat, options: { codexExtras?: boolean } = {}) {
     super(modelId, wireFormat);
@@ -177,7 +183,13 @@ export class CodexAPIFormat extends BaseAPIFormat {
       }
 
       if (msg.role === "assistant" && msg.tool_calls) {
-        if (msg.content) {
+        // The provider's own items, in its order, when they still match this message.
+        const recorded = recordedItemsForCalls(
+          msg.tool_calls.map((toolCall: any) => toolCall.id),
+          this.replayOrigin,
+          msg.content
+        );
+        if (msg.content && !recorded) {
           const textContent =
             typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content);
           if (textContent) {
@@ -195,8 +207,8 @@ export class CodexAPIFormat extends BaseAPIFormat {
             // function outputs so the model continues its chain of thought
             // instead of re-deriving it (see reasoning-cache.ts for the measured
             // ~6x reduction in reasoning tokens).
-            const reasoning = reasoningForCall(toolCall.id);
-            if (reasoning?.length) result.push(...reasoning);
+            const preceding = recorded?.get(toolCall.id) ?? reasoningForCall(toolCall.id);
+            if (preceding?.length) result.push(...preceding);
 
             result.push({
               type: "function_call",

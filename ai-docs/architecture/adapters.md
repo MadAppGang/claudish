@@ -1212,6 +1212,23 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 
 Each of them calls `onApiError`, so stats and the usage ledger record a failure. A code-mode exec cut mid-input follows the same table. It was never a block and never ran, so only the text before it counts: visible text ends `max_tokens`, nothing visible ends with the SSE error.
 
+## A note before a tool call is replayed as the provider sent it (`reasoning-cache.ts`)
+
+On a classic Responses request, the reasoning items and assistant notes that came before a tool
+call are sent back before that call in the provider's own order. A note keeps its `phase` when the
+provider gave one; a note without one gets no `phase` key. The items are held in memory under the
+tool call id Claude Code uses, at most 500 calls, and are gone after a restart. Each record names
+its origin, the provider name and the wire model id, and only a request to the same origin uses it,
+so `phase` never reaches a model that did not send it. The records are used only when their notes,
+joined with one space, are exactly the text Claude Code sent back. A note is tied to the call that
+starts after the note has finished. In every other case the body has the older shape: the whole
+note first, without `phase`, then each call after its cached reasoning. Those cases are: no record,
+another origin, changed text, text after the last call, a retried leg whose text was already shown,
+and two notes with no visible block between them (hidden reasoning between them is not visible, so
+Claude Code gets the two notes as one text block). Item ids are not restored, and neither is the provider's original
+`call_` id: the call goes back under Claude Code's id. Code mode does not use these records; its
+turn records already keep the items in order.
+
 ## Codex tool calls: zero-delta arguments, the `parallel` wrapper, retry within the turn
 
 `cx@` sessions (claudish provider `openai-codex`, the ChatGPT Codex backend) failed parallel tool

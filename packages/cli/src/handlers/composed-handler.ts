@@ -33,6 +33,7 @@ import {
   DefaultAPIFormat,
   type EffortLevel,
 } from "../adapters/base-api-format.js";
+import { CodexAPIFormat } from "../adapters/codex-api-format.js";
 import { MiniMaxModelDialect } from "../adapters/minimax-model-dialect.js";
 import { allowanceHintOf, getAllowanceService } from "../auth/accounts/allowance-service.js";
 import type { PlanClass, ResponseOutcome, TokenCounts } from "../auth/accounts/allowance/types.js";
@@ -516,6 +517,11 @@ export class ComposedHandler implements ModelHandler {
    * @invariant !/^[^@]+@/.test(bareModelName)
    */
   private readonly bareModelName: string;
+  /**
+   * Names the model a Responses request goes to and its response comes from, so
+   * that what one model sent is replayed to that model only.
+   */
+  private readonly replayOrigin: string;
   private options: ComposedHandlerOptions;
   private isInteractive: boolean;
   /** Fallback metadata set by FallbackHandler before calling handle() */
@@ -550,6 +556,10 @@ export class ComposedHandler implements ModelHandler {
     this.bareModelName = modelName;
     this.options = options;
     this.explicitAdapter = options.adapter;
+    this.replayOrigin = `${provider.name}|${options.connection?.externalModelId ?? modelName}`;
+    if (this.explicitAdapter instanceof CodexAPIFormat) {
+      this.explicitAdapter.replayOrigin = this.replayOrigin;
+    }
     this.isInteractive = options.isInteractive ?? false;
 
     // The dialect is never picked by model name. A catalog connection's `wire`
@@ -4708,6 +4718,7 @@ export class ComposedHandler implements ModelHandler {
           onTurnSummary: responsesTurn?.onTurnSummary,
           onTurnBilled: onBilled,
           codeMode: responsesTurn?.codeMode,
+          replayOrigin: this.replayOrigin,
         });
 
       case "anthropic-sse":

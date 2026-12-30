@@ -150,6 +150,11 @@ export function createResponsesStreamHandler(
      * hooks (responses/responses-turn.ts). Absent ⇒ exec calls are ignored.
      */
     codeMode?: CodeModeTurnHooks;
+    /**
+     * Who sends this response: provider name and wire model id, the same string
+     * the request adapter holds. Absent ⇒ notes are not recorded for replay.
+     */
+    replayOrigin?: string;
   }
 ): Response {
   if (!response.body) {
@@ -180,6 +185,7 @@ export function createResponsesStreamHandler(
         onTurnSummary: opts.onTurnSummary,
         onTurnBilled: opts.onTurnBilled,
         codeMode: opts.codeMode,
+        replayOrigin: opts.replayOrigin,
       });
     },
     // Downstream went away (client disconnect, abort, or timeout). The

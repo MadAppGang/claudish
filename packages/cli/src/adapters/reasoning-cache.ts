@@ -30,12 +30,24 @@
  * (the model re-reasons), so a proxy restart degrades rather than breaks.
  */
 
+import { log } from "../logger.js";
+
 /** A reasoning item, shaped for replay in a Responses `input` array. */
 export interface CachedReasoningItem {
   type: "reasoning";
   content?: unknown[];
   encrypted_content?: string;
   summary?: unknown[];
+}
+
+/** An output item that preceded a tool call: its reasoning, or a note with the provider's label. */
+export type ReplayItem = CachedReasoningItem | { type: "message"; text: string; phase?: string };
+
+/** The items before one tool call, in the provider's order, and who sent them. */
+interface ReplayRecord {
+  /** Provider name and wire model id: only the model that sent the items gets them back. */
+  origin: string;
+  items: ReplayItem[];
 }
 
 /**
@@ -52,22 +64,28 @@ const MAX_ENTRIES = 500;
 /** tool call id (as seen by the client) → reasoning items that preceded it */
 const cache = new Map<string, CachedReasoningItem[]>();
 
+/** tool call id (as seen by the client) → every item that preceded it, when one is a note */
+const records = new Map<string, ReplayRecord>();
+
+function insertBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  // Re-inserting refreshes recency, so keep the map key order meaningful.
+  map.delete(key);
+  map.set(key, value);
+
+  while (map.size > MAX_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 /**
  * Associate reasoning items with the tool call they immediately preceded.
  * Called with the client-facing call id, which is what comes back on replay.
  */
 export function rememberReasoningForCall(callId: string, items: CachedReasoningItem[]): void {
   if (!callId || items.length === 0) return;
-
-  // Re-inserting refreshes recency, so keep the map key order meaningful.
-  if (cache.has(callId)) cache.delete(callId);
-  cache.set(callId, items);
-
-  while (cache.size > MAX_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
+  insertBounded(cache, callId, items);
 }
 
 /** Reasoning items to replay immediately before this tool call, if any. */
@@ -75,9 +93,62 @@ export function reasoningForCall(callId: string): CachedReasoningItem[] | undefi
   return cache.get(callId);
 }
 
+/**
+ * Keep the items that preceded a tool call, in order. Items without a note are
+ * not kept, since `reasoningForCall` already replays those, and they remove what
+ * an earlier call with the same id left.
+ */
+export function rememberItemsForCall(callId: string, origin: string, items: ReplayItem[]): void {
+  if (!callId) return;
+  if (!items.some((item) => item.type === "message")) {
+    records.delete(callId);
+    return;
+  }
+  insertBounded(records, callId, { origin, items });
+}
+
+/**
+ * The Responses input items to put before each call of one assistant message,
+ * by call id. Undefined unless every record found came from `origin` and the
+ * recorded notes are exactly the text the client sent, so edited or partly
+ * forgotten history is never replaced by old text.
+ */
+export function recordedItemsForCalls(
+  callIds: string[],
+  origin: string | undefined,
+  text: unknown
+): Map<string, object[]> | undefined {
+  const unused = (reason: "origin" | "text"): undefined => {
+    log(`[ResponsesReplay] recorded items not used: ${reason}, ${callIds.length} call(s)`);
+    return undefined;
+  };
+  const itemsByCall = new Map<string, object[]>();
+  const notes: string[] = [];
+  for (const callId of callIds) {
+    const record = records.get(callId);
+    if (!record) continue;
+    if (record.origin !== origin) return unused("origin");
+    const inputItems = record.items.map((item) => {
+      if (item.type === "reasoning") return item;
+      notes.push(item.text);
+      return {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: item.text }],
+        ...(item.phase === undefined ? {} : { phase: item.phase }),
+      };
+    });
+    itemsByCall.set(callId, inputItems);
+  }
+  if (itemsByCall.size === 0) return undefined;
+  // One space is how the message converter joins an assistant message's text blocks.
+  return notes.join(" ") === text ? itemsByCall : unused("text");
+}
+
 /** Test seam / session reset. */
 export function clearReasoningCache(): void {
   cache.clear();
+  records.clear();
 }
 
 /** Test seam. */

@@ -27,6 +27,8 @@
 
 import {
   type CachedReasoningItem,
+  type ReplayItem,
+  rememberItemsForCall,
   rememberReasoningForCall,
 } from "../../../../adapters/reasoning-cache.js";
 import type { ResponsesItem } from "../../../../code-mode/types.js";
@@ -145,6 +147,11 @@ export interface ResponsesLegContext {
    * ignored, exactly as before code mode existed.
    */
   codeMode?: boolean;
+  /**
+   * Who sends this response: provider name and wire model id. The notes before a
+   * tool call are recorded under it for the next request. Absent ⇒ not recorded.
+   */
+  replayOrigin?: string;
   /** The clock of the EXEC_DRAIN_MS drain; tests inject a fake one. Default wall clock. */
   drainClock?: StallClock;
 }
@@ -184,6 +191,8 @@ type HeldWrapper = {
   doneArgs?: string;
   /** The reasoning that led to the wrapper, bound to its first expanded call only. */
   reasoning: CachedReasoningItem[];
+  /** The same reasoning with the notes around it, in order. */
+  items: ReplayItem[];
 };
 
 /** Internal: a leg-ending decision reached inside the event dispatch. */
@@ -232,6 +241,14 @@ class ResponsesLeg {
   // before the call they informed; we hand them to the cache keyed by that call
   // so the next request can replay them (see reasoning-cache.ts).
   private pendingReasoning: CachedReasoningItem[] = [];
+  // The same reasoning items and the notes between them, in arrival order.
+  // Empty when `recordOrigin` is unset.
+  private pendingItems: ReplayItem[] = [];
+  /**
+   * The origin the items before a call are recorded under. Unset in code mode,
+   * whose turn records already keep the items in order.
+   */
+  private readonly recordOrigin: string | undefined;
   private usage: Usage | undefined;
   // Keyed by BOTH call_id and item_id, so the same FnCall object appears under
   // two keys — never derive a count from this map's size.
@@ -250,7 +267,9 @@ class ResponsesLeg {
   /** The provider finished the response: a terminal event or `[DONE]` was read. */
   private sawTerminal = false;
 
-  constructor(private readonly ctx: ResponsesLegContext) {}
+  constructor(private readonly ctx: ResponsesLegContext) {
+    this.recordOrigin = ctx.codeMode ? undefined : ctx.replayOrigin;
+  }
 
   /** The exec outcome for a held exec whose input is whole. */
   private execOutcome(truncated: boolean): LegOutcome {
@@ -638,6 +657,34 @@ class ResponsesLeg {
     }
   }
 
+  /** A note that carries text, kept for the call it precedes. */
+  private keepNote(item: ResponsesEvent): void {
+    if (item?.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) {
+      return;
+    }
+    const text = item.content
+      .filter((p: ResponsesEvent) => p?.type === "output_text" && typeof p.text === "string")
+      .map((p: ResponsesEvent) => p.text)
+      .join("");
+    if (!text) return;
+    this.pendingItems.push({
+      type: "message",
+      text,
+      ...(typeof item.phase === "string" ? { phase: item.phase } : {}),
+    });
+  }
+
+  /** The items since the last call. Every call takes them, so none is replayed twice. */
+  private takePendingItems(): ReplayItem[] {
+    const items = this.pendingItems;
+    this.pendingItems = [];
+    return items;
+  }
+
+  private rememberItems(callId: string, items: ReplayItem[]): void {
+    if (this.recordOrigin) rememberItemsForCall(callId, this.recordOrigin, items);
+  }
+
   private onItemAdded(event: ResponsesEvent): void {
     if (this.ctx.codeMode && event.item?.type === "custom_tool_call") {
       this.onCustomToolCallAdded(event.item);
@@ -659,6 +706,7 @@ class ResponsesLeg {
         claudeBaseId: callId,
         arguments: "",
         reasoning: this.pendingReasoning,
+        items: this.takePendingItems(),
       };
       this.pendingReasoning = [];
       this.heldWrappers.set(openaiCallId, held);
@@ -687,6 +735,7 @@ class ResponsesLeg {
       rememberReasoningForCall(callId, this.pendingReasoning);
       this.pendingReasoning = [];
     }
+    this.rememberItems(callId, this.takePendingItems());
 
     this.sink.startToolBlock(fnCall.index, callId, fnName);
   }
@@ -746,13 +795,16 @@ class ResponsesLeg {
     if (hasReplayableReasoning(item)) {
       // Keep the item verbatim (minus the id, which the Responses API does not
       // require on replay and which buildPayload strips).
-      this.pendingReasoning.push({
+      const reasoning: CachedReasoningItem = {
         type: "reasoning",
         content: item.content ?? [],
         encrypted_content: item.encrypted_content,
         summary: item.summary ?? [],
-      });
+      };
+      this.pendingReasoning.push(reasoning);
+      if (this.recordOrigin) this.pendingItems.push(reasoning);
     }
+    if (this.recordOrigin) this.keepNote(item);
     if (this.ctx.codeMode && this.onCodeModeItemDone(item)) return undefined;
     if (item?.type !== "function_call") return undefined;
 
@@ -811,8 +863,8 @@ class ResponsesLeg {
   /**
    * Emit a valid wrapper's entries as ordinary tool_use blocks, one complete
    * argument delta each. The
-   * wrapper's reasoning is remembered under the FIRST expanded id only, so the
-   * next request replays it exactly once, before that call.
+   * wrapper's reasoning and notes are remembered under the FIRST expanded id
+   * only, so the next request replays them exactly once, before that call.
    */
   private emitExpandedWrapper(held: HeldWrapper, calls: ParallelWrapperCall[]): void {
     this.closeReasoning();
@@ -828,6 +880,7 @@ class ResponsesLeg {
       if (k === 0 && held.reasoning.length > 0) {
         rememberReasoningForCall(id, held.reasoning);
       }
+      if (k === 0) this.rememberItems(id, held.items);
     });
     log(`[ResponsesSSE] parallel wrapper expanded into ${calls.length} tool_use block(s)`);
   }

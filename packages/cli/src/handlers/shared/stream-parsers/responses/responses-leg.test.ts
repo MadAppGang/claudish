@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Context } from "hono";
 import { CodexAPIFormat } from "../../../../adapters/codex-api-format.js";
@@ -9,6 +9,16 @@ import type { HookDefinition } from "../../../../hooks/public.js";
 import { HookRegistry } from "../../../../hooks/registry.js";
 import { RequestHooks } from "../../../../hooks/request-stage.js";
 import { applyResponseSeam } from "../../../../hooks/response-seam.js";
+import {
+  type ResponsesJson,
+  claudeContentOf,
+  itemEvents,
+  modelItems,
+  nextInput,
+  readCapture,
+  terminalEvent,
+  withText,
+} from "../../../../test-helpers/responses-replay.js";
 import { collectSseMessage } from "../../collect-sse-message.js";
 import { createResponsesStreamHandler } from "../openai-responses-sse.js";
 
@@ -331,5 +341,189 @@ describe("plaintext reasoning items are kept for passback", () => {
     expect(reasoning.content[0].type).toBe("reasoning_text");
     expect(reasoning.content[0].text).toContain("Say hi in one word");
     clearReasoningCache();
+  });
+});
+
+describe("the next request replays a response's items as the provider sent them", () => {
+  beforeEach(clearReasoningCache);
+  afterEach(clearReasoningCache);
+
+  const MUSE = "meta-muse-code|muse-wonder-full-1.0";
+  const muse = () => readCapture("muse-wonder-full-1.0-commentary-then-call.sse");
+  const codex = () => readCapture("gpt-5.6-sol-responses-turn1.sse");
+  const types = (items: ResponsesJson[]) => items.map((item) => item.type);
+  const texts = (items: ResponsesJson[]) =>
+    items.filter((i) => i.type === "message").map((i) => i.content[0].text);
+  async function replayed(events: ResponsesJson[], origin: string) {
+    return modelItems(nextInput(await claudeContentOf(events, origin), origin));
+  }
+
+  test("muse@ (a route with phase): the next request replays reasoning, commentary note and call in the provider's order", async () => {
+    const items = await replayed(muse(), MUSE);
+    expect(types(items)).toEqual(["reasoning", "message", "function_call"]);
+    expect(items[1].phase).toBe("commentary");
+    expect(items[1].content).toEqual([
+      { type: "output_text", text: "Now I will read 01-overview.md." },
+    ]);
+  });
+
+  test("DashScope (a route without phase): the note keeps its place after the reasoning and gets no phase key", async () => {
+    const dash = readCapture("dashscope-qwen3.8-max-0902-bare-data-lines.sse");
+    const items = await replayed(
+      [
+        ...itemEvents(dash, "reasoning"),
+        ...itemEvents(dash, "message"),
+        ...itemEvents(zero(), "function_call"),
+        terminalEvent(dash),
+      ],
+      "qwen-payg|qwen3.8-max-0902"
+    );
+    expect(types(items)).toEqual(["reasoning", "message", "function_call"]);
+    expect(texts(items)).toEqual(["Hi"]);
+    expect("phase" in items[1]).toBe(false);
+  });
+
+  test("two notes and two calls stay beside their own call", async () => {
+    const source = codex();
+    const note = itemEvents(source, "message");
+    const items = await replayed(
+      [
+        ...withText(note, "msg_a", "Reading a.ts."),
+        ...itemEvents(source, "function_call", 0),
+        ...withText(note, "msg_b", "Reading b.ts."),
+        ...itemEvents(source, "function_call", 1),
+        terminalEvent(source),
+      ],
+      "openai-codex|gpt-5.6-sol"
+    );
+    expect(types(items)).toEqual(["message", "function_call", "message", "function_call"]);
+    expect(texts(items)).toEqual(["Reading a.ts.", "Reading b.ts."]);
+    expect([items[0].phase, items[2].phase]).toEqual(["commentary", "commentary"]);
+    expect([items[1].arguments, items[3].arguments]).toEqual([
+      '{"path":"a.ts"}',
+      '{"path":"b.ts"}',
+    ]);
+  });
+
+  test("a parallel wrapper replays its note once, before the _p0 call", async () => {
+    const wrapper = readCapture("codex-parallel-valid-DERIVED.sse");
+    const items = await replayed(
+      [
+        ...itemEvents(muse(), "reasoning"),
+        ...itemEvents(codex(), "message"),
+        ...itemEvents(wrapper, "function_call"),
+        terminalEvent(wrapper),
+      ],
+      "openai-codex|gpt-6.1-sol"
+    );
+    const calls = items.filter((i) => i.type === "function_call");
+    expect(calls.length).toBeGreaterThan(1);
+    expect(types(items)).toEqual(["reasoning", "message", ...calls.map(() => "function_call")]);
+    expect(items[1].phase).toBe("commentary");
+    expect(items[2].call_id).toEndWith("_p0");
+    expect(items[3].call_id).toEndWith("_p1");
+  });
+
+  test("a call after a parallel wrapper does not get the wrapper's reasoning and note again", async () => {
+    const wrapper = readCapture("codex-parallel-valid-DERIVED.sse");
+    const items = await replayed(
+      [
+        ...itemEvents(muse(), "reasoning"),
+        ...itemEvents(codex(), "message"),
+        ...itemEvents(wrapper, "function_call"),
+        ...itemEvents(codex(), "function_call"),
+        terminalEvent(wrapper),
+      ],
+      "openai-codex|gpt-6.1-sol"
+    );
+    const calls = items.filter((i) => i.type === "function_call");
+    expect(calls.at(-1)?.arguments).toBe('{"path":"a.ts"}');
+    expect(types(items)).toEqual(["reasoning", "message", ...calls.map(() => "function_call")]);
+    expect(items[1].phase).toBe("commentary");
+  });
+
+  test("a response read in code mode is not recorded for a classic request", async () => {
+    const response = translated(muse(), {
+      replayOrigin: MUSE,
+      codeMode: {
+        onExecCall: () => {
+          throw new Error("the response has no exec call");
+        },
+        onTurnEnd: () => {},
+        onTurnAbandoned: () => {},
+      },
+    });
+    const { content } = await collectSseMessage(response, "capture-model");
+    const items = modelItems(nextInput(content, MUSE));
+    expect(types(items)).toEqual(["message", "reasoning", "function_call"]);
+    expect("phase" in items[0]).toBe(false);
+  });
+
+  test("a call id used again replays the later response's reasoning, not the earlier one's", async () => {
+    const reasoning = (value: string) =>
+      itemEvents(muse(), "reasoning").map((e) =>
+        e.item?.encrypted_content ? { ...e, item: { ...e.item, encrypted_content: value } } : e
+      );
+    const note = itemEvents(muse(), "message");
+    const call = itemEvents(muse(), "function_call");
+    const end = terminalEvent(muse());
+    await claudeContentOf([...reasoning("old"), ...note, ...call, end], MUSE);
+    const items = await replayed([...reasoning("new"), ...call, ...note, end], MUSE);
+    expect(types(items)).toEqual(["message", "reasoning", "function_call"]);
+    expect(items[1].encrypted_content).toBe("new");
+  });
+
+  test("reasoning before the first call is replayed once, not again with a later call's note", async () => {
+    const source = codex();
+    const items = await replayed(
+      [
+        ...itemEvents(muse(), "reasoning"),
+        ...itemEvents(source, "function_call", 0),
+        ...itemEvents(source, "message"),
+        ...itemEvents(source, "function_call", 1),
+        terminalEvent(source),
+      ],
+      "openai-codex|gpt-5.6-sol"
+    );
+    expect(types(items)).toEqual(["reasoning", "function_call", "message", "function_call"]);
+    expect(items[2].phase).toBe("commentary");
+  });
+
+  // A message item that carried no text: no parts at all, or one empty part.
+  const silent = (parts: ResponsesJson[]) =>
+    itemEvents(muse(), "message")
+      .filter((e) => e.type.startsWith("response.output_item."))
+      .map((e) => ({ ...e, item: { ...e.item, id: "msg_silent", content: parts } }));
+
+  test.each([
+    ["no parts", []],
+    ["an empty output_text", [{ type: "output_text", text: "" }]],
+  ])("a message item with %s is not replayed as an empty message", async (_label, parts) => {
+    const items = await replayed(
+      [
+        ...itemEvents(muse(), "reasoning"),
+        ...silent(parts),
+        ...itemEvents(muse(), "function_call"),
+        terminalEvent(muse()),
+      ],
+      MUSE
+    );
+    expect(types(items)).toEqual(["reasoning", "function_call"]);
+  });
+
+  test("a message item without text does not hide the note that follows it", async () => {
+    const items = await replayed(
+      [
+        ...itemEvents(muse(), "reasoning"),
+        ...silent([]),
+        ...itemEvents(muse(), "message"),
+        ...itemEvents(muse(), "function_call"),
+        terminalEvent(muse()),
+      ],
+      MUSE
+    );
+    expect(types(items)).toEqual(["reasoning", "message", "function_call"]);
+    expect(texts(items)).toEqual(["Now I will read 01-overview.md."]);
+    expect(items[1].phase).toBe("commentary");
   });
 });
