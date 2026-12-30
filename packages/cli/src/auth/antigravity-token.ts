@@ -37,9 +37,19 @@ import { join } from "node:path";
 import { log, logStderr } from "../logger.js";
 import { findGenericPasswordPresence, startGenericPasswordRead } from "../providers/keychain.js";
 import {
+  agyClientVersionFile,
+  identifyAgyBinary,
+  isSameAgyBinary,
+  isStoredVersionCurrent,
+  loadAgyClientVersion,
+  saveAgyClientVersion,
+} from "./antigravity-client-version-store.js";
+import {
+  AGY_FALLBACK_CLIENT_VERSION,
   agyClientVersionReadFor,
   getAgyClientVersion,
   recordAgyClientVersionRead,
+  useStoredAgyClientVersion,
 } from "./antigravity-client-version.js";
 import { terminalCredentialError } from "./credentials/credential-error.js";
 
@@ -73,7 +83,7 @@ const EXPIRY_SKEW_MS = 120_000;
  * and which is precisely the case the "timeout" message now names.
  */
 const AGY_REFRESH_TIMEOUT_MS = 12_000;
-/** Max time to wait for `agy --version` (measured at 0.04 s). */
+/** Max time to wait for `agy --version`: 0.04 s on an idle Mac, 1.0 to 4.85 s on a loaded one. */
 const AGY_VERSION_TIMEOUT_MS = 5_000;
 
 // ---------------------------------------------------------------------------
@@ -114,6 +124,15 @@ export type AgyRefreshOutcome =
   | { kind: "timeout" }
   | { kind: "failed"; detail: string };
 
+/** Why `agy --version` gave no version. Never carries agy's output or an error message. */
+export type AgyVersionFailure =
+  | { kind: "not-installed" }
+  | { kind: "timeout" }
+  | { kind: "exited"; code: number }
+  | { kind: "signalled" }
+  | { kind: "no-version" }
+  | { kind: "not-started" };
+
 export interface AntigravityTokenDeps {
   /** Read the raw keychain value (with the `go-keyring-base64:` prefix), or null. */
   readStore: () => string | null;
@@ -138,8 +157,8 @@ export interface AntigravityTokenDeps {
    */
   runAgyRefresh: () => AgyRefreshOutcome;
   /**
-   * Read the installed agy's version (`agy --version` → `1.3.5`), or null when
-   * agy is absent or the read fails. The Antigravity backend gates discovery
+   * Read the installed agy's version (`agy --version` → `1.3.5`), or say why the
+   * read failed; null is a failure with no stated cause. The Antigravity backend gates discovery
    * AND generation on the version in the User-Agent, so claudish presents the
    * version agy reports rather than a pinned one; see
    * `antigravity-client-version.ts`.
@@ -147,13 +166,18 @@ export interface AntigravityTokenDeps {
    * Optional so a test fake that omits it captures nothing (and never spawns a
    * real agy); `defaultDeps` always supplies it.
    */
-  readAgyVersion?: () => string | null;
+  readAgyVersion?: () => string | null | AgyVersionFailure;
   /**
    * Read the installed agy's build changelist, the number agy sends as `cl=` in
    * its User-Agent, or null when agy is absent or the binary does not name one.
    * Optional for the same reason as `readAgyVersion`.
    */
   readAgyBuild?: () => string | null;
+  /**
+   * Where the last good version is stored, and the agy binary it belongs to.
+   * Optional so a test fake that omits it reads and writes no file.
+   */
+  agyVersionStore?: { file: () => string; locateAgy: () => string | null };
   /** Current time in ms since epoch (defaults to Date.now). */
   now: () => number;
 }
@@ -323,13 +347,12 @@ function defaultRunAgyRefresh(): AgyRefreshOutcome {
 }
 
 /**
- * Read the installed agy's version via `agy --version` (prints `1.3.5`, 0.04 s).
- * Null on any failure — agy absent, non-zero exit, timeout, or output without a
- * dotted version — so the caller keeps whatever version it already had.
+ * Read the installed agy's version via `agy --version` (prints `1.3.5`), or say
+ * why there is none, so the caller can report it and use an earlier version.
  */
-function defaultReadAgyVersion(): string | null {
+function defaultReadAgyVersion(): string | AgyVersionFailure {
   const agy = locateAgyBinary();
-  if (!agy) return null;
+  if (!agy) return { kind: "not-installed" };
   try {
     // `stdio` MUST be named, for the reason spelled out in `defaultReadStore`:
     // without it the child's stderr goes straight to the parent's terminal,
@@ -339,10 +362,20 @@ function defaultReadAgyVersion(): string | null {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: AGY_VERSION_TIMEOUT_MS,
     });
-    return out.match(/\d+(\.\d+)+/)?.[0] ?? null;
-  } catch {
-    return null;
+    return out.match(/\d+(\.\d+)+/)?.[0] ?? { kind: "no-version" };
+  } catch (err) {
+    return classifyAgyVersionError(err);
   }
+}
+
+function classifyAgyVersionError(err: unknown): AgyVersionFailure {
+  const e = err as { code?: string; status?: number | null; signal?: string | null };
+  if (e.code === "ENOENT") return { kind: "not-installed" };
+  // Before `status`: a child that ignores SIGTERM reports ETIMEDOUT and an exit code.
+  if (e.code === "ETIMEDOUT") return { kind: "timeout" };
+  if (typeof e.status === "number") return { kind: "exited", code: e.status };
+  if (e.signal && !e.code) return { kind: "signalled" };
+  return { kind: "not-started" };
 }
 
 /** The build stamp the agy binary carries; the number is the changelist it was built at. */
@@ -394,6 +427,7 @@ const defaultDeps: AntigravityTokenDeps = {
   runAgyRefresh: defaultRunAgyRefresh,
   readAgyVersion: defaultReadAgyVersion,
   readAgyBuild: defaultReadAgyBuild,
+  agyVersionStore: { file: agyClientVersionFile, locateAgy: locateAgyBinary },
   now: () => Date.now(),
 };
 
@@ -609,20 +643,63 @@ function needsRefresh(tok: AntigravityToken, now: number): boolean {
  * a new token means agy ran (it refreshed or re-minted), and agy auto-updates,
  * so that is exactly when the version can have changed. Same token → reuse, at
  * the cost of a string compare per request. A failed read keeps the previous
- * good version; see `recordAgyClientVersionRead`.
+ * good version (`recordAgyClientVersionRead`); a process that has none uses the
+ * version an earlier process stored.
  */
 function captureAgyClientVersion(accessToken: string, deps: AntigravityTokenDeps): void {
   if (!deps.readAgyVersion || agyClientVersionReadFor(accessToken)) return;
+  const store = deps.agyVersionStore;
+  const agyPath = store?.locateAgy() ?? null;
+  const binaryBefore = identifyAgyBinary(agyPath);
   const read = deps.readAgyVersion();
-  recordAgyClientVersionRead(read, accessToken, read ? (deps.readAgyBuild?.() ?? null) : null);
-  if (read) {
+  if (typeof read === "string") {
+    const build = deps.readAgyBuild?.() ?? null;
+    recordAgyClientVersionRead(read, accessToken, build);
     log(`[Antigravity] Client version from agy: ${read}`);
-  } else {
-    const kept = getAgyClientVersion();
-    log(
-      "[Antigravity] Could not read the agy version" +
-        (kept ? `; keeping ${kept}.` : "; using the fallback version.")
-    );
+    // An agy replaced during the read would store the old version under the new binary.
+    const binary = identifyAgyBinary(agyPath);
+    if (!store || !binary || !isSameAgyBinary(binaryBefore, binary)) return;
+    try {
+      saveAgyClientVersion(store.file(), { version: read, build, binary });
+    } catch (err) {
+      log(`[Antigravity] Could not store the agy version: ${err}`);
+    }
+    return;
+  }
+  recordAgyClientVersionRead(null, accessToken);
+  if (store && getAgyClientVersion() === null) {
+    const stored = loadAgyClientVersion(store.file());
+    if (stored) {
+      useStoredAgyClientVersion(stored, isStoredVersionCurrent(stored, identifyAgyBinary(agyPath)));
+    }
+  }
+  reportFailedAgyVersionRead(read);
+}
+
+/** Say which version is used after a failed read; on stderr only when the cause is known. */
+function reportFailedAgyVersionRead(failure: AgyVersionFailure | null): void {
+  const known = getAgyClientVersion();
+  const used = known
+    ? `using version ${known} from the last good read.`
+    : `using version ${AGY_FALLBACK_CLIENT_VERSION}; newer models are missing from the list.`;
+  if (failure) logStderr(`[Antigravity] ${describeAgyVersionFailure(failure)}; ${used}`);
+  else log(`[Antigravity] Could not read the agy version; ${used}`);
+}
+
+function describeAgyVersionFailure(failure: AgyVersionFailure): string {
+  switch (failure.kind) {
+    case "not-installed":
+      return "agy was not found on PATH or in ~/.local/bin";
+    case "timeout":
+      return `agy --version timed out after ${AGY_VERSION_TIMEOUT_MS / 1000} s`;
+    case "exited":
+      return `agy --version exited with code ${failure.code}`;
+    case "signalled":
+      return "agy --version was stopped by a signal";
+    case "no-version":
+      return "agy --version printed no version";
+    case "not-started":
+      return "agy --version could not be started";
   }
 }
 

@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.5] - 2026-12-30
+
+### Bug Fixes
+
+- send the last good agy version when the read fails *(antigravity)* ([`c929dc8`](https://github.com/MadAppGang/claudish/commit/c929dc899b5af9fe10ebcd0169c1117dfa4f3adc))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.4([`7e360a1`](https://github.com/MadAppGang/claudish/commit/7e360a1c3d59d140c67b8f0b224d66a67d873ef5))
+
 ## [15.7.4] - 2026-12-29
 
 ### Bug Fixes
