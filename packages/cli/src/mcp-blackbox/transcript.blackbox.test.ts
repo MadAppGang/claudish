@@ -120,7 +120,8 @@ function useServer(extra: Record<string, string | undefined> = {}): void {
         server = undefined;
       }
     }
-  });
+    // Closing the server and waiting for its panes to exit can outlast Bun's 5 s hook default.
+  }, 30_000);
 }
 
 function startServer(extra: Record<string, string | undefined> = {}): Promise<McpServer> {
