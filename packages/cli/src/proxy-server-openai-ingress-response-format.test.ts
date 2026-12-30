@@ -387,12 +387,20 @@ describe("#1993 — response_format reaches a custom endpoint on the OpenAI wire
       expect(formatLines().length).toBe(1);
       expect(formatLines()[0]).toContain("response_format dropped");
       // #1999: the line names the JS type of the value, never its content.
-      expect(formatLines()[0]).toContain(`(got ${typeof bad})`);
+      // An object also names the JS type of its `type` field (`object, type:
+      // string`) - still no character of the client's value.
+      const isPlainObject = typeof bad === "object" && bad !== null && !Array.isArray(bad);
+      const expected = isPlainObject
+        ? `(got object, type: ${typeof (bad as { type?: unknown }).type})`
+        : `(got ${typeof bad})`;
+      expect(formatLines()[0]).toContain(expected);
     }
     consoleLines = [];
     await wireFor({ response_format: { type: "client-text-7f3a" } });
     expect(formatLines().length).toBe(1);
     expect(formatLines()[0]).not.toContain("client-text-7f3a");
+    // #1999: the shape of a malformed value is readable without its content.
+    expect(formatLines()[0]).toContain("(got object, type: string)");
   }, 30_000);
 
   test("absent or null: nothing written, nothing logged", async () => {

@@ -263,9 +263,9 @@ it back. The converted body is unchanged.
 | Any other wire (Anthropic, native lane included; Codex Responses, Gemini, Ollama) | not sent, one `[ResponseFormat]` console line |
 | Built-in provider on the OpenAI wire (`oai@`, `or@`, `glm@`, `gc@`, `ds@`, …) | not sent, one `[ResponseFormat]` console line |
 
-- **The answer is never refused.** Where the field is not sent, the request is served and the
-  answer is unconstrained; the console line is the only trace of it, and there is no schema
-  emulation on the other wires.
+- **The answer is never refused.** Where the field is not sent, the request is served and THAT
+  ATTEMPT answers unconstrained — a later cascade step may carry the field (#1999); the console
+  line is the only trace of it, and there is no schema emulation on the other wires.
 - **Built-in providers are left out by #1872's lane gate**, although some of them accept the
   field: sending it to one of them is a separate decision, per provider.
 - **Strict-schema endpoints (`omitReasoningContent`) receive it**: it is a standard OpenAI field,
@@ -292,10 +292,25 @@ unless said; the schema was in no prompt):
 
 The last row is not a conversion loss: the proxy puts `tools`, `tool_choice: "none"` and
 `response_format` on the engine wire together (route test in
-`proxy-server-openai-ingress-response-format.test.ts`). It is attributed to the engine by
-elimination — no direct engine call with that body has been read. A caller that needs the schema
-on such a turn omits `tools`. A turn that ends in a tool call is not the final answer, and the
-text beside the call is not held to the schema.
+`proxy-server-openai-ingress-response-format.test.ts`).
+
+**The layer is the engine, measured directly** (30/12, ai-01 — the engine the hub reaches at
+`http://192.168.0.47:5002/v1`, `swift-1.5-27b`, `max_tokens` 2048, the same body, NO proxy in the
+path: the call went to the engine with the key this seat's own claudish config holds):
+
+| Call | n | Result |
+|---|---|---|
+| `response_format` json_schema, no `tools` (the control) | 3 | **3 valid** against the schema, `finish_reason: stop` |
+| `tools` + `tool_choice: "none"` + `response_format` | 3 | **0 valid**: free text (`Checking whether 17 is prime — I'll look it up now.`), `finish_reason: stop`, no tool call |
+| `tools` (default tool choice) + `response_format` | 3 | 3 `finish_reason: tool_calls` — a turn that ends in a tool call is not the final answer |
+
+The constraint reaches the engine and the engine does not hold the answer to it on that shape: the
+proxy loses nothing. A caller that needs the schema on such a turn omits `tools`. A turn that ends
+in a tool call is not the final answer, and the text beside the call is not held to the schema.
+
+⚠ Measured on the same engine the same day: `chat_template_kwargs.reasoning_effort: "disabled"` is
+refused with HTTP 400 (`Unsupported reasoning_effort: disabled. Expected one of: low, medium,
+high, xhigh`) — the engine's own spelling for "no thinking" is not the house one (#1872).
 
 **Thinking and the schema** (measured 25/12 on the local engine behind `swift-1.5-27b`, thinking
 left on, `max_tokens` 4096, one primality question): the schema constrains the answer only.
