@@ -325,6 +325,20 @@ Verification.
 - `npm view @claudish/magmux-darwin-arm64 versions` and its three siblings — this
   is the check the swallowed publish failure above makes necessary.
 - `gh release view vX.Y.Z` — exists, not a draft, assets attached.
+- The published `claudish-darwin-arm64`, on an Apple silicon Mac. No release step starts it or
+  checks its signature, and the release builds with Bun `latest`. A Bun version can write a
+  wrong signature: 1.4.0 made a binary that macOS kills at start (exit 137), and 1.3.10 one
+  that starts with an invalid signature, so both the verification and the start are needed.
+  Every line must succeed, and the last must print X.Y.Z:
+
+  ```
+  D=$(mktemp -d) && cd "$D" && mkdir home
+  gh release download vX.Y.Z --repo MadAppGang/claudish -p claudish-darwin-arm64 -p checksums.txt
+  grep ' claudish-darwin-arm64$' checksums.txt | shasum -a 256 -c -
+  codesign --verify --strict claudish-darwin-arm64
+  chmod +x claudish-darwin-arm64 && HOME="$D/home" ./claudish-darwin-arm64 --version
+  ```
+
 - `npx -y claudish@X.Y.Z --version` in a clean environment. Install success alone
   is insufficient where `optionalDependencies` are involved: run the binary.
 

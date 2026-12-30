@@ -62,13 +62,11 @@ hooks and `harnessGateway` from the global config only.
    first on `PATH`. `bin/claudish-unattended` runs the `claudish` it finds
    there; `MADBENCH_CLAUDISH` does not change it. A build older than
    `harnessGateway` runs the gateway variant without the gateway, and says
-   nothing. On macOS a compiled build must be signed again before it runs,
-   or the system kills it with exit code 137:
+   nothing. `build:binary` signs the binary and checks that it starts:
 
    ```
    (cd packages/cli && bun run build:binary)
    mkdir -p /path/to/bin && mv packages/cli/claudish /path/to/bin/claudish
-   codesign --force --sign - /path/to/bin/claudish
    PATH=/path/to/bin:$PATH madbench …
    ```
 
