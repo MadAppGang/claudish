@@ -720,8 +720,10 @@ While the session starts, what you type waits and goes in, in order, once the se
 prompt is sent; the bottom row says so. If a dialog opens meanwhile, those keys are dropped, and the row says
 that too.
 
-In the first 10 seconds or so after its input box appears, Claude Code can take the Enter after a long text
-(about 60 characters or more) for a new line, also without claudish. The text stays in the box: press Enter again.
+**Your text is in the box but was not sent: press Enter again.** In the first 10 seconds or so after its input
+box appears, Claude Code can take the Enter after a long text (about 60 characters or more) for a new line, also
+without claudish. The text stays in the box.
+
 Ctrl-z does nothing in the pane.
 
 - A session does not finish while you have text in its input box or a panel open. Send it, clear it or
