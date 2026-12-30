@@ -508,6 +508,29 @@ describe("the final leg's cached count reaches onTokenUpdate", () => {
     expect(updates).toEqual([[101_000, 700, { cacheReadTokens: 100_000, cacheCreationTokens: 0 }]]);
   });
 
+  test("two retried legs are reported one by one, each with its own size and cached tokens", async () => {
+    const extra: unknown[][] = [];
+    const leg = (cached_tokens: number) =>
+      withUsage("codex-parallel-degenerate-stall.sse", {
+        input_tokens: 120_000,
+        input_tokens_details: { cached_tokens },
+        output_tokens: 200,
+      });
+    const next = [leg(110_000), healthy()];
+    await run(leg(0), {
+      retry: {
+        stallClock: fakeClock(),
+        issueLeg: async () => ({ kind: "ok", response: next.shift()!, headersAt: 0 }),
+      },
+      onExtraBilledInput: (input, detail) => extra.push([input, detail?.cacheReadTokens ?? 0]),
+    }).text();
+
+    expect(extra).toEqual([
+      [120_000, 0],
+      [120_000, 110_000],
+    ]);
+  });
+
   test("usage with no cached field reports no cached tokens", async () => {
     const updates: Array<{ input: number; cached: number }> = [];
     await run(

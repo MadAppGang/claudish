@@ -99,7 +99,7 @@ export function createResponsesStreamHandler(
      * responses/responses-turn.ts). Absent ⇒ one leg per turn, exactly as before.
      */
     retry?: ResponsesRetryOptions;
-    /** Fires FIRST at turn end: input of earlier legs that reported usage (cost only). */
+    /** Fires FIRST at turn end, once per earlier leg that reported usage: its input (cost only). */
     onExtraBilledInput?: (inputTokens: number, detail?: UsageCacheDetail) => void;
     /** Fires after onExtraBilledInput, before onTokenUpdate. */
     onTurnSummary?: (s: { legs: number; legRetries: number }) => void;

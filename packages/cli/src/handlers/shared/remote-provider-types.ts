@@ -377,16 +377,18 @@ const METERED_PRICE_NAME: Record<string, string> = {
  * Set by pricing-cache.ts at startup via registerDynamicPricingLookup().
  * This avoids circular ESM imports between this module and pricing-cache.
  */
-let _dynamicLookup: ((provider: string, modelName: string) => ModelPricing | undefined) | null =
-  null;
+type DynamicPricingLookup = (
+  provider: string,
+  modelName: string,
+  inputTokens?: number
+) => ModelPricing | undefined;
+let _dynamicLookup: DynamicPricingLookup | null = null;
 
 /**
  * Register a dynamic pricing lookup function.
  * Called by pricing-cache.ts during warmup to inject its lookup.
  */
-export function registerDynamicPricingLookup(
-  fn: (provider: string, modelName: string) => ModelPricing | undefined
-): void {
+export function registerDynamicPricingLookup(fn: DynamicPricingLookup): void {
   _dynamicLookup = fn;
 }
 
@@ -423,11 +425,16 @@ export interface RequestBilling {
  * given, it replaces step 1's `isSubscriptionProvider` call, whose answer for a
  * credential-decided provider is the process-wide last-signed arm, which a
  * concurrent request can change before this request's usage arrives.
+ *
+ * `inputTokens` is one request's whole prompt, cached tokens included. When it is
+ * given, a `tiered` price is the band it falls in; without it, the first band,
+ * marked an estimate.
  */
 export function getModelPricing(
   provider: string,
   modelName: string,
-  billing?: RequestBilling
+  billing?: RequestBilling,
+  inputTokens?: number
 ): ModelPricing {
   const p = provider.toLowerCase();
 
@@ -443,7 +450,7 @@ export function getModelPricing(
   // 2. The catalog's published price
   const priced = METERED_PRICE_NAME[p] ?? p;
   if (_dynamicLookup) {
-    const dynamic = _dynamicLookup(priced, modelName);
+    const dynamic = _dynamicLookup(priced, modelName, inputTokens);
     if (dynamic) return dynamic;
   }
 

@@ -73,8 +73,7 @@ Each request is priced on its own, from the cloud models catalog, at the rate of
 the connection that served it:
 
 - A metered request uses the rate its provider publishes for that model's
-  connection in the catalog. A tiered price uses its first tier and is marked
-  an estimate, except on a Claude API session, where each request pays the band
+  connection in the catalog. With a tiered price, each request pays the band
   its whole input (cached tokens included) falls in; a free connection costs
   nothing.
 - Every request is charged for its whole prompt. The part the provider reports

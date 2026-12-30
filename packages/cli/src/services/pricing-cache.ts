@@ -9,7 +9,7 @@
  *   connection of the provider whose wire id is the name, else found by alias or
  *   model id:
  *   1. the published rate of the provider's OWN mapped connection
- *      (`connectionRequestRates`);
+ *      (`connectionRequestRatesForInput`: the band of the request's size, if known);
  *   2. else the published rate of the OpenRouter gateway connection on the same
  *      entry, marked an estimate: another seller's price for the same model;
  *   3. else nothing.
@@ -35,7 +35,10 @@ import {
   catalogRouteMatchesProvider,
   isUserEndpoint,
 } from "../providers/catalog-route-bindings.js";
-import { connectionRequestRates } from "../providers/connection-price.js";
+import {
+  connectionRequestRates,
+  connectionRequestRatesForInput,
+} from "../providers/connection-price.js";
 
 /** A mapped connection of `provider` on `entry`: the one whose wire id is `name`, else the first. */
 export function ownConnection(entry: SlimModelEntry, provider: string, name: string) {
@@ -69,6 +72,13 @@ export function catalogEntryForRequest(provider: string, name: string): SlimMode
   );
 }
 
+/** A connection's rates: for a request of `inputTokens`, or for one of unknown size. */
+function requestRates(row: AggregatorEntry, inputTokens?: number): ModelPricing | undefined {
+  return inputTokens === undefined
+    ? connectionRequestRates(row)
+    : connectionRequestRatesForInput(row, inputTokens);
+}
+
 /** The mapped connections of the plain OpenRouter gateway on `entry`. */
 function openRouterConnections(entry: SlimModelEntry): AggregatorEntry[] {
   return (entry.aggregators ?? []).filter(
@@ -86,21 +96,21 @@ function isVariant(wireId: string | undefined): boolean {
  * exactly its wire id. A variant the catalog does not list takes the plain id's
  * rate, marked an estimate. A connection that publishes no rate answers nothing.
  */
-function openRouterOwnRates(wireId: string): ModelPricing | undefined {
+function openRouterOwnRates(wireId: string, inputTokens?: number): ModelPricing | undefined {
   const connectionsOf = (id: string) => {
     const entry = catalogEntryForRequest("openrouter", id);
     return entry ? openRouterConnections(entry) : [];
   };
   const sent = connectionsOf(wireId);
   const listed = sent.find((a) => a.externalModelId === wireId);
-  if (listed) return connectionRequestRates(listed);
+  if (listed) return requestRates(listed, inputTokens);
 
   const plainId = isVariant(wireId) ? wireId.slice(0, wireId.lastIndexOf(":")) : wireId;
   const rows = plainId === wireId ? sent : connectionsOf(plainId);
   const row =
     rows.find((a) => a.externalModelId === plainId) ??
     rows.find((a) => !isVariant(a.externalModelId));
-  const rates = row ? connectionRequestRates(row) : undefined;
+  const rates = row ? requestRates(row, inputTokens) : undefined;
   return rates && plainId !== wireId ? { ...rates, isEstimate: true } : rates;
 }
 
@@ -114,14 +124,14 @@ function openRouterOwnRates(wireId: string): ModelPricing | undefined {
  * price of zero is skipped: that OpenRouter gives a model away does not make it
  * free anywhere else.
  */
-function openRouterRates(entry: SlimModelEntry): ModelPricing | undefined {
+function openRouterRates(entry: SlimModelEntry, inputTokens?: number): ModelPricing | undefined {
   const rows = openRouterConnections(entry);
   const plainFirst = [
     ...rows.filter((a) => !isVariant(a.externalModelId)),
     ...rows.filter((a) => isVariant(a.externalModelId)),
   ];
   for (const row of plainFirst) {
-    const rates = connectionRequestRates(row);
+    const rates = requestRates(row, inputTokens);
     if (rates && rates.inputCostPer1M + rates.outputCostPer1M > 0) {
       return { ...rates, isEstimate: true };
     }
@@ -137,20 +147,22 @@ function openRouterRates(entry: SlimModelEntry): ModelPricing | undefined {
  *
  * For all other providers: the provider's own mapped connection's published
  * rate first (for `anthropic`, `anthropic/direct-api`), then the rate of the
- * model's OpenRouter connection (`openRouterRates`), then undefined.
+ * model's OpenRouter connection (`openRouterRates`), then undefined. A `tiered`
+ * rate is the band `inputTokens` falls in, else the first band as an estimate.
  */
 export function getDynamicPricingSync(
   provider: string,
-  modelName: string
+  modelName: string,
+  inputTokens?: number
 ): ModelPricing | undefined {
   if (isUserEndpoint(provider)) return undefined;
-  if (provider === "openrouter") return openRouterOwnRates(modelName);
+  if (provider === "openrouter") return openRouterOwnRates(modelName, inputTokens);
 
   const entry = catalogEntryForRequest(provider, modelName);
   if (!entry) return undefined;
 
   const own = ownConnection(entry, provider, modelName);
-  return (own ? connectionRequestRates(own) : undefined) ?? openRouterRates(entry);
+  return (own ? requestRates(own, inputTokens) : undefined) ?? openRouterRates(entry, inputTokens);
 }
 
 /**

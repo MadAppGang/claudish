@@ -148,6 +148,11 @@ export function computeTurnCost(
   );
 }
 
+/** The prompt size a `tiered` price is chosen by: none when the count is an estimate. */
+function measuredInput(inputTokens: number, detail?: UsageCacheDetail): number | undefined {
+  return detail?.inputEstimated ? undefined : inputTokens;
+}
+
 /**
  * The session-wide figures of one token file, summed across every tracker that
  * writes it.
@@ -450,7 +455,7 @@ export class TokenTracker {
     this.sessionOutputTokens += outputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
 
-    const pricing = turnPricing ?? this.getPricing(billing);
+    const pricing = turnPricing ?? this.getPricing(billing, measuredInput(inputTokens, detail));
     const charged = this.chargedInput(inputTokens, pricing, detail);
     this.sessionBilledInputTokens += charged;
     // This strategy charges the whole context every turn, so the whole context
@@ -508,6 +513,8 @@ export class TokenTracker {
     this.sessionOutputTokens += outputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
 
+    // Priced without a size: the running total is no single request's prompt, so
+    // it selects no band of a `tiered` price.
     const pricing = this.getPricing(billing);
     // ASSIGNED from cumulative totals, so the discount must be cumulative too: a
     // per-turn subtraction here would be thrown away by the next turn's
@@ -552,7 +559,7 @@ export class TokenTracker {
     if (!(inputTokens > 0)) return;
     this.sessionBilledInputTokens += inputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
-    const pricing = this.getPricing(billing);
+    const pricing = this.getPricing(billing, inputTokens);
     this.sessionTotalCost += this.turnCost(pricing, inputTokens, 0, detail);
   }
 
@@ -591,7 +598,7 @@ export class TokenTracker {
     this.sessionOutputTokens += outputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
 
-    const pricing = this.getPricing(billing);
+    const pricing = this.getPricing(billing, measuredInput(inputTokens, detail));
     const charged = this.chargedInput(inputTokens, pricing, detail);
     this.sessionBilledInputTokens += charged;
     this.sessionTotalCost += this.turnCost(pricing, charged, outputTokens, detail);
@@ -616,6 +623,7 @@ export class TokenTracker {
     this.sessionBilledInputTokens += inputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
 
+    const pricing = this.getPricing(billing, inputTokens);
     if (typeof actualCost === "number" && actualCost > 0) {
       // NO DISCOUNT on this branch. The provider's own figure is already net of
       // whatever caching it applied; subtracting a cache discount from it would
@@ -625,11 +633,10 @@ export class TokenTracker {
     } else {
       // The computed fallback is the `update` arithmetic, so it takes the
       // `update` treatment: full context charged, discount clamped against it.
-      const pricing = this.getPricing(billing);
       this.sessionTotalCost += this.turnCost(pricing, inputTokens, outputTokens, detail);
     }
 
-    this.writeFile(inputTokens, this.sessionOutputTokens, undefined, this.getPricing(billing));
+    this.writeFile(inputTokens, this.sessionOutputTokens, undefined, pricing);
   }
 
   /**
@@ -688,8 +695,12 @@ export class TokenTracker {
     return this.sessionOutputTokens;
   }
 
-  private getPricing(billing?: RequestBilling): ModelPricing {
-    return getModelPricing(this.config.providerName, this.config.modelName, billing);
+  /**
+   * `inputTokens` is one request's whole prompt; it selects the band of a `tiered` price.
+   * Absent when no request has that size: the first band then stands in, as an estimate.
+   */
+  private getPricing(billing?: RequestBilling, inputTokens?: number): ModelPricing {
+    return getModelPricing(this.config.providerName, this.config.modelName, billing, inputTokens);
   }
 
   /**

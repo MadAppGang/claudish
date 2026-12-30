@@ -65,7 +65,7 @@ function turnPricing(name: string, inputTokens: number): ModelPricing {
   const own = entry ? ownConnection(entry, CLAUDE_API_PROVIDER, name) : undefined;
   const banded =
     own?.pricing?.type === "tiered" ? connectionRequestRatesForInput(own, inputTokens) : undefined;
-  return banded ?? getModelPricing(CLAUDE_API_PROVIDER, name);
+  return banded ?? getModelPricing(CLAUDE_API_PROVIDER, name, undefined, inputTokens);
 }
 
 /** True when a response reported any token count. */

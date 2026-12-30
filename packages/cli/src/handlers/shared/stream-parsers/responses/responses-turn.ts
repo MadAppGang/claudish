@@ -193,9 +193,10 @@ export interface ResponsesTurnOptions
   /** Absent ⇒ one leg per turn, exactly as before retries existed. */
   retry?: ResponsesRetryOptions;
   /**
-   * Fires FIRST at turn end, only when earlier legs of a retried turn reported
-   * usage: their summed input (and cache detail). Each was a separate upstream
-   * request the provider billed in full; nothing else will ever charge it.
+   * Fires FIRST at turn end, once for each earlier leg of a retried turn that
+   * reported usage: that leg's own input (and cache detail). Each was a separate
+   * upstream request, billed in full at the price of its own size; nothing else
+   * will ever charge it.
    */
   onExtraBilledInput?: (inputTokens: number, detail?: UsageCacheDetail) => void;
   /** Fires after onExtraBilledInput and before onTokenUpdate. */
@@ -323,7 +324,7 @@ class ResponsesTurn {
 
   /**
    * Report the turn's usage, once, in this order:
-   *  1. `onExtraBilledInput` with the input of EARLIER legs that reported usage;
+   *  1. `onExtraBilledInput`, once per EARLIER leg that reported usage;
    *  2. `onTurnSummary`, then `onTurnBilled` (every leg's billed usage);
    *  3. `onTokenUpdate(final leg's input, every leg's output, final leg's cached
    *     counts)`, which fires the request's one stats record — so that record
@@ -341,16 +342,8 @@ class ResponsesTurn {
       return;
     }
     const earlier = this.legUsages.slice(0, -1).filter((u): u is Usage => u !== undefined);
-    const extraInput = sum(earlier.map((u) => u.inputTokens));
-    if (extraInput > 0) {
-      const cacheRead = sum(earlier.map((u) => u.cacheDetail?.cacheReadTokens ?? 0));
-      const cacheCreation = sum(earlier.map((u) => u.cacheDetail?.cacheCreationTokens ?? 0));
-      this.opts.onExtraBilledInput?.(
-        extraInput,
-        cacheRead > 0 || cacheCreation > 0
-          ? { cacheReadTokens: cacheRead, cacheCreationTokens: cacheCreation }
-          : undefined
-      );
+    for (const leg of earlier) {
+      if (leg.inputTokens > 0) this.opts.onExtraBilledInput?.(leg.inputTokens, leg.cacheDetail);
     }
     this.opts.onTurnSummary?.({ legs: this.legUsages.length, legRetries: this.legRetries });
     this.opts.onTurnBilled?.({

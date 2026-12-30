@@ -852,6 +852,10 @@ A request on `openrouter` is priced by the connection with exactly its wire id
 (`openRouterOwnRates`): a listed variant (`:tee`, `:free`) has its own price, an unlisted one
 (`:nitro`) takes the plain id's as an estimate, and a connection without a price gets the guess, not
 another connection's price. claudish reads no billed cost from OpenRouter's usage.
+A `tiered` price is the band the turn's whole prompt falls in, cached tokens included; the first band
+stands in, as an estimate, where no request has a known size: for `accumulateBoth`, which prices a
+running total, and for a turn whose prompt count is an estimate. Each leg of a retried Responses turn
+is one request, so `onExtraBilledInput` reports them one by one and each has its own band.
 
 Every request is billed for its whole prompt, so `update` (`standard`) and `updateWithDelta`
 (`delta-aware`, a name kept from an older rule) both charge the whole prompt, however much of it an

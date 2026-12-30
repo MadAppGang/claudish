@@ -157,6 +157,40 @@ describe("createClaudeApiMeter prices each turn at its published band", () => {
     expect(events[0]?.estimated_cost).toBeCloseTo(0.075, 10);
   });
 
+  test("a turn priced from the OpenRouter connection pays the band of its size too", () => {
+    const connection = (routeId: string, routeProfileId: string, pricing: unknown) => ({
+      sourceProviderId: routeId,
+      sourceCollectorId: "test-data",
+      confidence: "api_official",
+      routeStatus: "mapped",
+      route: { routeId, routeProfileId },
+      externalModelId: BANDED,
+      pricing,
+    });
+    _setCatalogEntriesForTest([
+      {
+        modelId: BANDED,
+        aliases: [],
+        provider: "anthropic",
+        aggregators: [
+          connection("anthropic", "direct-api", { type: "unavailable" }),
+          connection("openrouter", "gateway", {
+            type: "tiered",
+            input: 0.1,
+            output: 0.5,
+            tiers: [
+              { maxInputTokens: 100000, input: 0.1, output: 0.5 },
+              { input: 0.5, output: 2.5 },
+            ],
+          }),
+        ],
+      },
+    ] as unknown as Parameters<typeof _setCatalogEntriesForTest>[0]);
+    const m = meter(BANDED);
+    m.record({ model: BANDED, status: 200, latencyMs: 1, usage: { input_tokens: 150000 } });
+    expect(events[0]?.estimated_cost).toBeCloseTo(0.075, 10);
+  });
+
   test("the band's output and cache-read rates apply, with cache in the band's input", () => {
     const m = meter(BANDED);
     m.record({
