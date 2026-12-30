@@ -492,6 +492,11 @@ services:
       # wire on the cx@ lane (a fresh x-session-id per request, no session-id
       # header, no prompt_cache_key). Empty = affinity ON. Read per request.
       - CLAUDISH_CODEX_SESSION_AFFINITY=${CLAUDISH_CODEX_SESSION_AFFINITY:-}
+      # #2112 — the sessionless half of the same affinity: a request with no
+      # Claude Code session takes its id from the first 4 096 characters of its
+      # prompt. "0" gives those requests back the fresh id per request; sessions
+      # keep theirs. Empty = ON. Read per request.
+      - CLAUDISH_CODEX_PREFIX_AFFINITY=${CLAUDISH_CODEX_PREFIX_AFFINITY:-}
       # #1208 — the Codex round-trip kill switch: "0" restores the pre-#1208
       # wire on the cx@ lane (the parser hands no encrypted reasoning to the
       # client, the adapter replays none). Empty = replay ON. Read per request.

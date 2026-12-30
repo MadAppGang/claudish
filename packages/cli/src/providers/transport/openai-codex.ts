@@ -18,12 +18,13 @@ import { log } from "../../logger.js";
 import { OpenAIProviderTransport } from "./openai.js";
 import { CodexOAuth } from "../../auth/codex-oauth.js";
 import { normalizeCodexModel } from "../../adapters/codex-api-format.js";
-import { codexSessionAffinityEnabled, codexSessionId } from "./codex-session-affinity.js";
+import { codexAffinityId } from "./codex-session-affinity.js";
 import { codexUsageAccountDigest, recordCodexUsage } from "./codex-usage-watch.js";
 
 /**
- * `affinityId` — the per-SESSION id from `codexSessionId()`, or undefined when
- * the kill switch is off or no request is in hand (a probe).
+ * `affinityId` — the id from `codexAffinityId()` (the session's, or the
+ * prefix's when there is no session, #2112), or undefined when a kill switch is
+ * off, the prompt is too short to be cached, or no request is in hand (a probe).
  */
 export function buildOAuthHeaders(
   token: string,
@@ -39,7 +40,8 @@ export function buildOAuthHeaders(
   if (accountId) {
     headers["chatgpt-account-id"] = accountId;
     if (affinityId) {
-      // Stable for the whole Claude Code session, distinct between sessions
+      // Stable for the whole Claude Code session, distinct between sessions;
+      // without one, stable for the requests that begin with the same text
       // (codex-session-affinity.ts). `session-id` / `thread-id` are the names
       // Codex itself sends and the one the backend derives cache affinity
       // from; the x- pair is kept, set to the same value.
@@ -120,17 +122,13 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
 
   /**
    * `claudeRequest` — the original Anthropic-format body, from which the
-   * per-session affinity id is derived. Absent (a probe, an internal call) or
-   * session-less (a raw-string `user_id`, no `user_id` at all — review
-   * 6662979923), `codexSessionId` yields null and the headers take the
+   * affinity id is derived: the session's, or the prefix's when there is no
+   * session (#2112). Absent (a probe, an internal call) or too short to be
+   * cached, `codexAffinityId` yields null and the headers take the
    * pre-affinity per-request wire: fresh `x-` id, no `session-id`, no key.
    */
   override async getHeaders(claudeRequest?: any): Promise<Record<string, string>> {
-    const derived =
-      claudeRequest !== undefined && codexSessionAffinityEnabled()
-        ? codexSessionId(claudeRequest)
-        : null;
-    const affinityId = derived ?? undefined;
+    const affinityId = codexAffinityId(claudeRequest) ?? undefined;
     const oauthHeaders = await this.tryOAuthHeaders(affinityId);
     if (oauthHeaders) {
       // #1667 — the account is the one THIS request authenticates as, read
@@ -202,9 +200,10 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
    * The ChatGPT backend doesn't recognize OpenAI model names like "gpt-4.5" -
    * it only knows ChatGPT-specific model names like "gpt-5.1", "gpt-5.2-codex", etc.
    *
-   * Also attaches the per-session `prompt_cache_key` (codex-session-affinity.ts)
-   * — the same id as the `session-id` header — unless the kill switch is off,
-   * no request is in hand, or the payload already carries a key (it wins).
+   * Also attaches the `prompt_cache_key` (codex-session-affinity.ts) — the same
+   * id as the `session-id` header — unless a kill switch is off, no request is
+   * in hand, the prompt is too short to be cached, or the payload already
+   * carries a key (it wins).
    */
   transformPayload(payload: any, claudeRequest?: any): any {
     log(`[OpenAI Codex] transformPayload called - payload.model: "${payload?.model}"`);
@@ -216,12 +215,8 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
       }
     }
     const affinity =
-      payload &&
-      typeof payload === "object" &&
-      payload.prompt_cache_key === undefined &&
-      claudeRequest !== undefined &&
-      codexSessionAffinityEnabled()
-        ? codexSessionId(claudeRequest)
+      payload && typeof payload === "object" && payload.prompt_cache_key === undefined
+        ? codexAffinityId(claudeRequest)
         : null;
     const keyed = affinity ? { ...payload, prompt_cache_key: affinity } : payload;
     // Add Codex-specific fields that the opencode reference implementation uses

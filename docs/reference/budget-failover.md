@@ -1000,6 +1000,26 @@ The **summary** is NOT carried back to the backend. Where it goes is settled by 
 
 **Counted on the hub** over 08:00–09:00Z of 19/12 (revision `a0eac7aa`; one REASONING line per closed stream, the tally printed at close): **964 summary deltas over 404 closed streams, 285 of them carrying at least one** — `gpt-6-luna` 824 deltas over 155 streams (145 carriers), `gpt-6.1-terra` 140 over 249 (140 carriers). **Unchanged on purpose:** the summary's block is client-visible, so it closes the transparent-retry window exactly as the text block did — a retryable error landing after the first summary delta is NOT retried transparently. How often that happens on the hub is not measured. Pins: the `#1819` describe of `openai-responses-sse.test.ts` (block shape and order, every close path, the retry window and its control) and one round-trip pin in `thinking-signature-roundtrip.test.ts`.
 
+### `CLAUDISH_CODEX_SESSION_AFFINITY` / `CLAUDISH_CODEX_PREFIX_AFFINITY`
+
+The ChatGPT backend reads a prompt from its cache only when the request returns to the target that holds it, and it chooses the target from the `session-id` header (#886). The proxy sends one stable id in three places: `session-id`, `thread-id` and `prompt_cache_key`.
+
+| The request | Its id | Switch (`"0"`, `false` or `off` = off; unset or empty = ON) |
+|---|---|---|
+| carries a Claude Code `session_id` | digest of the session | `CLAUDISH_CODEX_SESSION_AFFINITY` (turns off both rows) |
+| has no session, prompt of 4 096 characters or more | digest of its first 4 096 characters: system text, then first message (#2112) | `CLAUDISH_CODEX_PREFIX_AFFINITY` (this row only) |
+| has no session, shorter prompt | none: a fresh `x-session-id` per request, nothing to cache | — |
+
+Both switches are read per request; in a container a new value enters at the next recreate (#310). A raw-string `user_id` (the ingress `user` field) enters the digest, so two end users never share an id. There is no process-wide id: #66 ruled out one drawer for every caller.
+
+**Measured before the change (hub ledger, 2026-12-29).** 2 069 sessionless answers of 10 151, 24.1 M of its 68.5 M fresh input tokens (35 %); 3 % of them read the cache, against 98 % with a session.
+
+**Measured on the backend (2026-12-30, six calls sharing a 16 000-token prefix).** On `gpt-6-luna`, no repeat call read the cache without a stable id, and all five did with one (15 744 tokens each).
+
+**Still an estimate:** replaying that day's requests, 55 % of their input could be read from the cache, if the backend keeps a prefix for 10 minutes. The reading after deployment is the share of sessionless `openai-codex` lines with `cache_read > 0` in the usage ledger.
+
+**What a caller can do:** the id only routes. A prompt that puts its variable part first still shares nothing. Keep the fixed text at the top and what changes at the end.
+
 # #654 — in-flight token budget per endpoint (2026-10-24)
 
 A **capacity** concern, not a budget concern despite the name: a local engine

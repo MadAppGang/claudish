@@ -1,6 +1,7 @@
 /**
  * #886 — Codex session affinity: one stable id per Claude Code session, sent
  * as the `session-id` / `thread-id` headers and as `prompt_cache_key`.
+ * #2112 — without a session, the id comes from the request's own beginning.
  *
  * Hermetic: `getHeaders()` normally reads the REAL ~/.claudish/codex-oauth.json
  * (and may refresh it), so these tests never let it touch the disk — the
@@ -10,7 +11,14 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import type { RemoteProvider } from "../../handlers/shared/remote-provider-types.js";
-import { codexSessionAffinityEnabled, codexSessionId } from "./codex-session-affinity.js";
+import {
+  CODEX_PREFIX_AFFINITY_CHARS,
+  codexAffinityId,
+  codexPrefixAffinityEnabled,
+  codexPrefixAffinityId,
+  codexSessionAffinityEnabled,
+  codexSessionId,
+} from "./codex-session-affinity.js";
 import { OpenAICodexTransport, buildOAuthHeaders } from "./openai-codex.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -32,11 +40,25 @@ const provider: RemoteProvider = {
 } as RemoteProvider;
 
 const ENV = "CLAUDISH_CODEX_SESSION_AFFINITY";
-const saved = process.env[ENV];
+const PREFIX_ENV = "CLAUDISH_CODEX_PREFIX_AFFINITY";
+const saved = { [ENV]: process.env[ENV], [PREFIX_ENV]: process.env[PREFIX_ENV] };
 afterEach(() => {
-  if (saved === undefined) delete process.env[ENV];
-  else process.env[ENV] = saved;
+  for (const [name, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
+
+/** A sessionless request: a system prompt, then one user message. */
+function bare(system: any, first: any, user_id?: string): any {
+  return {
+    model: "m",
+    system,
+    messages: [{ role: "user", content: first }],
+    ...(user_id === undefined ? {} : { metadata: { user_id } }),
+  };
+}
+const TEMPLATE = "You are a careful judge of documents. ".repeat(200); // 7 600 characters
 
 describe("codexSessionId", () => {
   test("is stable for one session, UUID-shaped, and never the raw id", () => {
@@ -69,16 +91,99 @@ describe("codexSessionId", () => {
   });
 });
 
+describe("codexPrefixAffinityId — a request without a session (#2112)", () => {
+  test("two requests that begin with the same text share one UUID-shaped id", () => {
+    const a = codexPrefixAffinityId(bare(TEMPLATE, "question 1"));
+    expect(a).toMatch(UUID);
+    expect(codexPrefixAffinityId(bare(TEMPLATE, "question 2"))).toBe(a);
+  });
+
+  test("a different beginning gives a different id — never one drawer for all (#66)", () => {
+    const a = codexPrefixAffinityId(bare(TEMPLATE, "q"));
+    expect(codexPrefixAffinityId(bare(`x${TEMPLATE}`, "q"))).not.toBe(a);
+  });
+
+  test("the first message counts when the system text is short or absent", () => {
+    const a = codexPrefixAffinityId(bare("Judge.", `A${TEMPLATE}`));
+    expect(a).toMatch(UUID);
+    expect(codexPrefixAffinityId(bare("Judge.", `B${TEMPLATE}`))).not.toBe(a);
+    expect(codexPrefixAffinityId(bare(undefined, TEMPLATE))).toMatch(UUID);
+  });
+
+  test("text blocks read like the string they hold, whatever their cache markers", () => {
+    const blocks = [
+      { type: "text", text: TEMPLATE.slice(0, 100), cache_control: { type: "ephemeral" } },
+      { type: "image", source: {} },
+      { type: "text", text: TEMPLATE.slice(100) },
+    ];
+    const fromString = codexPrefixAffinityId(bare(TEMPLATE, "q"));
+    expect(codexPrefixAffinityId(bare(blocks, "q"))).toBe(fromString);
+    expect(codexPrefixAffinityId(bare(undefined, blocks))).toBe(
+      codexPrefixAffinityId(bare(undefined, TEMPLATE))
+    );
+  });
+
+  test("a prompt too short to be cached has no id — the boundary is exact", () => {
+    const n = CODEX_PREFIX_AFFINITY_CHARS;
+    // One separator character sits between the system text and the message.
+    expect(codexPrefixAffinityId(bare("", "a".repeat(n - 1)))).toMatch(UUID);
+    expect(codexPrefixAffinityId(bare("", "a".repeat(n - 2)))).toBeNull();
+  });
+
+  test("two end users of one application never share a drawer", () => {
+    const a = codexPrefixAffinityId(bare(TEMPLATE, "q", "user-a"));
+    expect(a).toMatch(UUID);
+    expect(codexPrefixAffinityId(bare(TEMPLATE, "q", "user-b"))).not.toBe(a);
+  });
+
+  test("a body it cannot read gives null, never a throw", () => {
+    for (const body of [undefined, null, {}, { messages: null }, { system: 3, messages: [null] }]) {
+      expect(codexPrefixAffinityId(body)).toBeNull();
+    }
+    const hostile = {
+      get system() {
+        throw new Error("unreadable");
+      },
+    };
+    expect(codexPrefixAffinityId(hostile)).toBeNull();
+  });
+});
+
+describe("codexAffinityId — which id the wire carries", () => {
+  test("the session wins over the prefix", () => {
+    const withSession = { ...bare(TEMPLATE, "q"), ...req("s-1") };
+    expect(codexAffinityId(withSession, {})).toBe(codexSessionId(withSession));
+  });
+
+  test("the prefix switch turns off the sessionless half only", () => {
+    const env = { [PREFIX_ENV]: "0" };
+    expect(codexAffinityId(bare(TEMPLATE, "q"), {})).toBe(
+      codexPrefixAffinityId(bare(TEMPLATE, "q"))
+    );
+    expect(codexAffinityId(bare(TEMPLATE, "q"), env)).toBeNull();
+    expect(codexAffinityId(req("s-1"), env)).toBe(codexSessionId(req("s-1")));
+  });
+
+  test("the session switch turns off both halves", () => {
+    const env = { [ENV]: "0" };
+    expect(codexAffinityId(req("s-1"), env)).toBeNull();
+    expect(codexAffinityId(bare(TEMPLATE, "q"), env)).toBeNull();
+  });
+});
+
 describe("codexSessionAffinityEnabled — kill switch", () => {
   test('unset and empty (compose injects "") mean ON', () => {
     expect(codexSessionAffinityEnabled({})).toBe(true);
     expect(codexSessionAffinityEnabled({ [ENV]: "" })).toBe(true);
     expect(codexSessionAffinityEnabled({ [ENV]: "1" })).toBe(true);
+    expect(codexPrefixAffinityEnabled({})).toBe(true);
+    expect(codexPrefixAffinityEnabled({ [PREFIX_ENV]: "" })).toBe(true);
   });
 
   test("0 / false / off (any case, padded) mean OFF", () => {
     for (const v of ["0", "false", "off", " OFF ", "False"]) {
       expect(codexSessionAffinityEnabled({ [ENV]: v })).toBe(false);
+      expect(codexPrefixAffinityEnabled({ [PREFIX_ENV]: v })).toBe(false);
     }
   });
 });
@@ -144,7 +249,27 @@ describe("OpenAICodexTransport", () => {
     expect(seen).toEqual([codexSessionId(r)!, undefined, undefined]);
   });
 
-  test("keyless callers keep the pre-#886 wire: no session-id, no key, fresh x- per call", async () => {
+  test("a sessionless prompt long enough to be cached: headers and key carry its prefix id (#2112)", async () => {
+    delete process.env[ENV];
+    delete process.env[PREFIX_ENV];
+    const t = transport() as any;
+    t.tryOAuthHeaders = async (id?: string) => buildOAuthHeaders("tok", "acct", id);
+    const id = codexPrefixAffinityId(bare(TEMPLATE, "q1"))!;
+    for (const q of ["q1", "q2"]) {
+      const h = await t.getHeaders(bare(TEMPLATE, q));
+      expect(h["session-id"]).toBe(id);
+      expect(h["thread-id"]).toBe(id);
+      expect(t.transformPayload({ input: [] }, bare(TEMPLATE, q)).prompt_cache_key).toBe(id);
+    }
+    process.env[PREFIX_ENV] = "0";
+    expect((await t.getHeaders(bare(TEMPLATE, "q1")))["session-id"]).toBeUndefined();
+    expect(
+      t.transformPayload({ input: [] }, bare(TEMPLATE, "q1")).prompt_cache_key
+    ).toBeUndefined();
+  });
+
+  test("short keyless callers keep the pre-#886 wire: no session-id, no key, fresh x- per call", async () => {
+    delete process.env[PREFIX_ENV];
     delete process.env[ENV];
     const t = transport() as any;
     const seen: Array<string | undefined> = [];
@@ -153,8 +278,8 @@ describe("OpenAICodexTransport", () => {
       return buildOAuthHeaders("tok", "acct", id);
     };
     // No user_id at all, and a raw-string user_id (ingress `user`): both
-    // session-less. If a process-wide fallback id ever grows back inside
-    // codexSessionId, THESE pins go red — session-id present and stable.
+    // session-less, both too short to be cached. If a process-wide fallback id
+    // ever grows back, THESE pins go red — session-id present and stable.
     const ha = await t.getHeaders({ model: "m", messages: [] });
     const hb = await t.getHeaders({ metadata: { user_id: "hermes" }, model: "m", messages: [] });
     expect(seen).toEqual([undefined, undefined]);
