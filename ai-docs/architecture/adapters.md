@@ -19,6 +19,14 @@ Translates model-specific dialect differences (context windows, thinking→reaso
 - **Implementations**: GLMAdapter, GrokAdapter, MiniMaxAdapter, DeepSeekAdapter, QwenAdapter, CodexAdapter
 - **Selection**: `AdapterManager` auto-selects based on model ID
 
+**The local adapter (`LocalModelAdapter`) changes two things on its own account.** It sends the
+client's `max_tokens` unchanged, small or large, and 8192 only when the request has none: raising a
+small value let a 20-token request run to 8192. It also adds guidance to the system prompt, and a
+line that names a tool is written only when the request carries that tool, because a model told
+about an absent tool may call it. The subagent lines follow the name in the request, `Agent` or the
+older `Task`; the line about files a `Glob` found needs `Glob` and `Read` both. Tests:
+`local-adapter.test.ts`.
+
 ## Layer 3: ProviderTransport — HTTP transport
 Handles auth, endpoints, headers, rate limiting. Optionally overrides stream format for aggregators.
 - **Interface**: `providers/transport/types.ts`

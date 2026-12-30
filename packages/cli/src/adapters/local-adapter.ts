@@ -3,9 +3,9 @@
  *
  * Wraps a model-specific adapter (Qwen, DeepSeek, etc.) and adds
  * local-model-specific behaviors:
- * - System prompt guidance (tool calling, conversation handling)
+ * - System prompt guidance (tool calling, conversation handling), naming only the request's tools
  * - Model-family sampling parameters (Qwen, DeepSeek, Llama, Mistral)
- * - max_tokens floor (8192) for meaningful responses
+ * - The client's max_tokens unchanged, 8192 when it sends none
  * - Qwen /no_think toggle
  * - Strip cloud-only thinking params
  * - MLX simple format for message conversion
@@ -73,7 +73,9 @@ export class LocalModelAdapter extends BaseAPIFormat {
 
     // Add guidance to system prompt for local models
     if (messages.length > 0 && messages[0].role === "system") {
-      messages[0].content += this.buildSystemGuidance(claudeRequest.tools?.length || 0);
+      messages[0].content += this.buildSystemGuidance(
+        (claudeRequest.tools ?? []).map((tool: { name: string }) => tool.name)
+      );
     }
 
     // Qwen /no_think toggle
@@ -98,11 +100,10 @@ export class LocalModelAdapter extends BaseAPIFormat {
 
   override buildPayload(claudeRequest: any, messages: any[], tools: any[]): any {
     const sampling = this.getSamplingParams();
-    const requestedMaxTokens = claudeRequest.max_tokens || 4096;
-    const effectiveMaxTokens = Math.max(requestedMaxTokens, 8192);
+    const maxTokens = claudeRequest.max_tokens ?? 8192;
 
     log(
-      `[${this.getName()}] Sampling: temp=${sampling.temperature}, top_p=${sampling.top_p}, top_k=${sampling.top_k}, max_tokens=${effectiveMaxTokens}`
+      `[${this.getName()}] Sampling: temp=${sampling.temperature}, top_p=${sampling.top_p}, top_k=${sampling.top_k}, max_tokens=${maxTokens}`
     );
 
     const payload: any = {
@@ -114,7 +115,7 @@ export class LocalModelAdapter extends BaseAPIFormat {
       min_p: sampling.min_p,
       repetition_penalty: sampling.repetition_penalty > 1 ? sampling.repetition_penalty : undefined,
       stream: true,
-      max_tokens: effectiveMaxTokens,
+      max_tokens: maxTokens,
       tools: tools.length > 0 ? tools : undefined,
       stream_options: { include_usage: true },
     };
@@ -201,7 +202,26 @@ export class LocalModelAdapter extends BaseAPIFormat {
 
   // ─── System prompt guidance ─────────────────────────────────────────
 
-  private buildSystemGuidance(toolCount: number): string {
+  /**
+   * A line that names a tool is written only when the request carries that tool:
+   * a model told about an absent tool may call it.
+   */
+  private buildSystemGuidance(toolNames: string[]): string {
+    const present = (...names: string[]) => names.filter((name) => toolNames.includes(name));
+    // Claude Code's subagent tool is "Agent" in current versions, "Task" in older ones.
+    const subagentTools = present("Task", "Agent");
+    const subagentPhrase = subagentTools.includes("Task") ? "a Task/agent" : "an Agent";
+    const subagentResults =
+      subagentTools.length > 0
+        ? `
+- When you receive results from ${subagentPhrase} you called, SYNTHESIZE those results and continue fulfilling the user's original request.`
+        : "";
+    const fileSearchResults =
+      present("Glob", "Read").length === 2
+        ? `
+- If you called a Glob/Search and got files, READ important files next, then ANALYZE, then SUGGEST improvements.`
+        : "";
+
     let guidance = `
 
 IMPORTANT INSTRUCTIONS FOR THIS MODEL:
@@ -212,8 +232,7 @@ IMPORTANT INSTRUCTIONS FOR THIS MODEL:
 - Do NOT ramble or speculate about what the user might want.
 
 2. CONVERSATION HANDLING:
-- Always look back at the ORIGINAL user request in the conversation history.
-- When you receive results from a Task/agent you called, SYNTHESIZE those results and continue fulfilling the user's original request.
+- Always look back at the ORIGINAL user request in the conversation history.${subagentResults}
 - Do NOT ask "What would you like help with?" if there's already a user request in the conversation.
 - Only ask for clarification if the FIRST user message in the conversation is unclear.
 - After calling tools or agents, continue with the next step - don't restart or ask what to do.
@@ -222,10 +241,9 @@ IMPORTANT INSTRUCTIONS FOR THIS MODEL:
 - When you see tool results (like file lists, search results, or command output), ALWAYS continue working.
 - Analyze the results and take the next action toward completing the user's request.
 - If the user asked for "evaluation and suggestions", you MUST provide analysis and recommendations after seeing the data.
-- NEVER stop after just calling one tool - continue until you've fully addressed the user's request.
-- If you called a Glob/Search and got files, READ important files next, then ANALYZE, then SUGGEST improvements.`;
+- NEVER stop after just calling one tool - continue until you've fully addressed the user's request.${fileSearchResults}`;
 
-    if (toolCount > 0) {
+    if (toolNames.length > 0) {
       const isQwen = this.modelId.toLowerCase().includes("qwen");
 
       if (isQwen) {
@@ -246,12 +264,22 @@ If you cannot use structured tool_calls, format as JSON:
 4. TOOL CALLING REQUIREMENTS:`;
       }
 
+      const parameterRules: [names: string[], rule: string][] = [
+        [
+          subagentTools,
+          'always include "description" (3-5 words), "prompt" (detailed instructions), and "subagent_type"',
+        ],
+        [present("Bash"), 'always include "command" and "description"'],
+        [present("Read", "Write", "Edit"), 'always include the full "file_path"'],
+        [present("Grep", "Glob"), 'always include "pattern"'],
+      ];
+      const parameterLines = parameterRules
+        .filter(([names]) => names.length > 0)
+        .map(([names, rule]) => `\n- For ${names.join("/")}: ${rule}`)
+        .join("");
+
       guidance += `
-- When calling tools, you MUST include ALL required parameters. Incomplete tool calls will fail.
-- For Task: always include "description" (3-5 words), "prompt" (detailed instructions), and "subagent_type"
-- For Bash: always include "command" and "description"
-- For Read/Write/Edit: always include the full "file_path"
-- For Grep/Glob: always include "pattern"
+- When calling tools, you MUST include ALL required parameters. Incomplete tool calls will fail.${parameterLines}
 - Ensure your tool call JSON is complete with all required fields before submitting.`;
     }
 
