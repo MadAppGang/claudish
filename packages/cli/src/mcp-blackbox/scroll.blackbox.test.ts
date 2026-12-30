@@ -16,23 +16,27 @@ type Json = Record<string, unknown>;
 let layout: TempLayout;
 let server: McpServer | undefined;
 
-beforeEach(async () => {
-  layout = makeTempLayout("bbscroll");
-  server = await McpServer.start({ env: serverEnv(layout), cwd: layout.cwd });
-}, MCP_START_HOOK_MS);
-afterEach(async () => {
-  try {
-    await server?.close();
-  } finally {
-    const report = await paneOrphans(layout);
+/** One server per test, started with `extra` in its environment. */
+function useServer(extra: Record<string, string | undefined> = {}): void {
+  beforeEach(async () => {
+    layout = makeTempLayout("bbscroll");
+    server = await McpServer.start({ env: serverEnv(layout, extra), cwd: layout.cwd });
+  }, MCP_START_HOOK_MS);
+
+  afterEach(async () => {
     try {
-      expect(report).toEqual({ processes: [], files: [] });
+      await server?.close();
     } finally {
-      layout.cleanup();
-      server = undefined;
+      const report = await paneOrphans(layout);
+      try {
+        expect(report).toEqual({ processes: [], files: [] });
+      } finally {
+        layout.cleanup();
+        server = undefined;
+      }
     }
-  }
-});
+  });
+}
 
 async function call(tool: string, args: Json): Promise<ToolResult> {
   if (!server) throw new Error("server not started");
@@ -44,10 +48,6 @@ function error(result: ToolResult, code: ContractError["error"]["code"]): void {
     error: { code, message: expect.any(String) },
   });
   expect((JSON.parse(result.text) as ContractError).error.message.length).toBeGreaterThan(0);
-}
-async function restart(extra: Record<string, string | undefined>): Promise<void> {
-  await server?.close();
-  server = await McpServer.start({ env: serverEnv(layout, extra), cwd: layout.cwd });
 }
 
 const badRequests: Array<{ name: string; request: Json }> = [
@@ -73,6 +73,8 @@ const badRequests: Array<{ name: string; request: Json }> = [
 ];
 
 describe("scroll argument validation before owner lookup", () => {
+  useServer();
+
   for (const { name, request } of badRequests) {
     // REQ: 1
     test(`scroll_session rejects ${name} before unknown session lookup`, async () => {
@@ -184,6 +186,8 @@ const expectedTools = [
 ];
 
 describe("scroll additive public contract", () => {
+  useServer();
+
   // REQ: 3
   test("contract v1 appends scroll after all existing capabilities", async () => {
     expect(CONTRACT_VERSION).toBe(1);
@@ -256,10 +260,13 @@ describe("scroll additive public contract", () => {
     ]);
     expect([...(resizeSchema.required ?? [])].sort()).toEqual(["cols", "rows", "session_id"]);
   });
+});
+
+describe("scroll public contract in the session group", () => {
+  useServer({ CLAUDISH_MCP_TOOLS: "session" });
 
   // REQ: 3
   test("session group includes scroll_session with the eight previous tools", async () => {
-    await restart({ CLAUDISH_MCP_TOOLS: "session" });
     expect((await server!.listTools()).map((t) => t.name).sort()).toEqual([
       "cancel_session",
       "capture_session",
@@ -275,11 +282,14 @@ describe("scroll additive public contract", () => {
       "transcript_session",
     ]);
   });
+});
 
-  for (const group of ["all", "session", "agentic", "low-level", "debug", undefined]) {
+for (const group of ["all", "session", "agentic", "low-level", "debug", undefined]) {
+  describe(`scroll public contract in nested mode (group=${group ?? "unset"})`, () => {
+    useServer({ CLAUDISH_PANE_CHILD: "1", CLAUDISH_MCP_TOOLS: group });
+
     // REQ: 3
     test(`nested mode does not offer scroll_session (group=${group ?? "unset"})`, async () => {
-      await restart({ CLAUDISH_PANE_CHILD: "1", CLAUDISH_MCP_TOOLS: group });
       const names = (await server!.listTools()).map((t) => t.name).sort();
       const expected =
         group === "session" || group === "agentic"
@@ -292,5 +302,5 @@ describe("scroll additive public contract", () => {
       expect(names).toEqual(expected);
       expect(names).not.toContain("scroll_session");
     });
-  }
-});
+  });
+}

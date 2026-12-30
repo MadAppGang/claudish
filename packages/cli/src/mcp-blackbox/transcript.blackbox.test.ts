@@ -93,32 +93,35 @@ let server: McpServer | undefined;
 let exitedPid: number;
 const observers: McpServer[] = [];
 
-beforeEach(async () => {
-  layout = makeTempLayout("bbtranscript");
-  // An observed exited process, not a guessed unused PID or someone else's process.
-  const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", ""], {
-    cwd: layout.cwd,
-    env: { HOME: layout.home, PATH: process.env.PATH ?? "" },
-  });
-  expect(child.exitCode).toBe(0);
-  exitedPid = child.pid;
-  expect(() => process.kill(exitedPid, 0)).toThrow();
-  server = await startServer();
-}, MCP_START_HOOK_MS);
+/** One server per test, started with `extra` in its environment. */
+function useServer(extra: Record<string, string | undefined> = {}): void {
+  beforeEach(async () => {
+    layout = makeTempLayout("bbtranscript");
+    // An observed exited process, not a guessed unused PID or someone else's process.
+    const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", ""], {
+      cwd: layout.cwd,
+      env: { HOME: layout.home, PATH: process.env.PATH ?? "" },
+    });
+    expect(child.exitCode).toBe(0);
+    exitedPid = child.pid;
+    expect(() => process.kill(exitedPid, 0)).toThrow();
+    server = await startServer(extra);
+  }, MCP_START_HOOK_MS);
 
-afterEach(async () => {
-  try {
-    for (const observer of observers.splice(0)) await observer.close();
-    await server?.close();
-  } finally {
+  afterEach(async () => {
     try {
-      expect(await paneOrphans(layout, 15_000)).toEqual({ processes: [], files: [] });
+      for (const observer of observers.splice(0)) await observer.close();
+      await server?.close();
     } finally {
-      layout.cleanup();
-      server = undefined;
+      try {
+        expect(await paneOrphans(layout, 15_000)).toEqual({ processes: [], files: [] });
+      } finally {
+        layout.cleanup();
+        server = undefined;
+      }
     }
-  }
-});
+  });
+}
 
 function startServer(extra: Record<string, string | undefined> = {}): Promise<McpServer> {
   return McpServer.start({
@@ -126,9 +129,9 @@ function startServer(extra: Record<string, string | undefined> = {}): Promise<Mc
     cwd: layout.cwd,
   });
 }
-async function restart(extra: Record<string, string | undefined> = {}): Promise<void> {
+async function restart(): Promise<void> {
   await server?.close();
-  server = await startServer(extra);
+  server = await startServer();
 }
 function currentServer(): McpServer {
   if (!server) throw new Error("MCP server was not started");
@@ -479,6 +482,8 @@ for (const surface of ["session", "team"] as const) {
   describe.skipIf(surface === "team" && !MAGMUX_AVAILABLE)(
     surface + " transcript content/paging",
     () => {
+      useServer();
+
       test(
         "TEST-1 REQ-1 REQ-3 REQ-6 REQ-20: replays recorded prompt and PEAR reply exactly",
         async () => {
@@ -1051,6 +1056,8 @@ for (const surface of ["session", "team"] as const) {
 }
 
 describe("argument validation and lookup errors (no panes)", () => {
+  useServer();
+
   test("TEST-17 REQ-16: validates session identifiers before lookup", async () => {
     for (const session_id of [undefined, "", null, 7, false, [], {}]) {
       contractError(
@@ -1151,6 +1158,8 @@ describe("argument validation and lookup errors (no panes)", () => {
 });
 
 describe("session availability and final-state evidence", () => {
+  useServer();
+
   test("TEST-19 REQ-13: an aged final record and quiet transcript prove final regardless of owner liveness", async () => {
     for (const owner of [process.pid, null, 1.5]) {
       const target = seedSession([reply("retained answer")], { owner });
@@ -1257,6 +1266,8 @@ describe("session availability and final-state evidence", () => {
 });
 
 describe("additive transcript MCP surface", () => {
+  useServer();
+
   test("TEST-22 REQ-18: pins v1 capabilities, transcript kinds and numeric limits independently", async () => {
     expect(CONTRACT_VERSION).toBe(1);
     expect([...CAPABILITIES]).toEqual(EXPECTED_CAPABILITIES);
@@ -1329,10 +1340,12 @@ describe("additive transcript MCP surface", () => {
     expect(sessionDescription).toMatch(/read.only/i);
     expect(sessionDescription).toContain("8,000");
   });
+});
+
+describe("transcript MCP surface in the session group", () => {
+  useServer({ CLAUDISH_MCP_TOOLS: "session" });
 
   test("TEST-23 REQ-18: session group exposes exactly the twelve session tools", async () => {
-    await restart({ CLAUDISH_MCP_TOOLS: "session" });
-
     expect((await currentServer().listTools()).map((tool) => tool.name).sort()).toEqual([
       "cancel_session",
       "capture_session",
@@ -1348,21 +1361,25 @@ describe("additive transcript MCP surface", () => {
       "transcript_session",
     ]);
   });
+});
 
-  for (const group of [undefined, "all", "session", "agentic", "low-level", "debug"]) {
+for (const group of [undefined, "all", "session", "agentic", "low-level", "debug"]) {
+  describe("transcript MCP surface in nested mode, group " + (group ?? "default"), () => {
+    useServer({ CLAUDISH_PANE_CHILD: "1", CLAUDISH_MCP_TOOLS: group });
+
     test("TEST-23 REQ-18: nested " +
       (group ?? "default") +
       " excludes transcript_session", async () => {
-      await restart({ CLAUDISH_PANE_CHILD: "1", CLAUDISH_MCP_TOOLS: group });
-
       expect((await currentServer().listTools()).map((tool) => tool.name)).not.toContain(
         "transcript_session"
       );
     });
-  }
-});
+  });
+}
 
 describe.skipIf(!MAGMUX_AVAILABLE)("live lifecycle and team addressing", () => {
+  useServer();
+
   test(
     "TEST-24 REQ-1 REQ-13: live interactive session is empty before prompt and non-final during a held turn",
     async () => {
