@@ -940,7 +940,9 @@ The real dual mode is **two hosts**, which is a code fact rather than an inferen
 **2026-09-02, when it was measured**: a platform key against exactly that host and path
 returns `200` with `"billing": {"payer": "developer"}` in the response body — the endpoint
 names the payer itself, and it is the key holder, not a ChatGPT plan
-(`ai-docs/reports/data/measurements-20260902.txt`). One 200 does not prove every account type
+(`ai-docs/reports/data/measurements-20260902.txt`). A key-signed request is therefore priced as
+`openai`: `openai/codex-subscription` publishes no price, `openai/direct-api` does
+(`METERED_PRICE_NAME`, `remote-provider-types.ts`). One 200 does not prove every account type
 answers the same way, so the probe's metered-by-default shape is unchanged; it is now backed
 by a measurement instead of by the host name.
 

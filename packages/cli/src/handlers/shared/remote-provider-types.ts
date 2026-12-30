@@ -359,6 +359,15 @@ const PROVIDER_ALIAS: Record<string, string> = {
 };
 
 /**
+ * The name a provider's METERED request is priced under, where the provider's own
+ * connection is a subscription and publishes no price. An API key on `openai-codex`
+ * goes to the OpenAI API, so it is billed at that connection's price.
+ */
+const METERED_PRICE_NAME: Record<string, string> = {
+  "openai-codex": "openai",
+};
+
+/**
  * Registered dynamic pricing lookup function.
  * Set by pricing-cache.ts at startup via registerDynamicPricingLookup().
  * This avoids circular ESM imports between this module and pricing-cache.
@@ -398,6 +407,7 @@ export interface RequestBilling {
  *      steps 2-3 otherwise.
  *   2. Dynamic pricing cache (if registered, populated from OpenRouter API)
  *   3. Provider default (isEstimate: true)
+ * Steps 2-3 look a provider up under its `METERED_PRICE_NAME`, when it has one.
  *
  * There is no longer a free-provider step. Its only member's keyless tier was
  * measured dead — see the FREE_PROVIDERS tombstone above for the re-entry test a
@@ -426,13 +436,14 @@ export function getModelPricing(
   }
 
   // 2. Dynamic pricing cache
+  const priced = METERED_PRICE_NAME[p] ?? p;
   if (_dynamicLookup) {
-    const dynamic = _dynamicLookup(p, modelName);
+    const dynamic = _dynamicLookup(priced, modelName);
     if (dynamic) return dynamic;
   }
 
   // 3. Provider defaults with alias resolution
-  const canonical = PROVIDER_ALIAS[p] || p;
+  const canonical = PROVIDER_ALIAS[priced] || priced;
   return (
     PROVIDER_DEFAULTS[canonical] || { inputCostPer1M: 1.0, outputCostPer1M: 4.0, isEstimate: true }
   );
