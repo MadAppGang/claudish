@@ -44,6 +44,15 @@
  *   and the patched CJS object reaches `require("os")`; `userInfo().homedir` follows
  *   too. Proven by `scripts/test-preload-home.test.ts`.
  *
+ * ## Provider credentials and the network
+ *
+ * A key in the developer's shell makes the provider it belongs to available, so a routing
+ * test picks another provider and model discovery asks that provider for its models. So
+ * every provider credential and base-URL variable is deleted
+ * (`provider-credential-vars.ts`), and a fetch that leaves this machine is refused and
+ * fails the test that made it (`test-preload-network.ts`). `CLAUDISH_TEST_LIVE=1`
+ * leaves both alone, for the opt-in live tests.
+ *
  * Keep this file import-light: it must not load production code (see session-env-vars.ts).
  */
 import { mock } from "bun:test";
@@ -52,7 +61,9 @@ import { createRequire } from "node:module";
 import * as nodeOs from "node:os";
 import { join, sep } from "node:path";
 import { HOME_BYPASS_OVERRIDES } from "./home-bypass-overrides.ts";
+import { liveTestsRequested, removeProviderCredentialVars } from "./provider-credential-vars.ts";
 import { SESSION_ENV_VARS } from "./session-env-vars.ts";
+import { installNetworkGuard } from "./test-preload-network.ts";
 
 for (const name of SESSION_ENV_VARS) {
   delete process.env[name];
@@ -62,6 +73,11 @@ for (const name of SESSION_ENV_VARS) {
 // inherits one. `--config` exports CLAUDISH_CONFIG to everything a session starts.
 for (const name of HOME_BYPASS_OVERRIDES) {
   delete process.env[name];
+}
+
+if (!liveTestsRequested(process.env)) {
+  removeProviderCredentialVars(process.env);
+  installNetworkGuard();
 }
 
 for (const flag of [

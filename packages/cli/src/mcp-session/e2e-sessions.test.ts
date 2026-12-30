@@ -9,7 +9,7 @@
  *   Group 1: MCP server protocol (capabilities, tools) — via SDK client
  *   Group 2: Real Claude Code integration — spawns `claude` with our MCP tools
  *
- * Group 2 requires ANTHROPIC_API_KEY (Claude subscription).
+ * Group 2 requires CLAUDISH_TEST_LIVE=1 and ANTHROPIC_API_KEY (Claude subscription).
  * Both groups require the claudish MCP server to be buildable.
  */
 
@@ -22,12 +22,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { hasCredential } from "../test-helpers/credential-gate.js";
+import { LIVE_TESTS } from "../test-helpers/live-tests.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const SERVER_ENTRY = join(__dirname, "../index.ts");
 const SESSIONS_DIR = mkdtempSync(join(tmpdir(), "claudish-e2e-sessions-"));
-const SKIP_LIVE_E2E = process.env.CLAUDISH_SKIP_LIVE_E2E === "1";
 
 afterAll(() => {
   rmSync(SESSIONS_DIR, { recursive: true, force: true });
@@ -37,7 +37,8 @@ afterAll(() => {
 // ~/.claudish/config.json apiKeys → 1Password), NOT raw process.env: a key
 // configured any supported way must run these tests, exactly as it would serve
 // a real run. Module scope — describe() callbacks are sync, so no await there.
-const hasOpenRouterKey = SKIP_LIVE_E2E ? false : await hasCredential("openrouter");
+// False unless the run set CLAUDISH_TEST_LIVE=1.
+const hasOpenRouterKey = await hasCredential("openrouter");
 
 const NO_RECOMMENDED_MODEL = "No currently recommended chat model was returned by list_models";
 
@@ -556,9 +557,9 @@ async function runClaudeWithMcp(
 // interactive claude.ai session, `claude -p` prints "Not logged in · Please run
 // /login" and exits — so without this gate Group 2 FAILS where it should SKIP.
 // The probe runs one tiny headless prompt and treats a login/credential error
-// as "not usable".
+// as "not usable". It is itself a paid request, so only a CLAUDISH_TEST_LIVE=1 run sends it.
 let claudeUsable = false;
-if (!SKIP_LIVE_E2E) {
+if (LIVE_TESTS) {
   try {
     const proc = spawn("claude", ["--version"], { env: { ...process.env }, stdio: "pipe" });
     const versionOk = (await new Promise<number>((r) => proc.on("exit", (c) => r(c ?? 1)))) === 0;
@@ -596,8 +597,11 @@ if (!SKIP_LIVE_E2E) {
 
 if (!claudeUsable) {
   console.warn(
-    "[e2e-sessions] Group 2 SKIPPED — `claude -p` is unavailable or not authenticated " +
-      "(needs ANTHROPIC_API_KEY or a headless-usable claude.ai login)."
+    LIVE_TESTS
+      ? "[e2e-sessions] Group 2 SKIPPED — `claude -p` is unavailable or not authenticated " +
+          "(needs ANTHROPIC_API_KEY or a headless-usable claude.ai login)."
+      : "[e2e-sessions] Group 2 SKIPPED — a live test, and CLAUDISH_TEST_LIVE=1 is not set; " +
+          "`claude -p` was not checked."
   );
 }
 

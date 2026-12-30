@@ -34,6 +34,7 @@ import {
   writeGridfile,
 } from "./team-grid.e2e-helpers.js";
 import { hasAnyCredential } from "./test-helpers/credential-gate.js";
+import { LIVE_TESTS } from "./test-helpers/live-tests.js";
 import {
   PROVIDER_QUOTA_GUIDANCE,
   isConfirmedProviderQuotaError,
@@ -84,11 +85,15 @@ async function probeClaudeUsable(): Promise<boolean> {
   }
 }
 
-const claudeUsable = await probeClaudeUsable();
+// The probe is itself a paid request, so only a CLAUDISH_TEST_LIVE=1 run sends it.
+const claudeUsable = LIVE_TESTS && (await probeClaudeUsable());
 if (!claudeUsable) {
   console.warn(
-    "[team-grid.e2e] interactive-mode test SKIPPED — `claude -p` is unavailable or not " +
-      "authenticated (needs ANTHROPIC_API_KEY or a headless-usable claude.ai login)."
+    LIVE_TESTS
+      ? "[team-grid.e2e] interactive-mode test SKIPPED — `claude -p` is unavailable or not " +
+          "authenticated (needs ANTHROPIC_API_KEY or a headless-usable claude.ai login)."
+      : "[team-grid.e2e] interactive-mode test SKIPPED — a live test, and CLAUDISH_TEST_LIVE=1 " +
+          "is not set; `claude -p` was not checked."
   );
 }
 
@@ -103,8 +108,8 @@ if (!claudeUsable) {
 const glmCapable = await hasAnyCredential(["glm", "glm-coding", "z-ai", "openrouter"]);
 if (!glmCapable) {
   console.warn(
-    "[team-grid.e2e] default-mode test SKIPPED — claudish has no credential that can " +
-      "serve glm-5-turbo (glm / glm-coding / z-ai / openrouter, via env, " +
+    "[team-grid.e2e] default-mode test SKIPPED — it needs CLAUDISH_TEST_LIVE=1 and a " +
+      "credential that can serve glm-5-turbo (glm / glm-coding / z-ai / openrouter, via env, " +
       "~/.claudish/config.json apiKeys, or 1Password)."
   );
 }

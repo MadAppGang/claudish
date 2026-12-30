@@ -13,7 +13,7 @@
  * If ANY layer regresses, runPromptViaProxy throws "Model returned empty response"
  * which is the exact #102 failure signature.
  *
- * Gated on env vars — skipped in CI / for contributors without keys:
+ * Skipped unless the run sets CLAUDISH_TEST_LIVE=1, and each group without its key:
  *   ZAI_API_KEY          → zai@ provider (Anthropic-format endpoint, the #102 path)
  *   GLM_CODING_API_KEY   → gc@ provider (OpenAI-format endpoint, Coding Plan)
  *   ZHIPU_API_KEY        → glm@ provider (standard OpenAI-format endpoint)

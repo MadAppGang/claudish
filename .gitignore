@@ -133,6 +133,9 @@ gtd/sessions/
 .claude/.magus-backups/
 .codegraph/
 
+# Bun's cache, written here when a command runs with HOME set to an empty string
+packages/cli/Library/
+
 # per-file test timing written by `bun run test` (scripts/ci-tests.ts --local)
 junit-*.xml
 

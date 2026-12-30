@@ -78,7 +78,6 @@ if (process.env[childFlag] !== "1") {
         env: {
           ...cleanEnv(home),
           [childFlag]: "1",
-          ANTHROPIC_API_KEY: key,
           CLAUDISH_ANTHROPIC_API_BILLING: "1",
         },
         stdout: "pipe",
@@ -93,6 +92,9 @@ if (process.env[childFlag] !== "1") {
     }
   }, 35_000);
 } else {
+  // Set here and not in the spawn's `env`: the test preload deletes every provider
+  // credential a `bun test` process starts with, before this file loads.
+  process.env.ANTHROPIC_API_KEY = key;
   const upstreamCalls: Array<{ path: string; headers: Headers }> = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",

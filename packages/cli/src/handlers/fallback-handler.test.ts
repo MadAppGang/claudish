@@ -6,15 +6,16 @@
  * /v1/messages requests with bare model names (no provider@ prefix)
  * to validate fallback chain behavior end-to-end.
  *
- * Required env vars (tests skip gracefully if not set):
+ * They skip unless the run sets CLAUDISH_TEST_LIVE=1 and at least one of:
  *   MINIMAX_API_KEY or OPENCODE_API_KEY or OPENROUTER_API_KEY
  *
- * Run: bun test packages/cli/src/handlers/fallback-handler.test.ts
+ * Run: CLAUDISH_TEST_LIVE=1 bun test packages/cli/src/handlers/fallback-handler.test.ts
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { createProxyServer } from "../proxy-server.js";
 import { hasAnyCredential } from "../test-helpers/credential-gate.js";
+import { LIVE_TESTS } from "../test-helpers/live-tests.js";
 import type { ProxyServer } from "../types.js";
 
 // ---------------------------------------------------------------------------
@@ -313,7 +314,7 @@ describe("Group 3: Real API — multi-provider fallback in action", () => {
 // ---------------------------------------------------------------------------
 
 describe("Group 4: Real API — explicit provider skips fallback", () => {
-  test.skipIf(!process.env.MINIMAX_API_KEY)(
+  test.skipIf(!LIVE_TESTS || !process.env.MINIMAX_API_KEY)(
     "mm@minimax-m2.5 (explicit) does NOT use fallback chain",
     async () => {
       const proxyUrl = await ensureProxy();
@@ -331,7 +332,7 @@ describe("Group 4: Real API — explicit provider skips fallback", () => {
     30_000
   );
 
-  test.skipIf(!process.env.OPENROUTER_API_KEY)(
+  test.skipIf(!LIVE_TESTS || !process.env.OPENROUTER_API_KEY)(
     "or@minimax/minimax-m2.5 (explicit OpenRouter) goes direct",
     async () => {
       const proxyUrl = await ensureProxy();

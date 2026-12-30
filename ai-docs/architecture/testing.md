@@ -45,6 +45,11 @@ the slot it took. It never fails for lack of a slot.
 - `--list`, `--plan`, `--update-times` and `test:macos --dry-run` take no slot.
 - Code: `packages/cli/scripts/test-slots.ts`; tests: `test-slots.test.ts` beside it.
 
+A slot does not limit what one run does inside itself: a plain `bun test` of a pane file starts 20
+tests at once, each with a magmux and a child, and fails on time alone on a loaded Mac, so pass
+`--max-concurrency 2` as the macOS gate does (measured on `pane-session.integration.test.ts`: at
+load 328 the default passed 6 of 55; one test at a time, at load 191, passed 53 of 54).
+
 ## Test tiers: essential on every run, everything once a week
 
 Every pull request and the pre-tag gate (`bun run test:macos`) run the **essential** tier. The
@@ -563,6 +568,7 @@ child's exit code.
 | `CLAUDISH_DISABLE_OP=1` | 1Password handshakes | Denials suppress authorization machine-wide for 15s, for every process |
 | `CLAUDISH_DISABLE_CATALOG_WARM=1` | the live hosted-catalog fetch | The restore returns the bytes; it cannot return the hermeticity |
 | `HOME` = the run home (`claudish-guard-home-*` under the temp dir, also named in `CLAUDISH_GUARD_RUN_HOME`); `CLAUDISH_ACCOUNTS_DIR`, `CLAUDISH_CONFIG`, `CLAUDISH_DYNAMIC_CATALOG_DIR`, `CLAUDISH_DYNAMIC_CATALOG_KEY` removed | any write to the real `~/.claudish`, including by production code a test spawns with no `env` option | A live session's write and a test's write look the same in a real file; only keeping tests out of it tells them apart |
+| every provider credential and base-URL variable removed (`scripts/provider-credential-vars.ts`), unless the run asked for the live tests (`CLAUDISH_TEST_LIVE=1` without `CLAUDISH_SKIP_LIVE_E2E=1`) | a child spawned with no `env` option signing with the developer's key | A request that was sent cannot be taken back |
 
 **The run home and its tripwire.** The bun test preload replaces a `HOME` equal to
 `CLAUDISH_GUARD_RUN_HOME` with a fresh `claudish-test-home-*` per `bun test` process, so the three
@@ -620,7 +626,8 @@ It gates on a genuine probe — one tiny headless prompt, treating a login/crede
 `if (!SKIP_LIVE_E2E) { … }`.
 
 So running with `CLAUDISH_SKIP_LIVE_E2E=1` — which is the normal, recommended way to run this
-suite — meant the probe never executed, `claudeUsable` stayed `false`, and Group 2 reported:
+suite at the time — meant the probe never executed, `claudeUsable` stayed `false`, and Group 2
+reported:
 
 ```
 [e2e-sessions] Group 2 SKIPPED — `claude -p` is unavailable or not authenticated
@@ -637,6 +644,9 @@ that disables the work.** Where a skip is conditional, its REASON must be comput
 unconditionally, or the skip message must say "not checked" rather than naming a cause. A
 diagnostic that is silenced along with the feature cannot tell you why the feature is off —
 it can only repeat its default.
+
+The probe is a paid request, so it runs only with `CLAUDISH_TEST_LIVE=1` (see "Live tests: one
+switch" below); without it the message says `claude -p` was not checked.
 
 Same shape as `team`'s exit 0 (`team-capture.md`): a status whose failure mode is to look
 like a confident answer. Prefer "unknown" to a plausible guess in any automated report.
@@ -850,7 +860,79 @@ reach. Under `test:safe` that gap is closed: the original environment is the gua
 is the run home, so such a child writes there, never to the real `~/.claudish`, and the guard's
 tripwire fails the run naming the file. A hand-run `bun test` still has the gap.
 
+## The network guard: a request that leaves the machine fails its test
+
+Seven tests of `providers/routing-rules.test.ts` set a dummy key and so made `route()` ask five
+vendor hosts for their model lists on every run. Model discovery catches a failed request and
+answers an empty list, so the tests stayed green.
+
+`scripts/test-preload-network.ts` wraps `globalThis.fetch` before any test file loads. A fetch or
+a `fetch.preconnect` to any host but the ones below is refused, and a global hook in the preload
+then fails the test, because the refusal alone would be caught like the 401 was. The failure names
+the address (origin and path only, never the user, query, headers or body), the first claudish stack
+frame and the test file when the stack reaches it.
+
+`fetch`'s `proxy` option is held to the same rule, since a loopback address behind a remote proxy
+leaves the machine too. A proxy with no readable host (`host:3128`, with no scheme) is refused
+without quoting it, because a password can stand anywhere in it.
+
+**Let through:** loopback (`localhost`, `*.localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`), `data:`,
+`file:`, `blob:` and unix-socket requests, and two reserved ranges no host can hold: names under
+`.invalid` (RFC 2606) and 192.0.2.0/24 (RFC 5737, TEST-NET-1). The recovery tests and
+`transient-retry-slow-net.test.ts` need the operating system's real DNS failure and a connection
+that really hangs, which no loopback server gives. `.test` and `.example` are refused.
+
+**Which test turns red** (measured on Bun 1.3.10 and 1.5.0): a throw in a preload's `afterEach`
+fails the test that just ended, inside `describe.concurrent` too. A request made after its test
+ended fails the next test to end, or the preload's `afterAll`, which runs once per process after
+the last file. So the run is always red, but in a concurrent group, or for work a test did not
+wait for, the reported test can be a neighbour: read the stack frame, not only the name. Nothing
+runs after that last `afterAll`, which waits 50 ms for such work; a request that would start later
+dies with the process.
+
+**To fix a red one,** stub the request in the test that causes it: replace `globalThis.fetch` for
+that address only and restore it, or register a discovery fetcher
+(`registerModelDiscoveryFetcher`). Never silence the guard for a file.
+
+**NOT covered:** `Bun.fetch` and `import { fetch } from "bun"` (a read-only property on both
+versions; `scripts/test-preload-network.test.ts` fails on either in the source instead),
+the untyped `fetch({ url })` form, a proxy named by an environment variable (`HTTP_PROXY`),
+`node:http`, `undici`, WebSocket and raw sockets, a redirect from a loopback server to another
+host, a child process that is not itself `bun test` (a claudish CLI or MCP server a test starts),
+and a `bun test` child started with a `cwd` that has no `bunfig.toml` (a temporary home): it loads
+no preload at all.
+
+## Live tests: one switch, `CLAUDISH_TEST_LIVE=1`
+
+Some tests call a real provider or a real Claude Code: `model-catalog.test.ts` group 3,
+`handlers/fallback-handler.test.ts` groups 2 to 4, `handlers/default-provider-e2e.test.ts` groups
+B to E, `zai-glm.e2e.test.ts`, `team-grid.e2e.test.ts`, `mcp-session/e2e-sessions.test.ts`,
+`pane/pane-live-claude.integration.test.ts` and the full-fidelity case of
+`transient-retry-slow-net.test.ts`. They run only with `CLAUDISH_TEST_LIVE=1` and the key they
+need in the environment. The switch leaves the credentials and the network alone
+(`liveTestsRequested` in the preload and the guard, `LIVE_TESTS` in
+`test-helpers/live-tests.ts`); `hasCredential` answers false without it, because a key in the
+shell is not consent to spend. A person sets it for one run and names one file; no script or
+workflow sets it.
+
+**With `CLAUDISH_SKIP_LIVE_E2E=1` set as well, skip wins everywhere:** the live tests skip, the
+credentials are removed and the network guard is on. `liveTestsRequested`
+(`scripts/provider-credential-vars.ts`) is the only place that decides it; `LIVE_TESTS` calls it.
+
+The home guard still applies to a live run, so a key kept only in `~/.claudish/config.json`, the
+Keychain or 1Password is not found: export it.
+
 ## Clearing provider keys: derive the list, never hand-write it
+
+**The preload deletes them for every `bun test`** (`scripts/provider-credential-vars.ts`): every
+provider credential and base-URL variable, `CLAUDE_CODE_OAUTH_TOKEN`, and any
+`CUSTOM_<NAME>_KEY`. The preload may not load production code, so that file is a literal list;
+`scripts/test-preload-credentials.test.ts` compares it with the derivation below and names a
+missing or an extra one, so a new provider adds its names there. `guard-real-config.ts` deletes
+the same names from the environment of a `test:safe` run, for a child spawned with no `env`
+option. A test that sets keys of its own still clears them itself. **A test that starts a `bun test`
+child and needs a key there sets it inside the child, after the preload ran:** one handed over in the
+spawn's `env` is deleted, and an assertion that the key is not used then passes for no reason.
 
 `routing-rules.test.ts` cleared a hand list of 24 key names that missed `POE_API_KEY` and every
 bundled vendor's key (D4). `test-helpers/provider-credential-env.ts` derives the list:
@@ -987,7 +1069,7 @@ credential or an e-mail address in any of them.
 (native haiku) through `PaneSession` and spends money, so it runs only when asked:
 
 ```bash
-CLAUDISH_PANE_LIVE=1 CLAUDE_CODE_OAUTH_TOKEN=<token> \
+CLAUDISH_TEST_LIVE=1 CLAUDE_CODE_OAUTH_TOKEN=<token> \
   bun test packages/cli/src/pane/pane-live-claude.integration.test.ts
 ```
 

@@ -862,6 +862,27 @@ async function routeOnCatalog(modelId: string, providers: string[]): Promise<Rou
   }
 }
 
+/** The model lists `route()` asks for in the background once a key makes them available. */
+const TOKEN_PLAN_MODELS =
+  "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models";
+const CODING_PLAN_MODELS = "https://coding-intl.dashscope.aliyuncs.com/v1/models";
+const DASHSCOPE_MODELS = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models";
+const KIMI_CODING_MODELS = "https://api.kimi.com/coding/v1/models";
+const KIMI_MODELS = "https://api.moonshot.ai/v1/models";
+
+const originalFetch = globalThis.fetch;
+
+/** Answer these model lists as their vendor answers a key it did not issue. */
+function rejectModelLists(...urls: string[]): void {
+  globalThis.fetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      urls.includes(String(input))
+        ? new Response('{"error":{"message":"Invalid API key"}}', { status: 401 })
+        : originalFetch(input, init),
+    { preconnect: originalFetch.preconnect }
+  );
+}
+
 describe("route()", () => {
   let previousKeychainGuard: string | undefined;
 
@@ -893,6 +914,7 @@ describe("route()", () => {
     // Restore them (preserves the host environment for other tests).
     restoreProviderEnv();
     credentials.invalidate();
+    globalThis.fetch = originalFetch;
   });
 
   test("claude-opus-4-7 with ANTHROPIC_API_KEY → primary native-anthropic", async () => {
@@ -1012,6 +1034,7 @@ describe("route()", () => {
   });
 
   test("qwen3.7-plus prefers qwen-token-plan over qwen-payg when both credentials are present", async () => {
+    rejectModelLists(TOKEN_PLAN_MODELS, DASHSCOPE_MODELS);
     process.env.QWEN_TOKEN_PLAN_API_KEY = "qwen-plan-test";
     process.env.DASHSCOPE_API_KEY = "qwen-payg-test";
     const { path, cleanup } = makeTempCatalog(
@@ -1043,6 +1066,7 @@ describe("route()", () => {
   });
 
   test("qwen3.7-plus prefers Coding Plan when all three Alibaba credentials are present", async () => {
+    rejectModelLists(TOKEN_PLAN_MODELS, CODING_PLAN_MODELS, DASHSCOPE_MODELS);
     process.env.QWEN_CODING_PLAN_API_KEY = "coding-test";
     process.env.QWEN_TOKEN_PLAN_API_KEY = "token-test";
     process.env.DASHSCOPE_API_KEY = "payg-test";
@@ -1076,6 +1100,7 @@ describe("route()", () => {
   });
 
   test("qwen3.7-plus falls through to qwen-payg with only DASHSCOPE_API_KEY", async () => {
+    rejectModelLists(DASHSCOPE_MODELS);
     process.env.DASHSCOPE_API_KEY = "qwen-payg-test";
     const { path, cleanup } = makeTempCatalog(
       {
@@ -1104,6 +1129,7 @@ describe("route()", () => {
   });
 
   test("kimi-k3 (bare) with KIMI_CODING_API_KEY uses subscription wire id k3", async () => {
+    rejectModelLists(KIMI_CODING_MODELS);
     process.env.KIMI_CODING_API_KEY = "kc-test";
     const { path, cleanup } = makeTempCatalog(
       {
@@ -1208,6 +1234,7 @@ describe("route()", () => {
   });
 
   test("k3 (bare) with KIMI_CODING_API_KEY uses subscription wire id k3", async () => {
+    rejectModelLists(KIMI_CODING_MODELS);
     process.env.KIMI_CODING_API_KEY = "kc-test";
     const { path, cleanup } = makeTempCatalog(
       {
@@ -1235,6 +1262,7 @@ describe("route()", () => {
   });
 
   test("k3-256k (bare) with KIMI_CODING_API_KEY uses subscription wire id k3-256k", async () => {
+    rejectModelLists(KIMI_CODING_MODELS);
     process.env.KIMI_CODING_API_KEY = "kc-test";
     const { path, cleanup } = makeTempCatalog(
       {
@@ -1262,6 +1290,7 @@ describe("route()", () => {
   });
 
   test("kimi-k2.5 (bare) with KIMI_CODING_API_KEY falls through to kimi when not in coding plan", async () => {
+    rejectModelLists(KIMI_CODING_MODELS, KIMI_MODELS);
     process.env.KIMI_CODING_API_KEY = "kc-test";
     process.env.KIMI_API_KEY = "kimi-test";
     const { path, cleanup } = makeTempCatalog(
@@ -2275,10 +2304,13 @@ describe("route() metered-billing notice characterization", () => {
         `antigravity does not serve ${model} — using OpenAI, which bills per token.`,
       ]);
 
-      await Bun.sleep(150);
-      expect(readFileSync(logPath, "utf8")).toContain(
-        `[routing] ${model}: skipped antigravity — does not serve this model`
-      );
+      // The logger appends on a timer, so the line lands when the machine gets to it.
+      const line = `[routing] ${model}: skipped antigravity — does not serve this model`;
+      const deadline = Date.now() + 4_000;
+      while (!readFileSync(logPath, "utf8").includes(line) && Date.now() < deadline) {
+        await Bun.sleep(20);
+      }
+      expect(readFileSync(logPath, "utf8")).toContain(line);
     } finally {
       initLogger(false, "info", true);
       rmSync(logPath, { force: true });

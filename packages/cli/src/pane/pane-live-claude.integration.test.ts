@@ -3,7 +3,7 @@
  * haiku — driven by PaneSession. Skipped unless the operator asks for them, because they
  * spend money and need a login:
  *
- *   CLAUDISH_PANE_LIVE=1 CLAUDE_CODE_OAUTH_TOKEN=<token> \
+ *   CLAUDISH_TEST_LIVE=1 CLAUDE_CODE_OAUTH_TOKEN=<token> \
  *     bun test packages/cli/src/pane/pane-live-claude.integration.test.ts
  *
  * The config dir is hermetic (a temp CLAUDE_CONFIG_DIR is "Not logged in", so the token
@@ -13,6 +13,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LIVE_TESTS } from "../test-helpers/live-tests.js";
 import { runTeardown } from "../test-helpers/teardown.js";
 import { startPaneSession } from "./pane-session.js";
 import {
@@ -24,8 +25,7 @@ import {
 } from "./test-helpers/hermetic-env.js";
 import type { SettledTurn } from "./types.js";
 
-const LIVE =
-  process.env.CLAUDISH_PANE_LIVE === "1" && !!process.env.CLAUDE_CODE_OAUTH_TOKEN && !!MAGMUX;
+const LIVE = LIVE_TESTS && !!process.env.CLAUDE_CODE_OAUTH_TOKEN && !!MAGMUX;
 const INDEX = join(import.meta.dir, "..", "index.ts");
 const envs: PaneTestEnv[] = [];
 afterAll(async () => {
@@ -92,7 +92,7 @@ async function live(
 }
 
 describe.skipIf(!LIVE)(
-  "live: real claudish + real Claude Code in a pane (opt-in: CLAUDISH_PANE_LIVE=1)",
+  "live: real claudish + real Claude Code in a pane (opt-in: CLAUDISH_TEST_LIVE=1)",
   () => {
     test("a typed one-shot prompt completes on turn_duration", async () => {
       const r = await live("Reply with exactly PEAR and nothing else.");

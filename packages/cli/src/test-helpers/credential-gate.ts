@@ -17,19 +17,24 @@
  * does not prompt (`allowOpPrompt` is left off), so it is safe to await at
  * test-module load.
  *
+ * A credential is not consent to spend it, so both helpers answer false, without asking
+ * the authority, unless the run asked for the live tests (`CLAUDISH_TEST_LIVE=1`, see
+ * `live-tests.ts`).
+ *
  * Provider names are the BUILTIN_PROVIDERS names, e.g.: openrouter, openai,
  * google, x-ai, glm, glm-coding, z-ai, minimax, kimi, litellm, deepseek,
  * sakana, vertex, native-anthropic.
  */
 
 import { credentials } from "../auth/credentials/authority.js";
+import { LIVE_TESTS } from "./live-tests.js";
 
-/** True when claudish can serve `provider` (env, config apiKeys, or 1Password). */
+/** True in a live run when claudish can serve `provider` (env, config apiKeys, 1Password). */
 export async function hasCredential(provider: string): Promise<boolean> {
-  return credentials.isAvailable(provider);
+  return LIVE_TESTS && credentials.isAvailable(provider);
 }
 
-/** True when claudish can serve AT LEAST ONE of `providers`. */
+/** True in a live run when claudish can serve AT LEAST ONE of `providers`. */
 export async function hasAnyCredential(providers: string[]): Promise<boolean> {
   const results = await Promise.all(providers.map((p) => hasCredential(p)));
   return results.some(Boolean);

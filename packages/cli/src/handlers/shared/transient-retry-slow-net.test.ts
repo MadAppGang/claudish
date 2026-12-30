@@ -29,7 +29,7 @@
  *     for 75 s, and the resulting abort is re-classified as a failed attempt
  *     rather than escaping as an unrelated error.
  *   - The FULL-FIDELITY run — the real 45 s clamp against a real 75 s connect,
- *     on the real clock — is gated behind `CLAUDISH_SLOW_NET_E2E=1` and costs
+ *     on the real clock — is gated behind `CLAUDISH_TEST_LIVE=1` and costs
  *     ~50 s. Putting it in the default path would add half the suite's total
  *     runtime to every run, for one assertion, and the project's own note about
  *     credential-gated live tests is the precedent for gating rather than
@@ -40,6 +40,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { resetRecoveryClock, setRecoveryClock } from "../../recovery/clock.js";
 import { closeAllEpisodes } from "../../recovery/coordinator.js";
 import { FakeClock, advanceUntilSettled, drain } from "../../recovery/test-helpers/fake-clock.js";
+import { LIVE_TESTS } from "../../test-helpers/live-tests.js";
 import { classifyConnectionError, markOwnTimeout } from "./connection-error.js";
 import {
   PER_ATTEMPT_CONNECT_CAP_MS,
@@ -197,9 +198,7 @@ describe("F-SLOW — a host that swallows the connection", () => {
 // Full fidelity: the real 45 s clamp on the real clock. ~50 s. Gated.
 // ───────────────────────────────────────────────────────────────────────────
 
-const LIVE = process.env.CLAUDISH_SLOW_NET_E2E === "1";
-
-describe.skipIf(!LIVE)("F-SLOW, full fidelity (CLAUDISH_SLOW_NET_E2E=1)", () => {
+describe.skipIf(!LIVE_TESTS)("F-SLOW, full fidelity (CLAUDISH_TEST_LIVE=1)", () => {
   test("the real clamp ends the attempt at ~45 s, well before the OS's 75.004 s", async () => {
     resetRecoveryClock(); // REAL clock: this is the whole point of the gate.
     let elapsed = 0;

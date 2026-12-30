@@ -91,8 +91,9 @@ jobs:
   # do not set it start a background fetch of the production catalog (queryModels, ~8 s on a
   # runner), and when it lands it can replace another file's test catalog: route() answered
   # no-route in run 39550893135. Every test that needs a warm sets its own env; the rest
-  # group passes 5318/5318 with this set. Other live calls (provider model lists, codeium)
-  # remain and are tracked separately.
+  # group passes 5318/5318 with this set. Any other fetch that leaves the machine is refused
+  # by the test preload and fails its test (scripts/test-preload-network.ts); the live tests
+  # need CLAUDISH_TEST_LIVE=1, which no workflow sets.
   # Typecheck and lint are two jobs so that they run at the same time: each takes as long as
   # its own check, not as long as both.
   typecheck:

@@ -87,7 +87,11 @@ function patchedGuard(fixture: ScratchHome, before: string, after: string): stri
   const source = readFileSync(GUARD_SCRIPT, "utf8");
   expect(source.split(before)).toHaveLength(2);
   const path = join(fixture.home, "guard-copy.ts");
-  for (const leaf of ["session-env-vars.ts", "home-bypass-overrides.ts"]) {
+  for (const leaf of [
+    "session-env-vars.ts",
+    "home-bypass-overrides.ts",
+    "provider-credential-vars.ts",
+  ]) {
     copyFileSync(join(import.meta.dir, leaf), join(fixture.home, leaf));
   }
   writeFileSync(path, source.replace(before, after));
@@ -363,6 +367,55 @@ describe("guard-real-config", () => {
       expect(stderrOf(result)).not.toContain("MUTATED");
     });
   });
+
+  // A child spawned with no `env` option gets the environment the guard started, so the
+  // guard removes the provider credentials there, below the bun test preload.
+  const LIVE = { CLAUDISH_TEST_LIVE: "1" };
+  for (const { when, switches, kept } of [
+    { when: "by default", switches: {}, kept: false },
+    { when: "with CLAUDISH_TEST_LIVE=1", switches: LIVE, kept: true },
+    {
+      when: "with CLAUDISH_TEST_LIVE=1 and CLAUDISH_SKIP_LIVE_E2E=1",
+      switches: { ...LIVE, CLAUDISH_SKIP_LIVE_E2E: "1" },
+      kept: false,
+    },
+  ]) {
+    test(`${kept ? "keeps" : "removes"} provider credentials and base URLs ${when}`, () => {
+      withScratchHome((fixture) => {
+        const given: Record<string, string> = {
+          OPENROUTER_API_KEY: "dummy",
+          CUSTOM_MY_ENDPOINT_KEY: "dummy",
+          CLAUDE_CODE_OAUTH_TOKEN: "dummy",
+          KIMI_BASE_URL: "http://127.0.0.1:1",
+        };
+        const out = join(fixture.home, "seen.json");
+        const env: Record<string, string | undefined> = {
+          ...process.env,
+          ...given,
+          HOME: fixture.home,
+        };
+        for (const name of ["CLAUDISH_TEST_LIVE", "CLAUDISH_SKIP_LIVE_E2E"]) delete env[name];
+        Object.assign(env, switches);
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "run",
+            GUARD_SCRIPT,
+            "--",
+            process.execPath,
+            "-e",
+            `require("node:fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify(
+              ${JSON.stringify(Object.keys(given))}.filter((name) => name in process.env)));`,
+          ],
+          { env, stdout: "ignore", stderr: "pipe" }
+        );
+        expect({ exitCode: result.exitCode, stderr: stderrOf(result) }).toMatchObject({
+          exitCode: 0,
+        });
+        expect(JSON.parse(readFileSync(out, "utf8"))).toEqual(kept ? Object.keys(given) : []);
+      });
+    });
+  }
 
   // Credential rotations are valid concurrent writes, not damage.
   for (const mode of [0o600, 0o644]) {

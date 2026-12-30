@@ -8,7 +8,8 @@ import { catalogRouteForProvider } from "./providers/catalog-route-bindings.js";
  *   Group 3: Real API E2E tests (MiniMax) — hits real API endpoints
  *   Group 4: Full pipeline integration — verify AnthropicAPIFormat + MiniMaxModelDialect
  *
- * Group 3 is skipped unless MINIMAX_CODING_API_KEY or MINIMAX_API_KEY is set.
+ * Group 3 is skipped unless the run sets CLAUDISH_TEST_LIVE=1 and MINIMAX_CODING_API_KEY
+ * or MINIMAX_API_KEY.
  *
  * Groups 1, 2, 4 use a temp-file mock cache so assertions are hermetic and
  * don't depend on the user's ~/.claudish/all-models.json.
@@ -27,9 +28,10 @@ import {
   searchCatalogModels,
 } from "./adapters/model-catalog.js";
 import { getEffectiveBaseUrl, getProviderByName } from "./providers/provider-definitions.js";
+import { LIVE_TESTS } from "./test-helpers/live-tests.js";
 
 const MINIMAX_API_KEY = process.env.MINIMAX_CODING_API_KEY || process.env.MINIMAX_API_KEY;
-const SKIP_REAL_API = process.env.CLAUDISH_SKIP_LIVE_E2E === "1" || !MINIMAX_API_KEY;
+const SKIP_REAL_API = !LIVE_TESTS || !MINIMAX_API_KEY;
 const MINIMAX_PROVIDER = getProviderByName(
   process.env.MINIMAX_CODING_API_KEY ? "minimax-coding" : "minimax"
 )!;

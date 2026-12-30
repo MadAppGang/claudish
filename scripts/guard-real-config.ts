@@ -87,6 +87,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { HOME_BYPASS_OVERRIDES } from "./home-bypass-overrides.ts";
+import { liveTestsRequested, removeProviderCredentialVars } from "./provider-credential-vars.ts";
 import { SESSION_ENV_VARS } from "./session-env-vars.ts";
 
 /**
@@ -600,6 +601,10 @@ const childEnv: Record<string, string | undefined> = {
   CLAUDISH_CATALOG_INCOMPATIBLE_PATH: join(sentinelDir, "catalog-incompatible.json"),
 };
 for (const name of HOME_BYPASS_OVERRIDES) delete childEnv[name];
+// A provider key or base URL from the developer's shell. The preload deletes them from
+// `process.env` (first layer); a child spawned with no `env` option gets the original
+// environment, so they are deleted from that too, unless the run asked for the live tests.
+if (!liveTestsRequested(childEnv)) removeProviderCredentialVars(childEnv);
 // The session-identity variables reach everything a claudish-started session runs,
 // a test run included (a runner is often such a session). Inherited,
 // `CLAUDISH_UPSTREAM_ERROR_LOG` makes the suite append its test doubles to that
