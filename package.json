@@ -46,6 +46,7 @@
     "@biomejs/biome": "^1.9.4",
     "@types/bun": "latest",
     "@types/jest": "^30.0.0",
+    "git-cliff": "2.14.2",
     "jest": "^30.5.2",
     "jest-environment-node": "^30.5.2",
     "typescript": "^5.9.3"

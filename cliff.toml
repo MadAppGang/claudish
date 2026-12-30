@@ -8,6 +8,10 @@ header = """
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
 """
+# A breaking line is read from `raw_message`, not `breaking_description`: the commit parser ends
+# `breaking_description` at any line that looks like a footer ("Word: " or "word #"), so an ordinary
+# wrapped sentence can lose its end. The text stops at the first blank line, or at a Co-Authored-By,
+# Signed-off-by or Claude-Session trailer in any letter case.
 body = """
 {% if version %}\
     ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
@@ -18,7 +22,11 @@ body = """
 {% if breaking | length > 0 %}
     ### ⚠ BREAKING CHANGES
     {% for commit in breaking %}
-        - {{ commit.breaking_description | default(value=commit.message) | split(pat="\n\n") | first | split(pat="\n") | join(sep=" ") | trim }}\
+        - {% if commit.raw_message is containing("\nBREAKING CHANGE: ") %}\
+            {{ commit.raw_message | split(pat="\nBREAKING CHANGE: ") | nth(n=1) | split(pat="\n\n") | first | split_regex(pat="\n(?i:Co-Authored-By|Signed-off-by|Claude-Session): ") | first | split(pat="\n") | join(sep=" ") | trim }}\
+          {% else %}\
+            {{ commit.breaking_description | default(value=commit.message) | split(pat="\n\n") | first | split(pat="\n") | join(sep=" ") | trim }}\
+          {% endif %}\
           {% if commit.scope %} *({{ commit.scope }})* {% endif %}\
           ([`{{ commit.id | truncate(length=7, end="") }}`](https://github.com/MadAppGang/claudish/commit/{{ commit.id }}))\
     {% endfor %}

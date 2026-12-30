@@ -74,21 +74,23 @@ categories, no other file measured at 2 s or more); `bun run test:macos --full` 
 the FULL tier. A dispatch of `test.yml` and `weekly-tests.yml` run the `idle` and `rest`
 groups of the GITHUB tier on Linux, without their `macOnly` files. The GITHUB tier is the
 essential files plus every weekly file measured under `githubMaxSeconds` or not measured.
-Weekly files measured at `githubMaxSeconds` or more run only on this Mac. The target is
+Weekly files measured at `githubMaxSeconds` or more run only on a Mac. The target is
 every GitHub job under 50 s;
-the tier does not cap a job's wall time (`ai-docs/architecture/testing.md`). The WEEKLY tier (full minus essential) runs on the owner's Mac in 7
+the tier does not cap a job's wall time (`ai-docs/architecture/testing.md`). The WEEKLY tier (full minus essential) runs on the owner's
+second Mac, m1 (`ssh m1`), never on the Mac you work on, in 7
 nightly parts, one a night at 03:00 local: `scripts/weekly-macos-tests.ts` under launchd
 runs `bun run test:macos --part <k>/7` on origin's main, k being the part with no result or
-the oldest result, and writes
+the oldest result, and writes m1's
 `~/Library/Logs/claudish-weekly-tests/part<k>.json`. A red part also writes
 `RED-<UTC date>-part<k>.json` (date, part, commit, failing tests, log path) and shows a
 notification naming it; triage reads and deletes the marker. `weekly-tests.yml` runs the
 `idle` and `rest` groups of the github tier on Linux every Sunday (11:00 UTC; a failed run on `main` opens or updates the issue "Weekly
 full test run failed"). The release gate is `bun run test:macos` on the release commit,
-`bun scripts/weekly-macos-tests.ts --check` (every part green within 7 days) and
+`ssh m1 '~/.bun/bin/bun ~/Library/Caches/claudish-weekly-tests/repo/scripts/weekly-macos-tests.ts --check'`
+(every part green within 7 days) and
 `bun run review:routing` on the release commit (a PASS verdict). A green
 essential gate says nothing about a weekly file changed since its part last ran: for such
-a change, run that part by hand (`--part <k>`) or `bun run test:macos --full`.
+a change, run that part by hand on m1 (`--part <k>`) or `bun run test:macos --full`.
 `ai-docs/architecture/testing.md` § Test tiers has the list and how to promote a file.
 
 **The version bump is the PR's last commit, and it gets its own green run.** Once the
@@ -382,4 +384,4 @@ not the pinned one, so the local red is gone and the gate's coverage is not.
 When the Bun pin is bumped, RE-BASELINE those budgets against the new oracle.
 Never widen them to clear a red run: the budget is the whole assertion.
 
-verified: 2026-11-17 @ be4e389a
+verified: 2026-12-30 @ d0ddbfe8 (the nightly check on m1; the other sections: 2026-11-17 @ be4e389a)
