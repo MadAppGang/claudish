@@ -15,6 +15,10 @@
  * while it owns the screen. A login that ended with 0 closes the dialog after
  * {@link CLOSE_AFTER_MS}; one that did not waits for a key, so its last lines
  * can be read. A program still running when the dialog goes is stopped.
+ *
+ * What was typed before the dialog is up is dropped: an Enter or esc meant for
+ * the screen before it neither sends a code nor cancels the login. A Ctrl+C
+ * typed while the dialog starts cancels it once the dialog listens.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -23,8 +27,18 @@ import { createRoot } from "@opentui/react";
 import { LoginCancelledError } from "../auth/accounts/errors.js";
 import { setStderrQuiet } from "../logger.js";
 import { applyRendererThemeMode } from "../theme/renderer-theme.js";
+import {
+  dropTypedInput,
+  releaseScreenInput,
+  screenOwnsInput,
+} from "../tui/runtime/screen-handover.js";
 import { LoginSessionDialog } from "./LoginDialog.js";
-import { ACCOUNT_SELECTOR_RENDERER_CONFIG } from "./account-picker-run.js";
+import {
+  ACCOUNT_SELECTOR_RENDERER_CONFIG,
+  type KeyEvents,
+  OnMounted,
+  recordKeys,
+} from "./account-picker-run.js";
 import { LoginSession } from "./login-session.js";
 
 /** How long a finished login's last lines stay before the dialog closes by itself. */
@@ -42,7 +56,10 @@ export async function runLoginDialog(
   let root: ReturnType<typeof createRoot> | undefined;
   let child: ChildProcess | undefined;
   try {
+    await dropTypedInput();
     renderer = await createCliRenderer({ ...ACCOUNT_SELECTOR_RENDERER_CONFIG });
+    screenOwnsInput();
+    const replay = recordKeys(renderer.keyInput as unknown as KeyEvents, true);
     await applyRendererThemeMode(renderer);
     child = spawn(binary, [...args], { stdio: ["pipe", "pipe", "pipe"], env });
     const session = new LoginSession(child);
@@ -53,7 +70,9 @@ export async function runLoginDialog(
       close = resolve;
     });
     mounted.render(
-      <LoginSessionDialog title={title} session={session} onClose={close} note={note} />
+      <OnMounted ready={replay}>
+        <LoginSessionDialog title={title} session={session} onClose={close} note={note} />
+      </OnMounted>
     );
     const code = await session.done;
     // A login the user cancelled is a cancel, never a failed login.
@@ -76,6 +95,7 @@ export async function runLoginDialog(
     } catch {
       /* nothing left to restore */
     }
+    releaseScreenInput();
     setStderrQuiet(false);
   }
 }

@@ -53,6 +53,13 @@ function runCommand(
       (title) =>
       async (...call) =>
         (await import("./select.js")).loginRunner(title)(...call),
+    loginSteps: () => {
+      const screens = async () => (await import("../picker/login-step-run.js")).loginSteps();
+      return {
+        ask: async (step) => (await screens()).ask(step),
+        finished: async (lines) => (await screens()).finished(lines),
+      };
+    },
     terminal: {
       stdinTTY: process.stdin.isTTY === true,
       stdoutTTY: process.stdout.isTTY === true,

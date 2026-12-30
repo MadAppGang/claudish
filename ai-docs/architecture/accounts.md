@@ -1131,7 +1131,7 @@ The caps (all from the moment all three Claude Code locks are held, unless noted
 
 The waits, before the clock: every Claude Code session that sees a new login in the item takes the
 two later locks to save it, one after another, so with many sessions open they stay busy for
-seconds; 500 ms each refused `use now` twice ("Claude Code is saving its login right now") under
+seconds; 500 ms each refused a switch made with `⏎` twice ("Claude Code is saving its login right now") under
 ordinary use. Five seconds each bounds the waits at 20 s in all, and the refresh lock, taken first,
 is held at most 2 × 5 s plus the 7 s hold, well under its 60 s stale time; the write lock, taken
 last, is held at most the 7 s hold, under its 15 s.
@@ -1765,7 +1765,10 @@ it owns, with a timer that exists only then. A lease is live while `renewedAt` i
 `SWITCHER_TTL_MS` (60 s, three renewals) old AND its pid runs with the start time `ps -o lstart=`
 gave when it was taken, the identity check of the follow claim. A dead owner, or its pid reused,
 frees it at once; a hung owner after 60 s. `stop()` deletes it; a process that exits without it
-leaves a lease the identity check frees. `session` is a name a person recognises:
+leaves a lease the identity check frees. A stopped `Switcher` never owns again and serves nothing:
+`stop()` also deletes the lease of a claim still being written, and a claim not written yet writes
+nothing. The screen builds a new `Switcher` after each stop, with the same pid, so `stop()` leaves
+a lease a newer one of this process wrote (`leaseWriters`). `session` is a name a person recognises:
 `HERDR_TAB_NAME`/`HERDR_PANE_NAME`, else tmux's `#S:#W` for `TMUX_PANE`, else `claudish <pid>`.
 
 **Who may own.** Only a process that may switch: an interactive launch (`followPermittedFor`) or
@@ -1775,7 +1778,7 @@ each follow trigger, at most once per 20 s while it does not own (`launchOwnsSwi
 at its next check after the owner has gone. Proved with three processes claiming one file at
 once: exactly one owns (`switcher-processes.test.ts`).
 
-**Requests.** A session that is not the owner and wants a manual switch (`⏎ use now`) or
+**Requests.** A session that is not the owner and wants a manual switch (`⏎ use`) or
 automatic switching on or off calls `requestSwitch`: under the lock it checks the owner is live
 and appends `{id, kind: "use" | "follow-on" | "follow-off", accountId?, from: {pid, session}, at}`
 to `switchRequests` (at most 16, oldest first out). With no live owner, or when it is the owner,
@@ -1794,6 +1797,22 @@ gets `expired`. A launch owner holds no item grant, so it runs `use` as it runs 
 `claudish switch claude --id <T> --yes` child (`spawnSwitchChild`), exit 0 done, 1 refused,
 anything else unknown; `follow-on`/`follow-off` write the `follow` setting. Thresholds are config
 writes as before; the owner reads them at each decision.
+
+**During a guided login.** `l` and `g` on the auto-switch screen start browser logins, and a switch
+in the middle of one would move Claude Code's login under it. So the screen's process shares the
+switching around them (`sharingSwitching` in `accounts-cli/dispatch.ts`):
+- While a login runs it holds the lease and renews it, but serves no request
+  (`claim({ requests: false })`, `Switcher.pauseRequests`). A request already running ends first,
+  then the login starts. Requests stay queued.
+- While a step or the closing screen waits for a key it gives the lease back, so another session can
+  take it and serve the queue. It claims the lease again before the next login.
+- When the auto-switch screen opens again, also after a failed login, it claims the lease and serves
+  requests, unless automatic switching is off as read then (`followState`; `f` here or another
+  session may have turned it off): then it leaves the lease free. A read that fails claims it.
+- A claim another session won is no error: the login runs all the same.
+A queued request still expires after 2 minutes, so one asked during a longer login, with no other
+session to take the lease, answers `expired`. `login claude --ending` is no switcher and holds no
+lease.
 
 **What a view may do.** Read the lease (`readSwitcher`): the report's `switcher`
 `{session, kind, since, self} | null` (Claude pool only; null with no live owner), and so the
@@ -2017,14 +2036,64 @@ sets `loginEnds` on an enabled account, and its row says ``Login ends Thu 20:00.
 claudish login claude --ending`` (`Login ended` once past), the active account's too; a row that
 says `log in again` says only that. The auto-switch screen says it in the account's own row, beside
 `active` and `next`: `ends in 2d`, then `23h`, then `59m`, then `login ended` (`accountState` in
-`allowance-panel/forecast.ts`, from `loginEndsAt`, which `withLogins` in `select.ts` sets). `login claude --ending` (`accounts-cli/login-renewal.ts`) signs
-in to each such account in turn: the first to end first, the active one last, because every sign-in
-makes its account active, and running sessions follow it. Before each browser sign-in it names the
-account to sign in to (`note`). It reads the rows again before each one, so an account renewed by a
-browser that was signed in to it is skipped, and the one it was meant for is reported as not
-renewed. A cancel or a failure stops the run and keeps the logins already renewed. At the end it
-switches back to the account that was active, when that is not the active one; never after an
-unknown outcome (exit 3). It needs a terminal, as every Claude login does.
+`allowance-panel/forecast.ts`, from `loginEndsAt`, which `withLogins` in `select.ts` sets).
+
+**The guided login.** An account needs a login when it is enabled and its login ends soon, has ended
+or was rejected (`needsLogin`, `accounts-cli/login-renewal.ts`). `login claude --ending` and `g` on
+the auto-switch screen log in to every such account (`runLogins`): rejected logins first, then the
+first to end, the active one last, because every login makes its account active, and running
+sessions follow it. `l` on the auto-switch screen logs in to the selected account alone (`only`).
+- **One account at a time, asked for first.** Before each browser login a screen says what the last
+  one did and names the account (`2 of 4`, `Log in as <email>`): `⏎` logs in, `s` skips it, `esc`
+  stops. `l` opens the browser at once and asks only when that login reached another account. An
+  email that two known accounts share is shown with its organization. `l` on an account that is
+  gone, disabled or needs no login any more opens no browser: `That account needs no login.`
+- **Which account logged in** is what the login reports (`onAccount` on `signIn`), called by
+  `pool-claude.ts` once the login is saved and checked. It is never read off the rows: a right login
+  may still end soon. The asked account: `Outstanding! 3 left.` Another one of the run: that one is
+  done, and the same account is asked again. Any other: `Wrong account: <email>.`, kept in the
+  account list (`Added to your accounts.` when new), and the same account is asked again.
+- **A login that never reached Claude Code's item** leaves the refresh token that was there before.
+  `ClaudeHarnessLogin` compares the two and refuses it as not finished, so the account already in
+  the item is never reported as the one that logged in. A changed token of the same account can
+  still be the old login, refreshed by Claude Code (**A refresh during the sign-in**), seen or not,
+  but only when its access token had ended or ended within `EXPIRES_SOON_MS` (10 minutes) as the
+  sign-in began. With more time left Claude Code does not refresh it, so a changed token is a new
+  login, however close the two end dates are: two browser logins 20 s apart end 20 s apart. Where a
+  refresh was possible the end date decides, because a refresh keeps `refreshTokenExpiresAt` and a
+  browser login moves it: a new login is one whose date moved more than a minute later
+  (`SAME_TERM_MS`), or was missing before. With no date after the sign-in, a token the watch saw
+  during it is a refresh, any other a new login. The
+  account is the one the item's ids or the profile read names, so this is decided inside the
+  adoption (`check` in `AdoptOptions`), before anything is saved.
+- **The login saved is the one compared.** Its fingerprints go to the adoption (`login` in
+  `AdoptOptions`), which compares them with its own read of the item and again under the locks. An
+  item that changed in between is not adopted. `Login didn't finish. Nothing changed.` is said only
+  when nothing was saved: a new account is added to the list before the locked read, and stays, so a
+  change seen there says `Claude Code's login changed while adding. Run this again.`
+- **A login Anthropic answered 401 to** is saved and bound as any other (**When the profile read
+  fails**), but reported as `rejected` (`AdoptResult`, `SignedInAccount`), and a run does not count
+  it as done: `Login not accepted.`, and the same account is asked again. With nobody to ask, the
+  run ends with that line, exit 1. A profile read that failed for another reason counts as done.
+  `login claude` and `add` outside a run ignore it.
+- **Warnings** of a login in the dialog (MCP logins gone, settings removed) are returned as lines
+  before the login's own line, or kept on its error (`stdout`): a line on stderr would be painted
+  over by the next screen. They are printed when the run or the auto-switch screen closes; the step
+  and closing screens do not show them.
+- **A cancel or a failure** is said on the next screen, and the account is asked again. An unknown
+  outcome (exit 3) ends the run at once, with no switch. A run stopped or cancelled returns the
+  lines its logins left; only one with none is a plain cancel. When it ends without a login after an
+  attempt whose login program ran and then failed, that failure's text is one of the lines, never
+  `Cancelled. Nothing changed.`: such an attempt may have added an account.
+- **At the end** it switches back to the account that was active at the start, when a login or a
+  started login program moved Claude Code off it, and then shows the closing screen
+  (`Outstanding! All 4 done.`, or `3 of 4 done.` with `Skipped: …`). A refused switch back is
+  thrown after that screen, with the lines printed so far and, when the last login failed, its error
+  before the refusal. The rows are read again first: when they
+  show that account active there is no switch, and when they cannot be read, the account the last
+  login reported counts as the active one.
+- **It needs a terminal**, as every Claude login does. `runLogins` without `steps` asks nothing, and
+  the first wrong account, cancel or failure ends the run and keeps the logins already done.
 
 **No account named.** With a terminal on stdin and stdout the selector opens. Without one, the
 command is refused before any browser, lock or store, exit 2, with the accounts it could take:
@@ -2194,14 +2263,16 @@ the single logins, `usage` and every `--json` path are unchanged.
   `--auto` flag. Entering turns automatic switching on when
   it is off (`setFollow("on")`, its line printed). The dispatcher loops `inScreen`: `f` turns it
   off or on and the screen reopens with the setting's line (the title reads `auto-switch off`, the
-  hint flips to `f start auto-switch`, and the notice line says no account is switched
+  hint flips to `f start`, and the notice line says no account is switched
   automatically); only `esc` returns to the selector, unchanged, a `t` or `s` answer is written and the screen
   reopens, `⏎` switches Claude Code's login to the selected account with the selector's own
   `switchOrLogin` (its grant, result lines and refusals; a `log in again` row is logged in)
   and the screen reopens on it (on the account in use the screen offers no `⏎`; the dispatcher
   still says ``<name> is already active.`` if one arrives), `a` (offered when
   `loginDecidesAccount`) runs the selector's add (`signIn` in the `add <provider>` dialog) and
-  the screen reopens on the row it added, `l` (offered in the key hints while some login ends soon or has ended) runs the `--ending` renewal in the login dialog and the screen reopens, and
+  the screen reopens on the row it added, `l` (offered while the selected account needs a login) logs in to that account and `g` (offered
+  while more than one does) to all of them, each in the login dialog (**The guided login**), and the
+  screen reopens, and
   Ctrl+C leaves the command. The screen is a switcher of kind `autoswitch` (§ One switcher):
   `inScreen` claims the lease when the screen opens and stops it in a `finally` (esc,
   Ctrl+C, an error). `f` off, once written, stops it too, so another session may take the

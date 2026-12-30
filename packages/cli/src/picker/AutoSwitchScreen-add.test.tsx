@@ -88,11 +88,11 @@ async function mount(extra: Partial<AutoSwitchScreenProps>) {
   };
 }
 
-test("the hints name `a add` right after `use now` only when adding is offered", () => {
+test("the hints name `a add` right after `use` only when adding is offered", () => {
   const offered = autoSwitchHints("on", false, false, { add: true }).map(
     (h) => `${h.key} ${h.label}`
   );
-  expect(offered.slice(0, 3)).toEqual(["↑↓ account", "⏎ use now", "a add"]);
+  expect(offered.slice(0, 3)).toEqual(["↑↓ account", "⏎ use", "a add"]);
   expect(autoSwitchHints("on").map((h) => h.key)).not.toContain("a");
 });
 

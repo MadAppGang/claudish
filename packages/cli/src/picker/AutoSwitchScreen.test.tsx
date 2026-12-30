@@ -156,14 +156,14 @@ test("the screen draws the panel, the title words and the hints", async () => {
     // The pool's own line above LEFT NOW is gone: the column says each account's value.
     expect(screen).not.toMatch(/default threshold +\d|SWITCH AT|all accounts/);
     // The last hint (`c copy`) is the first a footer this narrow cuts.
-    // The cursor opens on the account in use: `use now` is not offered there.
+    // The cursor opens on the account in use: `use` is not offered there.
     for (const hint of AUTO_SWITCH_HINTS.slice(0, -1)) {
       if (hint.key !== "⏎") expect(screen).toContain(hint.label);
     }
-    expect(screen).not.toContain("use now");
-    expect(screen).toContain("s  usage threshold");
+    expect(screen).not.toMatch(/⏎ +use\b/u);
+    expect(screen).toContain("s  threshold");
     expect(screen).toContain("t  default threshold");
-    expect(screen).toContain("f  stop auto-switch");
+    expect(screen).toContain("f  stop");
     expect(screen).not.toMatch(/switch at|switches by itself|by hand/);
     expect(screen).not.toContain("auto on");
     expect(screen).not.toContain("maximum");
@@ -444,7 +444,7 @@ test("f says auto-switch on while it is off, and turns it on", async () => {
     await ui.frame();
     const screen = await ui.frame();
     expect(screen).toContain("· auto-switch off");
-    expect(screen).toContain("f  start auto-switch");
+    expect(screen).toContain("f  start");
     // With nothing else to say, the notice line says no switch will happen on its own.
     expect(screen).toContain(FOLLOW_OFF_NOTICE);
     await ui.press("f");

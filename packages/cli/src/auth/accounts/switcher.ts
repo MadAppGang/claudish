@@ -294,10 +294,14 @@ export interface SwitcherOptions {
   background?: { everyMs: number; run: () => Promise<void> };
 }
 
+/** The switcher that last wrote each process's lease, by state file and pid. */
+const leaseWriters = new Map<string, Switcher>();
+
 /**
  * This process's side of the lease: take it when free, renew it while owned,
  * run the requests sent to it, release it on `stop`. A process that exits
- * without `stop` leaves a lease its identity check frees at once.
+ * without `stop` leaves a lease its identity check frees at once. A stopped one
+ * never owns the lease again: the process builds a new one.
  */
 export class Switcher {
   private readonly state: StateStore;
@@ -311,7 +315,12 @@ export class Switcher {
   private backgroundTimer: ReturnType<typeof setInterval> | null = null;
   private backgroundRunning = false;
   private running = false;
+  private paused = false;
+  /** Settles when the requests being run have all ended. */
+  private serving: Promise<void> = Promise.resolve();
   private stopped = false;
+  /** Claims whose write has not returned yet: each may have written the lease. */
+  private claiming = 0;
 
   constructor(private readonly opts: SwitcherOptions) {
     this.state = opts.state ?? getStateStore();
@@ -323,7 +332,9 @@ export class Switcher {
 
   /** Does this process own the switching now (as of its last write, within the TTL)? */
   isOwner(): boolean {
-    return this.lease !== null && this.now() - this.lease.renewedAt <= SWITCHER_TTL_MS;
+    return (
+      !this.stopped && this.lease !== null && this.now() - this.lease.renewedAt <= SWITCHER_TTL_MS
+    );
   }
 
   /**
@@ -333,12 +344,15 @@ export class Switcher {
    */
   async claim(): Promise<boolean> {
     if (this.stopped) return false;
+    this.claiming++;
     try {
       const written = await this.state.commitSwitcher((current) => {
+        if (this.stopped) return current;
         const at = this.now();
         const lease = current.switcher;
         if (leaseLive(lease, at, this.ident) && lease.pid !== this.pid) return current;
         const mine = lease?.pid === this.pid;
+        leaseWriters.set(this.leaseKey(), this);
         return {
           ...current,
           switcher: {
@@ -351,6 +365,8 @@ export class Switcher {
           },
         };
       });
+      // `stop` released what this wrote.
+      if (this.stopped) return false;
       const lease = written.switcher;
       const wasOwner = this.lease !== null;
       this.lease = lease && lease.pid === this.pid ? lease : null;
@@ -360,6 +376,8 @@ export class Switcher {
     } catch (err) {
       this.lease = null;
       log(`[accounts] native-anthropic: the switcher lease was not written: ${String(err)}`);
+    } finally {
+      this.claiming--;
     }
     this.syncTimers();
     return this.lease !== null;
@@ -371,12 +389,25 @@ export class Switcher {
     if (this.isOwner()) await this.serveRequests();
   }
 
+  /**
+   * While `paused`, waiting requests stay queued and the lease is still renewed. Pausing resolves
+   * once the requests already taken have ended.
+   */
+  async pauseRequests(paused: boolean): Promise<void> {
+    this.paused = paused;
+    if (paused) await this.serving;
+  }
+
   /** Take every waiting request, run each, and write its outcome. */
   async serveRequests(): Promise<number> {
-    if (!this.isOwner() || this.running) return 0;
+    if (!this.isOwner() || this.running || this.paused) return 0;
     const waiting = this.state.switcherSnapshot({ force: false }).switchRequests ?? [];
     if (waiting.length === 0) return 0;
     this.running = true;
+    let ended = () => {};
+    this.serving = new Promise((resolve) => {
+      ended = resolve;
+    });
     try {
       let taken: SwitchRequest[] = [];
       await this.state.commitSwitcher((current) => {
@@ -411,6 +442,7 @@ export class Switcher {
       return 0;
     } finally {
       this.running = false;
+      ended();
     }
   }
 
@@ -430,16 +462,26 @@ export class Switcher {
     }));
   }
 
-  /** Release the lease when this process holds it, and stop the timers. */
+  private leaseKey(): string {
+    return `${this.state.path()}\n${this.pid}`;
+  }
+
+  /**
+   * Stop the timers and release the lease this one wrote, that of a claim still being written
+   * included. A lease a newer switcher of this process has written since stays.
+   */
   async stop(): Promise<void> {
     this.stopped = true;
     this.clearTimers();
-    if (this.lease === null) return;
+    if (this.lease === null && this.claiming === 0) return;
     this.lease = null;
     try {
-      await this.state.commitSwitcher((current) =>
-        current.switcher?.pid === this.pid ? { ...current, switcher: undefined } : current
-      );
+      await this.state.commitSwitcher((current) => {
+        const key = this.leaseKey();
+        if (current.switcher?.pid !== this.pid || leaseWriters.get(key) !== this) return current;
+        leaseWriters.delete(key);
+        return { ...current, switcher: undefined };
+      });
     } catch {
       // The identity check frees a lease whose process has gone.
     }

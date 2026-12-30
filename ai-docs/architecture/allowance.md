@@ -665,7 +665,7 @@ Over generic windows (a short one up to 6 h, a period one: a week or a month; ea
    back the same way; the follow child accepts a held account that still serves only when the
    target comes before it (`followDecision`). **Never away from the user's pick**: an account the
    user chose by hand (`state.json` `manualPick`, `manual-pick.ts`: the selector, `switch claude
-   <account>`, the screen's `use now`, or a login Claude Code got by itself that the follow
+   <account>`, the screen's `⏎`, or a login Claude Code got by itself that the follow
    adopted) is not left for a return while Claude Code holds it and it still serves; all three
    checks above refuse the return (`pickHolds`). A spent pick is still left (limit, maximum,
    switch-at), and every switch claudish makes on its own clears the pick (`withSwitchCompleted`

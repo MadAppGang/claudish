@@ -4,7 +4,7 @@
  * before a prompt, a browser, a lock or a store is touched.
  *
  *   login|add [<provider>] [<account>] [--id <id>] [--enable | --rename <new>] [--from-claude-code]
- *   login     claude --ending   (renew every login that ends soon, one after another)
+ *   login     claude --ending   (log in to every account that needs it, one by one)
  *   remove    [<provider>] [<account>] [--id <id>] [--yes] [--disable | --delete-file]
  *   switch    [<provider>] [<account>] [--id <id>] [--yes] | --resume | --follow on|off
  *   autoswitch [claude]   (the auto-switch screen; claude when no provider is named)
@@ -34,7 +34,7 @@ export interface AccountCommand {
   enable: boolean;
   rename?: string;
   fromClaudeCode: boolean;
-  /** `login claude --ending`: renew every login that ends soon. */
+  /** `login claude --ending`: log in to every account that needs it. */
   ending?: true;
   yes: boolean;
   disable: boolean;

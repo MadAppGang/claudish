@@ -52,7 +52,7 @@ async function unaccepted(): Promise<Setup> {
   return s;
 }
 
-function login(s: Setup, asked: string[], printed: string[]) {
+function login(s: Setup, asked: string[], printed: string[], tokens = N_TOKENS) {
   return new ClaudeHarnessLogin({
     ...s.deps,
     grant: s.fake.grant("read"),
@@ -64,7 +64,7 @@ function login(s: Setup, asked: string[], printed: string[]) {
     interactive: true,
     findClaude: async () => "/opt/claude/bin/claude",
     runLogin: async () => {
-      s.fake.setItem(claudeCodeItemFor(N_TOKENS));
+      s.fake.setItem(claudeCodeItemFor(tokens));
       return 0;
     },
     askLabel: async (defaultLabel) => defaultLabel,
@@ -97,7 +97,9 @@ test("accepted on login: a later login and an import neither ask nor print it", 
   await login(s, asked, printed).run({ label: "side" });
   expect(asked).toEqual([CLAUDE_OWNED_ACCOUNTS_NOTICE]);
 
-  await login(s, asked, printed).run({ label: "side" });
+  await login(s, asked, printed, { ...N_TOKENS, refresh: "new-refresh-second" }).run({
+    label: "side",
+  });
   await importer(s, asked, printed, false).run();
   expect(asked).toHaveLength(1);
   expect(printed.join("\n")).not.toContain("own and pay for");

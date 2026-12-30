@@ -69,7 +69,7 @@ function sourceFor(...frames: AccountRow[][]) {
   };
 }
 
-test("each refresh matches end times by panel ID, ignores rejected logins, and drops cleared times", async () => {
+test("each refresh matches end times by panel ID, offers rejected logins, and drops cleared times", async () => {
   const [a, b, c, d] = ids as [string, string, string, string];
   const refresh = sourceFor(
     [
@@ -91,18 +91,24 @@ test("each refresh matches end times by panel ID, ignores rejected logins, and d
     undefined,
     undefined,
   ]);
-  expect(first.loginsEnding).toBe(true);
+  expect(first.loginsNeeded).toBe(3);
+  expect(first.accounts.map((account) => account.needsLogin === true)).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ]);
 
   const cleared = await refresh();
   expect(cleared.view.accounts.map((account) => account.loginEndsAt)).toEqual(
     ids.map(() => undefined)
   );
-  expect(Object.hasOwn(cleared, "loginsEnding")).toBe(false);
+  expect(Object.hasOwn(cleared, "loginsNeeded")).toBe(false);
 });
 
 test("only disabled rows with end times do not offer renewal", async () => {
   const refresh = sourceFor(
     ids.map((id, i) => row(id, i === 1 ? { enabled: false, loginEnds: { at, text: "ends" } } : {}))
   );
-  expect(Object.hasOwn(await refresh(), "loginsEnding")).toBe(false);
+  expect(Object.hasOwn(await refresh(), "loginsNeeded")).toBe(false);
 });

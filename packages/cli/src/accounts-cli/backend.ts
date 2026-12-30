@@ -40,6 +40,18 @@ export interface AccountRef {
 
 export type SignInTarget = { ref: AccountRef } | { newLabel?: string };
 
+/** The account whose login a sign-in saved. Not a statement about which account is active. */
+export interface SignedInAccount {
+  id: string;
+  label: string;
+  email?: string;
+  orgName?: string;
+  /** The login added the account; false when it was already listed. */
+  added: boolean;
+  /** The vendor answered 401 to the login: it is saved, but it does not work. */
+  rejected?: boolean;
+}
+
 /**
  * Runs a provider's own login program (`claude auth login`); resolves to its
  * exit code. Handed to `signIn` when the login was started from the selector,
@@ -91,6 +103,8 @@ export interface AutoSwitchAccount {
   email?: string;
   orgName?: string;
   plan?: string;
+  /** Its login was rejected, has ended or ends soon: `l` logs in to it. */
+  needsLogin?: true;
 }
 
 /** One refreshed screen. */
@@ -106,8 +120,8 @@ export interface AutoSwitchFrame {
   alert?: SwitchAlert;
   /** Why the panel could not be drawn. */
   panelFailure?: string;
-  /** Some login ends soon or has ended: the `l` key renews them. */
-  loginsEnding?: true;
+  /** How many accounts need a login, when any: with more than one, `g` logs in to all of them. */
+  loginsNeeded?: number;
   /** Built from the stored readings while the usage reads run; the full refresh follows at once. */
   early?: true;
   /**
@@ -137,8 +151,10 @@ export type AutoSwitchChoice =
   | { kind: "use"; id: string }
   /** `a`, offered when a login decides the account: log in to an account; the screen opens again. */
   | { kind: "add" }
-  /** `l`, offered while logins end soon: renew them one after another; the screen opens again. */
-  | { kind: "renew" }
+  /** `l`, offered while the selected account needs a login: log in to it; the screen opens again. */
+  | { kind: "login"; id: string }
+  /** `g`, offered while several accounts need one: log in to each in turn; the screen opens again. */
+  | { kind: "login-all" }
   /** `t` answered: the switch-at for all accounts. */
   | { kind: "switch-at"; scope: "all"; change: SwitchAtAnswer }
   /** `s` answered: the selected account's own switch-at. */
@@ -253,8 +269,12 @@ export type ScreenSwitchOutcome = {
 };
 
 export interface ScreenSwitcher {
-  /** Take the switching when no live session holds it; whether this process owns it. */
-  claim(): Promise<boolean>;
+  /**
+   * Take the switching when no live session holds it; whether this process owns it. With
+   * `requests: false` it is held but no other session's request runs, from when this resolves
+   * until the next claim: they stay queued.
+   */
+  claim(o?: { requests?: boolean }): Promise<boolean>;
   /** Release it when held and stop serving requests; a later claim may take it again. */
   stop(): Promise<void>;
   request(kind: ScreenSwitchKind, accountId?: string): Promise<ScreenSwitchAsk>;
@@ -297,6 +317,8 @@ export interface AccountBackend {
       runLogin?: LoginRunner;
       /** A line shown before the browser opens, such as which account to sign in to. */
       note?: string;
+      /** Called once the login is saved, with the account the browser signed in to (Claude). */
+      onAccount?: (account: SignedInAccount) => void;
     }
   ): Promise<string[]>;
   edit?(ref: AccountRef, change: { enable: true } | { rename: string }): Promise<string[]>;

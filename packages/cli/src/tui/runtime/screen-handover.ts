@@ -21,6 +21,9 @@
  * is held. A screen answer that leads to an action (a login, a removal) is
  * never held.
  *
+ * Before a screen that starts a browser login on Enter, {@link dropTypedInput}
+ * drops what was typed instead, so an earlier Enter cannot start one.
+ *
  * No imports: this module sits on the account commands' path, which must not
  * load the renderer.
  */
@@ -136,6 +139,28 @@ export function releaseScreenInput(input: RawInput = process.stdin as unknown as
     /* the terminal is gone; nothing to restore */
   }
   owned.pause();
+}
+
+/** How long {@link dropTypedInput} reads: enough for what the terminal already buffered. */
+const DROP_MS = 50;
+const CTRL_C = 0x03;
+
+/**
+ * Drop what was typed while no screen read the keyboard. stdin stays raw until
+ * a renderer or {@link releaseScreenInput} takes it. A dropped Ctrl+C still
+ * interrupts the process: raw mode turned its signal off. A no-op when stdin
+ * is not a terminal.
+ */
+export async function dropTypedInput(): Promise<void> {
+  const wait = () => new Promise((resolve) => setTimeout(resolve, DROP_MS));
+  holdScreenInput();
+  if (!isHoldingScreenInput()) return;
+  await wait();
+  if (!takeHeldInput().some((chunk) => chunk.includes(CTRL_C))) return;
+  releaseScreenInput();
+  process.kill(process.pid, "SIGINT");
+  // The signal's handler ends the process.
+  await wait();
 }
 
 /** Whether input is being held now. */

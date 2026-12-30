@@ -71,7 +71,22 @@ Three structural rules follow, and each removes a class of defect:
    redacts with `redactSecrets`, and the dialog wraps the URL whole, takes a typed or pasted
    code masked, copies the link on `^Y`, and stops the login on esc. A login that ends with 0
    closes the dialog after `CLOSE_AFTER_MS`; one that does not waits for a key. A command
-   typed with its provider, or naming its account, keeps the login on the terminal.
+   typed with its provider, or naming its account, keeps the login on the terminal; `login claude
+   --ending` in a terminal uses the dialog.
+
+   The guided login (`login claude --ending`, and `l` and `g` on the auto-switch screen;
+   accounts.md § The guided login) puts a small screen before each dialog
+   (`LoginStepScreen.tsx`, mounted by `login-step-run.tsx`): the status `2 of 4` (none for one
+   account), what the last login did in its tone's colour, `Log in as <email>` with the email
+   bold, and `⏎ log in`, `s skip`, `esc stop`. An email longer than the row wraps, never cut. A
+   closing screen says how many are done and which were skipped; `⏎` or `esc` closes it. A skipped
+   list longer than the terminal is cut, so the result line and `⏎ close` always show. On these
+   screens `⏎` opens a browser, so keys typed before one is up are dropped, not carried over
+   (`dropTypedInput` in `tui/runtime/screen-handover.ts`, `fresh` in `runScreen`), and the login
+   dialog drops them too. So does the auto-switch screen when it opens after `l` or `g`, and only
+   then: its `l`, `g` and `⏎` would act on a key meant for the login. Ctrl+C is never lost:
+   typed or held before the renderer starts it interrupts claudish, and typed while the screen or the
+   dialog starts it is replayed to it (`recordKeys`).
 2. **One list, one cursor.** Two panes meant two cursors and only a border colour to say which
    one the keys drove — the literal cause of "unclear". A test counts exactly one `▶`.
 3. **No per-row graphics.** Plain aligned columns; colour carries meaning only. The one meter
@@ -122,9 +137,11 @@ Three structural rules follow, and each removes a class of defect:
    takes no rows. The table keeps its natural column
    widths; it is never spread to the panel's width. A value longer than the room left is cut with
    `…` (`cutFieldLine`), never wrapped. Under the table, a short terminal shows the fields that
-   fit, the first ones first, and none (no rule) when not even one does. Keys (hints `↑↓ account`, `⏎ use now`, `a add`, `s usage
-   threshold`, `t default threshold`, `f stop auto-switch` or `f start auto-switch`, `esc back`):
-   `↑` `↓` choose the account, `⏎` switches Claude Code's login to it now through the
+   fit, the first ones first, and none (no rule) when not even one does. Keys (hints `↑↓ account`, `l log in`, `g log in all`, `⏎ use`, `a add`,
+   `s threshold`, `t default threshold`, `f stop` or `f start`, `esc back`):
+   `↑` `↓` choose the account, `l` (offered while the selected account needs a login) logs in to
+   it, `g` (offered while more than one account does) logs in to all of them one by one, both with
+   the screen closed, and it opens again after, `⏎` switches Claude Code's login to it now through the
    selector's own switch (the screen opens again; on the account in use the hint is left out
    and `⏎` does nothing), `a` (offered where a login decides the account, as in the selector:
    Claude) runs the selector's add, a login in its dialog with the screen closed, and the screen
@@ -137,8 +154,8 @@ Three structural rules follow, and each removes a class of defect:
    anything else ends the question with `A threshold is a whole percent from 1 to 100` and
    writes nothing. Keys typed while one screen hands the terminal to the next (selector →
    screen → selector) are held in raw mode and given to the next screen
-   (`tui/runtime/screen-handover.ts`); a `⏎` answer is not held, since its switch may run
-   Claude Code's login in this terminal. The title's status ends with `· run by <session>`
+   (`tui/runtime/screen-handover.ts`); a `⏎`, `l` or `g` answer is not held, since it may
+   run Claude Code's login. The title's status ends with `· run by <session>`
    (`· run by this session`) while a session owns the switching for every session
    (accounts.md § One switcher); a `⏎` or `f` that another session must run is asked of it,
    and the notice line shows the request, then its answer. After that comes a freshness

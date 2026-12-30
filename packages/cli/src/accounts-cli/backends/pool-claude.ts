@@ -34,7 +34,11 @@ import { poolSwitchAtFor } from "../../auth/accounts/policy.js";
 import type { AccountDescription } from "../../auth/accounts/pool.js";
 import type { FollowRefusal } from "../../auth/accounts/state-store.js";
 import type { SwitchAlert } from "../../auth/accounts/switch-alert.js";
-import { type AccountMaximumChange, switchAtPercent } from "../../auth/accounts/types.js";
+import {
+  type AccountMaximumChange,
+  printable,
+  switchAtPercent,
+} from "../../auth/accounts/types.js";
 import type { ClaudeCodeItemGrant } from "../../auth/claude-code-credentials.js";
 import type {
   AccountBackend,
@@ -46,8 +50,9 @@ import type {
   LiveRefresh,
   LoginRunner,
   ScreenSwitcher,
+  SignedInAccount,
 } from "../backend.js";
-import { AccountCommandError } from "../errors.js";
+import { AccountCommandError, withLines } from "../errors.js";
 import { NEXT_STATUS } from "../views/account-table.js";
 import type { ClaudeCodeShown } from "../views/usage-view.js";
 import type { ClaudeRowUsage } from "./claude-usage-read.js";
@@ -573,14 +578,21 @@ async function confirmAfterChange(
 /**
  * `runLogin`: the runner the dispatcher hands in for a login started from a
  * selector, which shows Claude Code's login in a dialog; a runner in
- * `deps.login` (tests) wins over it.
+ * `deps.login` (tests) wins over it. `onAccount`: called with the account the
+ * login reached, only once the check after the login passed. In the dialog the
+ * login's warnings are returned before its own line, or kept on its error: a
+ * line on stderr would be painted over.
  */
 async function harnessLogin(
   deps: ClaudeBackendDeps,
   label: string | undefined,
-  runLogin?: LoginRunner,
-  note?: string
+  o: {
+    runLogin?: LoginRunner;
+    note?: string;
+    onAccount?: (account: SignedInAccount) => void;
+  }
 ) {
+  const { runLogin, note } = o;
   const interactive =
     deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
   const { ClaudeHarnessLogin, ClaudeHarnessLoginError, NEEDS_TERMINAL } = await import(
@@ -590,18 +602,25 @@ async function harnessLogin(
   const grant = await grantFor(deps, "read").catch((err: unknown) => {
     throw new ClaudeHarnessLoginError(err instanceof Error ? err.message : String(err));
   });
+  const warned: string[] = [];
   const loginDeps = {
     configPath: await configPath(),
     ...(deps.env ? { env: deps.env } : {}),
     // A login started from the selector asks nothing on the terminal: a new
-    // account is named by its email, the name the question would offer.
-    ...(runLogin ? { runLogin, askLabel: async (offered: string) => offered } : {}),
+    // account gets a free name derived from its email.
+    ...(runLogin
+      ? {
+          runLogin,
+          askLabel: async () => undefined,
+          warn: (line: string) => {
+            warned.push(line);
+          },
+        }
+      : {}),
     ...deps.login,
   };
-  const lines = await new ClaudeHarnessLogin({ grant, interactive, ...loginDeps }).run({
-    ...(label === undefined ? {} : { label }),
-    ...(note === undefined ? {} : { note }),
-  });
+  const saved: SignedInAccount[] = [];
+  const login = new ClaudeHarnessLogin({ grant, interactive, ...loginDeps });
   const {
     askLabel: _askLabel,
     confirm: _confirm,
@@ -610,8 +629,29 @@ async function harnessLogin(
     warn: _warn,
     ...importDeps
   } = loginDeps;
-  await confirmAfterChange(deps, grant, importDeps);
-  return lines;
+  const lines = await translated(async () => {
+    const own = await login.run({
+      ...(label === undefined ? {} : { label }),
+      ...(note === undefined ? {} : { note }),
+      onAccount: ({ row, added, rejected }) => {
+        const { email, orgName } = row.identity ?? {};
+        saved.push({
+          id: row.id,
+          label: printable(row.label),
+          ...(email ? { email: printable(email) } : {}),
+          ...(orgName ? { orgName: printable(orgName) } : {}),
+          added,
+          ...(rejected ? { rejected } : {}),
+        });
+      },
+    });
+    await confirmAfterChange(deps, grant, importDeps);
+    return own;
+  }).catch((err: unknown): never => {
+    throw withLines(err, warned);
+  });
+  for (const account of saved) o.onAccount?.(account);
+  return [...warned, ...lines];
 }
 
 /** The adoption's dependencies a switch's carry: tests hand them in through `handoff`. */
@@ -1163,7 +1203,7 @@ export function screenSwitcher(
     return session;
   };
   return {
-    async claim() {
+    async claim({ requests = true } = {}) {
       const { Switcher } = await mod();
       sw ??= new Switcher({
         ...o,
@@ -1198,7 +1238,9 @@ export function screenSwitcher(
           }
         },
       });
-      return sw.claim();
+      const claiming = sw;
+      await claiming.pauseRequests(!requests);
+      return claiming.claim();
     },
     async stop() {
       // A stopped Switcher never claims again; the next claim builds a new one.
@@ -1610,7 +1652,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AccountBackend {
         if (o.fromHarness && !("ref" in target)) return adopt(deps, target.newLabel);
         // A named row or a new name alike: Claude Code's own login, then read.
         const label = "ref" in target ? undefined : target.newLabel;
-        return harnessLogin(deps, label, o.runLogin, o.note);
+        return harnessLogin(deps, label, o);
       }),
     edit: (ref, change) =>
       translated(() =>

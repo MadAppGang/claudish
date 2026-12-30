@@ -2,7 +2,7 @@
  * The auto-switch screen's side of the one switcher: `f` off releases the lease with `stop`, and
  * `f` on claims it again in the same screen, so a stopped switcher must not be the one that claims.
  */
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,6 +38,44 @@ test("after stop releases the switching, claim takes it again", async () => {
   expect(await sw.claim()).toBe(true);
   expect(readSwitcher({ state: store(), ident, pid: PID })?.self).toBe(true);
   await sw.stop();
+});
+
+test("claimed without requests, it holds the switching and serves none until claimed again", async () => {
+  const timers = spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+    runs.push(run);
+    return 0;
+  }) as unknown as typeof setInterval);
+  const runs: Array<() => void> = [];
+  // biome-ignore lint/suspicious/noExplicitAny: a request naming no account is refused before the deps
+  const sw = screenSwitcher({ readUsage: async () => new Map() } as any, {
+    state: store(),
+    ident: { alive: () => true, start: (pid) => `start-${pid}` },
+    pid: PID,
+  });
+  try {
+    expect(await sw.claim({ requests: false })).toBe(true);
+    const asker = screenSwitcher({} as never, {
+      state: store(),
+      ident: { alive: () => true, start: (pid) => `start-${pid}` },
+      pid: PID + 1,
+      timers: false,
+    });
+    const asked = await asker.request("use");
+    if (asked.kind !== "queued") throw new Error("not queued");
+    const poll = async () => {
+      for (const run of runs.slice(0, 2)) run();
+      await Bun.sleep(50);
+    };
+    await poll();
+    expect(await asker.outcome(asked.id)).toBeNull();
+    expect(readSwitcher({ state: store(), ident, pid: PID })?.self).toBe(true);
+    expect(await sw.claim()).toBe(true);
+    await poll();
+    expect(await asker.outcome(asked.id)).toMatchObject({ outcome: "refused" });
+  } finally {
+    await sw.stop();
+    timers.mockRestore();
+  }
 });
 
 test("a request and its outcome use the switcher's own state, never the process's state.json", async () => {

@@ -64,7 +64,7 @@ globalThis.fetch = (u, i) => {
 }
 
 /** The full auto-switch screen: its hint line is drawn last. */
-const SCREEN = /f\s+stop auto-switch/u;
+const SCREEN = /f\s+stop\s+esc/u;
 /** The full selector. */
 const SELECTOR = /f\s+auto-switch\s+c\s+copy table/u;
 /**
@@ -74,7 +74,7 @@ const SELECTOR = /f\s+auto-switch\s+c\s+copy table/u;
  */
 const TITLE_ON = /2 accounts\s+·\s+auto-switch on/u;
 /** The full auto-switch screen with switching off: `f` there turns it back on. */
-const SCREEN_OFF = /2 accounts\s+·\s+auto-switch off[\s\S]*f\s+start auto-switch/u;
+const SCREEN_OFF = /2 accounts\s+·\s+auto-switch off[\s\S]*f\s+start\s+esc/u;
 
 test("a key sent as soon as the next screen's title appears is handled, and never echoed", async () => {
   const s = scratch();
