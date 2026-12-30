@@ -9,6 +9,9 @@
 // marker that is missing and not listed fails the test, and so does a listed
 // limit that stops being true.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Context } from "hono";
 import { AnthropicAPIFormat } from "../adapters/anthropic-api-format.js";
 import type { BaseAPIFormat } from "../adapters/base-api-format.js";
@@ -21,12 +24,18 @@ import { OllamaAPIFormat } from "../adapters/ollama-api-format.js";
 import { OpenAIAPIFormat } from "../adapters/openai-api-format.js";
 import { OpenRouterAPIFormat } from "../adapters/openrouter-api-format.js";
 import * as logger from "../logger.js";
+import type { DiskCacheV3 } from "../providers/all-models-cache.js";
 import {
   AntigravityConversations,
   buildAntigravityEnvelope,
 } from "../providers/antigravity-envelope.js";
+import type { ResolvedConnection } from "../providers/connection-resolver.js";
+import type { WireApi } from "../providers/connection-wire.js";
+import { OllamaProviderTransport } from "../providers/transport/ollamacloud.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
-import { ComposedHandler } from "./composed-handler.js";
+import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
+import { convertMessagesToOpenAI } from "./shared/format/openai-messages.js";
+import type { RemoteProvider } from "./shared/remote-provider-types.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -302,6 +311,8 @@ interface Route {
   model: string;
   adapter?: () => BaseAPIFormat;
   transformPayload?: (payload: any) => any;
+  /** The catalog connection and the catalog it is read from. */
+  options?: Pick<ComposedHandlerOptions, "connection" | "catalogCachePath">;
 }
 
 /**
@@ -324,7 +335,7 @@ async function wire(format: Route, request: unknown): Promise<{ body: any; lines
     format.model,
     format.model,
     8080,
-    adapter ? { adapter } : {}
+    { ...(adapter && { adapter }), ...format.options }
   );
   const logged = spyOn(logger, "log");
   try {
@@ -630,8 +641,6 @@ const FORMATS: Format[] = [
     limits: {
       THINKING:
         "Gemini continues its reasoning from the thoughtSignature on each functionCall, not from thought text",
-      DOCUMENT:
-        "REPORTED: convertUserParts keeps only the text and image items of a tool_result and drops the rest with no log",
     },
     outOfOrder: true,
     carriesErrorFlag: false,
@@ -726,6 +735,9 @@ const FAILED = "[Tool error] ";
 const FAILED_NO_TEXT = `${FAILED}The call failed and returned no text.`;
 const text = (value: string) => ({ type: "text", text: value });
 
+const DOCUMENT_NOTE = "[document omitted: this model does not accept document input]";
+const NO_FILE_FACT = "no catalog fact says that this connection takes files; step 2e puts a note";
+
 function expectInOrder(haystack: string, markers: string[]) {
   let at = -1;
   for (const marker of markers) {
@@ -742,7 +754,11 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
         const body = await wireBody(format, fullRequest(format.model));
         const text = JSON.stringify(body);
         for (const piece of Object.keys(M) as Piece[]) {
-          const reason = { ...EVERY_FORMAT_LIMITS, ...format.limits }[piece];
+          const reason = {
+            ...EVERY_FORMAT_LIMITS,
+            ...(!format.claudeShaped && { DOCUMENT: NO_FILE_FACT }),
+            ...format.limits,
+          }[piece];
           // A stated limit must still be true: a fix that starts carrying the
           // piece updates this table, so nobody widens it by accident.
           expect({ piece, onWire: text.includes(M[piece]), reason }).toEqual({
@@ -752,6 +768,7 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
           });
         }
         for (const standIn of format.standIns ?? []) expect(text).toContain(standIn);
+        expect(text.includes(DOCUMENT_NOTE)).toBe(!format.claudeShaped);
         const conversation = JSON.stringify(format.conversation(body));
         expectInOrder(
           conversation,
@@ -1856,5 +1873,296 @@ describe("ag@: a late result and a stand-in in the final envelope", () => {
     ]);
     expect(missing.contents[2]).toEqual(responseEntry(standIn));
     expect(missing).toEqual(answered);
+  });
+});
+
+describe("documents: a file where the connection takes files, else a note", () => {
+  const directories: string[] = [];
+  afterEach(() => {
+    for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** `route` on a catalog connection of a model with these input modalities. */
+  function connected(
+    route: Route,
+    api: WireApi,
+    inputModalities: string[] | undefined,
+    generationId = "documents-test"
+  ): Route {
+    const dir = mkdtempSync(join(tmpdir(), "documents-wire-"));
+    directories.push(dir);
+    const catalogCachePath = join(dir, "catalog.json");
+    const cache: DiskCacheV3 = {
+      version: 3,
+      catalogGenerationId: generationId,
+      lastUpdated: new Date().toISOString(),
+      entries: [{ modelId: route.model, aliases: [], ...(inputModalities && { inputModalities }) }],
+      models: [],
+      plans: [],
+    };
+    writeFileSync(catalogCachePath, JSON.stringify(cache));
+    const connection: ResolvedConnection = {
+      provider: route.provider,
+      modelId: route.model,
+      externalModelId: route.model,
+      generationId,
+      route: { routeId: "documents-test", routeProfileId: "test" },
+      profile: { kind: "direct", apis: { [api]: { baseUrl: WIRE_URL } } },
+      wire: {
+        status: "known",
+        api,
+        tokenParam: "max_tokens",
+        toolsWithReasoning: "ok",
+        reasoning: { status: "not_applicable" },
+        speed: { status: "not_applicable" },
+        evidence: [],
+      },
+    };
+    return { ...route, options: { connection, catalogCachePath } };
+  }
+
+  const PDF_DATA = "UERGLURBVEE=";
+  const pdf = (title?: string) => ({
+    type: "document",
+    source: { type: "base64", media_type: "application/pdf", data: PDF_DATA },
+    ...(title !== undefined && { title }),
+  });
+  const RESPONSES: Route = {
+    provider: "openai",
+    model: "model-r",
+    adapter: () => new CodexAPIFormat("model-r"),
+  };
+  const GEMINI_ROUTE: Route = {
+    provider: "gemini",
+    model: "gemini-4-carbon",
+    adapter: () => new GeminiAPIFormat("gemini-4-carbon"),
+  };
+  const FILES = ["text", "file"];
+  const ask = (...content: unknown[]) => ({
+    model: "m",
+    max_tokens: 64,
+    messages: [{ role: "user", content }],
+  });
+  const inputFile = (filename: string) => ({
+    type: "input_file",
+    filename,
+    file_data: `data:application/pdf;base64,${PDF_DATA}`,
+  });
+  const inlinePdf = { inlineData: { mimeType: "application/pdf", data: PDF_DATA } };
+
+  test("Responses: a PDF is an input_file at its position, named by its title", async () => {
+    const body = await wireBody(
+      connected(RESPONSES, "responses", FILES),
+      ask(text("SEE"), pdf("Q3 report.pdf"), pdf(), pdf(""), text("END"))
+    );
+    expect(body.input[0].content).toEqual([
+      { type: "input_text", text: "SEE" },
+      inputFile("Q3 report.pdf"),
+      inputFile("document.pdf"),
+      inputFile("document.pdf"),
+      { type: "input_text", text: "END" },
+    ]);
+  });
+
+  test("Responses: a PDF of a tool result follows it, and the result points at it", async () => {
+    const route = connected(RESPONSES, "responses", [...FILES, "image"]);
+    const outcome = async (content: unknown[], failed = false) => {
+      const { input } = await wireBody(route, oneResultRequest("m", content, failed));
+      return { output: input[2].output, files: input[3].content };
+    };
+    expect(await outcome([pdf()])).toEqual({
+      output: "[document returned; see following message]",
+      files: [inputFile("document.pdf")],
+    });
+    expect(await outcome([text("PAGES"), pdf()])).toEqual({
+      output: "PAGES",
+      files: [inputFile("document.pdf")],
+    });
+    expect(await outcome([pdf()], true)).toEqual({
+      output: FAILED_NO_TEXT,
+      files: [inputFile("document.pdf")],
+    });
+    const both = await outcome([PNG, pdf()]);
+    expect(both.output).toBe("[image and document returned; see following message]");
+    expect(both.files.map((p: any) => p.type)).toEqual(["input_image", "input_file"]);
+  });
+
+  test("Gemini: a PDF is inlineData, at the top level and beside its response", async () => {
+    const route = connected(GEMINI_ROUTE, "gemini", FILES);
+    const top = await wireBody(route, ask(text("SEE"), pdf("Q3 report.pdf")));
+    expect(top.contents[0].parts).toEqual([{ text: "SEE" }, inlinePdf]);
+    const result = await wireBody(route, oneResultRequest("m", [text("PAGES"), pdf()]));
+    expect(result.contents[2].parts).toEqual([
+      { functionResponse: { name: "Probe", response: { content: "PAGES" } } },
+      inlinePdf,
+    ]);
+    const failed = await wireBody(route, oneResultRequest("m", [pdf()], true));
+    expect(failed.contents[2].parts).toEqual([
+      { functionResponse: { name: "Probe", response: { content: FAILED_NO_TEXT } } },
+      inlinePdf,
+    ]);
+  });
+
+  test("pairing keeps the PDF of a late result, of a result with no call and of a second one", async () => {
+    const messages = [
+      user(resultOf("gone", [text("ORPHAN"), pdf("orphan.pdf")])),
+      assistant(readCall("a")),
+      user(text("MID")),
+      assistant(text("SAID")),
+      user(resultOf("a", [pdf("late.pdf")]), resultOf("a", [pdf("again.pdf")])),
+    ];
+    const { input } = await wireBody(
+      connected(RESPONSES, "responses", FILES),
+      pairingRequest("m", messages)
+    );
+    const names = input.map((item: any) =>
+      item.type === "message"
+        ? item.content.map((p: any) => p.filename ?? p.text)
+        : (item.output ?? item.type)
+    );
+    expect(names).toEqual([
+      ["[Tool Result]: ORPHAN", "orphan.pdf"],
+      "function_call",
+      "[document returned; see following message]",
+      ["late.pdf", "MID"],
+      ["SAID"],
+      ["[Tool Result]: ", "again.pdf"],
+    ]);
+    const { contents } = await wireBody(
+      connected(GEMINI_ROUTE, "gemini", FILES),
+      pairingRequest("m", messages)
+    );
+    expect(JSON.stringify(contents).split(PDF_DATA)).toHaveLength(4);
+    expect(contents[2].parts[1]).toEqual(inlinePdf);
+  });
+
+  const noFile: [string, () => Route][] = [
+    ["Responses, a list without file", () => connected(RESPONSES, "responses", ["text", "image"])],
+    ["Responses, no list", () => connected(RESPONSES, "responses", undefined)],
+    ["Responses, a declared wire", () => connected(RESPONSES, "responses", FILES, "declared")],
+    ["Responses, no connection", () => RESPONSES],
+    ["Gemini, a list without file", () => connected(GEMINI_ROUTE, "gemini", ["text", "video"])],
+    ["Gemini, no connection", () => GEMINI_ROUTE],
+    [
+      "Chat Completions",
+      () =>
+        connected(
+          { provider: "openai", model: "model-c", adapter: () => new OpenAIAPIFormat("model-c") },
+          "chat-completions",
+          FILES
+        ),
+    ],
+    ["ag@", () => connected(antigravity(), "gemini", FILES)],
+  ];
+  for (const [label, routeOf] of noFile) {
+    test(`${label}: a PDF is a note, at the top level and in a tool result`, async () => {
+      const secret = "TITLE-MARK.pdf";
+      const requests = [
+        ask(text("SEE"), pdf(secret)),
+        oneResultRequest("m", [pdf(secret)]),
+        oneResultRequest("m", [pdf(secret)], true),
+      ];
+      for (const request of requests) {
+        const { body, lines } = await wire(routeOf(), request);
+        const sent = JSON.stringify(body);
+        expect(sent.split(DOCUMENT_NOTE)).toHaveLength(2);
+        expect(sent.includes(`${FAILED}${DOCUMENT_NOTE}`)).toBe(request === requests[2]);
+        for (const lost of [PDF_DATA, secret]) {
+          expect(sent).not.toContain(lost);
+          expect(lines.filter((line) => line.includes(lost))).toEqual([]);
+        }
+      }
+    });
+  }
+
+  for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
+    test(`${format.label}: a text document is its text, any other source a note`, async () => {
+      const doc = (source: unknown) => ({ type: "document", title: "TITLE-MARK", source });
+      const content = [
+        doc({ type: "text", media_type: "text/plain", data: "PLAIN-TEXT-MARK" }),
+        doc({ type: "url", url: "https://documents.test/URL-MARK" }),
+        doc({ type: "base64", media_type: "application/zip", data: PDF_DATA }),
+        doc({ type: "file", file_id: "FILE-ID-MARK" }),
+      ];
+      for (const request of [ask(...content), oneResultRequest(format.model, content)]) {
+        const { body, lines } = await wire(format, request);
+        const sent = JSON.stringify(body);
+        expect(sent).toContain("PLAIN-TEXT-MARK");
+        expect(sent.split(DOCUMENT_NOTE)).toHaveLength(4);
+        for (const lost of ["URL-MARK", PDF_DATA, "FILE-ID-MARK", "TITLE-MARK"]) {
+          expect(sent).not.toContain(lost);
+          expect(lines.filter((line) => line.includes(lost))).toEqual([]);
+        }
+      }
+    });
+  }
+
+  test("a wire in Claude's own shape keeps a document as it came", async () => {
+    const format = FORMATS.find((f) => f.claudeShaped) as Format;
+    const documents = [
+      pdf("Q3 report.pdf"),
+      { type: "document", source: { type: "text", media_type: "text/plain", data: "PLAIN" } },
+      { type: "document", source: { type: "url", url: "https://documents.test/a.pdf" } },
+    ];
+    const top = await wireBody(format, ask(...documents));
+    expect(top.messages[0].content).toEqual(documents);
+    const result = await wireBody(format, oneResultRequest(format.model, documents));
+    expect(claudeResultOf(result).content).toEqual(documents);
+  });
+
+  test("ag@: a PDF result has the entry, id and step count of a text result", async () => {
+    const SERVER_ID = "call_1607774118844346888";
+    const send = async (content: unknown) => {
+      const base = connected(antigravity(), "gemini", FILES);
+      const adapter = base.adapter?.() as GeminiAPIFormat;
+      adapter.registerToolCall("toolu_R", "Probe", "signature", SERVER_ID);
+      return wireBody(
+        { ...base, adapter: () => adapter },
+        oneResultRequest("gemini-4-carbon", content)
+      );
+    };
+    const asPdf = await send([pdf()]);
+    const asText = await send(DOCUMENT_NOTE);
+    expect(asPdf.request.contents[2]).toEqual({
+      role: "model",
+      parts: [
+        {
+          functionResponse: {
+            id: SERVER_ID,
+            name: "Probe",
+            response: { output: DOCUMENT_NOTE },
+          },
+        },
+      ],
+    });
+    expect(asPdf.request.contents).toEqual(asText.request.contents);
+    expect(asPdf.request.labels.last_step_index).toBe(asText.request.labels.last_step_index);
+    expect(asPdf.requestId.split("/").at(-1)).toBe(asText.requestId.split("/").at(-1));
+  });
+
+  test("the debug log names a file by its type only", async () => {
+    const level = spyOn(logger, "getLogLevel").mockReturnValue("debug");
+    try {
+      const { lines } = await wire(
+        connected(RESPONSES, "responses", FILES),
+        ask(text("SEE"), pdf("TITLE-MARK.pdf"))
+      );
+      const [line] = lines.filter((l) => l.includes("Last user message"));
+      expect(line).toContain("SEE");
+      expect(line).toContain('{"type":"file"}');
+      expect(lines.filter((l) => /TITLE-MARK|UERGLURBVEE|base64/.test(l))).toEqual([]);
+    } finally {
+      level.mockRestore();
+    }
+  });
+
+  test("a converter called without the handler never writes a document as JSON", () => {
+    const request = oneResultRequest("m", [pdf(), { type: "document", source: { type: "url" } }]);
+    const simple = JSON.stringify(convertMessagesToOpenAI(request, "m", undefined, true));
+    expect(simple.split(DOCUMENT_NOTE)).toHaveLength(3);
+    expect(simple).not.toContain(PDF_DATA);
+    const chat = convertMessagesToOpenAI(request, "m");
+    expect(chat.find((m: any) => m.role === "tool").content).toBe(DOCUMENT_NOTE);
+    expect(chat.at(-1).content[0].type).toBe("file");
   });
 });

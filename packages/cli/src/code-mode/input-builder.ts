@@ -41,7 +41,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { thinkingBlocksIn } from "../handlers/shared/format/claude-content.js";
+import { thinkingBlocksIn, unacceptedInputNote } from "../handlers/shared/format/claude-content.js";
 import { failedResultText } from "../handlers/shared/format/tool-pairs.js";
 import { log } from "../logger.js";
 import { DEFAULT_EXEC_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME } from "./exec-tool.js";
@@ -385,6 +385,9 @@ class InputBuilder {
       } else if (block.type === "image") {
         const url = imageUrlOf(block);
         if (url) parts.push({ type: "input_image", image_url: url });
+      } else if (block.type === "document") {
+        // Code mode sends no files, also where the connection takes them.
+        parts.push({ type: "input_text", text: unacceptedInputNote("document") });
       } else if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
         if (seen.has(block.tool_use_id)) continue;
         seen.add(block.tool_use_id);

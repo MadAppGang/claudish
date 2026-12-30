@@ -67,7 +67,11 @@ import type { AuthBinding, ProviderTransport, StreamFormat } from "../providers/
 import type { ModelHandler } from "./types.js";
 // Alias for readability within this file
 type BaseModelAdapter = BaseAPIFormat;
-import { lookupModelAcceptsImages, lookupModelForProvider } from "../adapters/model-catalog.js";
+import {
+  lookupModelAcceptsFiles,
+  lookupModelAcceptsImages,
+  lookupModelForProvider,
+} from "../adapters/model-catalog.js";
 import type { QuotaAdapter } from "../auth/quota/adapter.js";
 import { resolveQuotaAdapter } from "../auth/quota/registry.js";
 import { PLAN_POLL_INTERVAL_MS } from "../auth/quota/types.js";
@@ -379,6 +383,13 @@ function replaceUnsupportedParts(messages: any[], types: readonly string[]): voi
       msg.content = "";
     }
   }
+}
+
+const ATTACHMENT_TYPES = new Set(["file", "document", "image", "image_url"]);
+
+/** A `JSON.stringify` replacer for a log line: an attachment is its type, never its data or URL. */
+function attachmentTypeOnly(_key: string, value: any): unknown {
+  return ATTACHMENT_TYPES.has(value?.type) ? { type: value.type } : value;
 }
 
 function extractAuthHeaders(c: Context): VisionProxyAuthHeaders {
@@ -708,6 +719,25 @@ export class ComposedHandler implements ModelHandler {
       }
     }
     return this.modelAdapter?.supportsVision() ?? this.getAdapter().supportsVision();
+  }
+
+  /**
+   * Whether a PDF can go to this upstream as a file: its wire has a type for one
+   * and the catalog lists files among the model's input. Unknown is no, because
+   * an upstream that takes no file refuses the whole request. A custom
+   * endpoint's declared wire says nothing about files. The Antigravity CLI's
+   * recorded requests hold no file part, so `antigravity` sends none.
+   */
+  private acceptsFiles(): boolean {
+    const connection = this.options.connection;
+    if (!connection || connection.generationId === "declared") return false;
+    if (this.provider.name === "antigravity" || connection.wire.status !== "known") return false;
+    if (connection.wire.api !== "responses" && connection.wire.api !== "gemini") return false;
+    try {
+      return lookupModelAcceptsFiles(connection.modelId, this.options.catalogCachePath) === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Get the active adapter name for stats reporting. */
@@ -1783,13 +1813,13 @@ export class ComposedHandler implements ModelHandler {
     }
 
     // 2e. Leave only content this wire can carry: empty text is removed, an
-    // unknown block becomes its text, an image the wire cannot express becomes
-    // a note (`claude-content.ts`). On `claudeRequest`, because code mode (5r,
-    // 5d) builds its input from it and never reads the converted messages.
-    // After 2c, so another role's blocks follow the same rules, and after 2d,
-    // so a `tool_reference` is already a sentence, or stays on a wire that keeps
-    // every block type.
-    const sendable = sendableContent(claudeRequest.messages, contentPolicy);
+    // unknown block becomes its text, an image the wire cannot express or a PDF
+    // the connection does not take becomes a note (`claude-content.ts`). On
+    // `claudeRequest`, because code mode (5r, 5d) builds its input from it and
+    // never reads the converted messages. After 2c, so another role's blocks
+    // follow the same rules, and after 2d, so a `tool_reference` is already a
+    // sentence, or stays on a wire that keeps every block type.
+    const sendable = sendableContent(claudeRequest.messages, contentPolicy, this.acceptsFiles());
     if (sendable.messages !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: sendable.messages };
     }
@@ -1909,7 +1939,7 @@ export class ComposedHandler implements ModelHandler {
         const content =
           typeof lastUserMsg.content === "string"
             ? lastUserMsg.content
-            : JSON.stringify(lastUserMsg.content);
+            : JSON.stringify(lastUserMsg.content, attachmentTypeOnly);
         log(`[${this.provider.displayName}] Last user message: ${truncateContent(content, 500)}`);
       }
       if (tools.length > 0) {

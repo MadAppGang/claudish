@@ -828,6 +828,9 @@ What a tool result cannot copy, because Claude Code's result does not hold it:
   `[Tool error] The call failed and returned no text.` This wording is claudish's own
   (`adapters.md`, step 2f): no such call was recorded, so how `agy` words one is not known. Entry,
   role, `id` and `response.output` are those of a good result.
+- A PDF, in a tool result or beside the user's text, is sent as claudish's own note, `[document omitted: this
+  model does not accept document input]`, also when the catalog says the model takes files: no recorded
+  `agy` request holds a file part.
 - A call with no result in the history gets claudish's own sentence, `[No tool result was provided for
   this … call — …]` (`adapters.md`, step 2f). It was not recorded from `agy`. It has the entry, role,
   `id` and `response.output` of a real result and counts as one step in `last_step_index`.

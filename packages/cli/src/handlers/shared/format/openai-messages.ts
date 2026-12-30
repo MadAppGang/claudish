@@ -5,6 +5,7 @@
  */
 
 import { log } from "../../../logger.js";
+import { isPdf, unacceptedInputNote } from "./claude-content.js";
 
 /**
  * Convert Claude/Anthropic messages to OpenAI format
@@ -362,16 +363,33 @@ export function imageBlockToUrlPart(block: any): any | null {
   return null;
 }
 
+/**
+ * A PDF as a neutral `file` part, which only the Responses format turns into its
+ * own. `null` for any other document. The handler leaves a document in the
+ * messages only where the connection takes files (`claude-content.ts`).
+ */
+function documentToFilePart(block: any): any | null {
+  if (!isPdf(block)) return null;
+  const title = typeof block.title === "string" ? block.title.trim() : "";
+  return {
+    type: "file",
+    file: {
+      filename: title || "document.pdf",
+      file_data: `data:application/pdf;base64,${block.source.data}`,
+    },
+  };
+}
+
 function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpleFormat = false) {
   if (Array.isArray(msg.content)) {
     const textParts: string[] = [];
     const contentParts: any[] = [];
     const toolResults: any[] = [];
-    // Images pulled out of tool_result content. OpenAI tool/function messages
-    // cannot carry images, so we forward them as a following user message —
+    // Images and files pulled out of tool_result content. OpenAI tool/function
+    // messages cannot carry them, so we forward them as a following user message —
     // NOT JSON.stringify'd into the tool output (a screenshot's base64 there
     // becomes ~100k text tokens per image and blows the context window).
-    const toolResultImages: any[] = [];
+    const toolResultMedia: any[] = [];
     const seen = new Set<string>();
 
     for (const block of msg.content) {
@@ -386,6 +404,13 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
           if (part) contentParts.push(part);
         }
         // Skip images in simple format - MLX doesn't support vision
+      } else if (block.type === "document") {
+        const part = simpleFormat ? null : documentToFilePart(block);
+        if (part) contentParts.push(part);
+        else {
+          textParts.push(unacceptedInputNote("document"));
+          contentParts.push({ type: "text", text: unacceptedInputNote("document") });
+        }
       } else if (block.type === "tool_result") {
         if (seen.has(block.tool_use_id)) continue;
         seen.add(block.tool_use_id);
@@ -399,7 +424,7 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
           const texts: string[] = [];
           const others: any[] = [];
           // BOTH counters are per RESULT, and that is the whole point.
-          // `toolResultImages` is per TURN — it accumulates across every
+          // `toolResultMedia` is per TURN — it accumulates across every
           // tool_result in this Claude message, because they all leave together
           // in one following user message. Testing its length to choose THIS
           // result's marker therefore answered a question about some EARLIER
@@ -409,6 +434,7 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
           // output, with no error anywhere.
           let forwardedImages = 0;
           let droppedImages = 0;
+          let forwardedFiles = 0;
           for (const inner of block.content) {
             if (inner.type === "text") {
               texts.push(inner.text);
@@ -419,11 +445,19 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
               if (!simpleFormat) {
                 const part = imageBlockToUrlPart(inner);
                 if (part) {
-                  toolResultImages.push(part);
+                  toolResultMedia.push(part);
                   forwardedImages++;
                 } else {
                   droppedImages++;
                 }
+              }
+            } else if (inner.type === "document") {
+              const part = simpleFormat ? null : documentToFilePart(inner);
+              if (part) {
+                toolResultMedia.push(part);
+                forwardedFiles++;
+              } else {
+                texts.push(unacceptedInputNote("document"));
               }
             } else {
               others.push(inner);
@@ -436,7 +470,11 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
           // at, so the omission is named instead — otherwise a tool_result whose
           // only block was that image becomes an empty tool message.
           if (!resultText) {
-            if (forwardedImages) resultText = "[image returned; see following message]";
+            const forwarded = [
+              ...(forwardedImages ? ["image"] : []),
+              ...(forwardedFiles ? ["document"] : []),
+            ].join(" and ");
+            if (forwarded) resultText = `[${forwarded} returned; see following message]`;
             else if (droppedImages)
               resultText = "[image returned, but its source could not be forwarded]";
             else resultText = "";
@@ -466,10 +504,10 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
       }
     } else {
       if (toolResults.length) messages.push(...toolResults);
-      // Images from tool results ride in their own user message, after the tool
+      // Images and files from tool results ride in their own user message, after the tool
       // outputs they came from (OpenAI requires tool messages to directly follow
       // the assistant tool_calls; a user image message may follow).
-      if (toolResultImages.length) messages.push({ role: "user", content: toolResultImages });
+      if (toolResultMedia.length) messages.push({ role: "user", content: toolResultMedia });
       if (contentParts.length) messages.push({ role: "user", content: contentParts });
     }
   } else {

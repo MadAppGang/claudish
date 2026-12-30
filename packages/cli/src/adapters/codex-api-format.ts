@@ -239,6 +239,7 @@ export class CodexAPIFormat extends BaseAPIFormat {
                 : block.image_url?.url || block.image_url;
             return { type: "input_image", image_url: imageUrl };
           }
+          if (block.type === "file") return { type: "input_file", ...block.file };
           return block;
         });
         result.push({ type: "message", role: msg.role, content: convertedContent });

@@ -5,14 +5,17 @@
 // content breaks neither the lookup of an earlier turn's record nor the resume
 // of a suspended script.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { CodexAPIFormat } from "../adapters/codex-api-format.js";
 import { getCodeModeStores, resetCodeModeStores } from "../code-mode/stores.js";
 import * as logger from "../logger.js";
 import { clearCodexModelsMemo } from "../providers/codex-models-discovery.js";
+import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
-import { ComposedHandler } from "./composed-handler.js";
+import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
 
 const readData = (path: string) =>
   readFileSync(new URL(`../test-fixtures/${path}`, import.meta.url), "utf8");
@@ -40,7 +43,10 @@ afterEach(async () => {
 type Message = { role: string; content: unknown };
 
 /** One conversation: each `send` is one request, answered by the next of `answers`. */
-function conversation(answers: string[]) {
+function conversation(
+  answers: string[],
+  options: Pick<ComposedHandlerOptions, "connection" | "catalogCachePath"> = {}
+) {
   const sent: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -69,6 +75,7 @@ function conversation(answers: string[]) {
   const handler = new ComposedHandler(transport, `openai-codex@${MODEL}`, MODEL, 0, {
     adapter: new CodexAPIFormat(MODEL),
     codeMode: "on",
+    ...options,
   });
   handlers.push(handler);
   const session = crypto.randomUUID();
@@ -403,4 +410,77 @@ describe("code mode: a split tool round", () => {
       ]
     `);
   }, 20_000);
+});
+
+describe("code mode: a PDF is always a note", () => {
+  const NOTE = "[document omitted: this model does not accept document input]";
+  const pdf = {
+    type: "document",
+    title: "TITLE-MARK.pdf",
+    source: { type: "base64", media_type: "application/pdf", data: "UERGLURBVEE=" },
+  };
+
+  for (const inputModalities of [["text", "file"], ["text"]]) {
+    test(`the model's input is ${inputModalities.join(" and ")}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "code-mode-documents-"));
+      try {
+        const catalogCachePath = join(dir, "catalog.json");
+        writeFileSync(
+          catalogCachePath,
+          JSON.stringify({
+            version: 3,
+            catalogGenerationId: "documents-test",
+            lastUpdated: new Date().toISOString(),
+            entries: [{ modelId: MODEL, aliases: [], inputModalities }],
+            models: [],
+            plans: [],
+          })
+        );
+        const connection: ResolvedConnection = {
+          provider: "openai-codex",
+          modelId: MODEL,
+          externalModelId: MODEL,
+          generationId: "documents-test",
+          route: { routeId: "documents-test", routeProfileId: "test" },
+          profile: { kind: "direct", apis: { responses: { baseUrl: ENDPOINT } } },
+          wire: {
+            status: "known",
+            api: "responses",
+            tokenParam: { status: "not_applicable" },
+            toolsWithReasoning: "ok",
+            reasoning: { status: "not_applicable" },
+            speed: { status: "not_applicable" },
+            evidence: [],
+          },
+        };
+        const { sent, send } = conversation([ANSWER_TURN], { connection, catalogCachePath });
+        const call = { type: "tool_use", id: "toolu_a", name: "exec_command", input: { cmd: "a" } };
+        const { lines } = await send([
+          { role: "user", content: [{ type: "text", text: "SEE" }, pdf] },
+          { role: "assistant", content: [call] },
+          {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu_a", content: [pdf] },
+              { type: "tool_result", tool_use_id: "toolu_gone", content: [pdf], is_error: true },
+            ],
+          },
+        ]);
+        const { input } = sent[0];
+        const body = JSON.stringify(input);
+        expect(body).toContain('"name":"exec"');
+        expect(body).not.toMatch(/UERGLURBVEE|TITLE-MARK|input_file/);
+        expect(lines.filter((l) => /UERGLURBVEE|TITLE-MARK/.test(l))).toEqual([]);
+        const users = input.filter((item: any) => item.role === "user");
+        expect(users.map((item: any) => item.content.map((p: any) => p.text))).toEqual([
+          ["SEE", NOTE],
+          [`[Tool Result]: [Tool error] ${NOTE}`],
+        ]);
+        const output = input.find((item: any) => item.type === "custom_tool_call_output");
+        expect(output.output.at(-1)).toEqual({ type: "input_text", text: NOTE });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+  }
 });

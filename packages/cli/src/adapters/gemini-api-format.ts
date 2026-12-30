@@ -13,7 +13,11 @@
  * Used with GeminiProviderTransport (direct API) and AntigravityProviderTransport (OAuth).
  */
 
-import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
+import {
+  type ClaudeContentPolicy,
+  isPdf,
+  unacceptedInputNote,
+} from "../handlers/shared/format/claude-content.js";
 import { mapToolChoiceToGemini } from "../handlers/shared/format/openai-tools.js";
 import {
   convertToolsToGemini,
@@ -27,6 +31,16 @@ import {
   type EffortLevel,
   matchesModelFamily,
 } from "./base-api-format.js";
+
+/**
+ * A PDF as bytes, any other document as a note. The handler leaves a document in
+ * the messages only where the connection takes files (`claude-content.ts`).
+ */
+function documentPart(block: any): any {
+  return isPdf(block)
+    ? { inlineData: { mimeType: block.source.media_type, data: block.source.data } }
+    : { text: unacceptedInputNote("document") };
+}
 
 export interface GeminiAPIFormatOptions {
   /**
@@ -135,7 +149,7 @@ export class GeminiAPIFormat extends BaseAPIFormat {
    * model turn before it. Gemini pairs a response with the call at the same
    * position (a response names only the function), so two `Read` calls whose
    * results arrived B first would each get the other's output. Each response
-   * keeps the image parts its tool result carried; the turn's other parts
+   * keeps the image and PDF parts its tool result carried; the turn's other parts
    * (text, user images) follow the responses in their own order.
    */
   private alignResponsesToCalls(callParts: any[], parts: any[]): any[] {
@@ -179,6 +193,8 @@ export class GeminiAPIFormat extends BaseAPIFormat {
               data: block.source.data,
             },
           });
+        } else if (block.type === "document") {
+          parts.push(documentPart(block));
         } else if (block.type === "tool_result") {
           const toolInfo = this.toolCallMap.get(block.tool_use_id);
           if (!toolInfo) {
@@ -194,16 +210,20 @@ export class GeminiAPIFormat extends BaseAPIFormat {
           // Gemini can't interpret images embedded in a JSON string — they need inlineData parts.
           if (Array.isArray(block.content)) {
             const textParts: string[] = [];
-            const imageParts: any[] = [];
+            const mediaParts: any[] = [];
 
             for (const item of block.content) {
               if (item.type === "image" && item.source?.data) {
-                imageParts.push({
+                mediaParts.push({
                   inlineData: {
                     mimeType: item.source.media_type,
                     data: item.source.data,
                   },
                 });
+              } else if (item.type === "document") {
+                const part = documentPart(item);
+                if (part.inlineData) mediaParts.push(part);
+                else textParts.push(part.text);
               } else if (item.type === "text") {
                 textParts.push(item.text);
               }
@@ -211,8 +231,8 @@ export class GeminiAPIFormat extends BaseAPIFormat {
 
             parts.push(this.functionResponsePart(toolInfo, textParts.join("\n") || "OK"));
 
-            // Append image parts after the functionResponse
-            parts.push(...imageParts);
+            // Append image and PDF parts after the functionResponse
+            parts.push(...mediaParts);
           } else {
             parts.push(
               this.functionResponsePart(

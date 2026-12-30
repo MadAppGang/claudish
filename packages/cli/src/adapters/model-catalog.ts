@@ -91,6 +91,16 @@ export function lookupModelAcceptsImages(modelId: string, cachePath?: string): b
 }
 
 /**
+ * Whether the catalog says this model accepts files: its `inputModalities`.
+ * `undefined` when the catalog has no list, which is unknown, never yes.
+ */
+export function lookupModelAcceptsFiles(modelId: string, cachePath?: string): boolean | undefined {
+  const modalities = findCacheEntry(modelId, cachePath)?.inputModalities;
+  if (!Array.isArray(modalities) || modalities.length === 0) return undefined;
+  return modalities.includes("file");
+}
+
+/**
  * Reasoning capability for a model, straight from the slim catalog.
  *
  * Separate from {@link lookupModel} on purpose: that one gates on

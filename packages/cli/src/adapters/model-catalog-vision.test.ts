@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DiskCacheV3 } from "../providers/all-models-cache.js";
-import { lookupModelAcceptsImages } from "./model-catalog.js";
+import { lookupModelAcceptsFiles, lookupModelAcceptsImages } from "./model-catalog.js";
 
 const fixture: DiskCacheV3 = JSON.parse(
   readFileSync(
@@ -32,6 +32,28 @@ test.each([
     writeFileSync(path, JSON.stringify(cache));
     expect(lookupModelAcceptsImages(entry.modelId, path)).toBe(expected);
     expect(lookupModelAcceptsImages("unpublished-model", path)).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { modalities: ["text", "file"], expected: true },
+  { modalities: ["text", "image"], expected: false },
+  { modalities: [], expected: undefined },
+  { modalities: undefined, expected: undefined },
+])("file input metadata: %j", ({ modalities, expected }) => {
+  const dir = mkdtempSync(join(tmpdir(), "file-wire-"));
+  try {
+    const cache = structuredClone(fixture);
+    const entry = cache.entries.find((e) => e.modelId === "gpt-6.1-sol")!;
+    if (modalities === undefined) delete entry.inputModalities;
+    else entry.inputModalities = [...modalities];
+    entry.supportsVision = true;
+    const path = join(dir, "catalog.json");
+    writeFileSync(path, JSON.stringify(cache));
+    expect(lookupModelAcceptsFiles(entry.modelId, path)).toBe(expected);
+    expect(lookupModelAcceptsFiles("unpublished-model", path)).toBeUndefined();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

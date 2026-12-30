@@ -398,7 +398,8 @@ and answers, for each, the name it is declared under, or null when the converter
   salted form the payload gets.
 - `GeminiAPIFormat` answers `sanitizeToolNameForGemini`, the rule `convertToolsToGemini`
   declares by: it cuts the same name at 64 characters and drops a tool with no usable name.
-- `OllamaAPIFormat` answers null: Ollama Cloud sends no tool definitions.
+- `OllamaAPIFormat` uses the default. Its parser is handed no decode map, so no name is encoded and the
+  sentence, the declaration and the call the model sends back all hold Claude Code's own name.
 - A converter with a tool-count cap (`getMaxToolCount`, 128 on OpenAI Chat Completions) sends
   only the first tools; the step asks for those only.
 
@@ -464,11 +465,47 @@ What a wire can carry is a constant answer of its converter, `claudeContentPolic
 | Gemini, `ag@` | text | base64 only | not carried |
 | Responses | text | any source | not carried |
 | Devin | text | any source here; the vision check writes its note | not carried |
-| Ollama Cloud | text | not handled by this step; the converter skips it | not carried |
+| Ollama Cloud | text | none: the same note as `mlx` | not carried |
 | `mlx` (the local adapter's simple mode) | text | none: a note, `[image omitted: this model does not accept image input]`, the vision check's own string | not carried |
 
 `LocalModelAdapter` answers the `mlx` row itself, because it writes plain strings for `mlx` only. For
 every other local provider it gives the default answer.
+
+**PDFs and other documents (step 2e).** Claude Code sends a PDF as a base64 `document` block: a file the
+user attached, or what `Read` returned. The Chat, Responses and Devin converters wrote one in a tool
+result as JSON text, base64 included, and dropped one at the top level. Gemini dropped both and answered
+`"OK"` for a result that held only a PDF. Now:
+
+| Document | What goes out |
+|---|---|
+| Any, on an Anthropic-shaped wire | the block as it came; the vision check still replaces it on a model with no image input |
+| Source is text | its text |
+| Base64 PDF, and the connection takes files | a file: Responses `input_file` (`filename` is the block's `title`, else `document.pdf`), Gemini `inlineData` |
+| Everything else (another base64 type, a URL, a file id) | `[document omitted: this model does not accept document input]`, with no title and no URL |
+
+"The connection takes files" (`ComposedHandler.acceptsFiles`) needs all of these: a catalog connection
+with a known wire, whose API is `responses` or `gemini`; not a custom endpoint's declared wire; not
+`antigravity`, because no request recorded from `agy` holds a file part; and `file` in the model's
+`inputModalities` (`lookupModelAcceptsFiles`). A missing list is a no: an upstream that takes no file
+refuses the whole request. So the note is the common case today, and it goes away by itself when the
+catalog lists `file` for a model.
+
+*Stated limit:* `vertex@gemini-*` has no catalog connection, so it always gets the note, although its wire
+has a type for a file.
+
+*Carrying the file.* The Chat converter makes a neutral `{type: "file"}` part, which only
+`CodexAPIFormat` turns into `input_file`. A result's PDF follows in the user message where its images go,
+and a result with no text of its own says `[document returned; see following message]`. Gemini puts it
+beside the function response, as an image, and a result with no text reads `"OK"` there, as for an image.
+Step 2f runs after the note is written, so a failed result with only a PDF reads
+`[Tool error] [document omitted: …]`, or `[Tool error] The call failed and returned no text.` with the file
+after it. Pairing moves the block with its result.
+
+*Code mode* never sends a file. A PDF the connection would take is still in `claudeRequest` there, so
+`toolResultText` and `InputBuilder.user` write the note when they render it.
+
+*The debug log* prints an attachment of the last user message as its type (`{"type":"file"}`), without
+the name, the data or a URL.
 
 *Why on the Claude request.* Code mode builds its Responses `input` from `claudeRequest.messages` and
 never reads the converted messages, so a rule in the converters would not reach it. It also keeps

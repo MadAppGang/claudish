@@ -44,6 +44,13 @@ export const LOST_RESULT_NOTE = "[tool result omitted: its content has no readab
 const textBlock = (text: string) => ({ type: "text", text });
 const isEmptyText = (block: any) => block?.type === "text" && block.text === "";
 const isUrlImage = (block: any) => block?.type === "image" && block.source?.type === "url";
+/** A document whose bytes are a PDF, the only kind a converter sends as a file. */
+export const isPdf = (block: any): boolean =>
+  block?.type === "document" &&
+  block.source?.type === "base64" &&
+  block.source.media_type === "application/pdf" &&
+  typeof block.source.data === "string" &&
+  block.source.data !== "";
 
 /** The block types the converters read in a message, and inside a tool result. */
 const MESSAGE_BLOCKS = new Set([
@@ -67,17 +74,31 @@ function readableTextOf(block: any): string {
     .join("\n");
 }
 
+/** A document as text, or a PDF as it is where the connection takes files. Undefined when empty. */
+function sendableDocument(block: any, acceptsFiles: boolean): any {
+  if (block.source?.type === "text" && typeof block.source.data === "string") {
+    return block.source.data === "" ? undefined : textBlock(block.source.data);
+  }
+  return acceptsFiles && isPdf(block) ? block : textBlock(unacceptedInputNote("document"));
+}
+
+/** What decides the form of one request's content. */
+interface Rules {
+  policy: ClaudeContentPolicy;
+  acceptsFiles: boolean;
+}
+
 /** `blocks` as the wire can carry them; the type of each block it loses goes to `removed`. */
 function sendableBlocks(
   blocks: any[],
   known: ReadonlySet<string>,
-  policy: ClaudeContentPolicy,
+  rules: Rules,
   removed: string[]
 ): any[] {
   let changed = false;
   const out: any[] = [];
   for (const block of blocks) {
-    const sent = sendableBlock(block, known, policy, removed);
+    const sent = sendableBlock(block, known, rules, removed);
     if (sent !== block) changed = true;
     if (sent !== undefined) out.push(sent);
   }
@@ -87,16 +108,20 @@ function sendableBlocks(
 function sendableBlock(
   block: any,
   known: ReadonlySet<string>,
-  policy: ClaudeContentPolicy,
+  rules: Rules,
   removed: string[]
 ): any {
+  const { policy } = rules;
   if (isEmptyText(block)) return undefined;
   if (policy.image === "note" && block?.type === "image") {
     return textBlock(unacceptedInputNote("image"));
   }
   if (policy.image === "base64" && isUrlImage(block)) return textBlock(URL_IMAGE_NOTE);
   if (block?.type === "tool_result" && known.has("tool_result")) {
-    return sendableResult(block, policy, removed);
+    return sendableResult(block, rules, removed);
+  }
+  if (policy.unknown !== "keep" && block?.type === "document") {
+    return sendableDocument(block, rules.acceptsFiles);
   }
   if (policy.unknown === "keep" || known.has(block?.type)) return block;
   const text = readableTextOf(block);
@@ -112,11 +137,12 @@ function sendableBlock(
  * with no `content` field in Claude's own shape, as an empty array for a
  * converter.
  */
-function sendableResult(result: any, policy: ClaudeContentPolicy, removed: string[]): any {
+function sendableResult(result: any, rules: Rules, removed: string[]): any {
+  const { policy } = rules;
   const { content } = result;
   if (content !== undefined && !Array.isArray(content)) return result;
   const items = content ?? [];
-  const sent = sendableBlocks(items, RESULT_BLOCKS, policy, removed);
+  const sent = sendableBlocks(items, RESULT_BLOCKS, rules, removed);
   if (sent.length > 0) return sent === content ? result : { ...result, content: sent };
   if (!items.every(isEmptyText)) return { ...result, content: LOST_RESULT_NOTE };
   if (policy.unknown === "text") return sent === content ? result : { ...result, content: sent };
@@ -132,13 +158,16 @@ function sendableResult(result: any, policy: ClaudeContentPolicy, removed: strin
  * - Empty text is removed on every wire, and so is a message left with nothing.
  * - An unknown block becomes its readable text; one without any is removed.
  * - An image the wire cannot express becomes a note the model reads.
+ * - Outside Claude's own shape a text document becomes its text, a PDF stays
+ *   where the connection `acceptsFiles`, and any other document becomes a note.
  *
  * The same array is returned when nothing changes; the messages given are not
  * mutated.
  */
 export function sendableContent(
   messages: any[],
-  policy: ClaudeContentPolicy
+  policy: ClaudeContentPolicy,
+  acceptsFiles = false
 ): { messages: any[]; removed: string[] } {
   const removed: string[] = [];
   if (!Array.isArray(messages)) return { messages, removed };
@@ -146,7 +175,7 @@ export function sendableContent(
   const out: any[] = [];
   for (const message of messages) {
     const content = Array.isArray(message?.content)
-      ? sendableBlocks(message.content, MESSAGE_BLOCKS, policy, removed)
+      ? sendableBlocks(message.content, MESSAGE_BLOCKS, { policy, acceptsFiles }, removed)
       : message?.content;
     if (content === "" || (Array.isArray(content) && content.length === 0)) {
       changed = true;
