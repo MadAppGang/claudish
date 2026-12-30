@@ -49,7 +49,7 @@ type Message = { role: string; content: unknown };
 /** One conversation: each `send` is one request, answered by the next of `answers`. */
 function conversation(
   answers: (string | Response)[],
-  options: Pick<ComposedHandlerOptions, "connection" | "catalogCachePath"> = {}
+  options: Pick<ComposedHandlerOptions, "connection" | "catalogCachePath" | "modelParams"> = {}
 ) {
   const sent: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
@@ -296,6 +296,35 @@ describe("code mode: a classic request after a script", () => {
       nextInput(reply.content, origin).filter((item) => item.type === "reasoning");
     expect(reasoningFor(`openai-codex|${MODEL}`)).toHaveLength(1);
     expect(reasoningFor("openai-codex|gpt-6.1-luna")).toEqual([]);
+    clearReasoningCache();
+  }, 20_000);
+});
+
+describe("code mode: --model-params replaces the model", () => {
+  test("the script's encrypted reasoning belongs to the model that was sent, in both shapes", async () => {
+    clearReasoningCache();
+    const SENT_MODEL = "gpt-5.6-luna";
+    const reasoning = itemEvents(
+      readCapture("muse-wonder-full-1.0-commentary-then-call.sse"),
+      "reasoning"
+    );
+    const liteRefused = Response.json(
+      { error: { message: "Unsupported parameter: reasoning.context" } },
+      { status: 400 }
+    );
+    // The refused lite request is sent again in the classic shape.
+    const { sent, send } = conversation([liteRefused, sseBody(reasoning) + EXEC_TURN], {
+      modelParams: { model: SENT_MODEL },
+    });
+    const { reply } = await send([{ role: "user", content: "ask" }]);
+    expect(sent.map((body) => [body.model, body.reasoning?.context !== undefined])).toEqual([
+      [SENT_MODEL, true],
+      [SENT_MODEL, false],
+    ]);
+    const reasoningFor = (origin: string) =>
+      nextInput(reply.content, origin).filter((item) => item.type === "reasoning");
+    expect(reasoningFor(`openai-codex|${SENT_MODEL}`)).toHaveLength(1);
+    expect(reasoningFor(`openai-codex|${MODEL}`)).toEqual([]);
     clearReasoningCache();
   }, 20_000);
 });

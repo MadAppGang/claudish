@@ -37,6 +37,7 @@ import { collectSseMessage } from "./shared/collect-sse-message.js";
 import type { ModelHandler } from "./types.js";
 
 const MODEL = "muse-wonder-full-1.0";
+const OTHER_MODEL = "muse-spark-1.3";
 const MUSE_URL = "https://api.meta.ai/v1/responses";
 const realFetch = globalThis.fetch;
 const realCredential = credentials.get("meta-muse-code");
@@ -158,7 +159,7 @@ function local(): string {
 }
 
 /** The handler `muse@` gets: its catalog connection, transport and adapter. */
-function museHandler(model = MODEL): ModelHandler {
+function museHandler(model = MODEL, modelParams?: Record<string, unknown>): ModelHandler {
   const catalogCachePath = join(home, "catalog.json");
   writeAllModelsCache(structuredClone(museCatalog) as DiskCacheV3, catalogCachePath);
   const resolved = resolveConnection("meta-muse-code", model, catalogCachePath);
@@ -175,7 +176,7 @@ function museHandler(model = MODEL): ModelHandler {
       apiKey: "",
       port: 0,
       catalogCachePath,
-      sharedOpts: {},
+      sharedOpts: { modelParams },
     },
     "meta-muse-code",
     connection,
@@ -271,6 +272,37 @@ test("another model of the same provider gets the note without phase and no encr
   const items = modelItems(requests[1].body.input);
   expect(items.map((item) => item.type)).toEqual(["message", "function_call"]);
   expect(items.filter((item) => "phase" in item)).toEqual([]);
+});
+
+for (const [name, receiver, replayed] of [
+  ["goes back to a handler for the model that was sent", OTHER_MODEL, true],
+  ["does not go to a plain handler for the model that was replaced", MODEL, false],
+] as const) {
+  test(`with --model-params model=<other>, encrypted reasoning ${name}`, async () => {
+    answers = [muse, muse];
+    const replaced = museHandler(MODEL, { model: OTHER_MODEL });
+    const plain = museHandler(receiver);
+    open.push(replaced, plain);
+    const content = await send(replaced, firstMessages);
+    await send(plain, nextClaudeMessages(content));
+
+    expect(requests.map((r) => r.body.model)).toEqual([OTHER_MODEL, receiver]);
+    const { input } = requests[1].body;
+    expect(encryptedIn(input)).toEqual(replayed ? ["ENCRYPTED_REASONING_PLACEHOLDER"] : []);
+    expect(modelItems(input).filter((item) => "phase" in item)).toHaveLength(replayed ? 1 : 0);
+    expectEveryCallAnswered(input);
+  });
+}
+
+test("a --model-params model that is no name leaves the selected model as the origin", async () => {
+  answers = [muse, muse];
+  const unnamed = museHandler(MODEL, { model: "" });
+  const plain = museHandler();
+  open.push(unnamed, plain);
+  const content = await send(unnamed, firstMessages);
+  await send(plain, nextClaudeMessages(content));
+
+  expect(encryptedIn(requests[1].body.input)).toEqual(["ENCRYPTED_REASONING_PLACEHOLDER"]);
 });
 
 test("a fallback to another host sends it the note and the call, but no phase and no encrypted reasoning", async () => {

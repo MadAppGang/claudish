@@ -1260,7 +1260,8 @@ On a classic Responses request, the reasoning items and assistant notes that cam
 call are sent back before that call in the provider's own order. A note keeps its `phase` when the
 provider gave one; a note without one gets no `phase` key. The items are held in memory under the
 tool call id Claude Code uses, at most 500 calls, and are gone after a restart. Each record names
-its origin, the provider name and the wire model id, and only a request to the same origin uses it,
+its origin, the provider name and the wire model id (the `model` that `--model-params` sets, when it
+sets one: that is the model sent), and only a request to the same origin uses it,
 so `phase` never reaches a model that did not send it. The records are used only when their notes,
 joined with one space, are exactly the text Claude Code sent back. A note is tied to the call that
 starts after the note has finished. In every other case the body has the older shape: the whole

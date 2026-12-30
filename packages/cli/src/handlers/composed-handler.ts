@@ -571,7 +571,13 @@ export class ComposedHandler implements ModelHandler {
     this.bareModelName = modelName;
     this.options = options;
     this.explicitAdapter = options.adapter;
-    this.replayOrigin = `${provider.name}|${options.connection?.externalModelId ?? modelName}`;
+    // `--model-params` is merged over every body built here, so its `model` is the one sent.
+    const replacedModel = options.modelParams?.model;
+    const sentModel =
+      typeof replacedModel === "string" && replacedModel !== ""
+        ? replacedModel
+        : (options.connection?.externalModelId ?? modelName);
+    this.replayOrigin = `${provider.name}|${sentModel}`;
     if (this.explicitAdapter instanceof CodexAPIFormat) {
       this.explicitAdapter.replayOrigin = this.replayOrigin;
     }
