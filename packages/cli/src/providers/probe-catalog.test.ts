@@ -217,18 +217,13 @@ describe("fetchProbeModels", () => {
   test("keys shared and lookup-only routes under every catalog read name", () => {
     const home = mkdtempSync(join(tmpdir(), "claudish-stage8-probe-"));
     const probeModuleUrl = new URL("./probe-catalog.ts", import.meta.url).href;
-    const candidatesModuleUrl = new URL("./route-candidates.ts", import.meta.url).href;
     const script = `
       const { fetchProbeModels, writeProbeModelsCache } = await import(${JSON.stringify(probeModuleUrl)});
-      const { routeOwnership } = await import(${JSON.stringify(candidatesModuleUrl)});
       globalThis.fetch = async () => new Response(${JSON.stringify(STAGE8_PROBE_MODELS_BODY)}, { status: 200 });
       const outcome = await fetchProbeModels("http://stage8.invalid", 1000);
       if (outcome.kind !== "ok") throw new Error(JSON.stringify(outcome));
       writeProbeModelsCache(outcome.data);
-      process.stdout.write(JSON.stringify({
-        providers: outcome.data.providers,
-        glmOwnership: routeOwnership("glm"),
-      }));
+      process.stdout.write(JSON.stringify({ providers: outcome.data.providers }));
     `;
 
     try {
@@ -253,7 +248,6 @@ describe("fetchProbeModels", () => {
           moonshotai: "kimi-stage8",
           anthropic: "claude-opus-stage8",
         },
-        glmOwnership: "backend-owned",
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

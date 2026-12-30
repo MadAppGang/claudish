@@ -170,6 +170,15 @@ export const ROUTING_SETUPS: Setup[] = [
     rb: "RB-10 RB-19",
   },
   {
+    id: "S1-unmapped",
+    model: "qwen3.8-max",
+    credentials: ["openrouter"],
+    C: no("no-credential", "catalog-denies"),
+    B: no("catalog-unreadable", "catalog-unreadable"),
+    disabled: no("catalog-unreadable", "catalog-unreadable"),
+    rb: "RB-11 RB-14 RB-20",
+  },
+  {
     id: "S1b",
     model: "kimi-k3",
     credentials: ["openrouter"],

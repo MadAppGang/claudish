@@ -77,7 +77,19 @@
       "modelId": "plan-less",
       "aliases": [],
       "subscriptionPlanIds": [],
-      "aggregators": []
+      "aggregators": [
+        {
+          "sourceProviderId": "moonshotai",
+          "sourceCollectorId": "stage5-test",
+          "routeStatus": "mapped",
+          "route": {
+            "routeId": "moonshotai",
+            "routeProfileId": "kimi-code-subscription"
+          },
+          "externalModelId": "plan-less",
+          "confidence": "api_official"
+        }
+      ]
     },
     {
       "modelId": "glm-5.2",

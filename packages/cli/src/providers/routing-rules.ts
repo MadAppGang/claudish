@@ -874,7 +874,11 @@ export type RouteNetwork = AvailabilityNetwork;
 function explanationCatalogSource(
   cachePath: string | undefined
 ): Pick<RouteExplanation, "catalogSource"> {
-  const origin = cachePath ? (readAllModelsCache(cachePath) ? "disk" : "none") : catalogOrigin();
+  if (cachePath) {
+    const cache = readAllModelsCache(cachePath);
+    return cache ? { catalogSource: cache.origin ?? "disk" } : {};
+  }
+  const origin = catalogOrigin();
   return origin === "none" ? {} : { catalogSource: origin };
 }
 
@@ -1592,7 +1596,8 @@ async function explainBareNameWithin(
     explanation,
     remaining,
     network,
-    explanation.source === "catalog" ? deadline : undefined
+    explanation.source === "catalog" ? deadline : undefined,
+    cachePath
   );
   return explanation;
 }
@@ -1770,9 +1775,18 @@ async function applyCandidateFilters(
   explanation: RouteExplanation,
   candidates: ExplainedCandidate[],
   network: RouteNetwork = "await",
-  deadline?: Promise<"deadline">
+  deadline?: Promise<"deadline">,
+  cachePath?: string
 ): Promise<void> {
   const model = explanation.routedModel;
+  // No `or@<model>` line when the catalog denies OpenRouter the model: nobody
+  // published that hop. A matched user rule keeps it, as in `emptyChainHint`.
+  const hintFor = (providers: string[]) =>
+    buildCredentialHint(model, providers, {
+      suggestOpenRouter:
+        explanation.source === "user-rule" ||
+        !catalogDeniesProvider("openrouter", model, cachePath),
+    }) ?? undefined;
   const credentialed: ExplainedCandidate[] = [];
   const skipped: string[] = [];
   const skippedFailed: string[] = [];
@@ -1837,7 +1851,7 @@ async function applyCandidateFilters(
         skipped.length > 0
           ? `No credentialed providers in chain for "${model}" (tried: ${skipped.map(modelSpecForMessage).join(", ")}).`
           : `No providers available for "${model}".`,
-      hint: buildCredentialHint(model, skipped) ?? undefined,
+      hint: hintFor(skipped),
     };
     return;
   }
@@ -1884,7 +1898,7 @@ async function applyCandidateFilters(
       kind: "no-route",
       cause: "not-served",
       reason: `No provider serves "${model}" (checked: ${notServing.join(", ")}).`,
-      hint: buildCredentialHint(model, notServing) ?? undefined,
+      hint: hintFor(notServing),
     };
     return;
   }

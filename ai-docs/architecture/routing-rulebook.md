@@ -144,8 +144,21 @@ With a disk catalog, the fallback is appended last unless disabled, already a ke
 denied by `catalogDeniesProvider`. A disk catalog that lacks the name (`catalog: "absent"`) still
 appends it, with the name resolved by RB-4.
 
-- **Scope:** `providers/routing-rules.ts`, `providers/route-candidates.ts` (`catalogDeniesProvider`).
-- **Check:** `providers/routing-rules.test.ts`, S1 column C.
+Only a backend-owned route can be denied. `routeOwnership` reads ownership from the disk cloud
+models catalog, never from `probe-models.json`. Only plans with `routeStatus: "supported"` count.
+The first line that holds decides:
+
+1. No disk catalog, or a user `customEndpoints` entry (RB-15): unknown.
+2. A plan on the route has `modelDiscovery: "client"` or `"hybrid"`: account-selected.
+3. A plan on the route states no `modelDiscovery`: unknown.
+4. A subscription provider has no plan on its route: unknown.
+5. Any catalog entry has a mapped connection on the route: backend-owned.
+6. Otherwise: unknown.
+
+Unknown and account-selected deny nothing.
+
+- **Scope:** `providers/routing-rules.ts`, `providers/route-candidates.ts` (`catalogDeniesProvider`, `routeOwnership`), `providers/catalog-client.ts` (the snapshot's `plans`).
+- **Check:** `providers/routing-rules.test.ts`, `providers/route-candidates.test.ts` (the two "route ownership" groups), `providers/catalog-client.test.ts` ("subscription plans in the catalog snapshot"), S1 column C, S1-unmapped.
 
 ## Filters
 
@@ -181,7 +194,8 @@ nobody published offline. With a disk catalog lacking the name, RB-11 applies.
 A user `customEndpoints` entry (no route binding) reaches a chain only by user rule, explicit spec
 or `defaultProvider`. The catalog never denies it and RB-4's gateway lookup never applies to it.
 Predefined endpoints with a route binding (`together`, `fireworks`) are catalog providers and follow
-RB-5.
+RB-5 and RB-11. A user entry that takes one of those names is still a user endpoint: its route
+ownership is unknown.
 
 - **Scope:** `providers/routing-rules.ts`, `providers/route-candidates.ts`, `providers/catalog-route-bindings.ts`.
 - **Check:** S4.

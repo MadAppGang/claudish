@@ -1637,6 +1637,37 @@ describe("route() model-availability filtering", () => {
     globalThis.fetch = realFetch;
   });
 
+  test("omits the OpenRouter suggestion when no provider serves a name the catalog denies OpenRouter", async () => {
+    registerModelsCatalog("models-catalog-only", "another-model");
+    allowCredentials("models-catalog-only");
+    const catalog = JSON.parse(readFileSync(cachePath, "utf8")) as DiskCacheV3;
+    catalog.entries.push({
+      modelId: "openrouter-served",
+      aliases: [],
+      aggregators: [
+        {
+          sourceProviderId: "openrouter",
+          sourceCollectorId: "test",
+          confidence: "aggregator_reported",
+          routeStatus: "mapped",
+          route: catalogRouteForProvider("openrouter"),
+          externalModelId: "vendor/openrouter-served",
+        },
+      ],
+    });
+    writeFileSync(cachePath, JSON.stringify(catalog), "utf8");
+    const plan = await route(
+      AVAILABILITY_MODEL,
+      {},
+      { provider: "models-catalog-only", source: "config-file", legacyAutoPromoted: false },
+      cachePath
+    );
+    expect(plan).toEqual({
+      kind: "no-route",
+      reason: `No provider serves "${AVAILABILITY_MODEL}" (checked: models-catalog-only).`,
+    });
+  });
+
   test("removes not-served candidates and preserves the surviving order", async () => {
     const denied = "availability-denied";
     registerModelsCatalog(denied, "some-other-model");
@@ -1927,24 +1958,27 @@ describe("route() no-route plan characterization", () => {
     }
   });
 
-  test("omits the OpenRouter suggestion when the probe map says OpenRouter is backend-owned", () => {
+  test("omits the OpenRouter suggestion when the catalog maps OpenRouter for other models only", () => {
     const model = "catalog-denies-openrouter";
     const fixture = makeTempCatalog({ modelId: model });
+    const catalog = JSON.parse(readFileSync(fixture.path, "utf8")) as DiskCacheV3;
+    catalog.entries.push({
+      modelId: "openrouter-served",
+      aliases: [],
+      aggregators: [
+        {
+          sourceProviderId: "openrouter",
+          sourceCollectorId: "test",
+          confidence: "aggregator_reported",
+          routeStatus: "mapped",
+          route: catalogRouteForProvider("openrouter"),
+          externalModelId: "vendor/openrouter-served",
+        },
+      ],
+    });
+    writeFileSync(fixture.path, JSON.stringify(catalog), "utf8");
     const home = mkdtempSync(join(tmpdir(), "claudish-openrouter-owned-route-"));
     try {
-      const configDir = join(home, ".claudish");
-      mkdirSync(configDir, { recursive: true });
-      writeFileSync(
-        join(configDir, "probe-models.json"),
-        JSON.stringify({
-          version: 3,
-          generationId: "stage5-test-generation",
-          generatedAt: "2026-09-24T00:00:00.000Z",
-          providers: { openrouter: "probe-model" },
-          unavailable: {},
-        }),
-        "utf8"
-      );
       const routingModuleUrl = new URL("./routing-rules.ts", import.meta.url).href;
       const script = `
         const { route } = await import(${JSON.stringify(routingModuleUrl)});
@@ -1978,7 +2012,7 @@ describe("route() no-route plan characterization", () => {
     }
   });
 
-  test("keeps the OpenRouter suggestion when no probe map says who owns the route", () => {
+  test("keeps the OpenRouter suggestion when the catalog publishes no OpenRouter connection at all", () => {
     const model = "catalog-denies-openrouter";
     const fixture = makeTempCatalog({ modelId: model });
     const home = mkdtempSync(join(tmpdir(), "claudish-openrouter-unknown-route-"));
@@ -2035,6 +2069,50 @@ describe("route() no-route plan characterization", () => {
           'No credentials found for "no-credential-model". Options:\n' +
           "  Set:  export OPENAI_API_KEY=your-key  (for openai)\n" +
           "  Set:  export OPENROUTER_API_KEY=your-key  (for openrouter)",
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test("omits the OpenRouter suggestion for a bare name the catalog denies OpenRouter, not for a user rule", async () => {
+    const mapped = (provider: string, modelId: string): SlimModelEntry => ({
+      modelId,
+      aliases: [],
+      aggregators: [
+        {
+          sourceProviderId: provider,
+          sourceCollectorId: "test",
+          confidence: "api_official",
+          routeStatus: "mapped",
+          route: catalogRouteForProvider(provider),
+          externalModelId: modelId,
+        },
+      ],
+    });
+    const model = "qwen3.8-max";
+    const fixture = makeTempCatalog({ modelId: "catalog-marker" });
+    const catalog = JSON.parse(readFileSync(fixture.path, "utf8")) as DiskCacheV3;
+    catalog.entries = [mapped("qwen-payg", model), mapped("openrouter", "openrouter-served")];
+    writeFileSync(fixture.path, JSON.stringify(catalog), "utf8");
+    const openRouter = {
+      provider: "openrouter",
+      source: "config-file",
+      legacyAutoPromoted: false,
+    } as const;
+    const credentialLines =
+      `No credentials found for "${model}". Options:\n` +
+      "  Set:  export DASHSCOPE_API_KEY=your-key  (for qwen-payg)";
+    try {
+      expect(await route(model, {}, openRouter, fixture.path)).toMatchObject({
+        kind: "no-route",
+        hint: credentialLines,
+      });
+      expect(
+        await route(model, { [model]: ["qwen-payg"] }, openRouter, fixture.path)
+      ).toMatchObject({
+        kind: "no-route",
+        hint: `${credentialLines}\n  Use:  claudish --model or@${model}  (route via OpenRouter)`,
       });
     } finally {
       fixture.cleanup();
@@ -2351,17 +2429,6 @@ function stage5SandboxResult(): Stage5SandboxResult {
   writeFileSync(
     join(projectDir, ".claudish.json"),
     JSON.stringify({ routing: { "glm-5*": ["sandbox-ep"], "x*y*z": ["glm"] } }),
-    "utf8"
-  );
-  writeFileSync(
-    join(configDir, "probe-models.json"),
-    JSON.stringify({
-      version: 3,
-      generationId: "stage5-test-generation",
-      generatedAt: "2026-09-24T00:00:00.000Z",
-      providers: { openrouter: "probe-model", openai: "probe-model" },
-      unavailable: {},
-    }),
     "utf8"
   );
 
@@ -3159,7 +3226,13 @@ describe("explainRoute", () => {
   });
 
   test("keeps membership exclusion on the fallback position", async () => {
+    // The catalog maps "plan-less" on the plan's route, and the plan does not include it.
     expect(stage5SandboxResult().membershipFallback).toEqual([
+      {
+        provider: "kimi-coding",
+        position: "candidate",
+        outcome: "excluded-by-membership",
+      },
       {
         provider: "kimi-coding",
         position: "fallback",

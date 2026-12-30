@@ -79,7 +79,11 @@
 
 import { resolveSubscriptionRouting } from "../adapters/model-catalog.js";
 import type { AggregatorEntry } from "../model-loader.js";
-import { type SlimModelEntry, readAllModelsCache } from "./all-models-cache.js";
+import {
+  type CachedSubscriptionPlan,
+  type SlimModelEntry,
+  readAllModelsCache,
+} from "./all-models-cache.js";
 import {
   antigravityServedSetOfList,
   resolveAntigravityServedModel,
@@ -104,10 +108,10 @@ import {
 } from "./connection-price.js";
 import { allConnections, isOptInWireId } from "./content-use.js";
 import type { AccountModelsListSnapshot } from "./dynamic-models-catalog.js";
+import { isCustomEndpointKeyEnvVar } from "./endpoint-key-env.js";
 import type { DiscoveredModel } from "./model-discovery.js";
 import { implicitEffortWireId } from "./model-id-effort.js";
 import { expandSelection } from "./model-resolvers/registry.js";
-import { readProbeModelsCache } from "./probe-catalog.js";
 import { type RouteTier, getAllProviders, getProviderByName } from "./provider-definitions.js";
 import { isChatModelEntry } from "./transport/probe-discovery.js";
 
@@ -191,13 +195,16 @@ export interface CandidateGathering {
 /** The catalog one routing decision reads: `cachePath`'s file, else the default path's. */
 function catalogSourceFor(cachePath: string | undefined): {
   entries: SlimModelEntry[] | null;
+  plans: CachedSubscriptionPlan[];
   origin: CandidateGathering["catalogOrigin"];
 } {
   if (cachePath) {
     const cache = readAllModelsCache(cachePath);
-    return cache ? { entries: cache.entries, origin: "disk" } : { entries: null, origin: "none" };
+    return cache
+      ? { entries: cache.entries, plans: cache.plans, origin: cache.origin ?? "disk" }
+      : { entries: null, plans: [], origin: "none" };
   }
-  return getCatalogSnapshot() ?? { entries: null, origin: "none" };
+  return getCatalogSnapshot() ?? { entries: null, plans: [], origin: "none" };
 }
 
 /**
@@ -472,9 +479,8 @@ function catalogConnects(entry: SlimModelEntry, provider: string): boolean {
  * vendor, for a catalog chat model the catalog publishes no connection of it for.
  *
  * A dynamic subscription's ACCOUNT selects what it serves (`antigravity`,
- * `grok-subscription`, `devin` and `sakana-subscription` sit in the probe map as
- * `client_model_selection_required`), so the catalog publishes few or no
- * connections for it. Without this source a flat-rate plan would be invisible to
+ * `grok-subscription`, `devin`, `sakana-subscription`), so the catalog may publish
+ * few or no connections for it. Without this source a flat-rate plan would be invisible to
  * every gathered chain for its own vendor's models, and the request would land on
  * the metered hop: the one ordering error that costs money.
  *
@@ -730,11 +736,10 @@ export function gatherRouteCandidates(
  * Does the CATALOG deny that `provider` carries `model`?
  *
  * Only ever true for a BACKEND-OWNED route, and the catalog draws that line
- * itself. A route the probe map marks `client_model_selection_required` is
- * ACCOUNT-SELECTED: the backend cannot enumerate what a seat was given, so
- * absence from a model's connections proves nothing about it. Every other
- * probed route publishes its complete connection list, so for those, absence IS
- * denial.
+ * itself ({@link routeOwnership}). A route whose plan has client or hybrid model
+ * discovery is ACCOUNT-SELECTED: the backend cannot enumerate what a seat was given, so
+ * absence from a model's connections proves nothing about it. A backend-owned
+ * route publishes its connection list, so there absence IS denial.
  *
  * Deliberately three-valued in effect, collapsed to a boolean that is false
  * whenever anything is unknown:
@@ -742,11 +747,10 @@ export function gatherRouteCandidates(
  *   - no catalog entry for the model → no denial (the id may simply be newer
  *     than this machine's catalog);
  *   - the provider has no catalog route binding at all (a local transport, a
- *     custom endpoint, a bundled row) → the catalog never speaks about it, so
+ *     custom endpoint, most bundled rows) → the catalog never speaks about it, so
  *     its silence says nothing;
- *   - no probe map cached → route ownership is unknown, so nothing is denied.
- *     The cost is one hop that may 404, which is exactly today's behaviour;
- *     the alternative is dropping a real route on missing evidence;
+ *   - route ownership is unknown → nothing is denied. The cost is one hop that
+ *     may 404; the alternative is dropping a real route on missing evidence;
  *   - the bundled recommended list answered → its connections are trimmed to the
  *     vendor's own, so absence from them proves nothing.
  *
@@ -764,7 +768,7 @@ export function catalogDeniesProvider(
   cachePath?: string
 ): boolean {
   if (!catalogRouteForProvider(provider)) return false;
-  if (routeOwnership(provider) !== "backend-owned") return false;
+  if (routeOwnership(provider, cachePath) !== "backend-owned") return false;
 
   const { entries, origin } = catalogSourceFor(cachePath);
   if (!entries || origin === "bundled") return false;
@@ -840,19 +844,53 @@ export function isUnvouchedOptInWireId(
 export type RouteOwnership = "backend-owned" | "account-selected" | "unknown";
 
 /**
- * Read route ownership out of the probe map — the backend's own statement.
+ * Read route ownership out of the disk cloud models catalog: its plans'
+ * `modelDiscovery` and its mapped connections, both of one generation.
  *
- * `tier === "dynamic-subscription"` is claudish's local transcription of the
- * same fact and the two agree on all four providers today, but the probe map is
- * the source and is what this asks, so a backend that reclassifies a route moves
- * claudish without an edit here.
+ * `backend-owned` needs a mapped connection on the route: the catalog then
+ * publishes that route's connections, so a model without one is not on it.
+ *
+ * `account-selected` needs a client or hybrid plan. A hybrid plan publishes some
+ * models, and its account may serve others the catalog does not list.
+ *
+ * Only a plan whose route status is `supported` counts. Any other plan may carry
+ * no route, or a null one, and says nothing about a route claudish calls.
+ *
+ * `unknown` whenever the catalog cannot speak for the route:
+ *
+ *   - no catalog, or the bundled recommended list;
+ *   - a user `customEndpoints` entry, which may share the name, and so the route
+ *     binding, of a bundled endpoint but calls the user's own URL. Its primary key
+ *     variable is always the synthesized one; a bundled row has the vendor's own;
+ *   - a supported plan that does not state its `modelDiscovery`;
+ *   - a subscription with no supported plan in the catalog: without the plan, nothing says
+ *     whether the account chooses its models.
  */
-export function routeOwnership(provider: string): RouteOwnership {
-  const probe = readProbeModelsCache();
-  if (!probe) return "unknown";
-  if (probe.unavailable[provider] === "client_model_selection_required") {
-    return "account-selected";
-  }
-  if (provider in probe.providers || provider in probe.unavailable) return "backend-owned";
-  return "unknown";
+export function routeOwnership(provider: string, cachePath?: string): RouteOwnership {
+  const { entries, plans, origin } = catalogSourceFor(cachePath);
+  if (!entries || origin !== "disk") return "unknown";
+
+  const definition = getProviderByName(provider);
+  if (definition && isCustomEndpointKeyEnvVar(definition.apiKeyEnvVar)) return "unknown";
+
+  const routePlans = plans.filter(
+    (plan) => plan.routeStatus === "supported" && catalogRouteMatchesProvider(plan.route, provider)
+  );
+  const accountSelects = routePlans.some(
+    (plan) => plan.modelDiscovery === "client" || plan.modelDiscovery === "hybrid"
+  );
+  if (accountSelects) return "account-selected";
+  if (routePlans.some((plan) => plan.modelDiscovery === undefined)) return "unknown";
+  const isSubscription =
+    definition?.tier === "subscription" || definition?.tier === "dynamic-subscription";
+  if (isSubscription && routePlans.length === 0) return "unknown";
+
+  const publishesRoute = entries.some((entry) =>
+    (entry.aggregators ?? []).some(
+      (connection) =>
+        connection.routeStatus === "mapped" &&
+        catalogRouteMatchesProvider(connection.route, provider)
+    )
+  );
+  return publishesRoute ? "backend-owned" : "unknown";
 }

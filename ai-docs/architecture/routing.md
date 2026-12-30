@@ -321,9 +321,10 @@ name with no catalog entry and no account-listed candidate returns a no-route na
 published to a metered gateway, and a RENAMED id looks identical.
 
 **A dynamic subscription is invisible to the catalog, so its candidates come from its vendor
-and its account.** `antigravity`, `grok-subscription`, `sakana-subscription` and `devin` sit in
-the probe map as `client_model_selection_required`. The catalog publishes few or no
-connections for them, because the ACCOUNT decides what the seat serves. Two sources in
+and its account.** `antigravity`, `grok-subscription`, `sakana-subscription` and `devin` are
+such subscriptions. The catalog publishes few or no connections for them, because the ACCOUNT
+decides what the seat serves. To know that a route is account-selected, routing reads the
+`modelDiscovery` of the route's plan (`routeOwnership`), not the probe map. Two sources in
 `route-candidates.ts` add their candidates after the catalog's connections, and neither matches
 a model name against a pattern:
 
@@ -553,12 +554,38 @@ whole chain is credential-filtered. Explicit `provider@model` specs are unaffect
 | `""` (explicit empty string), from the flag, the env var or the config file | none |
 | a matching user rule, e.g. `routing["*"] = []` | none — the rule is verbatim |
 
-**It is not appended when the catalog positively denies it.** The catalog draws the line itself:
-a route the probe map marks `client_model_selection_required` is ACCOUNT-selected, so absence
-from a model's connections proves nothing; every other probed route is BACKEND-owned and
-publishes its complete connection list, so for those absence IS denial. When the fallback
-provider is backend-owned and the model has a catalog entry with no mapped connection to it, the
-append is skipped (`catalogDeniesProvider`). Measured on generation
+**It is not appended when the catalog positively denies it.** The catalog draws the line itself,
+in `routeOwnership`. It reads the disk cloud models catalog only: the plans' `modelDiscovery` and
+the mapped connections. It never reads `probe-models.json`. Only the config TUI's Test All writes
+that file, so a decision based on it differed between two machines with the same catalog.
+
+- **Account-selected:** a plan on the route has `modelDiscovery: "client"` or `"hybrid"`. The account
+  decides what the seat serves, so absence from a model's connections proves nothing.
+- **Backend-owned:** at least one catalog entry has a mapped connection on the route. The catalog
+  publishes the route's connections, so absence is denial.
+- **Unknown:** everything else. Unknown denies nothing.
+
+Only a plan with `routeStatus: "supported"` counts. Any other plan may have a null route, and it
+changes no answer. The bundled recommended list also gives unknown, whether it is read through the
+default path or through that same path passed explicitly.
+
+Three cases need a rule of their own:
+
+- **A `hybrid` plan is account-selected** (`openai-codex`, `kimi-coding`, `minimax-coding`), even
+  though the catalog maps some models on its route. The account can serve models the catalog does not
+  list. The account's list does not always add a candidate for them: claudish keeps no such list for
+  `openai-codex`. With `defaultProvider: "openai-codex"`, the fallback hop is then the only way to
+  reach such a model.
+- **A subscription with no supported plan in the catalog is unknown.** Only the plan says whether the account
+  chooses the models. Devin has mapped connections too, so if its plan row were missing, the
+  connections alone would make it backend-owned and deny models the account serves. A plan that
+  states no `modelDiscovery` is unknown for the same reason.
+- **A user `customEndpoints` entry is unknown**, even when it takes the name of a bundled endpoint
+  with a route binding (`together`, `fireworks`). It calls the user's own URL, and the catalog
+  says nothing about that.
+
+When the fallback provider is backend-owned and the model has a catalog entry with no mapped
+connection to it, the append is skipped (`catalogDeniesProvider`). Measured on generation
 `g-20260921062451697-f490edba`: only 492 of 1,123 models have an OpenRouter connection, so the
 deleted `"*": ["openrouter"]` catch-all was sending 417 chat models to a hop the catalog never
 mapped — `qwen3.8-max` among them, which has four mapped connections and no OpenRouter.

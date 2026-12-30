@@ -7,14 +7,20 @@
  */
 // REQ-101: Test fallbacks carry their source without consulting machine configuration.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentials } from "../auth/credentials/authority.js";
-import { type DiskCacheV3, type SlimModelEntry, writeAllModelsCache } from "./all-models-cache.js";
+import {
+  type CachedSubscriptionPlan,
+  type DiskCacheV3,
+  type SlimModelEntry,
+  writeAllModelsCache,
+} from "./all-models-cache.js";
 import { _resetCatalogClient, _setCatalogEntriesForTest } from "./catalog-client.js";
 import { catalogRouteForProvider, routingProvidersForRoute } from "./catalog-route-bindings.js";
 import type { AccountModelsListSnapshot } from "./dynamic-models-catalog.js";
+import { ensureEndpointsRegistered } from "./endpoint-registration.js";
 import type { DiscoveredModel } from "./model-discovery.js";
 import {
   getModelDiscoveryFetcher,
@@ -25,13 +31,21 @@ import "./model-discovery-builtins.js";
 import {
   type CandidateGathering,
   type RouteCandidate,
+  type RouteOwnership,
   catalogDeniesProvider,
   compareRouteCandidates,
   gatherRouteCandidates,
   nativeProviderForVendor,
   routeOwnership,
 } from "./route-candidates.js";
-import { buildCatalogChain, route } from "./routing-rules.js";
+import { buildCatalogChain, explainRoute, route } from "./routing-rules.js";
+import {
+  clearRuntimeRegistry,
+  getRuntimeProfiles,
+  getRuntimeProviders,
+  registerRuntimeProfile,
+  registerRuntimeProvider,
+} from "./runtime-providers.js";
 import { catalogEntry, connection, effortMap } from "./test-helpers/model-id-effort.js";
 
 const GENERATION = "g-20260921062451697-f490edba";
@@ -896,22 +910,54 @@ describe("fallback placement and no-catalog behavior", () => {
     ).toEqual([]);
   });
 
-  test.skipIf(routeOwnership("openrouter") !== "backend-owned")(
-    "does not append a backend-owned gateway the cloud models catalog positively denies",
-    () => {
-      // The probe ownership cache and qwen3.8-max row are both generation
-      // g-20260921062451697-f490edba. The branch cannot be isolated from the
-      // default probe-cache path because production exposes no injection seam.
-      expect(catalogDeniesProvider("openrouter", "qwen3.8-max", cachePath)).toBe(true);
-      expect(
-        buildCatalogChain(
-          "qwen3.8-max",
-          { provider: "openrouter", source: "config-file", legacyAutoPromoted: false },
-          cachePath
-        ).routes.map(({ provider }) => provider)
-      ).not.toContain("openrouter");
+  test("does not append a backend-owned gateway the cloud models catalog positively denies", () => {
+    expect(
+      buildCatalogChain(
+        "qwen3.8-max",
+        { provider: "openrouter", source: "config-file", legacyAutoPromoted: false },
+        cachePath
+      ).routes.map(({ provider }) => provider)
+    ).not.toContain("openrouter");
+    expect(catalogDeniesProvider("openrouter", "qwen3.8-max", cachePath)).toBe(true);
+  });
+
+  test("reports the withheld fallback as denied by the catalog", async () => {
+    const originalIsAvailable = credentials.isAvailable;
+    const originalDescribeReadiness = credentials.describeReadiness;
+    try {
+      credentials.isAvailable = async (provider: string) => provider === "openrouter";
+      credentials.describeReadiness = async (provider: string) => ({
+        readiness: provider === "openrouter" ? "present" : "absent",
+      });
+      const explanation = await explainRoute("qwen3.8-max", {
+        rules: {},
+        defaultProvider: {
+          provider: "openrouter",
+          source: "config-file",
+          legacyAutoPromoted: false,
+        },
+        cachePath,
+        network: "background",
+      });
+      expect(explanation.fallbackWithheld).toBe("catalog-denies");
+      expect(explanation.candidates.map(({ provider }) => provider)).not.toContain("openrouter");
+    } finally {
+      credentials.isAvailable = originalIsAvailable;
+      credentials.describeReadiness = originalDescribeReadiness;
     }
-  );
+  });
+
+  test("keeps the gateway hop with its published wire id when the catalog maps the model", () => {
+    const chain = buildCatalogChain(
+      "kimi-k3",
+      { provider: "openrouter", source: "config-file", legacyAutoPromoted: false },
+      cachePath
+    );
+    expect(chain.routes.filter(({ provider }) => provider === "openrouter")).toEqual([
+      expect.objectContaining({ provider: "openrouter", modelSpec: "moonshotai/kimi-k3" }),
+    ]);
+    expect(catalogDeniesProvider("openrouter", "kimi-k3", cachePath)).toBe(false);
+  });
 
   test("a matching empty user rule suppresses every fallback", async () => {
     const originalIsAvailable = credentials.isAvailable;
@@ -963,4 +1009,457 @@ describe("fallback placement and no-catalog behavior", () => {
       _resetCatalogClient();
     }
   });
+});
+
+describe("route ownership from the cloud models catalog", () => {
+  const casePath = join(tempDir, "ownership-catalog.json");
+  afterEach(_resetCatalogClient);
+
+  function mappedOn(provider: string, modelId = "ownership-served"): SlimModelEntry {
+    return {
+      modelId,
+      aliases: [],
+      aggregators: [
+        {
+          sourceProviderId: provider,
+          sourceCollectorId: "test-data",
+          confidence: "api_official",
+          routeStatus: "mapped",
+          route: catalogRouteForProvider(provider),
+          externalModelId: modelId,
+        },
+      ],
+    };
+  }
+
+  function planOn(
+    provider: string,
+    modelDiscovery?: CachedSubscriptionPlan["modelDiscovery"]
+  ): CachedSubscriptionPlan {
+    return {
+      id: `${provider}-${modelDiscovery ?? "undeclared"}-plan`,
+      routeStatus: "supported",
+      route: catalogRouteForProvider(provider),
+      ...(modelDiscovery ? { modelDiscovery } : {}),
+    };
+  }
+
+  // As the backend sends it: the cache validator checks the route of a supported plan only.
+  const nullRoutePlan = {
+    id: "unsupported-plan",
+    modelDiscovery: "client",
+    routeStatus: "unsupported",
+    route: null,
+  } as unknown as CachedSubscriptionPlan;
+
+  const unmappedRow: SlimModelEntry = {
+    modelId: "ownership-unmapped",
+    aliases: [],
+    aggregators: [
+      {
+        sourceProviderId: "openrouter",
+        sourceCollectorId: "test-data",
+        confidence: "api_official",
+        routeStatus: "unknown",
+        route: catalogRouteForProvider("openrouter"),
+      },
+    ],
+  };
+
+  const cases: Array<{
+    name: string;
+    provider: string;
+    entries: SlimModelEntry[];
+    plans?: CachedSubscriptionPlan[];
+    expected: RouteOwnership;
+  }> = [
+    {
+      name: "a mapped connection on any entry",
+      provider: "openrouter",
+      entries: [mappedOn("openai", "first"), mappedOn("openrouter", "second")],
+      expected: "backend-owned",
+    },
+    {
+      name: "glm through the route it shares with z-ai",
+      provider: "glm",
+      entries: [mappedOn("z-ai")],
+      expected: "backend-owned",
+    },
+    {
+      name: "no connection on the route",
+      provider: "openrouter",
+      entries: [mappedOn("openai")],
+      expected: "unknown",
+    },
+    {
+      name: "only a connection that is not mapped",
+      provider: "openrouter",
+      entries: [unmappedRow],
+      expected: "unknown",
+    },
+    {
+      name: "a provider with no route binding",
+      provider: "mylab",
+      entries: [mappedOn("openrouter")],
+      expected: "unknown",
+    },
+    {
+      name: "a client plan",
+      provider: "devin",
+      entries: [mappedOn("devin")],
+      plans: [planOn("devin", "client")],
+      expected: "account-selected",
+    },
+    {
+      name: "a client plan with no mapped connection",
+      provider: "devin",
+      entries: [mappedOn("openai")],
+      plans: [planOn("devin", "client")],
+      expected: "account-selected",
+    },
+    {
+      name: "one client plan among several on the route",
+      provider: "kimi-coding",
+      entries: [mappedOn("kimi-coding")],
+      plans: [
+        planOn("kimi-coding", "catalog"),
+        planOn("kimi-coding"),
+        planOn("kimi-coding", "client"),
+      ],
+      expected: "account-selected",
+    },
+    {
+      name: "a plan that does not say how its models are discovered",
+      provider: "openrouter",
+      entries: [mappedOn("openrouter")],
+      plans: [planOn("openrouter", "catalog"), planOn("openrouter")],
+      expected: "unknown",
+    },
+    {
+      name: "a client plan on another route",
+      provider: "openrouter",
+      entries: [mappedOn("openrouter")],
+      plans: [planOn("devin", "client")],
+      expected: "backend-owned",
+    },
+    {
+      name: "a subscription whose plan is missing",
+      provider: "kimi-coding",
+      entries: [mappedOn("kimi-coding")],
+      plans: [planOn("devin", "client")],
+      expected: "unknown",
+    },
+    {
+      name: "a dynamic subscription whose plan is missing",
+      provider: "devin",
+      entries: [mappedOn("devin")],
+      expected: "unknown",
+    },
+    {
+      name: "a hybrid plan",
+      provider: "openai-codex",
+      entries: [mappedOn("openai-codex")],
+      plans: [planOn("openai-codex", "hybrid")],
+      expected: "account-selected",
+    },
+    {
+      name: "a catalog plan",
+      provider: "opencode-zen-go",
+      entries: [mappedOn("opencode-zen-go")],
+      plans: [planOn("opencode-zen-go", "catalog")],
+      expected: "backend-owned",
+    },
+    {
+      name: "a hybrid plan with no mapped connection",
+      provider: "openai-codex",
+      entries: [mappedOn("openai")],
+      plans: [planOn("openai-codex", "hybrid")],
+      expected: "account-selected",
+    },
+    {
+      name: "an unsupported plan with a null route",
+      provider: "openrouter",
+      entries: [mappedOn("openrouter")],
+      plans: [nullRoutePlan],
+      expected: "backend-owned",
+    },
+    {
+      name: "a client plan beside an unsupported one with a null route",
+      provider: "devin",
+      entries: [mappedOn("devin")],
+      plans: [nullRoutePlan, planOn("devin", "client")],
+      expected: "account-selected",
+    },
+    {
+      name: "an unsupported client plan that names the route",
+      provider: "openrouter",
+      entries: [mappedOn("openrouter")],
+      plans: [{ ...planOn("openrouter", "client"), routeStatus: "unsupported" }],
+      expected: "backend-owned",
+    },
+  ];
+
+  test.each(cases)("$name: $provider is $expected", ({ provider, entries, plans, expected }) => {
+    _setCatalogEntriesForTest(entries, { plans });
+    expect(routeOwnership(provider)).toBe(expected);
+
+    // The same data through an explicit catalog file, with nothing in memory.
+    _setCatalogEntriesForTest(null);
+    writeAllModelsCache(
+      {
+        version: 3,
+        catalogGenerationId: "ownership-test-data",
+        lastUpdated: "2026-09-21T06:24:51.697Z",
+        entries,
+        models: [],
+        plans: plans ?? [],
+      },
+      casePath
+    );
+    expect(routeOwnership(provider, casePath)).toBe(expected);
+  });
+
+  test("no catalog leaves every route unknown and denies nothing", () => {
+    _setCatalogEntriesForTest(null);
+    expect(routeOwnership("openrouter")).toBe("unknown");
+    expect(routeOwnership("openrouter", missingCachePath)).toBe("unknown");
+    expect(catalogDeniesProvider("openrouter", "qwen3.8-max")).toBe(false);
+  });
+
+  test("the bundled recommended list leaves every route unknown and denies nothing", () => {
+    // Both entries carry only their vendor's own connection, as the bundled list does.
+    _setCatalogEntriesForTest([mappedOn("openai", "vendor-only"), mappedOn("kimi", "other")], {
+      origin: "bundled",
+    });
+    for (const provider of ["openai", "kimi", "openrouter"]) {
+      expect(routeOwnership(provider)).toBe("unknown");
+      expect(catalogDeniesProvider(provider, "vendor-only")).toBe(false);
+    }
+  });
+
+  test("a client plan keeps the catalog from denying the account's route", () => {
+    _setCatalogEntriesForTest([mappedOn("devin", "listed"), mappedOn("openai", "unlisted")], {
+      plans: [planOn("devin", "client")],
+    });
+    expect(catalogDeniesProvider("devin", "unlisted")).toBe(false);
+  });
+
+  test("a hybrid plan keeps the fallback hop for a model the catalog does not map on it", () => {
+    _setCatalogEntriesForTest(
+      [mappedOn("openai-codex", "gpt-6-astra"), mappedOn("openai", "gpt-5")],
+      {
+        plans: [planOn("openai-codex", "hybrid")],
+      }
+    );
+    expect(catalogDeniesProvider("openai-codex", "gpt-5")).toBe(false);
+    const { routes } = buildCatalogChain("gpt-5", {
+      provider: "openai-codex",
+      source: "config-file",
+      legacyAutoPromoted: false,
+    });
+    expect(routes.map((hop) => hop.provider)).toEqual(["openai", "openai-codex"]);
+  });
+
+  test("a user endpoint named like a bundled one is unknown, the bundled one backend-owned", () => {
+    ensureEndpointsRegistered();
+    const providers = [...getRuntimeProviders().values()];
+    const profiles = [...getRuntimeProfiles()];
+    const savedKey = process.env.TOGETHER_API_KEY;
+    process.env.TOGETHER_API_KEY = "offline-test-key";
+    const base = { version: "1.0.0", defaultProfile: "default", profiles: {} };
+    const entries = [mappedOn("together", "listed"), mappedOn("openai", "unlisted")];
+    try {
+      _setCatalogEntriesForTest(entries);
+      clearRuntimeRegistry();
+      ensureEndpointsRegistered({
+        force: true,
+        config: { ...base, predefinedEndpoints: { enable: ["together"] } },
+      });
+      expect(getRuntimeProviders().has("together")).toBe(true);
+      expect(routeOwnership("together")).toBe("backend-owned");
+      expect(catalogDeniesProvider("together", "unlisted")).toBe(true);
+
+      clearRuntimeRegistry();
+      ensureEndpointsRegistered({
+        force: true,
+        config: {
+          ...base,
+          customEndpoints: {
+            together: {
+              kind: "simple",
+              url: "https://together-proxy.invalid/v1",
+              format: "openai",
+              apiKey: "offline-test-key",
+            },
+          },
+        },
+      });
+      expect(getRuntimeProviders().has("together")).toBe(true);
+      expect(routeOwnership("together")).toBe("unknown");
+      expect(catalogDeniesProvider("together", "unlisted")).toBe(false);
+    } finally {
+      if (savedKey === undefined) Reflect.deleteProperty(process.env, "TOGETHER_API_KEY");
+      else process.env.TOGETHER_API_KEY = savedKey;
+      clearRuntimeRegistry();
+      for (const definition of providers) registerRuntimeProvider(definition);
+      for (const [name, profile] of profiles) registerRuntimeProfile(name, profile);
+    }
+  });
+});
+
+describe("route ownership in a fresh process on the default catalog path", () => {
+  const moduleUrl = (name: string) => JSON.stringify(new URL(name, import.meta.url).href);
+
+  /** The JSON `script` prints, run by a child whose HOME is `home`. */
+  function jsonFromChild(home: string, script: string): unknown {
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
+      cwd: home,
+      env: {
+        HOME: home,
+        PATH: process.env.PATH ?? "",
+        TMPDIR: tmpdir(),
+        CLAUDISH_DISABLE_CATALOG_WARM: "1",
+        CLAUDISH_DISABLE_KEYCHAIN: "1",
+        CLAUDISH_DISABLE_OP: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stdout = result.stdout.toString();
+    expect(result.exitCode, result.stderr.toString() || stdout).toBe(0);
+    return JSON.parse(stdout);
+  }
+
+  /** Ownership and the fallback's fate, read by a child whose HOME holds only what is passed. */
+  function ownershipInChild(probeModels?: unknown): unknown {
+    const home = mkdtempSync(join(tmpdir(), "claudish-ownership-home-"));
+    const configDir = join(home, ".claudish");
+    mkdirSync(configDir, { recursive: true });
+    const devinEntry: SlimModelEntry = {
+      modelId: "devin-listed",
+      aliases: [],
+      aggregators: [
+        {
+          sourceProviderId: "devin",
+          sourceCollectorId: "test-data",
+          confidence: "api_official",
+          routeStatus: "mapped",
+          route: catalogRouteForProvider("devin"),
+          externalModelId: "devin-listed",
+        },
+      ],
+    };
+    const catalog: DiskCacheV3 = {
+      version: 3,
+      catalogGenerationId: GENERATION,
+      lastUpdated: "2026-09-21T06:24:51.697Z",
+      entries: [...REAL_ENTRIES, devinEntry],
+      models: [],
+      plans: [
+        {
+          id: "cognition-devin",
+          modelDiscovery: "client",
+          routeStatus: "supported",
+          route: catalogRouteForProvider("devin"),
+        },
+      ],
+    };
+    writeFileSync(join(configDir, "cloud-models-catalog-v3.json"), JSON.stringify(catalog));
+    if (probeModels) {
+      writeFileSync(join(configDir, "probe-models.json"), JSON.stringify(probeModels));
+    }
+    const script = `
+      const { routeOwnership, catalogDeniesProvider } = await import(${moduleUrl("./route-candidates.ts")});
+      const { explainRoute } = await import(${moduleUrl("./routing-rules.ts")});
+      const { credentials } = await import(${moduleUrl("../auth/credentials/authority.ts")});
+      credentials.isAvailable = async (provider) => provider === "openrouter";
+      credentials.describeReadiness = async (provider) => ({
+        readiness: provider === "openrouter" ? "present" : "absent",
+      });
+      globalThis.fetch = async () => new Response("offline", { status: 503 });
+      const explanation = await explainRoute("qwen3.8-max", {
+        rules: {},
+        defaultProvider: { provider: "openrouter", source: "config-file", legacyAutoPromoted: false },
+      });
+      process.stdout.write(JSON.stringify({
+        catalogSource: explanation.catalogSource,
+        openrouter: routeOwnership("openrouter"),
+        devin: routeOwnership("devin"),
+        denied: catalogDeniesProvider("openrouter", "qwen3.8-max"),
+        withheld: explanation.fallbackWithheld ?? null,
+        kept: explanation.candidates
+          .filter((candidate) => candidate.outcome === "kept")
+          .map((candidate) => candidate.provider + "@" + candidate.wireId),
+      }));
+    `;
+    try {
+      return jsonFromChild(home, script);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  const fromCatalog = {
+    catalogSource: "disk",
+    openrouter: "backend-owned",
+    devin: "account-selected",
+    denied: true,
+    withheld: "catalog-denies",
+    kept: [],
+  };
+
+  test("a disk catalog alone withholds a gateway hop it does not publish", () => {
+    expect(ownershipInChild()).toEqual(fromCatalog);
+  }, 20_000);
+
+  test("the default path passed explicitly keeps the bundled recommended list's origin", () => {
+    const home = mkdtempSync(join(tmpdir(), "claudish-bundled-origin-home-"));
+    const script = `
+      const { ALL_MODELS_CACHE_PATH, readBundledList } = await import(${moduleUrl("./all-models-cache.ts")});
+      const { routeOwnership, catalogDeniesProvider, gatherRouteCandidates } = await import(${moduleUrl("./route-candidates.ts")});
+      const { explainRoute } = await import(${moduleUrl("./routing-rules.ts")});
+      const { credentials } = await import(${moduleUrl("../auth/credentials/authority.ts")});
+      credentials.isAvailable = async () => false;
+      credentials.describeReadiness = async () => ({ readiness: "absent" });
+      globalThis.fetch = async () => new Response("offline", { status: 503 });
+      const onOpenAi = (entry) => (entry.aggregators ?? []).some((connection) =>
+        connection.route?.routeId === "openai" && connection.route.routeProfileId === "direct-api");
+      const { entries } = readBundledList();
+      const model = entries.find((entry) => entry.provider !== "anthropic" && !onOpenAi(entry)).modelId;
+      const cachePath = ALL_MODELS_CACHE_PATH;
+      const answers = {
+        inHome: cachePath.startsWith(process.env.HOME + "/"),
+        listMapsOpenAi: entries.some(onOpenAi),
+        ownership: routeOwnership("openai", cachePath),
+        denied: catalogDeniesProvider("openai", model, cachePath),
+        gathered: gatherRouteCandidates(model, cachePath).catalogOrigin,
+      };
+      const { catalogSource } = await explainRoute(model, { rules: {}, cachePath });
+      process.stdout.write(JSON.stringify({ ...answers, catalogSource }));
+    `;
+    try {
+      expect(jsonFromChild(home, script)).toEqual({
+        inHome: true,
+        listMapsOpenAi: true,
+        ownership: "unknown",
+        denied: false,
+        gathered: "bundled",
+        catalogSource: "bundled",
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("a probe-models.json that contradicts the catalog changes nothing", () => {
+    expect(
+      ownershipInChild({
+        version: 3,
+        generationId: GENERATION,
+        generatedAt: "2026-09-21T06:24:51.697Z",
+        providers: { devin: "devin-listed" },
+        unavailable: { openrouter: "client_model_selection_required" },
+      })
+    ).toEqual(fromCatalog);
+  }, 20_000);
 });

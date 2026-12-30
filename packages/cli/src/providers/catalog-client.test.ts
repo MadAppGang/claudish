@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as logger from "../logger.js";
@@ -19,6 +19,7 @@ import {
   buildRoutesUrl,
   catalogWarmDisabledFor,
   getCatalogEntries,
+  getCatalogSnapshot,
   logResolution,
   refreshCatalog,
   resolveExternalId,
@@ -491,6 +492,105 @@ describe("v3 catalog refresh", () => {
       serverContractVersion: 2,
     });
   });
+});
+
+describe("subscription plans in the catalog snapshot", () => {
+  const plan = (id: string): CachedSubscriptionPlan => ({
+    id,
+    routeStatus: "supported",
+    route: { routeId: "qwen", routeProfileId: "modelstudio-coding-plan" },
+    modelDiscovery: "catalog",
+  });
+
+  function serve(plans: CachedSubscriptionPlan[]): void {
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      const request = new URL(String(url));
+      if (request.searchParams.get("catalog") === "routes") return legacyRoutes();
+      return request.pathname === "/queryPlans"
+        ? envelope({ plans, total: plans.length })
+        : envelope({
+            mode: "slim",
+            models: [entry("qwen3.7-plus", "qwen-coding", "qwen3.7-plus")],
+            total: 1,
+          });
+    }) as unknown as typeof fetch;
+  }
+
+  test("a refresh that writes its generation puts the downloaded plans in the snapshot", async () => {
+    serve([plan("downloaded-plan")]);
+    expect((await refreshCatalog(1000, { cachePath: tempCachePath() })).kind).toBe("refreshed");
+    expect(getCatalogSnapshot()).toMatchObject({
+      origin: "disk",
+      generationId: "generation-a",
+      plans: [plan("downloaded-plan")],
+    });
+  });
+
+  test("a refresh that keeps a newer disk generation puts that generation's plans in the snapshot", async () => {
+    const cachePath = tempCachePath();
+    writeAllModelsCache(
+      {
+        version: 3,
+        catalogGenerationId: "generation-newer",
+        lastUpdated: "2026-09-20T00:00:00.000Z",
+        entries: [entry("qwen3.8-max", "qwen-token-plan", "qwen3.8-max")],
+        models: [],
+        plans: [plan("newer-disk-plan")],
+      },
+      cachePath
+    );
+    serve([plan("downloaded-plan")]);
+    expect(await refreshCatalog(1000, { cachePath })).toMatchObject({
+      kind: "refreshed",
+      catalogGenerationId: "generation-newer",
+    });
+    expect(getCatalogSnapshot()).toMatchObject({
+      origin: "disk",
+      generationId: "generation-newer",
+      plans: [plan("newer-disk-plan")],
+    });
+  });
+
+  test("the first and the memoized read of the default disk catalog both carry its plans", () => {
+    const home = mkdtempSync(join(tmpdir(), "claudish-snapshot-plans-"));
+    dirs.push(home);
+    mkdirSync(join(home, ".claudish"));
+    const cache: DiskCacheV3 = {
+      version: 3,
+      catalogGenerationId: "generation-disk",
+      lastUpdated: "2026-09-20T00:00:00.000Z",
+      entries: [entry("qwen3.7-plus", "qwen-coding", "qwen3.7-plus")],
+      models: [],
+      plans: [plan("disk-plan")],
+    };
+    writeFileSync(join(home, ".claudish", "cloud-models-catalog-v3.json"), JSON.stringify(cache));
+    const moduleUrl = new URL("./catalog-client.ts", import.meta.url).href;
+    const script = `
+      const { getCatalogSnapshot } = await import(${JSON.stringify(moduleUrl)});
+      const read = () => {
+        const { origin, generationId, plans = null } = getCatalogSnapshot();
+        return { origin, generationId, plans };
+      };
+      process.stdout.write(JSON.stringify([read(), read()]));
+    `;
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
+      cwd: home,
+      env: {
+        HOME: home,
+        PATH: process.env.PATH ?? "",
+        TMPDIR: tmpdir(),
+        CLAUDISH_DISABLE_CATALOG_WARM: "1",
+        CLAUDISH_DISABLE_KEYCHAIN: "1",
+        CLAUDISH_DISABLE_OP: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stdout = result.stdout.toString();
+    expect(result.exitCode, result.stderr.toString() || stdout).toBe(0);
+    const read = { origin: "disk", generationId: "generation-disk", plans: [plan("disk-plan")] };
+    expect(JSON.parse(stdout)).toEqual([read, read]);
+  }, 20_000);
 });
 
 describe("resolveTargetForCatalog", () => {

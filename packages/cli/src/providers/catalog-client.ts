@@ -72,11 +72,13 @@ export interface ModelResolutionResult {
 /** The catalog routing reads right now, and where it came from. */
 export interface CatalogSnapshot {
   entries: SlimModelEntry[];
+  /** The subscription plans of the same generation as `entries`. */
+  plans: CachedSubscriptionPlan[];
   origin: "disk" | "bundled";
   generationId: string;
 }
 
-let _memCache: { entries: SlimModelEntry[]; generationId: string } | null = null;
+let _memCache: Omit<CatalogSnapshot, "origin"> | null = null;
 let _catalogSnapshotForTest: CatalogSnapshot | null | undefined;
 let _warmPromise: Promise<void> | null = null;
 /** The refresh `_warmPromise` waits on, running or finished, with its outcome. */
@@ -92,10 +94,9 @@ export function getCatalogSnapshot(): CatalogSnapshot | null {
 
   const cache = readAllModelsCache();
   if (!cache || cache.entries.length === 0) return null;
-  const generationId = cache.catalogGenerationId;
-  if (cache.origin === "bundled")
-    return { entries: cache.entries, origin: "bundled", generationId };
-  _memCache = { entries: cache.entries, generationId };
+  const { entries, plans, catalogGenerationId: generationId } = cache;
+  if (cache.origin === "bundled") return { entries, plans, origin: "bundled", generationId };
+  _memCache = { entries, plans, generationId };
   return { ..._memCache, origin: "disk" };
 }
 
@@ -158,13 +159,18 @@ export function isCatalogWarm(): boolean {
 
 export function _setCatalogEntriesForTest(
   entries: SlimModelEntry[] | null,
-  opts: { origin?: CatalogSnapshot["origin"]; generationId?: string } = {}
+  opts: {
+    origin?: CatalogSnapshot["origin"];
+    generationId?: string;
+    plans?: CachedSubscriptionPlan[];
+  } = {}
 ): void {
   // The same normalisation as every other way entries reach memory, so a test
   // seeds exactly what production reads (`content-use.ts`).
   _catalogSnapshotForTest = entries
     ? {
         entries: entries.map(splitOptInConnections),
+        plans: opts.plans ?? [],
         origin: opts.origin ?? "disk",
         generationId: opts.generationId ?? "test-generation",
       }
@@ -753,7 +759,11 @@ async function refreshCatalogOnce(
       `[catalog] refresh skipped: disk holds newer generation ${onDisk.catalogGenerationId}, downloaded ${generationId}`
     );
     _clearChatCapabilityIndex();
-    _memCache = { entries: onDisk.entries, generationId: onDisk.catalogGenerationId };
+    _memCache = {
+      entries: onDisk.entries,
+      plans: onDisk.plans,
+      generationId: onDisk.catalogGenerationId,
+    };
     _warmPromise = Promise.resolve();
     return {
       kind: "refreshed",
@@ -770,7 +780,7 @@ async function refreshCatalogOnce(
   // withholds models the refresh just described. Its doc comment already said
   // "after a catalog refresh" — nothing had ever called it.
   _clearChatCapabilityIndex();
-  _memCache = { entries: normalised, generationId };
+  _memCache = { entries: normalised, plans: planResult.plans, generationId };
   _warmPromise = Promise.resolve();
   return {
     kind: "refreshed",
