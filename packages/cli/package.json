@@ -23,7 +23,7 @@
     "build": "bun run scripts/generate-version.ts && bun run scripts/generate-hooks-dts.ts && bun build src/index.ts --outdir dist --target bun --external '@opentui/core' --external '@opentui/core-*' --external '@opentui/react' --external react --external 'react/*' && chmod +x dist/index.js && bun run build:hooks && bun run build:herdr-app-mod",
     "build:hooks": "bun build src/hooks/public.ts --outfile dist/hooks.js --target bun && tsc -p tsconfig.hooks.json && mv dist/.hooks-types/public.d.ts dist/hooks.d.ts && rm -rf dist/.hooks-types",
     "build:herdr-app-mod": "bun run scripts/build-herdr-app-mod.ts",
-    "build:binary": "bun run scripts/generate-version.ts && bun run scripts/generate-hooks-dts.ts && bun build src/index.ts --compile --no-compile-autoload-dotenv --outfile claudish",
+    "build:binary": "bun run scripts/generate-version.ts && bun run scripts/generate-hooks-dts.ts && bun build src/index.ts --compile --no-compile-autoload-dotenv --outfile claudish && bun run scripts/finish-binary.ts claudish",
     "typecheck": "tsc --noEmit && bun run scripts/typecheck-blind.ts",
     "lint": "biome check .",
     "format": "biome format --write .",
