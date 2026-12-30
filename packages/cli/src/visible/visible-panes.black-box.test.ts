@@ -81,8 +81,14 @@ function expectNone(result: OpenResult, reason: RegExp): void {
   expect(state.reason).toMatch(reason);
 }
 
-async function eventually(assertion: () => void): Promise<void> {
-  const deadline = Date.now() + 3_500;
+/**
+ * A question to tmux may take 5 s, and one asked just before the pane closed still names it; the next
+ * is asked at most 1 s later. The last second is for its answer on a loaded machine.
+ */
+const CLOSED_SEEN_MS = 5_000 + 1_000 + 1_000;
+
+async function eventually(assertion: () => void, limitMs = 3_500): Promise<void> {
+  const deadline = Date.now() + limitMs;
   while (true) {
     try {
       assertion();
@@ -651,10 +657,10 @@ tmuxDescribe(tmuxSuite, () => {
       await eventually(() => {
         expect(manager.current(req.target)).toEqual(closed);
         expect(box.changes).toContainEqual({ target: req.target, state: closed });
-      });
+      }, CLOSED_SEEN_MS);
       expect(tmux.ids()).toEqual([tmux.caller]);
     });
-  });
+  }, 30_000);
 
   test("TERM_PROGRAM=herdr takes precedence over a valid tmux environment", async () => {
     await withHerdr(async (box, herdr) => {

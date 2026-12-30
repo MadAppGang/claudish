@@ -48,10 +48,19 @@ export class PrivateTmux {
     return r.stdout.trim();
   }
 
+  /** A command that always prints something, asked again when Bun 1.3.10 hands back nothing. */
+  ask(...args: string[]): string {
+    for (let i = 0; i < 5; i++) {
+      const out = this.run(...args);
+      if (out) return out;
+    }
+    throw new Error(`tmux ${args.join(" ")}: no output`);
+  }
+
   panes(): PaneFacts[] {
     const format =
       "#{pane_id} #{pane_width} #{pane_height} #{pane_left} #{pane_top} #{pane_pid} #{pane_active}|#{@claudish_owner}|#{@claudish_session}";
-    return this.run("list-panes", "-a", "-F", format)
+    return this.ask("list-panes", "-a", "-F", format)
       .split("\n")
       .map((line) => {
         const [facts = "", owner = "", session = ""] = line.split("|");

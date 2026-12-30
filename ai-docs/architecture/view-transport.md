@@ -324,10 +324,12 @@ once a second while a pane is open), and `none` when no viewer attached within 1
 closed first. A pane the user closed stays `closed`, also when its viewer never attached.
 
 **Only a whole answer says a pane is gone.** `closed` revokes the pane's token for good, so a living
-pane taken for a gone one could never type again. A tmux client ended at the 5 s limit exits 0 with
-empty output, and Bun's `execFile` then reports no error: only the child's `killed` tells. That, an
-empty list and a list cut inside a line all count as no answer, and the pane is asked for again a second
-later. So is a pane whose viewer did not attach in time while the multiplexer does not answer its close:
+pane taken for a gone one could never type again. A tmux client stopped at the 5 s limit exits 0 with
+empty output, so `TmuxMux.run` keeps the limit itself. A late answer, an empty list and a list cut inside a
+line all count as no answer, and the pane is asked for again a second later: a pane that ended while tmux
+did not answer is `closed` within one more question and one 1 s interval of tmux answering again (20 to
+40 ms measured, 20 runs). The client runs under `Bun.spawn`: on Bun 1.3.10 `execFile` did not report 7 of 272
+clients that had ended, also not at its own time limit, which would stop the watch for good. So is a pane whose viewer did not attach in time while the multiplexer does not answer its close:
 it stays until it can be asked for, and a viewer that attaches meanwhile keeps it. A viewer start that
 tmux did not confirm in time may still run, so the attach tells, as in herdr.
 
@@ -470,7 +472,7 @@ What the status row says:
 | boot, or the first prompt not accepted | held, then go in, in order | `starting: typed keys go in when ready` |
 | a boot dialog (AWAITING_DIALOG) | go in | `answer the dialog here` |
 | claudish types its own prompt | held, then go in, in order | `sending a prompt` |
-| a dialog opened while keys were held | dropped: typed for the box, they would answer it | `keys dropped: a dialog opened` |
+| a dialog or panel opened while keys were held, or were still on their way behind another write | dropped: typed for the box, they would answer it | `keys dropped: a dialog opened` |
 | more than 64 KiB held, or claudish answers the boot dialog itself | refused, `busy` | `keys not sent: too many are waiting` |
 | magmux did not confirm the write | refused, `lost` | `keys may be lost: Claude Code did not take them` |
 | no answer from the server | unknown | `keys may be lost: claudish did not answer` |

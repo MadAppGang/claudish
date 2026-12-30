@@ -25,6 +25,12 @@ import { NO_TMUX_MESSAGE, PrivateTmux, TMUX } from "./test-helpers/private-tmux.
 import { type OpenRequest, VisiblePanes, type VisiblePanesOptions } from "./visible-panes.js";
 
 const T = 30_000;
+/**
+ * How long a pane that ended may still read `opened` while tmux answers: the question running now,
+ * asked too early or lost, takes up to its 5 s limit; the next one is asked at most 1 s later. The
+ * last second is for that one's answer, and for timers a loaded machine runs late.
+ */
+const CLOSED_SEEN_MS = 5_000 + 1_000 + 1_000;
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
@@ -128,7 +134,7 @@ describe.skipIf(!TMUX)(`tmux (${TMUX ? "private server" : NO_TMUX_MESSAGE})`, ()
 
   /** tmux answers nobody until the answered function runs. */
   function silence(tmux: PrivateTmux): () => void {
-    const pid = Number(tmux.run("display-message", "-p", "#{pid}"));
+    const pid = Number(tmux.ask("display-message", "-p", "#{pid}"));
     process.kill(pid, "SIGSTOP");
     let silent = true;
     const answerAgain = () => {
@@ -156,6 +162,60 @@ describe.skipIf(!TMUX)(`tmux (${TMUX ? "private server" : NO_TMUX_MESSAGE})`, ()
       // the pane is still watched
       tmux.run("kill-pane", "-t", pane);
       await until(() => panes.current("s:stall")?.status === "closed", "the closed pane");
+    },
+    T
+  );
+
+  test(
+    "a pane that ended while tmux did not answer is closed soon after tmux answers again",
+    async () => {
+      const { tmux, panes } = rig();
+      const pane = opened((await panes.open(open("ended"))).visible).pane_id;
+      panes.attached("s:ended");
+      const { pid } = tmux.pane(pane) as { pid: number };
+      const answerAgain = silence(tmux);
+      process.kill(pid, "SIGKILL");
+      // past the 5 s one question to tmux may take
+      await Bun.sleep(6_500);
+      expect(panes.current("s:ended")?.status).toBe("opened");
+      const from = Date.now();
+      answerAgain();
+      await until(
+        () => panes.current("s:ended")?.status === "closed",
+        "the closed pane",
+        CLOSED_SEEN_MS
+      );
+      if (process.env.VISIBLE_PANES_TIMES) console.log(`closed after ${Date.now() - from} ms`);
+    },
+    T
+  );
+
+  test(
+    "a question to tmux whose client never reports back does not end the watch",
+    async () => {
+      const tmux = new PrivateTmux();
+      cleanups.push(() => tmux.stop());
+      const root = newRoot();
+      const caller = tmux.panes()[0]?.id as string;
+      const once = join(root, "once");
+      // one client leaves its output open behind it, so its end is not reported for 20 s
+      writeFileSync(
+        join(root, "tmux"),
+        `#!/bin/sh\ncase "$*" in *"list-panes -a"*) [ -e "${once}" ] && rm "${once}" && sleep 20 ;; esac\nexec "${TMUX}" "$@"\n`,
+        { mode: 0o755 }
+      );
+      const env = tmux.envIn(caller);
+      const panes = panesWith({ ...env, PATH: `${root}:${env.PATH}` }, root);
+      const pane = opened((await panes.open(open("mute"))).visible).pane_id;
+      panes.attached("s:mute");
+      writeFileSync(once, "");
+      await until(() => !existsSync(once), "the question");
+      tmux.run("kill-pane", "-t", pane);
+      await until(
+        () => panes.current("s:mute")?.status === "closed",
+        "the closed pane",
+        CLOSED_SEEN_MS
+      );
     },
     T
   );

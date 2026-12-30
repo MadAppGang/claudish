@@ -6,7 +6,6 @@
  * server runs, and the marks are read again before a pane is closed.
  */
 
-import { execFile } from "node:child_process";
 import {
   type Mux,
   NotVisible,
@@ -66,19 +65,37 @@ export class TmuxMux implements Mux {
     this.env = { ...rest } as NodeJS.ProcessEnv;
   }
 
-  private run(args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const client = execFile(
-        this.binary,
-        ["-S", this.socket, ...args],
-        { env: this.env, timeout: TMUX_TIMEOUT_MS, encoding: "utf8" },
-        (error, stdout, stderr) => {
-          // a tmux client ended at the time limit exits 0 without output, so only `killed` tells
-          if (error || client.killed) reject(new TmuxFailed(String(stderr).trim(), client.killed));
-          else resolve(String(stdout));
-        }
-      );
+  /**
+   * What one tmux client printed. A client that does not end within the limit is an error of its own,
+   * since one that is stopped exits 0 without output. `execFile` is no substitute: on Bun 1.3.10 it
+   * now and then never reports a client that has ended.
+   */
+  private async run(args: string[]): Promise<string> {
+    const client = Bun.spawn([this.binary, "-S", this.socket, ...args], {
+      env: this.env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     });
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      limit = setTimeout(() => {
+        client.kill();
+        reject(new TmuxFailed("", true));
+      }, TMUX_TIMEOUT_MS);
+    });
+    const ended = Promise.all([
+      new Response(client.stdout).text(),
+      new Response(client.stderr).text(),
+      client.exited,
+    ]);
+    try {
+      const [stdout, stderr, code] = await Promise.race([ended, late]);
+      if (code !== 0) throw new TmuxFailed(stderr.trim(), false);
+      return stdout;
+    } finally {
+      clearTimeout(limit);
+    }
   }
 
   async measure(pane: string) {
