@@ -3,9 +3,10 @@
 A claudish MCP server serves its sessions, team slots and replays to local clients other than its
 own Claude Code. Those clients are `claudish view <target>` (in a plain terminal, in a herdr pane,
 or in a hidden hc terminal under Herdr.app), the feed relay that lists them for the Herdr.app mod,
-and other claudish MCP servers. claudish opens nothing in herdr terminal: no tab, no pane. Sessions
-are shown beside Claude Code by the Claude Code mod, and a user may run `claudish view <target>` in
-any pane by hand.
+and other claudish MCP servers. claudish opens a pane in tmux or herdr terminal only for a session
+the caller asked to see (`visible: true`, § Visible panes), and never a tab. Otherwise sessions are
+shown beside Claude Code by the Claude Code mod, and a user may run `claudish view <target>` in any
+pane by hand.
 
 This file records why the transport is shaped the way it is and what was measured to get there.
 The code is `packages/cli/src/view/` (transport, viewer, replays shared across servers),
@@ -120,9 +121,14 @@ the control sockets.
 | `replay.open`, `replay.release` | viewer, peer | open or join a replay; drop this connection's hold |
 | `replay.scroll`, `replay.close` | peer only | relayed from another server's own Claude Code |
 | `replay.resize` | peer only | another server's Claude Code resizes a shared replay, which takes its view (below) |
+| `pane.attach` | viewer | `{target, token, cols, rows}`: the viewer this server started in a session's own pane proves itself; answers `{target, token}`, the token of its next connection (§ Visible panes) |
+| `pane.size` | that viewer's connection | `{cols, rows}`: its pane has a new size |
+| `input.bytes` | that viewer's connection | `{data}`: 1 to 16 384 bytes the user typed in the pane, base64; answers `{accepted: true}` or `{accepted: false, reason}` (§ Visible panes) |
 
 There is no `claim`, `renew`, `release` or `resize` op: they answer `unknown_op`. A local viewer
-only watches (below).
+only watches (below), except the one in a session's own pane, which also types. `pane.attach` with a
+wrong or used token (one exception, § Visible panes) or for another target, and `pane.size` and `input.bytes` on any other connection,
+answer `forbidden`. A log line names the op and the error code, never the bytes.
 
 A peer waits `PEER_RESIZE_MS` (24 s) for the answer to `replay.resize`: the owner's resize worker
 at its slowest (`REPLAY_RESIZE_MAX_MS`, 22 s: a send in flight and then the caller's own, each a
@@ -136,8 +142,8 @@ Events are `snapshot`, `item.upsert` (a full row), `item.remove {target, reason}
 `evicted`, `replay_closed` or `run_pruned`, and `server.closing` (sub 0). They are ordered per
 connection and lossless, or the connection is dropped and a reconnect gets a fresh snapshot.
 
-**What a viewer may never do:** send input, cancel, scroll, close a replay, start a session or a
-team. The MCP mutator names answer `forbidden`, not `unknown_op`, so a client learns the verb
+**What a viewer may never do:** cancel, scroll, close a replay, start a session or a team, or send
+input to any session but the one whose pane it runs in (`input.bytes`). The MCP mutator names answer `forbidden`, not `unknown_op`, so a client learns the verb
 exists and is refused here. They are `send_input`, `cancel`, `cancel_session`, `scroll`,
 `scroll_session`, `create_session`, `team`, `run_prompt` and `close_replay`. `scroll` is input
 bytes to the child (SGR wheel events). It reaches a replay only as `replay.scroll`, from a peer
@@ -155,7 +161,11 @@ A local error is never a `ContractError`, and every message goes through `redact
 bounds are 64 connections per server, a 64 KiB request line and a 4 MiB outbound queue. A client
 past the queue is dropped, and the server logs `slow_consumer`. `server_gone` is the client's own:
 `ViewClient` ends with it when the endpoint's owner is dead. It reconnects with backoff only while
-that owner may live.
+that owner may live. Both ends of a connection count `end` as its end, not only `close`: Bun 1.3.10
+emits no `close` when something was written after the other side had gone and before that was read
+(measured 80 of 80 runs; Bun 1.4.0 and 1.5.0 emit it), and one key typed at that moment then left the
+pane on a dead connection for good. The owner's start time is read against the moment `ps` took the
+table, not its spawn: at load 70 a `ps` took 3 s, and a live owner read as dead.
 
 ## The status stream: nothing runs while nothing changes
 
@@ -201,10 +211,12 @@ A magmux pane has one grid. Two clients that both resize it undo each other, eac
 `changed: true`. So exactly one holder per item sets the size, and that holder is always a Claude
 Code: this server's own MCP link, or another server relaying its own Claude Code. A local viewer
 (`claudish view <target>` run by hand in any terminal or herdr pane, and the same command the
-Herdr.app mod starts) only watches. It never claims, renews, releases or resizes, and selecting or
-focusing it changes nothing. It watches frames from the start and paints the session at the size
+Herdr.app mod starts) only watches. Nothing typed there reaches the session. It never claims, renews, releases or resizes, and selecting or
+focusing it changes nothing. The viewer in a session's own pane never claims either: the session
+follows its size only while nobody holds the view (§ Visible panes). It watches frames from the start and paints the session at the size
 Claude Code gave it: clipped to its own terminal when the pane is larger (the status row says
-`CLIPPED to <cols>x<rows>`), blank around it when the pane is smaller. Its only key is `q`.
+`CLIPPED to <cols>x<rows>`), blank around it when the pane is smaller. Its only key is `q`, except in
+a session's own pane, where every key goes to the session (§ Visible panes).
 
 ```ts
 interface ViewHolder {
@@ -298,10 +310,182 @@ gets `item.remove {reason:"replay_closed"}` and keeps the frozen last screen wit
 Where `flock` cannot be bound (no libc binding, or a filesystem answering `ENOLCK`/`ENOTSUP`),
 replays are per server, as before: no registry, no remote entry, no redirect.
 
+## Visible panes
+
+`visible: true` on `create_session`, or on `team` `run` and `run-and-judge`, opens one tmux or herdr
+pane per session beside the caller. The pane runs `claudish view <target>`; the session itself still
+runs in its headless magmux. The code is `packages/cli/src/visible/`. Without `visible` the server
+starts no multiplexer client, dials no socket and writes no file, and no row carries the field.
+
+**A session never depends on its pane.** `VisiblePanes.open` answers and does not reject. Every
+reason there is no pane ends as `{status: "none", reason: "NOT VISIBLE: … The session runs
+headless."}` in the answer and in the rows. `opened` turns `closed` when the pane is gone (asked
+once a second while a pane is open), and `none` when no viewer attached within 15 s; that pane is
+closed first. A pane the user closed stays `closed`, also when its viewer never attached.
+
+**Only a whole answer says a pane is gone.** `closed` revokes the pane's token for good, so a living
+pane taken for a gone one could never type again. A tmux client stopped at the 5 s limit exits 0 with
+empty output, so `TmuxMux.run` keeps the limit itself. A late answer, an empty list and a list cut inside a
+line all count as no answer, and the pane is asked for again a second later: a pane that ended while tmux
+did not answer is `closed` within one more question and one 1 s interval of tmux answering again (20 to
+40 ms measured, 20 runs). The client runs under `Bun.spawn`: on Bun 1.3.10 `execFile` did not report 7 of 272
+clients that had ended, also not at its own time limit, which would stop the watch for good. So is a pane whose viewer did not attach in time while the multiplexer does not answer its close:
+it stays until it can be asked for, and a viewer that attaches meanwhile keeps it. A viewer start that
+tmux did not confirm in time may still run, so the attach tells, as in herdr.
+
+**The caller** comes from the MCP server's own environment: `TMUX` with `TMUX_PANE`, unless
+`TERM_PROGRAM` is `herdr`; else `herdrPaneEnv`. Herdr.app (`HC_TERMINAL_ID`) has no pane claudish can
+split, and the reason says so.
+
+**Where a pane goes.** Two columns of three to the right of the caller, placed by the panes of this
+server that are alive now:
+
+| Alive now | Split | Direction | New pane's share |
+|---|---|---|---|
+| 0 | the caller | right | 1/2 |
+| 1 | the last session pane | down | 1/2; 2/3 when a known group makes the column three, so all three end equal |
+| 2 | the last session pane | down | 1/2 |
+| 3, 4, 5 | session pane 1, 2, 3 | right | 1/2 |
+| 6 | none | | refused |
+
+Refused before the split: a zoomed window, and a split that would leave either side under 40x10.
+The splits of one server run one at a time, since each is placed by the ones before it.
+
+**Only the caller's pane and claudish's own panes are ever split, and only its own are ever closed.**
+Nothing moves, resizes, focuses or zooms a pane. What proves a pane is ours differs per multiplexer,
+and is read again right before the close:
+
+| | tmux | herdr |
+|---|---|---|
+| mark | pane options `@claudish_owner`, `@claudish_session` | `<root>/herdr-panes/<12 hex of sha256(socket path)>/<pane id>.json`, 0600 |
+| written | before the viewer starts | before the viewer starts |
+| closed only while | both options still hold what was written | `pane.get` answers the recorded `terminal_id` |
+| left by a dead server | goes with its pane | removed by the next server's start (`server_pid` is dead) |
+
+tmux opens the pane EMPTY (`split-window -d … ''`), then one client call sets the options and runs
+`respawn-pane` with the viewer. Given the command in the split, tmux starts it before any option can
+be set. Measured on tmux 3.8a on a private server: the respawned program reads its own mark, gets
+`-e` variables and `-c` folder, and its exit closes the pane (`remain-on-exit off` is set on this pane
+only). `-c` is a tmux format, so `#` is doubled, and a word ending in `;` is escaped.
+
+herdr's `pane.split` takes no command. The new pane has the user's shell, so the viewer starts as one
+typed line, `exec <command>`, sent once: after two reads of the screen in a row show the same text (5 s
+at most, since a prompt may be empty). `ratio` is the share the TARGET keeps. A split with no reply
+(`HerdrNoReply`) has an unknown outcome, so nothing is touched after it; a pane it did open stays a
+plain shell. A typed line with no reply is not sent again: the viewer's attach says whether it ran.
+
+**The token.** 32 random bytes for one session, in `<root>/pane-token-<server pid>-<16 hex>`, 0600. The
+file's path reaches the viewer in `CLAUDISH_VIEW_PANE_TOKEN_FILE` and the socket's in
+`CLAUDISH_VIEW_PANE_ENDPOINT`; the token itself is in no argv, environment, log or row. The viewer
+reads it once, and the server deletes the file at the attach, at a failed open, when the pane ends and
+at shutdown. An attach spends its token and answers a fresh one, held in memory on both sides, which
+attaches the viewer's next connection once. The answer can be lost with its connection, and then the
+viewer still holds the spent token: the server takes the token spent last again, from the connection
+that spent it or while no connection is attached, and no older one. The viewer waits 25 s for the
+answer. A connection attaches to one session.
+
+A refused attach on a living connection is made again every 200 ms for 3 s, always with the token the
+viewer holds. Keys refused because their connection is not attached start the same, and go in once after
+it: the server took none of them. When the attach stays refused they are dropped, the row says
+`keys not sent: this pane lost its session`, and the next key tries again.
+
+**Attached, and gone.** The session is told while its pane's viewer is attached
+(`PaneSession.setPaneAttached`), since other rules hold then ([`pane-session.md`](pane-session.md)
+§ The user in the pane). A lost connection keeps the attachment for 15 s, so a viewer that dials
+again changes nothing; after that, or at once when the pane itself is gone, the session is detached. A
+viewer usually attaches before its session exists: the owner asks again (`SessionPanes.follow`) once
+the session has started.
+
+**The size.** The pane opens first, and the session starts at that pane's size less the viewer's
+status row. After the attach the session follows `pane.size` through `followPaneSize` and
+`followTeamPaneSize`, which take no claim. While Claude Code holds the view a new size is only
+remembered; the claim's end (`ViewClaims.notify`) applies it. The 40x24 floor holds, so a smaller pane
+shows part of the session: the bottom-left, where the prompt is.
+
+**The viewer in that pane** starts before its session is listed, so an empty snapshot is not an end.
+When the session ends, the last screen and the verdict stay 10 s, then the pane closes with the
+viewer. Any key keeps it, `q` closes.
+
+**Typing.** While the session runs no key is the viewer's own: `q` and ctrl-c go to Claude Code too, and
+closing the pane is how to stop watching. The pane's command puts the terminal in raw mode before
+claudish starts (`viewerArgv`, `visible/self-argv.ts`). Without it the terminal turns an Enter typed
+before the viewer reads (0.3 to 1.9 s after the session was ready, on a loaded Mac) into a line feed, which
+Claude Code takes for a new line: the prompt stays in the box, unsent, and nothing says so. What is typed
+meanwhile waits in the terminal, and comes to the viewer in one read. The viewer runs in raw mode with
+bracketed paste on, and the terminal is given back at every end: the viewer's own, SIGTERM, SIGHUP, SIGINT and SIGQUIT, and a crash (the
+process's `exit` event). One `input.bytes` is in flight at a time, and what is typed meanwhile goes into
+the next, so keys keep their order without a sequence number. Bytes with no answer are not sent again:
+they may have arrived, and a repeated Enter answers the next dialog. Nothing typed without a connection
+is kept, for the same reason.
+
+The server passes the bytes on unchanged (`pane/user-keys.ts`), except ctrl-z in its three spellings
+(`0x1a`, `ESC[122;5u`, `ESC[27;5;122~`): Claude Code answers it by suspending itself, and a headless pane
+has no shell to bring it back.
+
+It does choose the writes (`pane/key-writes.ts`), because keys that were held, or typed while a request was
+in flight, arrive joined. Claude Code takes one read of 64 bytes or more for pasted text. Measured on
+2.1.358 (Enter: 63 bytes submit, 64 to 1200 do not):
+
+| in one read of 64 bytes or more | becomes |
+|---|---|
+| Enter | a new line; nothing is submitted |
+| tab | spaces |
+| ctrl-u, ctrl-w | nothing |
+| backspace, arrows | the key, as in a short read |
+| Enter after the end mark of a bracketed paste | the key: it submits |
+
+So a control key is a write of its own, and a bracketed paste stays whole. Two writes can still meet in one
+read while Claude Code draws: text and a control key right behind a cleared box were read together 11 of 12
+times with no pause, 8 of 12 beside load, and 0 of 12 at every pause tried (5 to 80 ms, and 10 to 80 ms
+beside load). `KEY_PAUSE_MS` (20 ms) is the least time between a control key and the write beside it,
+counted from that write, so keys typed by hand rarely wait. The price: several lines pasted with no paste
+marks (tmux `paste-buffer` without `-p`) are typed keys, and each line submits.
+
+Keys typed before the session is ready wait (`PaneSession.keyRoute`), in order and within the same 64 KiB,
+and go in once the input gate says the box is ready. With a first prompt they go in once that prompt is
+accepted: held keys are not yet at the box, so the first prompt does not wait for them. A boot dialog drops
+them, the one claudish answers itself included. Keys can be typed before the session exists at all; the
+server then answers `starting`, and the viewer offers the same bytes again every 100 ms.
+
+**Known limit: a long text loses its Enter while Claude Code starts.** For some seconds after its box
+appears Claude Code is still busy and reads a text and the Enter behind it together, although they are two
+writes; from 64 bytes on that Enter becomes a new line. The text stays in the box, and one more Enter sends
+it. Measured on 2.1.358, load 100 to 350, 93 bytes and Enter 20 ms later:
+
+| typed | Enter lost |
+|---|---|
+| while the session starts (held, then sent) | 20 of 25 |
+| 0 to 2.5 s after the box was ready | 15 of 16 |
+| 5 s after | 32 of 43 |
+| 8 s after | 1 of 4 |
+| 10 s after | 0 of 41 |
+| plain Claude Code, no claudish: at the first box | 4 of 4 |
+| plain Claude Code, 5 s later | 1 of 3 |
+| 31 bytes while the session starts, with and without a first prompt | 0 of 25 |
+
+It is Claude Code's own, so claudish adds no wait and no second Enter.
+
+What the status row says:
+
+| When | Keys | Row |
+|---|---|---|
+| boot, or the first prompt not accepted | held, then go in, in order | `starting: typed keys go in when ready` |
+| a boot dialog (AWAITING_DIALOG) | go in | `answer the dialog here` |
+| claudish types its own prompt | held, then go in, in order | `sending a prompt` |
+| a dialog or panel opened while keys were held, or were still on their way behind another write | dropped: typed for the box, they would answer it | `keys dropped: a dialog opened` |
+| more than 64 KiB held, or claudish answers the boot dialog itself | refused, `busy` | `keys not sent: too many are waiting` |
+| magmux did not confirm the write | refused, `lost` | `keys may be lost: Claude Code did not take them` |
+| no answer from the server | unknown | `keys may be lost: claudish did not answer` |
+| this connection is not attached, and the server refuses its token for 3 s | refused, `forbidden` | `keys not sent: this pane lost its session` |
+| the session ended | refused, `ended` | the verdict |
+
+The keys go over the pane's control socket as magmux's raw `input` op, from the server only: the
+control socket's path is still never published, and `--view-op` is never used.
+
 ## herdr terminal
 
-claudish opens nothing in herdr terminal: no tab, no pane, and the MCP server never dials herdr.
-Sessions are shown beside Claude Code by the Claude Code mod. A user may run
+Outside § Visible panes claudish opens nothing in herdr terminal, and the MCP server does not dial
+herdr. Sessions are shown beside Claude Code by the Claude Code mod. A user may run
 `claudish view <target>` in any herdr pane by hand; that viewer reports for its pane (below) and
 never closes it.
 
@@ -462,6 +646,8 @@ Nothing in claudish reads these variables there.
 | `.view` bind failure | `magmux: view socket <path>: <err>`, exit 1, `pane_lost` |
 | a viewer is slow | magmux coalesces frames latest-wins per subscriber; the local transport drops it at 4 MiB queued; a reconnect gets a fresh snapshot |
 | relay SIGKILLed | noticed within 15 s while the panel is visible, else at the next show; items dropped, relay restarted |
+| a visible pane's server ends cleanly | its panes are closed after the mark check, its records and tokens removed, 5 s at most |
+| a visible pane's server is SIGKILLed | the viewer ends with "claudish server ended", which closes the pane; the next server's start removes the herdr records and token files of dead pids |
 | process table untrusted | nothing is judged dead: endpoints and the feed file stay. The replay locks never read the table |
 
 **Who removes what.** `.view` goes with the pane's other files, at the same three places as `.sock`:
@@ -500,6 +686,7 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 - add a `PaneSnapshot` field (classify it for `paneChangeKey`), a `ViewItem` field (add its
   notifier), or any timer to `view/`;
 - edit `view/view-claims.ts` or a capture or resize path's `caller`;
+- edit `visible/`, `pane.attach`, `pane.size`, `input.bytes`, `view/pane-typing.ts`, or anything that splits or closes a tmux or herdr pane;
 - edit `view/kernel-lock.ts`, `view/replay-registry.ts`, `view/peer-link.ts`, the replay launcher's
   `exec 3>&-`, or `ReplayManager`'s holds and close;
 - edit `herdr/herdr-socket.ts` (one connection per request), `herdr/reporter.ts` or the fake herdr;
@@ -519,5 +706,8 @@ the pane sweep: by then a reaped orphan replay's magmux has freed its lock.
 | `view/kernel-lock.ts`, `view/replay-registry.ts`, `view/peer-link.ts`, `mcp-session/replay-manager.ts` | replays shared across servers |
 | `view/viewer.ts`, `view/magmux-view-client.ts`, `view/magmux-frame.ts`, `view/ansi-painter.ts` | `claudish view`; the frame decoder is a verbatim copy of magmux's `demo/rc/frame.ts` |
 | `herdr/front-end.ts`, `herdr/herdr-socket.ts`, `herdr/reporter.ts` | a `claudish view` in a herdr pane: front end detection and the agent report |
+| `visible/visible-panes.ts`, `visible/tmux-mux.ts`, `visible/herdr-mux.ts`, `visible/herdr-records.ts` | the panes of `visible`: placement, marks, closing |
+| `visible/visible-sessions.ts`, `visible/viewer-env.ts`, `visible/self-argv.ts` | their tokens, the attachment, the session's size, and what the viewer is started with |
+| `view/pane-typing.ts`, `pane/user-keys.ts`, `pane/key-writes.ts` | the keys typed in a session's own pane: the viewer's side, the server's side, how they are cut into writes |
 | `herdr/app-mod/`, `herdr/hc-reporter.ts`, `herdr/osc7501.ts`, `view/feed-relay.ts`, `view/endpoint-watch.ts` | the Herdr.app front end |
 | `pane/test-helpers/fake-herdr.ts` | the fake herdr 0.9.5 socket, one request per connection |

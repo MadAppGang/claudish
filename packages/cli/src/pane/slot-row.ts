@@ -4,7 +4,14 @@
  */
 
 import type { Accounting } from "./accounting.js";
-import { type SlotDialog, type SlotRow, type ViewHolder, isTerminalState } from "./contract.js";
+import {
+  type SlotDialog,
+  type SlotRow,
+  type ViewHolder,
+  type VisiblePane,
+  isTerminalState,
+  shownReason,
+} from "./contract.js";
 import { reasonDetail } from "./reason-detail.js";
 import type { PaneSnapshot, WaitingDialog } from "./types.js";
 
@@ -24,7 +31,9 @@ export function toSlotRow(
   /** the slot's upstream-error records (`upstreamRecordsFor`); [] = none read */
   upstreamRecords: readonly string[] = [],
   /** SlotRow.view: who holds this slot's active view; null = nobody */
-  view: ViewHolder | null = null
+  view: ViewHolder | null = null,
+  /** SlotRow.visible; absent when the caller asked for no terminal pane */
+  visible?: VisiblePane
 ): SlotRow {
   const terminal = isTerminalState(snap.state);
   let idle: number | null = null;
@@ -37,8 +46,7 @@ export function toSlotRow(
     model: id.model,
     provider: acct.provider,
     state: snap.state,
-    // set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise
-    reason: snap.state === "COMPLETED" || !terminal ? null : snap.reason,
+    reason: terminal ? shownReason(snap.state, snap.reason) : null,
     reason_detail: reasonDetail(
       { state: snap.state, reason: snap.reason, detail: snap.detail },
       upstreamRecords
@@ -65,6 +73,8 @@ export function toSlotRow(
     task_type: id.taskType ?? null,
     view,
     ...dialogFieldsOf(snap),
+    ...(visible ? { visible } : {}),
+    ...(snap.humanInputs !== undefined ? { human_inputs: snap.humanInputs } : {}),
   };
 }
 

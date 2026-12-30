@@ -13,7 +13,7 @@
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { type Server, type Socket, createServer } from "node:net";
 import type { ViewHolder } from "../../pane/contract.js";
-import type { ViewItem } from "../../pane/view-contract.js";
+import { ViewError, type ViewItem } from "../../pane/view-contract.js";
 import { endpointNameOf, endpointPathOf, endpointsDirOf } from "../endpoints.js";
 
 type Json = Record<string, unknown>;
@@ -56,6 +56,11 @@ export interface FakeEndpointOptions {
   name?: string;
   /** what `hello` answers as the server's version */
   version?: string;
+  /**
+   * take `pane.attach`, `pane.size` and `input.bytes`, as the server that opened the viewer's pane
+   * does; each attach answers the token of the next
+   */
+  ownsPane?: boolean;
 }
 
 export class FakeViewEndpoint {
@@ -65,6 +70,11 @@ export class FakeViewEndpoint {
   private readonly server: Server;
   private readonly conns = new Set<Socket>();
   private seq = 0;
+  private attaches = 0;
+  /** what `input.bytes` answers, given its base64; a promise keeps the op in flight */
+  answerInput: (data: string) => unknown = () => ({ accepted: true });
+  /** what `pane.attach` answers, given the next token; a promise keeps the op in flight */
+  answerAttach: (next: string) => unknown = (token) => ({ token });
 
   private constructor(private readonly o: FakeEndpointOptions) {
     this.item = o.item;
@@ -103,6 +113,11 @@ export class FakeViewEndpoint {
     this.upsert({ ...this.item, view } as ViewItem);
   }
 
+  /** Every connection drops while the endpoint stays: a viewer dials again. */
+  drop(): void {
+    for (const c of this.conns) c.destroy();
+  }
+
   async close(): Promise<void> {
     for (const c of this.conns) c.destroy();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
@@ -131,6 +146,14 @@ export class FakeViewEndpoint {
     const ok = (result: unknown): void => this.send(sock, { id, ok: true, result });
     const fail = (code: string): void =>
       this.send(sock, { id, ok: false, error: { code, message: code } });
+    /** What `answer` gives, or the code of the `ViewError` it throws. */
+    const answered = async (answer: () => unknown): Promise<void> => {
+      try {
+        ok(await answer());
+      } catch (e) {
+        fail(e instanceof ViewError ? e.code : "invalid_args");
+      }
+    };
     switch (m.op) {
       case "hello":
         ok({
@@ -153,6 +176,23 @@ export class FakeViewEndpoint {
         ok({ sub: 1 });
         this.event(sock, { event: "snapshot", items: [this.item] });
         return;
+      case "pane.attach":
+        if (this.o.ownsPane) void answered(() => this.answerAttach(`token-${++this.attaches}`));
+        else fail("forbidden");
+        return;
+      case "pane.size":
+        if (this.o.ownsPane) ok({});
+        else fail("forbidden");
+        return;
+      case "input.bytes": {
+        if (!this.o.ownsPane) {
+          fail("forbidden");
+          return;
+        }
+        const data = String((m.args as Json).data);
+        void answered(() => this.answerInput(data));
+        return;
+      }
       default:
         fail("unknown_op");
     }

@@ -3,9 +3,12 @@
  * owners through `ViewDirectory` and pushes rows from `ViewFeed`. It logs op names and target ids
  * only, because rows and screens are the user's.
  *
- * A viewer only watches: no op lets it hold the view or size a pane. The one claim on this socket
- * is a peer server's `replay.resize`, relaying its own Claude Code's resize of a shared replay.
- * Nothing here can reach a child's input: no op sends text, cancels, scrolls or starts anything.
+ * A viewer only watches: no op lets it hold the view. The one claim on this socket is a peer
+ * server's `replay.resize`, relaying its own Claude Code's resize of a shared replay. One viewer
+ * does more: the one this server started in a session's own terminal pane, which proves it with a
+ * one-use token (`pane.attach`). That session follows the pane's size while nobody holds its view
+ * (`pane.size`), and takes the keys the user types there (`input.bytes`). Nobody else reaches a
+ * child's input, and no op cancels, scrolls or starts anything.
  */
 
 import type { Socket } from "node:net";
@@ -17,7 +20,10 @@ import {
   type ReplayTarget,
   type ScrollRequest,
 } from "../pane/index.js";
+import type { KeyAnswer } from "../pane/index.js";
+import type { PaneSize } from "../pane/pane-size.js";
 import { readProcessTableAsync } from "../pane/process-identity.js";
+import { MAX_KEY_BYTES } from "../pane/user-keys.js";
 import {
   VIEW_PROTOCOL,
   type ViewClientKind,
@@ -97,6 +103,16 @@ export interface ViewReplayOps {
   connectionGone(connId: string): void;
 }
 
+/** The terminal panes this server opened for its sessions: `VisibleSessions`. */
+export interface ViewPaneOps {
+  /** Answers the token the viewer's next connection attaches with. */
+  attach(connId: string, target: string, token: string, size: PaneSize): string;
+  size(connId: string, size: PaneSize): void;
+  /** Throws `forbidden` for a connection that attached to no pane. */
+  input(connId: string, bytes: Uint8Array): Promise<KeyAnswer>;
+  connectionGone(connId: string): void;
+}
+
 /** What a viewer's `replay.open {session_id}` or `{run_id, slot, path}` opens. */
 export type ReplayTargetResolver = (
   of: { session_id: string } | { run_id: string; slot: string; path?: string }
@@ -105,6 +121,7 @@ export type ReplayTargetResolver = (
 export interface ViewServerOptions {
   root: string;
   replays?: ViewReplayOps;
+  panes?: ViewPaneOps;
   resolveReplayTarget?: ReplayTargetResolver;
   /** tests run two servers in one process: the endpoint name, and the peer gate's liveness */
   endpointName?: string;
@@ -117,6 +134,7 @@ export interface ViewServerOptions {
   frontEnd?: ViewFrontEnd;
 }
 
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const REPLAY_ID = /^replay-[0-9a-f]{16}$/;
 
 function replayIdArg(args: Record<string, unknown>): string {
@@ -149,6 +167,24 @@ function integerArg(args: Record<string, unknown>, name: string): number {
   if (typeof v !== "number" || !Number.isInteger(v))
     throw new ViewError("invalid_args", `'${name}' must be an integer`);
   return v;
+}
+
+function sizeArgs(args: Record<string, unknown>): PaneSize {
+  const size = { cols: integerArg(args, "cols"), rows: integerArg(args, "rows") };
+  if (size.cols < 1 || size.rows < 1)
+    throw new ViewError("invalid_args", "'cols' and 'rows' must be positive");
+  return size;
+}
+
+/** Typed keys: base64 of 1 to `MAX_KEY_BYTES` bytes. */
+function bytesArg(args: Record<string, unknown>, name: string): Uint8Array {
+  const v = args[name];
+  if (typeof v !== "string" || !v || v.length % 4 !== 0 || !BASE64.test(v))
+    throw new ViewError("invalid_args", `'${name}' must be base64`);
+  const bytes = Buffer.from(v, "base64");
+  if (bytes.length === 0 || bytes.length > MAX_KEY_BYTES)
+    throw new ViewError("invalid_args", `'${name}' must hold 1 to ${MAX_KEY_BYTES} bytes`);
+  return bytes;
 }
 
 function optionalInteger(args: Record<string, unknown>, name: string): number | undefined {
@@ -251,6 +287,9 @@ export class ViewServer {
       this.pump(conn);
     });
     sock.on("error", () => {});
+    // Bun 1.3 emits no `close` when an answer or event was written after the client had gone and
+    // before that was read: only `end` comes
+    sock.on("end", () => this.onClose(conn));
     sock.on("close", () => this.onClose(conn));
   }
 
@@ -262,6 +301,7 @@ export class ViewServer {
     conn.outboundBytes = 0;
     this.o.claims.releaseConnection(conn.id);
     this.o.replays?.connectionGone(conn.id);
+    this.o.panes?.connectionGone(conn.id);
     this.followFeed();
   }
 
@@ -349,6 +389,13 @@ export class ViewServer {
         return this.replayClose(conn, args);
       case "replay.resize":
         return this.replayResize(conn, args);
+      case "pane.attach":
+        return this.paneAttach(conn, args);
+      case "pane.size":
+        this.paneOps(conn).size(conn.id, sizeArgs(args));
+        return { result: {} };
+      case "input.bytes":
+        return this.inputBytes(conn, args);
       case "hello":
         return this.hello(conn, args);
       case "list":
@@ -449,6 +496,31 @@ export class ViewServer {
       connId: conn.id,
       role: conn.role === "peer" ? "peer" : "viewer",
     };
+  }
+
+  /* ───────────────────────────── the session's own pane ───────────────────────────── */
+
+  private paneOps(conn: Connection): ViewPaneOps {
+    if (!this.o.panes || conn.role !== "viewer")
+      throw new ViewError("forbidden", "only the viewer in a session's own pane may do this");
+    return this.o.panes;
+  }
+
+  private paneAttach(conn: Connection, args: Record<string, unknown>): Handled {
+    const ops = this.paneOps(conn);
+    const target = stringArg(args, "target");
+    const token = ops.attach(
+      conn.id,
+      target,
+      typeof args.token === "string" ? args.token : "",
+      sizeArgs(args)
+    );
+    return { result: { target, token } };
+  }
+
+  /** What was typed is named in no error and no log line. */
+  private async inputBytes(conn: Connection, args: Record<string, unknown>): Promise<Handled> {
+    return { result: await this.paneOps(conn).input(conn.id, bytesArg(args, "data")) };
   }
 
   /* ───────────────────────────── replays ───────────────────────────── */

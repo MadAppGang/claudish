@@ -146,6 +146,9 @@ export class ViewClient {
     sock.setEncoding("utf8");
     sock.on("data", (chunk: string) => this.onData(chunk));
     sock.on("error", () => {});
+    // Bun 1.3 emits no `close` when a request was written after the server had gone and before
+    // that was read: only `end` comes
+    sock.on("end", () => sock.destroy());
     sock.on("close", () => {
       this.opened.delete(sock);
       void this.onDropped(sock);

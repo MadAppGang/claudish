@@ -86,6 +86,8 @@ export interface SessionRegistryOptions {
  */
 export class SessionRegistry {
   private pid: number | null = null;
+  /** the process whose record last held this session; kept once its record no longer does */
+  private owner: number | null = null;
   private lastScanAt = Number.NEGATIVE_INFINITY;
   private readonly dir: string;
   private readonly now: () => number;
@@ -118,13 +120,30 @@ export class SessionRegistry {
       const rec = this.readPid(Number(m[1]));
       if (rec) {
         this.pid = rec.pid;
+        this.owner = rec.pid;
         return rec;
       }
     }
     return null;
   }
 
+  /**
+   * The living process that held this session now holds another conversation (`/clear`,
+   * `/resume`). A record that is missing or cannot be read says nothing.
+   */
+  leftConversation(): boolean {
+    if (this.owner === null) return false;
+    const rec = this.recordOf(this.owner);
+    return rec !== null && rec.sessionId !== this.o.sessionUuid && this.isAlive(this.owner);
+  }
+
   private readPid(pid: number): RegistryRecord | null {
+    const rec = this.recordOf(pid);
+    if (rec?.sessionId !== this.o.sessionUuid) return null;
+    return this.isAlive(pid) ? rec : null;
+  }
+
+  private recordOf(pid: number): RegistryRecord | null {
     let raw: string;
     try {
       raw = readFileSync(join(this.dir, `${pid}.json`), "utf8");
@@ -132,7 +151,6 @@ export class SessionRegistry {
       return null;
     }
     const rec = parseRegistryRecord(raw);
-    if (!rec || rec.pid !== pid || rec.sessionId !== this.o.sessionUuid) return null;
-    return this.isAlive(pid) ? rec : null;
+    return rec?.pid === pid ? rec : null;
   }
 }

@@ -152,7 +152,8 @@ export type FailureReason =
   | "api_error" // the settled turn is an isApiErrorMessage entry (or a screen-mode error row)
   | "refused" // the settled turn's stop_reason is "refusal"
   | "empty_output"
-  | "shape_mismatch";
+  | "shape_mismatch"
+  | "conversation_left"; // the user left the session's conversation in its pane (/clear, /resume)
 
 export const FAILURE_REASONS: readonly FailureReason[] = [
   "cancelled",
@@ -170,7 +171,16 @@ export const FAILURE_REASONS: readonly FailureReason[] = [
   "refused",
   "empty_output",
   "shape_mismatch",
+  "conversation_left",
 ];
+
+/**
+ * The reason a finished session shows. COMPLETED needs none, except that the user ended it by
+ * leaving its conversation: its answer is then what was said until that moment.
+ */
+export function shownReason(state: string, reason: FailureReason | null): FailureReason | null {
+  return state === "COMPLETED" && reason !== "conversation_left" ? null : reason;
+}
 
 /** B — one row per team slot, and the base of every list_sessions row. */
 export interface SlotRow {
@@ -181,8 +191,9 @@ export interface SlotRow {
   /** display name of the claudish provider serving it; null until known */
   provider: string | null;
   state: SlotState;
-  /** set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise (incl. COMPLETED). One exception: a
-   * pre-contract state read from disk is FAILED with null (§B) */
+  /** set on FAILED / EMPTY / CANCELLED / TIMEOUT; null otherwise (incl. COMPLETED). Two exceptions: a
+   * pre-contract state read from disk is FAILED with null (§B), and a session whose conversation the
+   * user left in its pane is COMPLETED with `conversation_left` when it has an answer */
   reason: FailureReason | null;
   /** [additive] one line (≤ 160 chars) saying why `reason`: for api_error the provider's
    * `error.message` from the last upstream-error record, else the child's API-error text;
@@ -206,6 +217,8 @@ export interface SlotRow {
    * model's message ended; waiting for Claude Code's end-of-turn record, typically while Stop hooks run),
    * or "hook" (the turn settled and claudish's session hooks run before the verdict);
    * AWAITING_PERMISSION: blocked tool; AWAITING_INPUT on a question: "AskUserQuestion"; otherwise null.
+   * A session shown in a pane also says what the user does there: "draft in the pane", "panel open in
+   * the pane", "interrupted in the pane", or that a prompt waits for their draft.
    * Treat unknown values as "busy". */
   activity: string | null;
   /** informational only (do not parse, no verb takes it); null if no pane was ever spawned */
@@ -238,7 +251,29 @@ export interface SlotRow {
   /** [additive] the boot dialogs on claudish's closed safe list that claudish answered with their
    * default, oldest first; absent when none. */
   dialogs_driven?: DrivenDialog[];
+  /** [additive] the pane beside the caller that shows this session; present only when the caller
+   * asked for one with `visible`, and absent on rows built from disk. */
+  visible?: VisiblePane;
+  /** [additive] how many prompts the user typed in that pane; present, 0 included, only when the
+   * caller asked for one with `visible`. Kept on rows built from disk. */
+  human_inputs?: number;
 }
+
+/** The terminal pane beside the caller that shows a session, for a caller that asked for one. */
+export type VisiblePane =
+  | {
+      status: "opened";
+      mux: "tmux" | "herdr";
+      pane_id: string;
+      owner_pane_id: string;
+      /** herdr only */
+      terminal_id?: string;
+      /** herdr only: the file that marks the pane as claudish's */
+      record_path?: string;
+    }
+  | { status: "closed"; mux: "tmux" | "herdr"; pane_id: string; owner_pane_id: string }
+  /** starts with "NOT VISIBLE: " and ends with "The session runs headless." */
+  | { status: "none"; reason: string };
 
 /** A boot dialog waiting for the caller's answer. */
 export interface SlotDialog {

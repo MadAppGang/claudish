@@ -79,6 +79,11 @@ export interface PaneSnapshot {
   lastActivityAt: string | null;
   idleSeconds: number | null;
   turnsCompleted: number;
+  /**
+   * The index of the last settled turn (`turnAnswer`), where the user can type into the session: a
+   * turn their prompt ran on from another counts in `turnsCompleted` and shares that one's index.
+   */
+  settledIndex?: number;
   /** from the transcript (main chain + subagents, once per message.id); null = no source yet */
   tokensIn: number | null;
   tokensOut: number | null;
@@ -130,4 +135,9 @@ export interface PaneSnapshot {
   dialog?: WaitingDialog | null;
   /** the safe-list boot dialogs claudish answered with their default, oldest first (absent = none) */
   dialogsDriven?: Array<{ name: string; header: string; chosen: string }>;
+  /** prompts the user typed in the session's own pane; absent when no pane was asked for */
+  humanInputs?: number;
+  /** what happens to a key typed in that pane now: `held` while claudish types a prompt,
+   * `dropped` after a dialog opened over held ones; null: it goes in, or is refused */
+  paneKeys?: "held" | "dropped" | null;
 }

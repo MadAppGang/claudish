@@ -90,6 +90,7 @@ import {
   modelAddressesInFlags,
   sockRootFor,
 } from "./pane/index.js";
+import { parseViewTarget } from "./pane/view-contract.js";
 import { findAvailablePort } from "./port-manager.js";
 import { readAllModelsCache, readDiskCatalog } from "./providers/all-models-cache.js";
 import {
@@ -152,6 +153,7 @@ import {
   beginTeamCall,
   cancelTeamRun,
   captureTeamSlot,
+  followTeamPaneSize,
   getStatus,
   isSupersededRun,
   judgeResponses,
@@ -170,6 +172,8 @@ import {
   startModels,
   summarise,
   teamLiveMaps,
+  teamPaneAttached,
+  teamPaneInput,
   teamRunRow,
   teamRunRowFromDisk,
   teamViewSlot,
@@ -182,6 +186,8 @@ import { ViewClaims } from "./view/view-claims.js";
 import { ViewDirectory } from "./view/view-directory.js";
 import { ViewFeed } from "./view/view-feed.js";
 import { ViewServer } from "./view/view-server.js";
+import { selfArgv } from "./visible/self-argv.js";
+import { VisibleSessions } from "./visible/visible-sessions.js";
 
 // No `.env` load here. `index.ts` loads the working directory's `.env` through the
 // allowlist (dotenv-allowlist.ts) before it imports this module, and that is the only
@@ -677,6 +683,9 @@ export const NEXT_STEP: Record<FailureReason, string> = {
     "neither the reply (assistant text after the task was read) nor any file the slot wrote " +
     "with Write matched — the model did not produce it. Re-prompt with the required format " +
     "restated; do NOT count this slot as a vote",
+  conversation_left:
+    "the user left this session's conversation in its own pane (/clear or /resume); what it " +
+    "had answered until then is kept. Start a new session if you need more",
 };
 
 // The preflight "no route" cell moved to `providers/preflight-chain.ts` with the
@@ -1679,6 +1688,13 @@ function requiredString(raw: unknown, name: string): string {
   if (value === undefined)
     throw new ContractErrorException("invalid_args", `'${name}' is required`);
   return value;
+}
+
+/** `visible`, with the caller's error in the form both starting tools answer. */
+function visibleArg(raw: unknown): boolean {
+  if (raw !== undefined && raw !== null && typeof raw !== "boolean")
+    throw new Error("invalid_args: 'visible' must be a boolean");
+  return raw === true;
 }
 
 /** A boolean argument: absent → false; anything but a JSON boolean is the caller's error. */
@@ -2731,6 +2747,16 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           pattern: TASK_TYPE_PATTERN.source,
           description: `For 'run', 'judge' and 'run-and-judge': ${TASK_TYPE_DESCRIPTION} Every slot of the run carries it as \`task_type\`, the judge slots too. ${TEAM_TASK_TYPE_CHECKOUT_NOTE}`,
         },
+        visible: {
+          type: "boolean",
+          description:
+            "For 'run' and 'run-and-judge', default false: also open a tmux or herdr pane beside this one for " +
+            "every answering slot (judges stay headless), showing it live; the user can type in it. " +
+            "Set it only when the USER asked to watch. Each row's `visible` says whether its pane " +
+            "opened, or why not; a slot never depends on its pane. A slot does not finish while the " +
+            "user has a draft or a panel open there (`activity` says so), and `human_inputs` " +
+            "counts the prompts they sent.",
+        },
         claude_flags: {
           type: "string",
           description:
@@ -2783,6 +2809,9 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         if (mode !== "judge") call = beginTeamCall();
         // Refused before anything is read or started, like a malformed flag.
         const taskType = taskTypeArg(args.task_type) ?? undefined;
+        const visible = visibleArg(args.visible);
+        if (visible && mode === "judge")
+          throw new Error("invalid_args: 'visible' is for 'run' and 'run-and-judge'");
         const path = args.path;
         if (typeof path !== "string" || !path) throw new Error(`'path' is required for '${mode}'`);
         await settleCatalogVerdictWithNoFile();
@@ -2858,6 +2887,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           efforts,
           parentClaudeSessionId,
           taskType,
+          ...(visible ? { visible } : {}),
           onProgress: (u: { phase: "running" | "settled" }) => {
             // A state change is real news, so refresh the client's idle timer at
             // that moment as well as on the periodic tick. Short phase string only:
@@ -3363,6 +3393,16 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           pattern: TASK_TYPE_PATTERN.source,
           description: `${TASK_TYPE_DESCRIPTION} list_sessions rows carry it as \`task_type\`.`,
         },
+        visible: {
+          type: "boolean",
+          description:
+            "Default false. true also opens a tmux or herdr pane beside this one that shows the " +
+            "session live; the user can type in it. Set it only when the USER asked to watch. The " +
+            "answer and the list_sessions rows carry `visible`: the pane, or why there is none; " +
+            "the session never depends on it. The session does not finish while the user has a " +
+            "draft or a panel open there (`activity` says so), and `human_inputs` counts the " +
+            "prompts they sent.",
+        },
         claude_flags: {
           type: "string",
           description:
@@ -3407,6 +3447,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
         const claudeRefusal = claudeSpecRefusalResult([args.model as string]);
         if (claudeRefusal) return claudeRefusal;
         const taskType = taskTypeArg(args.task_type) ?? undefined;
+        const visible = visibleArg(args.visible);
         const claudishFlags = buildChildClaudeFlags(args.agent, args.claude_flags) ?? [];
         const effort = effortArg(args.effort);
         if (effort) claudishFlags.push("--effort-override", effort);
@@ -3489,7 +3530,9 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
           setupFrom: resolveSetupFrom(args.setup_from, workDir, process.cwd()),
           parentClaudeSessionId,
           ...(taskType ? { taskType } : {}),
+          ...(visible ? { visible } : {}),
         });
+        const shown = sessionManager.sessionRow(sessionId)?.visible;
 
         return {
           content: [
@@ -3498,6 +3541,7 @@ function defineTools(sessionManager: SessionManager, nested: boolean): ToolDefin
               text: JSON.stringify({
                 session_id: sessionId,
                 state: sessionManager.getSession(sessionId).state,
+                ...(shown ? { visible: shown } : {}),
                 ...(stripped.length > 0
                   ? { model: requestedModel, note: strippedNote(stripped) }
                   : {}),
@@ -4170,10 +4214,45 @@ async function main() {
   // Sessions are observed by polling (`list_sessions`, `get_output`) and through
   // their records on disk; nothing is pushed to the host.
   const viewFeed = new ViewFeed();
-  const viewClaims = new ViewClaims({ notify: (target) => viewFeed.changed(target, true) });
-  const sessionManager = new SessionManager({ feed: viewFeed, claims: viewClaims });
+  const viewClaims = new ViewClaims({
+    notify: (target) => {
+      viewFeed.changed(target, true);
+      // a claim that ended gives the session back to its terminal pane's size
+      panes?.follow(target);
+    },
+  });
+  const viewTransport: ViewTransport = { server: null, started: Promise.resolve(null) };
+  // a nested server starts no session, so it has none to show
+  const panes: VisibleSessions | undefined = nested
+    ? undefined
+    : new VisibleSessions({
+        env: process.env,
+        root: sockRootFor(),
+        self: selfArgv(),
+        endpoint: async () => (await viewTransport.started)?.endpointPath || null,
+        held: (target) => viewClaims.holder(target) !== null,
+        resize: async (target, size) => {
+          const t = parseViewTarget(target);
+          if (t?.kind === "session") await sessionManager.followPaneSize(t.sessionId, size);
+          else if (t?.kind === "team_slot") await followTeamPaneSize(t.runId, t.slot, size);
+        },
+        attached: (target, on) => {
+          const t = parseViewTarget(target);
+          if (t?.kind === "session") sessionManager.paneAttached(t.sessionId, on);
+          else if (t?.kind === "team_slot") teamPaneAttached(t.runId, t.slot, on);
+        },
+        input: async (target, bytes) => {
+          const t = parseViewTarget(target);
+          if (t?.kind === "session") return sessionManager.paneInput(t.sessionId, bytes);
+          if (t?.kind === "team_slot") return teamPaneInput(t.runId, t.slot, bytes);
+          return { accepted: false, reason: "ended" };
+        },
+        changed: (target) => viewFeed.changed(target, true),
+        log,
+      });
+  const sessionManager = new SessionManager({ feed: viewFeed, claims: viewClaims, panes });
   replays.setViewServices({ feed: viewFeed, claims: viewClaims });
-  setViewServices({ feed: viewFeed, claims: viewClaims });
+  setViewServices({ feed: viewFeed, claims: viewClaims, panes });
 
   // Keepalive cadence for `heartbeat: true` tools. Resolved ONCE per server rather
   // than per call, so a long-lived session cannot change its behaviour mid-flight.
@@ -4257,8 +4336,7 @@ async function main() {
   // stdout's private descriptor when isolation is active).
   const transport = new StdioServerTransport(process.stdin, iso.protocolOut);
   await server.connect(transport);
-  const viewTransport: ViewTransport = { server: null };
-  installMcpShutdown(sessionManager, viewTransport);
+  installMcpShutdown(sessionManager, viewTransport, panes);
   // The startup sweep: panes whose owner died (and whose watcher died too) are reaped
   // after an identity check. Asynchronous, and once per root per process — the first
   // pane's own sweep (ensureSwept in startPaneSession) is this one, not a second `ps`.
@@ -4290,7 +4368,7 @@ async function main() {
     });
     viewFeed.setBuilder((target) => directory.item(target));
     replays.setEndpoint(() => viewTransport.server?.endpointName || null);
-    void ViewServer.start({
+    viewTransport.started = ViewServer.start({
       root: sockRootFor(),
       directory,
       claims: viewClaims,
@@ -4298,6 +4376,7 @@ async function main() {
       version: VERSION,
       frontEnd: detectFrontEnd(process.env),
       replays,
+      panes,
       resolveReplayTarget: (of) =>
         "session_id" in of
           ? sessionManager.replayTarget(of.session_id)
@@ -4307,19 +4386,23 @@ async function main() {
         // bound after shutdown began: nothing will close it later, so it closes now
         if (viewTransport.closing) {
           started?.close();
-          return;
+          return null;
         }
         viewTransport.server = started;
+        return started;
       })
-      .catch((err: unknown) =>
-        log(`[view] transport off: ${err instanceof Error ? err.message : String(err)}`)
-      );
+      .catch((err: unknown) => {
+        log(`[view] transport off: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      });
   }
 }
 
 /** The local view transport, started after the MCP transport. */
 interface ViewTransport {
   server: ViewServer | null;
+  /** the server once it listens; null when the transport is off */
+  started: Promise<ViewServer | null>;
   closing?: boolean;
 }
 
@@ -4331,7 +4414,11 @@ interface ViewTransport {
  * replace these options. A SIGKILL of this process ends no record; the per-pane
  * watchers still remove the panes.
  */
-function installMcpShutdown(sessionManager: SessionManager, viewTransport: ViewTransport): void {
+function installMcpShutdown(
+  sessionManager: SessionManager,
+  viewTransport: ViewTransport,
+  panes: VisibleSessions | undefined
+): void {
   const before = async (): Promise<void> => {
     // A replay already registered is reaped with every other pane; this stops one that is not yet.
     replays.beginShutdown();
@@ -4340,7 +4427,11 @@ function installMcpShutdown(sessionManager: SessionManager, viewTransport: ViewT
     // `run_prompt`'s Claude Code print children are plain processes, not panes: stop
     // their process groups here, or they outlive the server.
     stopAllClaudeCodePrintChildren();
-    await Promise.allSettled([shutdownAllTeamRuns(), sessionManager.shutdownAll()]);
+    await Promise.allSettled([
+      shutdownAllTeamRuns(),
+      sessionManager.shutdownAll(),
+      panes?.shutdown(),
+    ]);
     // the owners of joined replays drop this server's holds and claims
     replays.closePeerLinks();
   };

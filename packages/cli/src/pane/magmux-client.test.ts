@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { type Socket, createServer } from "node:net";
 import { join } from "node:path";
 import { waitForExit } from "../process-tree.js";
 import { MagmuxClient } from "./magmux-client.js";
@@ -41,6 +42,37 @@ function startMagmux(cmd: string): { sock: string; proc: ChildProcess; root: str
   procs.push(proc);
   return { sock: join(root, `magmux-${id}.sock`), proc, root };
 }
+
+test("a magmux that goes as a request is written is seen as gone, once", async () => {
+  const root = `/tmp/cmc-${randomBytes(4).toString("hex")}`;
+  mkdirSync(root, { mode: 0o700 });
+  roots.push(root);
+  const conns: Socket[] = [];
+  const server = createServer((sock) => {
+    sock.on("error", () => {});
+    conns.push(sock);
+  });
+  const path = join(root, "m.sock");
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    const c = await MagmuxClient.connect(path);
+    let gone = 0;
+    c.on("disconnected", () => {
+      gone += 1;
+    });
+    for (const end = Date.now() + 2_000; conns.length === 0 && Date.now() < end; )
+      await Bun.sleep(5);
+    conns[0]?.destroy();
+    // written before the end of the connection was read
+    const r = await c.request({ type: "input" }, 2_000);
+    expect(r).toMatchObject({ ok: false, code: "client_lost" });
+    await Bun.sleep(50);
+    expect(gone).toBe(1);
+    expect(c.isClosed).toBe(true);
+  } finally {
+    server.close();
+  }
+});
 
 describe.skipIf(!MAGMUX)(
   `MagmuxClient against real magmux (${MAGMUX ? "" : NO_MAGMUX_MESSAGE})`,

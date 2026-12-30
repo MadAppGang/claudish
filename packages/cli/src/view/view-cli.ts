@@ -1,10 +1,12 @@
 /**
- * `claudish view`: read-only access to the sessions of every claudish MCP server on this machine:
- * `--list` prints them, `<target>` shows one of them live in this terminal (`viewer.ts`).
+ * `claudish view`: the sessions of every claudish MCP server on this machine, read only: `--list`
+ * prints them, `<target>` shows one of them live in this terminal (`viewer.ts`). The viewer a server
+ * started in a session's own pane also passes on what is typed there.
  * It discovers servers by listing `<root>/endpoints/`, so it needs no knowledge of which Claude
  * Code started them.
  */
 
+import { writeSync } from "node:fs";
 import { detectFrontEnd, herdrPaneEnv } from "../herdr/front-end.js";
 import { HcStatusReporter } from "../herdr/hc-reporter.js";
 import { HerdrSocket } from "../herdr/herdr-socket.js";
@@ -23,10 +25,13 @@ import {
   type ViewTranscriptAnswer,
 } from "../pane/view-contract.js";
 import { detectAndSetThemeModeSync } from "../theme/theme-mode.js";
+import { takePaneAttachment } from "../visible/viewer-env.js";
+import { TERMINAL_BACK } from "./ansi-painter.js";
 import { endpointOwnerAlive, endpointPathOf, listEndpoints } from "./endpoints.js";
 import { checkFeed, defaultFeedPath, runFeedRelay } from "./feed-relay.js";
 import { readHistory } from "./history.js";
 import { DEFAULT_FPS } from "./magmux-view-client.js";
+import { BRACKETED_PASTE_OFF } from "./pane-typing.js";
 import { ViewClient } from "./view-client.js";
 import { type FrontEnd, PLAIN_TERMINAL, Viewer, type ViewerIo } from "./viewer.js";
 
@@ -51,7 +56,8 @@ const USAGE = [
   "  --transcript  the target's conversation as text lines, JSON on stdout; --since takes the",
   "             `cursor` of an earlier answer and returns only the lines after it",
   "",
-  "  Keys: Enter shows the session here, q quits. Nothing typed here reaches the session.",
+  "  Keys: Enter shows the session here, q quits. Nothing typed here reaches the session, except in",
+  "             the pane claudish itself opened for a session: keys typed there go to Claude Code.",
   "",
 ].join("\n");
 
@@ -305,7 +311,8 @@ function processIo(): ViewerIo {
     },
     term: () => ({ cols: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24 }),
     onKeys(fn) {
-      const onData = (chunk: Buffer | string): void => fn(chunk.toString());
+      const onData = (chunk: Buffer | string): void =>
+        fn(chunk.toString(), typeof chunk === "string" ? undefined : chunk);
       stdin.setRawMode?.(true);
       stdin.resume();
       stdin.on("data", onData);
@@ -358,7 +365,20 @@ export function chooseFrontEnd(
   };
 }
 
+const STOP_SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const;
+
+/** Synchronous: the process is already ending. */
+function restoreTerminal(): void {
+  try {
+    process.stdin.setRawMode?.(false);
+    writeSync(1, BRACKETED_PASTE_OFF + TERMINAL_BACK);
+  } catch {
+    // the terminal is gone
+  }
+}
+
 async function viewTarget(parsed: ViewArgs): Promise<number> {
+  const pane = takePaneAttachment(process.env);
   if (!process.stdout.isTTY || !process.stdin.isTTY) {
     process.stderr.write("claudish view <target> needs a terminal on stdin and stdout\n");
     return 2;
@@ -376,11 +396,13 @@ async function viewTarget(parsed: ViewArgs): Promise<number> {
     target: parsed.target,
     fps: parsed.fps,
     io: processIo(),
+    ...(pane ? { pane } : {}),
     frontEnd: choice.frontEnd,
   });
   const stop = (): void => viewer.quit();
-  process.on("SIGTERM", stop);
-  process.on("SIGHUP", stop);
+  for (const s of STOP_SIGNALS) process.on(s, stop);
+  // an end that never reaches the viewer's own, a crash included
+  process.on("exit", restoreTerminal);
   try {
     const outcome = await viewer.run();
     if (outcome.message) process.stdout.write(`${outcome.message}\n`);
@@ -389,8 +411,8 @@ async function viewTarget(parsed: ViewArgs): Promise<number> {
     // also when the viewer ended before following its target: the agent is still released
     await choice.frontEnd.close();
     setStderrQuiet(false);
-    process.off("SIGTERM", stop);
-    process.off("SIGHUP", stop);
+    for (const s of STOP_SIGNALS) process.off(s, stop);
+    process.off("exit", restoreTerminal);
   }
 }
 
