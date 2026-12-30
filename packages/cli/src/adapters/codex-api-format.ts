@@ -16,7 +16,7 @@ import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-to
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
 import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
-import { reasoningForCall, recordedItemsForCalls } from "./reasoning-cache.js";
+import { reasoningForCall, recordedFinalNotes, recordedItemsForCalls } from "./reasoning-cache.js";
 
 /**
  * Normalize model name for ChatGPT backend API.
@@ -225,6 +225,13 @@ export class CodexAPIFormat extends BaseAPIFormat {
       }
 
       if (typeof msg.content === "string") {
+        // The provider's own messages, with their phase, when it sent exactly this text.
+        const recorded =
+          msg.role === "assistant" ? recordedFinalNotes(this.replayOrigin, msg.content) : undefined;
+        if (recorded) {
+          result.push(...recorded);
+          continue;
+        }
         result.push({
           type: "message",
           role: msg.role,

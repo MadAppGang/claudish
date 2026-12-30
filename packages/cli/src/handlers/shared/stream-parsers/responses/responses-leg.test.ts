@@ -475,6 +475,23 @@ describe("the next request replays a response's items as the provider sent them"
     expect(reasoningFor("openai|gpt-6.1-sol")).toEqual([]);
   });
 
+  test("a final message read in code mode is not recorded for a classic request", async () => {
+    const response = translated(readCapture("codex-exec-turn2.sse"), {
+      replayOrigin: MUSE,
+      codeMode: {
+        onExecCall: () => {
+          throw new Error("the response has no exec call");
+        },
+        onTurnEnd: () => {},
+        onTurnAbandoned: () => {},
+      },
+    });
+    const { content } = await collectSseMessage(response, "capture-model");
+    const items = modelItems(nextInput(content, MUSE));
+    expect(types(items)).toEqual(["message"]);
+    expect("phase" in items[0]).toBe(false);
+  });
+
   test("a call id used again replays the later response's reasoning, not the earlier one's", async () => {
     const reasoning = (value: string) =>
       itemEvents(muse(), "reasoning").map((e) =>

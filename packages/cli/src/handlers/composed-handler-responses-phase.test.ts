@@ -321,3 +321,29 @@ test("after a switch away and back each host gets only the reasoning it made", a
   expect(encryptedIn(input)).toEqual(["ENCRYPTED_REASONING_PLACEHOLDER"]);
   expectEveryCallAnswered(input);
 });
+
+test("a final answer goes back with its phase in the next request of the conversation", async () => {
+  const final = () =>
+    new Response(sseBody(readCapture("codex-exec-turn2.sse")), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  answers = [final, final];
+  const handler = otherHandler();
+  open.push(handler);
+  const content = await send(handler, firstMessages);
+  await send(handler, [
+    ...firstMessages,
+    { role: "assistant", content },
+    { role: "user", content: [{ type: "text", text: "Go on" }] },
+  ]);
+
+  expect(requests.map((r) => r.path)).toEqual(["/other", "/other"]);
+  expect(modelItems(requests[1].body.input)).toEqual([
+    {
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: content.find((b) => b.type === "text")?.text }],
+      phase: "final_answer",
+    },
+  ]);
+});

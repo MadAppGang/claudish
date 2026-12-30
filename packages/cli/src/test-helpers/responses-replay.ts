@@ -95,7 +95,12 @@ export function nextClaudeMessages(content: ClaudeBlock[]) {
 
 /** The `input` of the next request when it goes to `origin`. */
 export function nextInput(content: ClaudeBlock[], origin: string): ResponsesJson[] {
-  const request = { model: "capture-model", messages: nextClaudeMessages(content) };
+  return inputFor(nextClaudeMessages(content), origin);
+}
+
+/** The `input` of a request carrying `messages` when it goes to `origin`. */
+export function inputFor(messages: ClaudeBlock[], origin: string): ResponsesJson[] {
+  const request = { model: "capture-model", messages };
   const adapter = new CodexAPIFormat("capture-model", undefined, { codexExtras: false });
   adapter.replayOrigin = origin;
   return adapter.buildPayload(request, convertMessagesToOpenAI(request, "capture-model"), []).input;

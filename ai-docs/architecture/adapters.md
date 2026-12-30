@@ -1242,20 +1242,35 @@ starts after the note has finished. In every other case the body has the older s
 note first, without `phase`, then each call after its cached reasoning. Those cases are: no record,
 another origin, changed text, text after the last call, a retried leg whose text was already shown,
 and two notes with no visible block between them (hidden reasoning between them is not visible, so
-Claude Code gets the two notes as one text block). Item ids are not restored, and neither is the provider's original
-`call_` id: the call goes back under Claude Code's id. Code mode does not use these records; its
-turn records already keep the items in order.
+Claude Code gets the two notes as one text block). Item ids are not restored, and neither is the
+provider's original `call_` id: the call goes back under Claude Code's id. Code mode does not use
+these records; its turn records already keep the items in order.
+
+A message with no tool call (OpenAI sends `final_answer`) gets its `phase` back on the same terms.
+When a response completes without a call, its notes, never its reasoning, are kept with their origin
+in a map of their own, at most 500 messages, so they never push out a tool call's record. The key is
+a sha256 of their text joined with one space. An incomplete, failed or cut-off response keeps none.
+That includes a `response.done` whose `response.status` is not `completed` (an absent status counts
+as completed) and a stream that ends with `[DONE]` alone. Another origin or any other text gets the
+message as Claude Code sent it, without `phase`.
+
+The history does not say which model wrote a message, so the text must identify the reply. An equal
+text from another origin, or with other notes or phases, marks the entry ambiguous, in either order,
+and nobody gets a label for that text while the entry lives. A reply without any `phase` leaves the
+same mark, as a hash only. A reply that did not come through this recording (a model on another wire
+format, a code-mode turn, a response that did not complete) leaves no mark, so an equal text of its
+own can still get the label.
 
 The cached reasoning of the older shape names its origin too. A reasoning item with
-`encrypted_content` goes back only to the origin that made it, since no other host can read it. After
-a switch of provider or model, or a fallback hop in a routing chain, that item is left out and the
-rest of the message is unchanged; a switch back replays it again. The body without it has the same
-shape as after a restart, when nothing is cached. A reasoning item without `encrypted_content`
-(plaintext `reasoning_text`, DeepSeek and DashScope) is replayed to every origin: any host can read
-it, and a host that refuses a continued tool call without reasoning must not lose it. Code mode
-records its reasoning under the same origin (`responses-leg.ts` for a function call,
-`code-mode/relay.ts` for a script's first nested call), so a classic request to that origin after a
-code-mode turn still gets it.
+`encrypted_content` goes back only to the origin that made it: another host cannot read it, and it is
+not proven that another model on the same host accepts it. After a switch of provider or model, or a
+fallback hop in a routing chain, that item is left out and the rest of the message is unchanged; a
+switch back replays it again. The body without it has the same shape as after a restart, when
+nothing is cached. A reasoning item without `encrypted_content` (plaintext `reasoning_text`,
+DeepSeek and DashScope) is replayed to every origin: any host can read it, and a host that refuses a
+continued tool call without reasoning must not lose it. Code mode records its reasoning under the
+same origin (`responses-leg.ts` for a function call, `code-mode/relay.ts` for a script's first
+nested call), so a classic request to that origin after a code-mode turn still gets it.
 
 ## Codex tool calls: zero-delta arguments, the `parallel` wrapper, retry within the turn
 

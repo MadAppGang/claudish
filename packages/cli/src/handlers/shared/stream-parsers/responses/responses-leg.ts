@@ -28,6 +28,7 @@
 import {
   type CachedReasoningItem,
   type ReplayItem,
+  rememberFinalNotes,
   rememberItemsForCall,
   rememberReasoningForCall,
 } from "../../../../adapters/reasoning-cache.js";
@@ -250,6 +251,8 @@ class ResponsesLeg {
    * whose turn records already keep the items in order.
    */
   private readonly recordOrigin: string | undefined;
+  /** The response made a function call, a parallel wrapper included. */
+  private sawCall = false;
   private usage: Usage | undefined;
   // Keyed by BOTH call_id and item_id, so the same FnCall object appears under
   // two keys — never derive a count from this map's size.
@@ -565,6 +568,15 @@ class ResponsesLeg {
         this.usage = readUsage(event.response?.usage ?? event.usage) ?? this.usage;
         // A whole exec call needs nothing after the terminal event's usage.
         if (this.heldExec?.final !== undefined) return { stop: this.execOutcome(false) };
+        // A call takes the notes before it; with no call they are the final message,
+        // unless the provider says here that the response did not complete.
+        if (
+          this.recordOrigin &&
+          !this.sawCall &&
+          (event.response?.status ?? "completed") === "completed"
+        ) {
+          rememberFinalNotes(this.recordOrigin, this.pendingItems);
+        }
         return undefined;
       case "error":
       case "response.failed": {
@@ -692,6 +704,7 @@ class ResponsesLeg {
       return;
     }
     if (event.item?.type !== "function_call") return;
+    this.sawCall = true;
     const itemId = event.item.id;
     const openaiCallId = event.item.call_id || itemId;
     const callId = openaiCallId.startsWith("toolu_")

@@ -28,11 +28,10 @@
  *
  * Who gets an item back: each entry names its origin, the provider name and the
  * wire model id. An item with `encrypted_content` goes back only to the origin
- * that made it, because only that host can read it; after a switch of provider
- * or model, or a fallback hop, it is left out. An item without
- * `encrypted_content` is plain text that any host can read, and a host that
- * needs reasoning before a continued tool call must not lose it, so it goes to
- * every origin.
+ * that made it, so it is left out after a switch of provider or model, or a
+ * fallback hop. An item without `encrypted_content` is plain text that any host
+ * can read, and a host that needs reasoning before a continued tool call must
+ * not lose it, so it goes to every origin.
  *
  * The cache is best-effort: a miss simply reproduces the previous behaviour
  * (the model re-reasons), so a proxy restart degrades rather than breaks. A
@@ -40,6 +39,7 @@
  * restart.
  */
 
+import { createHash } from "node:crypto";
 import { log } from "../logger.js";
 
 /** A reasoning item, shaped for replay in a Responses `input` array. */
@@ -61,13 +61,15 @@ interface ReplayRecord {
 }
 
 /**
- * Bound the cache so a long session cannot grow unbounded. The cap counts
- * entries, not bytes. An encrypted_content entry is ~1-3KB, so 500 of them stay
- * in the low megabytes; a plaintext reasoning entry is the model's whole
- * chain of thought for that step and can be tens of KB, so a session of long
- * plaintext reasoning can hold tens of megabytes before eviction starts. Insert
- * order is eviction order — the oldest tool call is the least likely to still be
- * in the client's replayed history.
+ * The most entries each map below may hold, so a long session cannot grow
+ * unbounded. The cap counts entries, not bytes. An encrypted_content entry is
+ * ~1-3KB, so 500 of them stay in the low megabytes; a plaintext reasoning entry
+ * is the model's whole chain of thought for that step and can be tens of KB, so
+ * a session of long plaintext reasoning can hold tens of megabytes before
+ * eviction starts. Insert order is eviction order — the oldest tool call is the
+ * least likely to still be in the client's replayed history. Final messages have
+ * a map of their own, each entry at most one answer's text, so that they never
+ * push out a tool call's items.
  */
 const MAX_ENTRIES = 500;
 
@@ -82,6 +84,12 @@ const cache = new Map<string, ReasoningEntry>();
 
 /** tool call id (as seen by the client) → every item that preceded it, when one is a note */
 const records = new Map<string, ReplayRecord>();
+
+/**
+ * sha256 of a final message's text → its notes and who sent them, or null when
+ * the text does not identify one reply: no equal message gets a phase then.
+ */
+const finalNotes = new Map<string, ReplayRecord | null>();
 
 function insertBounded<V>(map: Map<string, V>, key: string, value: V): void {
   // Re-inserting refreshes recency, so keep the map key order meaningful.
@@ -136,6 +144,45 @@ export function rememberItemsForCall(callId: string, origin: string, items: Repl
   insertBounded(records, callId, { origin, items });
 }
 
+/** A recorded item as it goes back in a Responses `input`. */
+function toInputItem(item: ReplayItem): object {
+  if (item.type === "reasoning") return item;
+  return {
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: item.text }],
+    ...(item.phase === undefined ? {} : { phase: item.phase }),
+  };
+}
+
+function finalKey(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Keep the notes of a response that made no tool call, under the text the client
+ * will send back. That text alone must identify the reply, since the history
+ * does not say who wrote it. So a reply with no phase, or an equal text from
+ * another origin or with other notes, leaves only the null mark, which stays
+ * until it is evicted.
+ */
+export function rememberFinalNotes(origin: string, items: ReplayItem[]): void {
+  const notes = items.filter((item) => item.type === "message");
+  const key = finalKey(notes.map((note) => note.text).join(" "));
+  const record = { origin, items: notes };
+  const earlier = finalNotes.get(key);
+  const identified =
+    notes.some((note) => note.phase !== undefined) &&
+    (earlier === undefined || JSON.stringify(earlier) === JSON.stringify(record));
+  insertBounded(finalNotes, key, identified ? record : null);
+}
+
+/** The input messages for an assistant message with no tool call, if `origin` sent exactly `text`. */
+export function recordedFinalNotes(origin: string | undefined, text: string): object[] | undefined {
+  const record = finalNotes.get(finalKey(text));
+  return record && record.origin === origin ? record.items.map(toInputItem) : undefined;
+}
+
 /**
  * The Responses input items to put before each call of one assistant message,
  * by call id. Undefined unless every record found came from `origin` and the
@@ -157,17 +204,8 @@ export function recordedItemsForCalls(
     const record = records.get(callId);
     if (!record) continue;
     if (record.origin !== origin) return unused("origin");
-    const inputItems = record.items.map((item) => {
-      if (item.type === "reasoning") return item;
-      notes.push(item.text);
-      return {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: item.text }],
-        ...(item.phase === undefined ? {} : { phase: item.phase }),
-      };
-    });
-    itemsByCall.set(callId, inputItems);
+    for (const item of record.items) if (item.type === "message") notes.push(item.text);
+    itemsByCall.set(callId, record.items.map(toInputItem));
   }
   if (itemsByCall.size === 0) return undefined;
   // One space is how the message converter joins an assistant message's text blocks.
@@ -178,6 +216,7 @@ export function recordedItemsForCalls(
 export function clearReasoningCache(): void {
   cache.clear();
   records.clear();
+  finalNotes.clear();
 }
 
 /** Test seam. */
