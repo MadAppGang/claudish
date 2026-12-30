@@ -38,15 +38,20 @@ export interface ModelPricing {
    * the industry-typical 0.1x of `inputCostPer1M` — that would be a hardcoded
    * price, and CLAUDE.md's "a default is a rule, never a pinned id" forbids it.
    *
-   * NOTHING SUPPLIES THIS TODAY. `getModelPricing` never sets it and the
-   * pricing cache has no repopulator for it, so every cache discount computed
-   * from it is exactly zero and no existing session's cost changes by a cent.
-   * It exists so that the arithmetic in `token-tracker.ts` is already correct
-   * on the day a pricing source starts publishing the rate.
+   * Supplied by the pricing cache from the connection's published price
+   * (`connection-price.ts`), and read by the cache discount in
+   * `token-tracker.ts`. The provider defaults below carry none.
    */
   cacheReadCostPer1M?: number;
   /** Whether this pricing is an estimate (not from official sources) */
   isEstimate?: boolean;
+  /**
+   * Nobody published these rates: they are a provider default or the generic
+   * estimate below. Narrower than `isEstimate`, which also marks a rate another
+   * seller of the model published. Cached tokens are not charged at a guess
+   * (`computeCacheReadDiscount` in `token-tracker.ts`).
+   */
+  isGuess?: boolean;
   /**
    * Whether this model is free.
    *
@@ -406,7 +411,7 @@ export interface RequestBilling {
  *      registered probe says the flat-rate arm signed, and falls through to
  *      steps 2-3 otherwise.
  *   2. The cloud models catalog's published price (`pricing-cache.ts`, if registered)
- *   3. Provider default (isEstimate: true)
+ *   3. Provider default, else the generic estimate (isEstimate and isGuess: true)
  * Steps 2-3 look a provider up under its `METERED_PRICE_NAME`, when it has one.
  *
  * There is no longer a free-provider step. Its only member's keyless tier was
@@ -444,9 +449,12 @@ export function getModelPricing(
 
   // 3. Provider defaults with alias resolution
   const canonical = PROVIDER_ALIAS[priced] || priced;
-  return (
-    PROVIDER_DEFAULTS[canonical] || { inputCostPer1M: 1.0, outputCostPer1M: 4.0, isEstimate: true }
-  );
+  const guess = PROVIDER_DEFAULTS[canonical] || {
+    inputCostPer1M: 1.0,
+    outputCostPer1M: 4.0,
+    isEstimate: true,
+  };
+  return { ...guess, isGuess: true };
 }
 
 /**

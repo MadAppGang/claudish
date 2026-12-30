@@ -853,14 +853,26 @@ A request on `openrouter` is priced by the connection with exactly its wire id
 (`:nitro`) takes the plain id's as an estimate, and a connection without a price gets the guess, not
 another connection's price. claudish reads no billed cost from OpenRouter's usage.
 
+Every request is billed for its whole prompt, so `update` (`standard`) and `updateWithDelta`
+(`delta-aware`, a name kept from an older rule) both charge the whole prompt, however much of it an
+earlier turn already sent. The cached part costs the published cached price. Where the published price
+names none, it costs the input price, which cannot understate spend, and the session is marked
+`is_estimated` to its end, because the provider may discount it. A guessed price (`isGuess`) is not
+charged for the cached part at all: it is most of a long session's prompts, so the guess would decide
+the total. That part stays unpriced and marks the session the same way. Every tracker update goes
+through `turnCost`, so all of them agree. It also sums the output's part of the cost, published as
+`output_cost`; the end-of-session card shows that as `out` and the rest as `in`. The rates in the
+file are the last request's and cannot divide the total.
+
 When a chat stream ends without usage, `openai-sse.ts` reports the previous prompt count as the
 context figure and marks it `inputEstimated`. Nobody measured it, so `update` and `updateWithDelta`
 charge that turn for its output only and add nothing to the billed input. The session's cost is then
 too low, so the token file keeps `is_estimated: true` for the rest of the session, across a `/model`
-switch, and the stats record does not call a model free for a total of 0 (`hasUnpricedInput`). A turn
-whose input price is zero (a subscription, a free model) misses no cost and sets no mark, yet its
-prompt is left out of `billed_input_tokens` too, so a slot's `tokens_in` and the session summary's
-savings are then too low with nothing to say so.
+switch, and the stats record does not call a model free for a total of 0 (`hasUnpricedInput`, set for
+a cached part left unpriced too, and not for one charged at the input price). A turn whose input price
+is zero (a subscription, a free model) misses no cost and sets no mark, yet its prompt is left out of
+`billed_input_tokens` too, so a slot's `tokens_in` and the session summary's savings are then too low
+with nothing to say so.
 
 `is_free` in the token file covers the whole session, like `total_cost`: it is true only while nothing
 was charged, by a turn or a side call, and no input is missing from the total. A session that moves
@@ -1421,9 +1433,8 @@ end, in this order: `onExtraBilledInput` (input of EARLIER legs that reported us
 `TokenTracker.addBilledInputTokens` (cost and billed input only, never the context figures, same
 cache clamp as `update()`); `onTurnSummary`; then `onTokenUpdate(final leg's input, every leg's
 output, final leg's cached count)`, which fires the request's ONE stats record, so it already
-contains both. Each earlier leg was a separate request the provider billed in full; under
-`delta-aware` the last leg is still charged only its growth, which is that strategy's model of the
-conversation, not of a retry. On the default stall scope (subscription) this is $0. StatsEvent `leg_retries` (absent when 0) is pushed in
+contains both. Each earlier leg was a separate request the provider billed in full. On the default
+stall scope (subscription) this is $0. StatsEvent `leg_retries` (absent when 0) is pushed in
 `eventToLogRecord` as `llm.leg_retries`.
 
 ### The stall guard (`stall-guard.ts`)

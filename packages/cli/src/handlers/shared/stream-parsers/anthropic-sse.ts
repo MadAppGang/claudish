@@ -138,7 +138,7 @@ export function createAnthropicPassthroughStream(
   /**
    * Hand the turn's usage to the tracker. Anthropic's `input_tokens` counts only
    * what missed the cache, but the tracker's input number is the context occupancy
-   * the status line renders and the delta strategy's billing baseline, so it is the
+   * the status line renders and the whole prompt the turn is charged for, so it is the
    * three input counters summed. The cached part goes in the third argument, where
    * only the cost arithmetic sees it: the split openai-sse reports for its providers.
    */

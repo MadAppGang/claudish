@@ -77,9 +77,13 @@ the connection that served it:
   an estimate, except on a Claude API session, where each request pays the band
   its whole input (cached tokens included) falls in; a free connection costs
   nothing.
+- Every request is charged for its whole prompt. The part the provider reports
+  as cached costs the published cached price. When no cached price is published,
+  it costs the input price, and the cost is marked an estimate.
 - When the provider's connection publishes no rate, the model's OpenRouter
-  price from the same catalog entry is used. With neither, claudish falls back
-  to a per-provider default and marks the cost an estimate.
+  price from the same catalog entry is used, and the cost is marked an
+  estimate. With neither, claudish falls back to a guessed default, does not
+  charge the cached part, and marks the cost an estimate.
 - A request served by a subscription is never counted as spend. It shows a
   cost of zero, whatever the model.
 - A Claude API session is metered on your own `ANTHROPIC_API_KEY`: a launch

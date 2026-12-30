@@ -164,6 +164,48 @@ await isolatedFile(import.meta, async () => {
     expect(written).toMatchObject({ is_estimated: false, is_free: false });
   });
 
+  test("a side turn at an estimated price stays marked after a turn at a published price", () => {
+    const written = switchModel(
+      (t) => t.addSideTurn(price("vendor/model:nitro"), 1_000, 10),
+      ["openrouter", "vendor/model:tee"]
+    );
+    expect(written.is_estimated).toBe(true);
+  });
+
+  test("the output part of the cost is what the output was charged, whatever the prompt cost", () => {
+    const cached = { cacheReadTokens: 100_000, cacheCreationTokens: 0 };
+    const written = switchModel(
+      (t) => {
+        t.update(101_000, 500, cached);
+        t.addBilledInputTokens(101_000, cached);
+        t.updateWithDelta(101_000, 1_500, cached);
+      },
+      ["openrouter", "vendor/model:tee"]
+    );
+    // 2,000 x 2 + 10 x 12, per million
+    expect(written.output_cost).toBeCloseTo(0.00412, 10);
+    expect(written.total_cost).toBeGreaterThan(written.output_cost);
+  });
+
+  test("the output part of a running total is not counted again on every turn", () => {
+    const written = switchModel(
+      (t) => {
+        t.accumulateBoth(1_000, 500);
+        t.accumulateBoth(1_000, 500);
+      },
+      ["openrouter", "vendor/model:free"]
+    );
+    // 1,000 x 2, per million
+    expect(written.output_cost).toBeCloseTo(0.002, 10);
+  });
+
+  test("a connection without a price leaves its cached tokens unpriced and is marked", () => {
+    const { cost, written } = turn("vendor/unpriced:tee");
+    // 1,000 x 1 + 500 x 4, per million; the 100,000 cached tokens cost nothing
+    expect(cost).toBeCloseTo(0.003, 10);
+    expect(written).toMatchObject({ is_estimated: true, is_free: false });
+  });
+
   for (const [what, wireId] of [
     ["a variant the catalog does not list", "vendor/model:nitro"],
     ["a variant that is only an alias", "vendor/model:alias"],

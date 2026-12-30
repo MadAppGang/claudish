@@ -47,7 +47,7 @@ await isolatedFile(import.meta, async () => {
       first.updateWithDelta(120, 10);
       const total = json<TokenFile>(path);
       expect(total.output_tokens).toBe(25);
-      expect(total.billed_input_tokens).toBe(170);
+      expect(total.billed_input_tokens).toBe(270);
       expect(total.total_tokens).toBe(195);
       expect(total.total_cost).toBeCloseTo(first.getTotalCost() + second.getTotalCost(), 12);
       expect(total.started_at).toEqual(initial.started_at);
@@ -61,7 +61,7 @@ await isolatedFile(import.meta, async () => {
       second.rewrite();
       const repeated = json<TokenFile>(path);
       expect(repeated.output_tokens).toBe(25);
-      expect(repeated.billed_input_tokens).toBe(170);
+      expect(repeated.billed_input_tokens).toBe(270);
       expect(repeated.total_tokens).toBe(195);
       expect(repeated.total_cost).toBeCloseTo(total.total_cost, 12);
     } finally {

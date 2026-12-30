@@ -6,8 +6,8 @@
  *
  *   1. Standard (most handlers): assign input, accumulate output
  *   2. Accumulate-both (OllamaCloud): both input and output are accumulated
- *   3. Delta-aware (OpenAI): tracks input delta with race-condition detection
- *      for concurrent conversations sharing the same handler
+ *   3. Delta-aware (OpenAI): charges like standard, and keeps the previous
+ *      context figure when a turn reports no input
  */
 
 import { TOOL_NAME_SHAPE } from "../../adapters/tool-name-utils.js";
@@ -99,24 +99,20 @@ export function stripProviderPrefix(name: string): string {
  * The amount to SUBTRACT from a turn's computed cost because part of its input
  * was served from the provider's prompt cache.
  *
- * Written as a subtraction rather than folded into the input term on purpose:
- * with no `cacheReadCostPer1M` anywhere in the tree the rate defaults to
- * `inputCostPer1M`, the difference is exactly 0, and every existing session's
- * cost is bit-identical to what it was before the cache split landed. A
- * rewritten input term could not make that claim as cheaply.
+ * Written as a subtraction rather than folded into the input term: where the
+ * connection publishes no `cacheReadCostPer1M` the rate defaults to
+ * `inputCostPer1M`, the difference is exactly 0, and the turn costs the same
+ * with and without the cached breakdown.
  *
- * `billedInputTokens` is what the CALLING STRATEGY actually charged for, and
- * the `Math.min` against it is load-bearing — not defensive tidiness. The
- * delta-aware strategy charges only the GROWTH in context, so on the real xAI
- * capture (`grok-4.6-openai-advisor-turn1.sse`: prompt 20379, cached 20352) an
- * unclamped discount would subtract 20352 tokens' worth from a 27-token charge
- * and drive `sessionTotalCost` negative. Clamped, the discount can never exceed
- * the charge it is discounting, so per-turn cost stays >= 0 and the session
- * total stays non-negative.
+ * A guessed input price (`isGuess`) is not charged for cached tokens at all: the
+ * discount is their whole charge. Cached tokens are most of a long session's
+ * prompts and usually cost a fraction of the input price, so a guess charged for
+ * them would decide the total.
  *
- * Exported because it is the whole of the money change and the only part with
- * arithmetic worth pinning: the field it reads has no producer yet, so a test
- * has to hand it a pricing object to reach any non-zero branch at all.
+ * `billedInputTokens` is what the CALLING STRATEGY actually charged for. The
+ * `Math.min` against it covers a provider whose counters disagree (more cached
+ * tokens than prompt tokens): the discount can never exceed the charge it is
+ * discounting, so per-turn cost stays >= 0 and the session total never falls.
  */
 export function computeCacheReadDiscount(
   pricing: ModelPricing,
@@ -127,7 +123,7 @@ export function computeCacheReadDiscount(
   if (cacheReadTokens <= 0 || billedInputTokens <= 0) return 0;
   // Absent rate => cache reads are priced as ordinary input => no discount.
   // See ModelPricing.cacheReadCostPer1M for why this is a rule, not a ratio.
-  const rate = pricing.cacheReadCostPer1M ?? pricing.inputCostPer1M;
+  const rate = pricing.isGuess ? 0 : (pricing.cacheReadCostPer1M ?? pricing.inputCostPer1M);
   const perMillionSaved = pricing.inputCostPer1M - rate;
   if (!(perMillionSaved > 0)) return 0;
   const discountedTokens = Math.min(cacheReadTokens, billedInputTokens);
@@ -137,8 +133,7 @@ export function computeCacheReadDiscount(
 /**
  * One turn's cost at `pricing`: the whole context and the output at their
  * rates, less the cache-read discount clamped against that context. The
- * arithmetic of `TokenTracker.update`, so a turn priced outside a tracker (a
- * side turn on another model) costs what the same turn would cost inside one.
+ * arithmetic of every `TokenTracker` update.
  */
 export function computeTurnCost(
   pricing: ModelPricing,
@@ -170,6 +165,8 @@ export function computeTurnCost(
 interface TokenFileTotals {
   /** The main model's turns, as each tracker's strategy counts them. */
   totalCost: number;
+  /** The part of `totalCost` charged for output. */
+  outputCost: number;
   /**
    * Metered calls claudish made itself for this session (`addSideCost`). In no
    * tracker's own total: `accumulateBoth` assigns that from cumulative tokens, so
@@ -184,13 +181,15 @@ interface TokenFileTotals {
   toolCalls: Map<string, number>;
   startedAt: number;
   /**
-   * A turn's input went unpriced because its count was an estimate, so
-   * `totalCost` is too low and stays marked `is_estimated`. Per file, like the
-   * total it qualifies.
+   * Some input went unpriced (`TokenTracker.unpricedInput`), so `totalCost` is
+   * too low and stays marked `is_estimated`. Per file, like the total it
+   * qualifies.
    */
   hasUnpricedInput?: true;
   /** Part of `totalCost` was charged at an estimated price, so it stays marked `is_estimated`. */
   hasEstimatedCharge?: true;
+  /** `TokenTracker.assumedCachePrice`, per file: `totalCost` stays marked `is_estimated`. */
+  hasAssumedCachePrice?: true;
   /**
    * The last in-band API error a request of this file wrote (`recordInBandApiError`),
    * published as `in_band_api_error`. Per file, like the totals, so a /model switch to
@@ -214,6 +213,7 @@ export function clearTokenFileTotals(path: string): void {
 /** What one tracker had already added to its token file's totals. */
 interface ReportedTotals {
   totalCost: number;
+  outputCost: number;
   billedInputTokens: number;
   outputTokens: number;
   totalTokens: number;
@@ -233,13 +233,15 @@ export class TokenTracker {
   private port: number;
   private config: TokenTrackerConfig;
   private sessionTotalCost = 0;
+  /** The part of `sessionTotalCost` charged for output (`turnCost`); the rest is input. */
+  private sessionOutputCost = 0;
   private sessionInputTokens = 0;
   private sessionOutputTokens = 0;
   /**
-   * The input-token count from the MOST RECENT request, verbatim — never a
-   * high-water mark. `sessionInputTokens` is a billing baseline that the
-   * delta-aware strategy deliberately refuses to lower (see updateWithDelta),
-   * so it is the wrong number to show a user or to seed a placeholder with.
+   * The input-token count from the MOST RECENT request, verbatim, so 0 when
+   * that request reported none. `updateWithDelta` then leaves
+   * `sessionInputTokens` at the previous request's count, which
+   * `getLastInputTokens` falls back to.
    */
   private lastInputTokens = 0;
   /** Override model name in status line (e.g., after capacity fallback) */
@@ -285,8 +287,8 @@ export class TokenTracker {
    * pricing one turn of input at Sonnet's rate and subtracting ten turns of real cost
    * understates the saving and can invert its sign, reporting "over by $X" for a session
    * that in fact saved money. This counter is the honest denominator, and it mirrors
-   * whatever each strategy actually charged for — the delta on the delta-aware path, the
-   * full context on the assignment paths, the running total on accumulate-both.
+   * whatever each strategy actually charged for — the full context on the assignment and
+   * delta-aware paths (nothing for an estimated one), the running total on accumulate-both.
    */
   private sessionBilledInputTokens = 0;
   /**
@@ -300,11 +302,20 @@ export class TokenTracker {
    * Every other strategy accumulates and needs no such counter.
    */
   private sessionCacheReadTokens = 0;
-  /** A turn's input went unpriced because its count was an estimate (`chargedInput`). */
+  /**
+   * Input that costs money went unpriced: its count was an estimate
+   * (`chargedInput`), or it was cached and the input price is a guess (`turnCost`).
+   */
   private unpricedInput = false;
+  /**
+   * Cached tokens were charged at the full input price because the published
+   * price names no cached one (`turnCost`). The provider may discount them.
+   */
+  private assumedCachePrice = false;
   /** This tracker's share already added to its token file's totals (`tokenFileTotals`). */
   private reported: ReportedTotals = {
     totalCost: 0,
+    outputCost: 0,
     billedInputTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
@@ -444,29 +455,31 @@ export class TokenTracker {
     this.sessionBilledInputTokens += charged;
     // This strategy charges the whole context every turn, so the whole context
     // is what the cache discount is clamped against.
-    this.sessionTotalCost += computeTurnCost(pricing, charged, outputTokens, detail);
+    this.sessionTotalCost += this.turnCost(pricing, charged, outputTokens, detail);
 
     this.writeFile(inputTokens, this.sessionOutputTokens, pricing.isEstimate, pricing);
   }
 
   /**
    * A turn of the same session on ANOTHER model (a subagent or background turn),
-   * priced by the caller at that model's rate: its cost, billed input, cache
-   * reads and output are added, and the token file is written. The context
-   * figures (`sessionInputTokens`, `lastInputTokens`) are left alone: they
-   * describe the main conversation, which this turn is not part of.
+   * at that model's `pricing`: its cost, billed input, cache reads and output are
+   * added, and the token file is written. The context figures
+   * (`sessionInputTokens`, `lastInputTokens`) are left alone: they describe the
+   * main conversation, which this turn is not part of. Returns the turn's cost.
    */
   addSideTurn(
-    cost: number,
+    pricing: ModelPricing,
     inputTokens: number,
     outputTokens: number,
     detail?: UsageCacheDetail
-  ): void {
+  ): number {
+    const cost = this.turnCost(pricing, inputTokens, outputTokens, detail);
     this.sessionTotalCost += cost;
     this.sessionBilledInputTokens += inputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
     this.sessionOutputTokens += outputTokens;
-    this.writeFile(this.getLastInputTokens(), this.sessionOutputTokens);
+    this.writeFile(this.getLastInputTokens(), this.sessionOutputTokens, pricing.isEstimate);
+    return cost;
   }
 
   /**
@@ -500,15 +513,14 @@ export class TokenTracker {
     // per-turn subtraction here would be thrown away by the next turn's
     // assignment. `sessionCacheReadTokens` is the running total, clamped against
     // the running input total this line is already pricing.
-    const cost =
-      (this.sessionInputTokens / 1_000_000) * pricing.inputCostPer1M +
-      (this.sessionOutputTokens / 1_000_000) * pricing.outputCostPer1M -
-      this.cacheReadDiscount(pricing, this.sessionInputTokens, {
-        cacheReadTokens: this.sessionCacheReadTokens,
-        cacheCreationTokens: 0,
-      });
     // OllamaCloud recalculates total cost each time (not incremental)
-    this.sessionTotalCost = cost;
+    this.sessionOutputCost = 0;
+    this.sessionTotalCost = this.turnCost(
+      pricing,
+      this.sessionInputTokens,
+      this.sessionOutputTokens,
+      { cacheReadTokens: this.sessionCacheReadTokens, cacheCreationTokens: 0 }
+    );
     // Assigned, not accumulated, for the same reason the cost above is: this strategy
     // already sums input itself, so `+=` here would count every earlier turn again.
     this.sessionBilledInputTokens = this.sessionInputTokens;
@@ -524,10 +536,8 @@ export class TokenTracker {
    * `responses-turn.ts`) sent the same body more than once. The last leg is
    * charged by the strategy as usual (`onTokenUpdate`); each earlier leg was a
    * separate upstream request that the provider billed in full (minus cache),
-   * and nothing else in the session will ever charge it. Strategy-independent
-   * on purpose: under `delta-aware` the last leg is still charged only its
-   * growth over the session high-water, which is that strategy's model of the
-   * conversation, not of a retry.
+   * and nothing else in the session will ever charge it. The same for every
+   * strategy.
    *
    * Never touches the context figures (`sessionInputTokens`, `lastInputTokens`)
    * or output, and does not write the token file: the strategy update that
@@ -543,9 +553,7 @@ export class TokenTracker {
     this.sessionBilledInputTokens += inputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
     const pricing = this.getPricing(billing);
-    this.sessionTotalCost +=
-      (inputTokens / 1_000_000) * pricing.inputCostPer1M -
-      this.cacheReadDiscount(pricing, inputTokens, detail);
+    this.sessionTotalCost += this.turnCost(pricing, inputTokens, 0, detail);
   }
 
   /**
@@ -565,11 +573,12 @@ export class TokenTracker {
   }
 
   /**
-   * Delta-aware update with race-condition detection for concurrent conversations.
-   * Used by OpenAI handler where multiple conversations may share one handler.
+   * The `delta-aware` strategy, used for OpenAI-shaped wires. Every request is
+   * billed for its whole prompt, so the whole prompt is charged, its cached part
+   * at the cached price.
    *
-   * inputTokens = full context size from the API (not incremental)
-   * Only charges for the delta (new tokens added since last request).
+   * inputTokens = full context size from the API (not incremental). Unlike
+   * `update`, a turn that reports 0 keeps the previous context figure.
    */
   updateWithDelta(
     inputTokens: number,
@@ -577,52 +586,15 @@ export class TokenTracker {
     detail?: UsageCacheDetail,
     billing?: RequestBilling
   ): void {
-    let incrementalInputTokens: number;
-
-    // The status file always reports THIS request's context, even when the
-    // billing baseline below refuses to move.
     this.lastInputTokens = inputTokens;
-
-    if (inputTokens >= this.sessionInputTokens) {
-      // Normal: context grew (continuation)
-      incrementalInputTokens = inputTokens - this.sessionInputTokens;
-      this.sessionInputTokens = inputTokens;
-    } else if (inputTokens < this.sessionInputTokens * 0.5) {
-      // Different conversation with much smaller context. The baseline is left
-      // where it is on purpose: a concurrent conversation must not reset the
-      // main thread's billing high-water and get its own growth charged twice.
-      // A compaction lands here too — hence the separate lastInputTokens, which
-      // is what the status line reads. Conflating them pinned the status bar at
-      // the pre-compaction peak forever ("0% context left" after a clean
-      // /compact) because the file was written with a Math.max().
-      incrementalInputTokens = inputTokens;
-      log(
-        `[TokenTracker] Detected concurrent conversation (${inputTokens} < ${this.sessionInputTokens}), charging full input`
-      );
-    } else {
-      // Ambiguous decrease — charge full and update
-      incrementalInputTokens = inputTokens;
-      this.sessionInputTokens = inputTokens;
-      log(
-        `[TokenTracker] Ambiguous token decrease (${inputTokens} vs ${this.sessionInputTokens}), charging full input`
-      );
-    }
-
+    if (inputTokens > 0) this.sessionInputTokens = inputTokens;
     this.sessionOutputTokens += outputTokens;
     this.sessionCacheReadTokens += detail?.cacheReadTokens ?? 0;
 
     const pricing = this.getPricing(billing);
-    const charged = this.chargedInput(incrementalInputTokens, pricing, detail);
+    const charged = this.chargedInput(inputTokens, pricing, detail);
     this.sessionBilledInputTokens += charged;
-    // The clamp matters MOST here: this strategy charges only the growth, which
-    // on a cached continuation is a handful of tokens against a cache read of
-    // tens of thousands. Discounting the raw cache-read count would make the
-    // turn cost negative. See cacheReadDiscount for the measured capture.
-    const cost =
-      (charged / 1_000_000) * pricing.inputCostPer1M +
-      (outputTokens / 1_000_000) * pricing.outputCostPer1M -
-      this.cacheReadDiscount(pricing, charged, detail);
-    this.sessionTotalCost += cost;
+    this.sessionTotalCost += this.turnCost(pricing, charged, outputTokens, detail);
 
     this.writeFile(inputTokens, this.sessionOutputTokens, pricing.isEstimate, pricing);
   }
@@ -654,10 +626,7 @@ export class TokenTracker {
       // The computed fallback is the `update` arithmetic, so it takes the
       // `update` treatment: full context charged, discount clamped against it.
       const pricing = this.getPricing(billing);
-      const inputCost = (inputTokens / 1_000_000) * pricing.inputCostPer1M;
-      const outputCost = (outputTokens / 1_000_000) * pricing.outputCostPer1M;
-      this.sessionTotalCost +=
-        inputCost + outputCost - this.cacheReadDiscount(pricing, inputTokens, detail);
+      this.sessionTotalCost += this.turnCost(pricing, inputTokens, outputTokens, detail);
     }
 
     this.writeFile(inputTokens, this.sessionOutputTokens, undefined, this.getPricing(billing));
@@ -696,20 +665,19 @@ export class TokenTracker {
     return this.sessionTotalCost;
   }
 
-  /** Whether the total cost lacks the input of a turn that has a price: 0 is then not "free". */
+  /** Whether the total cost lacks input that costs money: 0 is then not "free". */
   hasUnpricedInput(): boolean {
     return this.unpricedInput;
   }
 
-  /** Get current session input tokens (billing baseline — may lag a compaction) */
+  /** The latest context size a request gave; the running input total under `accumulateBoth`. */
   getInputTokens(): number {
     return this.sessionInputTokens;
   }
 
   /**
-   * Input tokens from the most recent request — the live context size.
-   * Use this for anything user-facing or for seeding a placeholder; use
-   * getInputTokens() only for cost accounting.
+   * Input tokens from the most recent request that reported any — the live
+   * context size. Use this for anything user-facing or for seeding a placeholder.
    */
   getLastInputTokens(): number {
     return this.lastInputTokens || this.sessionInputTokens;
@@ -724,13 +692,25 @@ export class TokenTracker {
     return getModelPricing(this.config.providerName, this.config.modelName, billing);
   }
 
-  /** Instance shim over `computeCacheReadDiscount` — see that function. */
-  private cacheReadDiscount(
+  /**
+   * `computeTurnCost`, remembering when the cached part of the charge has no
+   * published price: left unpriced under a guessed input price, else charged at
+   * the published input price. Either marks the session's total as estimated.
+   * Adds the output's part of the cost to `sessionOutputCost`.
+   */
+  private turnCost(
     pricing: ModelPricing,
-    billedInputTokens: number,
+    inputTokens: number,
+    outputTokens: number,
     detail?: UsageCacheDetail
   ): number {
-    return computeCacheReadDiscount(pricing, billedInputTokens, detail);
+    const chargesCached = inputTokens > 0 && (detail?.cacheReadTokens ?? 0) > 0;
+    if (chargesCached && pricing.inputCostPer1M > 0 && pricing.cacheReadCostPer1M === undefined) {
+      if (pricing.isGuess) this.unpricedInput = true;
+      else this.assumedCachePrice = true;
+    }
+    this.sessionOutputCost += computeTurnCost(pricing, 0, outputTokens);
+    return computeTurnCost(pricing, inputTokens, outputTokens, detail);
   }
 
   private getDisplayName(): string {
@@ -748,6 +728,7 @@ export class TokenTracker {
     if (!totals) {
       totals = {
         totalCost: 0,
+        outputCost: 0,
         sideCost: 0,
         billedInputTokens: 0,
         outputTokens: 0,
@@ -776,12 +757,14 @@ export class TokenTracker {
     const totals = this.fileTotals(path);
     totals.startedAt = Math.min(totals.startedAt, this.startedAt);
     totals.totalCost += this.sessionTotalCost - this.reported.totalCost;
+    totals.outputCost += this.sessionOutputCost - this.reported.outputCost;
     totals.billedInputTokens += this.sessionBilledInputTokens - this.reported.billedInputTokens;
     totals.outputTokens += this.sessionOutputTokens - this.reported.outputTokens;
     if (this.unpricedInput) totals.hasUnpricedInput = true;
     if (isEstimate && this.sessionTotalCost > this.reported.totalCost) {
       totals.hasEstimatedCharge = true;
     }
+    if (this.assumedCachePrice) totals.hasAssumedCachePrice = true;
     const ownTotalTokens = inputTokens + this.sessionOutputTokens;
     totals.totalTokens += ownTotalTokens - this.reported.totalTokens;
     for (const [name, count] of this.toolCallsByName) {
@@ -790,6 +773,7 @@ export class TokenTracker {
     }
     this.reported = {
       totalCost: this.sessionTotalCost,
+      outputCost: this.sessionOutputCost,
       billedInputTokens: this.sessionBilledInputTokens,
       outputTokens: this.sessionOutputTokens,
       totalTokens: ownTotalTokens,
@@ -845,6 +829,7 @@ export class TokenTracker {
         output_tokens: outputTokens,
         total_tokens: total,
         total_cost: totals.totalCost + totals.sideCost,
+        output_cost: totals.outputCost,
         ...(totals.sideCost > 0 ? { side_cost: totals.sideCost } : {}),
         context_window: cw > 0 ? cw : "unknown",
         context_left_percent: leftPct,
@@ -857,7 +842,12 @@ export class TokenTracker {
           totals.totalCost === 0 &&
           totals.sideCost === 0 &&
           !totals.hasUnpricedInput,
-        is_estimated: isEstimate || totals.hasUnpricedInput || totals.hasEstimatedCharge || false,
+        is_estimated:
+          isEstimate ||
+          totals.hasUnpricedInput ||
+          totals.hasEstimatedCharge ||
+          totals.hasAssumedCachePrice ||
+          false,
         // Session-summary fields. The status line ignores both; they exist because
         // the token file is the only durable record of a session that survives the
         // proxy exiting, and the summary is printed AFTER shutdown (see
@@ -873,13 +863,9 @@ export class TokenTracker {
         // cumulative billed volume. Pricing the former against a cumulative
         // `total_cost` compares one turn to N and can invert the sign of the result.
         billed_input_tokens: totals.billedInputTokens,
-        // The per-million RATES, not a split of the total. Cost accumulates through four
-        // different strategies above (standard, accumulate-both, delta-aware,
-        // actual-cost), so maintaining a parallel input/output split in each would be
-        // four chances to drift from `total_cost`. Publishing the rates lets the summary
-        // derive the split and rescale it to whatever `total_cost` actually says, which
-        // stays correct even on the actual-cost path where the provider's billed figure
-        // overrides our arithmetic entirely.
+        // The per-million rates of the latest request. They cannot divide `total_cost`
+        // between input and output: a cache discount, a price band or a model switch
+        // gives each request its own. `output_cost` above does.
         input_per_m: pricing.inputCostPer1M,
         output_per_m: pricing.outputCostPer1M,
       };

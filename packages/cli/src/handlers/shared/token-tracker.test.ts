@@ -22,6 +22,7 @@ import { resolveTokenFilePath } from "../../session/token-file.js";
 import * as pricing from "./remote-provider-types.js";
 import {
   TokenTracker,
+  type UsageCacheDetail,
   clearTokenFileTotals,
   computeCacheReadDiscount,
   stripProviderPrefix,
@@ -146,11 +147,11 @@ describe("TokenTracker live input-token tracking", () => {
       beforeCompaction.context_left_percent
     );
     expect(afterCompaction.context_left_percent).toBe(95);
-    expect(tracker.getInputTokens()).toBe(300_000);
+    expect(tracker.getInputTokens()).toBe(20_000);
     expect(tracker.getLastInputTokens()).toBe(20_000);
   });
 
-  test("an ambiguous decrease re-baselines both billing and live input tokens", () => {
+  test("a moderately smaller prompt becomes the current context", () => {
     const { tracker, tokenFile } = createTracker();
 
     tracker.updateWithDelta(300_000, 10);
@@ -202,7 +203,7 @@ describe("TokenTracker live input-token tracking", () => {
     });
   }
 
-  test("rewrite uses the last real input count after the billing baseline stays high", () => {
+  test("rewrite publishes the latest prompt after a much smaller one", () => {
     const { tracker, tokenFile } = createTracker();
 
     tracker.updateWithDelta(300_000, 10);
@@ -211,7 +212,7 @@ describe("TokenTracker live input-token tracking", () => {
 
     tracker.rewrite();
 
-    expect(tracker.getInputTokens()).toBe(300_000);
+    expect(tracker.getInputTokens()).toBe(20_000);
     expect(tracker.getLastInputTokens()).toBe(20_000);
     expect(readTokenFile(tokenFile).input_tokens).toBe(20_000);
   });
@@ -239,24 +240,20 @@ describe("TokenTracker tool-name accounting", () => {
 });
 
 /**
- * Item 6's money half.
+ * The cache-read discount.
  *
  * The capture numbers below come from
  * `test-fixtures/sse-responses/grok-4.6-openai-advisor-turn1.sse`
- * (`prompt_tokens: 20379`, `prompt_tokens_details.cached_tokens: 20352`) — the
- * turn that makes the clamp necessary, because the delta strategy charges the
- * 27-token GROWTH while the cache read is three orders of magnitude larger.
+ * (`prompt_tokens: 20379`, `prompt_tokens_details.cached_tokens: 20352`).
  *
- * `cacheReadCostPer1M` has no producer in the tree by design (its absence is the
- * rule "price a cache read as ordinary input"), so the only way to reach a
- * non-zero discount at all is to hand `computeCacheReadDiscount` a pricing
- * object. That is why the arithmetic is pinned on the exported function and the
- * "nothing changed" property is pinned on the tracker itself.
+ * `cacheReadCostPer1M` comes from the connection's published price, and its
+ * absence means "a cache read costs the ordinary input price". The arithmetic is
+ * pinned on the exported function, with a pricing object of its own.
  */
 describe("TokenTracker cache-read discount", () => {
   const CAPTURE_PROMPT_TOKENS = 20_379;
   const CAPTURE_CACHED_TOKENS = 20_352;
-  const CAPTURE_GROWTH = CAPTURE_PROMPT_TOKENS - CAPTURE_CACHED_TOKENS; // 27
+  const CAPTURE_UNCACHED = CAPTURE_PROMPT_TOKENS - CAPTURE_CACHED_TOKENS; // 27
   const detail = { cacheReadTokens: CAPTURE_CACHED_TOKENS, cacheCreationTokens: 0 };
 
   test("no cache rate anywhere means the discount is EXACTLY zero", () => {
@@ -274,21 +271,20 @@ describe("TokenTracker cache-read discount", () => {
     expect(computeCacheReadDiscount(pricing, CAPTURE_PROMPT_TOKENS, detail)).toBe(0);
   });
 
-  test("the discount is clamped to what the strategy actually charged", () => {
+  test("a cached count above the charged prompt is clamped to that prompt", () => {
     const pricing = { inputCostPer1M: 3, outputCostPer1M: 15, cacheReadCostPer1M: 0.3 };
-    // Delta strategy: it charged 27 tokens, so at most 27 tokens may be discounted.
-    const clamped = computeCacheReadDiscount(pricing, CAPTURE_GROWTH, detail);
-    expect(clamped).toBeCloseTo((CAPTURE_GROWTH / 1_000_000) * 2.7, 12);
+    // Counters that disagree: 27 tokens charged, 20352 reported as cached.
+    const clamped = computeCacheReadDiscount(pricing, CAPTURE_UNCACHED, detail);
+    expect(clamped).toBeCloseTo((CAPTURE_UNCACHED / 1_000_000) * 2.7, 12);
 
-    // Unclamped, the same inputs would subtract three orders of magnitude more
-    // than the charge — this is the number that drove sessionTotalCost negative.
+    // Unclamped, the discount would exceed the charge and make the turn negative.
     const unclamped = (CAPTURE_CACHED_TOKENS / 1_000_000) * 2.7;
-    const charged = (CAPTURE_GROWTH / 1_000_000) * 3;
+    const charged = (CAPTURE_UNCACHED / 1_000_000) * 3;
     expect(charged - unclamped).toBeLessThan(0);
     expect(charged - clamped).toBeGreaterThanOrEqual(0);
   });
 
-  test("an assignment strategy discounts against the full context it charged", () => {
+  test("the whole cached part of a charged prompt is discounted", () => {
     const pricing = { inputCostPer1M: 3, outputCostPer1M: 15, cacheReadCostPer1M: 0.3 };
     expect(computeCacheReadDiscount(pricing, CAPTURE_PROMPT_TOKENS, detail)).toBeCloseTo(
       (CAPTURE_CACHED_TOKENS / 1_000_000) * 2.7,
@@ -304,9 +300,11 @@ describe("TokenTracker cache-read discount", () => {
     ).toBe(0);
   });
 
-  test("every strategy's cost is bit-identical with and without the detail today", () => {
-    // The whole safety claim for shipping this: with no cache rate in the tree,
-    // passing the split changes nothing, for all five strategies.
+  test("with no published cache price, the detail changes no strategy's cost", () => {
+    const published = spyOn(pricing, "getModelPricing").mockReturnValue({
+      inputCostPer1M: 2,
+      outputCostPer1M: 10,
+    });
     const run = (withDetail: boolean) => {
       const totals: number[] = [];
       const d = withDetail ? detail : undefined;
@@ -338,13 +336,17 @@ describe("TokenTracker cache-read discount", () => {
       return totals;
     };
 
-    expect(run(true)).toEqual(run(false));
+    try {
+      expect(run(true)).toEqual(run(false));
+    } finally {
+      published.mockRestore();
+    }
   });
 
   test("session cost never goes negative on the real cached turn", () => {
     const { tracker } = createTracker();
     tracker.updateWithDelta(CAPTURE_PROMPT_TOKENS, 100, detail);
-    tracker.updateWithDelta(CAPTURE_PROMPT_TOKENS + CAPTURE_GROWTH, 5, detail);
+    tracker.updateWithDelta(CAPTURE_PROMPT_TOKENS + CAPTURE_UNCACHED, 5, detail);
     expect(tracker.getTotalCost()).toBeGreaterThanOrEqual(0);
   });
 });
@@ -366,6 +368,61 @@ describe("TokenTracker charges a request", () => {
   afterEach(() => restorePricing());
 
   const fileOf = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+
+  test("a continuation pays the input price for new tokens and the cache price for cached ones", () => {
+    const { tracker, tokenFile } = createTracker();
+    tracker.updateWithDelta(100_000, 0);
+    const cost = tracker.getTotalCost();
+    const billed = fileOf(tokenFile).billed_input_tokens;
+
+    tracker.updateWithDelta(101_000, 500, { cacheReadTokens: 100_000, cacheCreationTokens: 0 });
+
+    // 1,000 x 2 + 100,000 x 0.1 + 500 x 10, per million
+    expect(tracker.getTotalCost() - cost).toBeCloseTo(0.017, 10);
+    expect(fileOf(tokenFile).billed_input_tokens - billed).toBe(101_000);
+  });
+
+  test("with no cache price, a continuation pays the input price for its whole prompt", () => {
+    price = { inputCostPer1M: 2, outputCostPer1M: 10 };
+    const { tracker } = createTracker();
+    tracker.updateWithDelta(100_000, 0);
+    const cost = tracker.getTotalCost();
+
+    tracker.updateWithDelta(101_000, 500, { cacheReadTokens: 100_000, cacheCreationTokens: 0 });
+
+    expect(tracker.getTotalCost() - cost).toBeCloseTo(0.207, 10);
+  });
+
+  test("a smaller prompt after a larger one is charged in full", () => {
+    const { tracker, tokenFile } = createTracker();
+    tracker.updateWithDelta(300_000, 0);
+    const cost = tracker.getTotalCost();
+
+    tracker.updateWithDelta(20_000, 0);
+
+    expect(tracker.getTotalCost() - cost).toBeCloseTo(0.04, 10);
+    expect(fileOf(tokenFile).billed_input_tokens).toBe(320_000);
+  });
+
+  test("a turn that reports zero tokens keeps the context figure and costs nothing", () => {
+    const { tracker } = createTracker();
+    tracker.updateWithDelta(100_000, 10);
+    const cost = tracker.getTotalCost();
+
+    tracker.updateWithDelta(0, 0);
+
+    expect(tracker.getLastInputTokens()).toBe(100_000);
+    expect(tracker.getTotalCost()).toBe(cost);
+  });
+
+  test("a subscription costs nothing while its billed tokens count whole prompts", () => {
+    const { tracker, tokenFile } = createTracker();
+    tracker.updateWithDelta(100_000, 10, undefined, { subscription: true });
+    tracker.updateWithDelta(101_000, 10, undefined, { subscription: true });
+
+    expect(tracker.getTotalCost()).toBe(0);
+    expect(fileOf(tokenFile).billed_input_tokens).toBe(201_000);
+  });
 
   for (const strategy of ["updateWithDelta", "update"] as const) {
     describe(`${strategy} with an estimated prompt count`, () => {
@@ -419,6 +476,159 @@ describe("TokenTracker charges a request", () => {
         expect(fileOf(tokenFile).is_estimated).toBe(false);
         expect(fileOf(tokenFile).total_cost).toBe(0);
       });
+    });
+  }
+});
+
+describe("TokenTracker and a cached part without a published price", () => {
+  const CACHED = { cacheReadTokens: 100_000, cacheCreationTokens: 0 };
+  const SUBSCRIPTION = { subscription: true };
+  const fileOf = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+  let price: pricing.ModelPricing;
+  let restorePricing: () => void;
+
+  beforeEach(() => {
+    const real = pricing.getModelPricing;
+    const spy = spyOn(pricing, "getModelPricing").mockImplementation((provider, model, billing) =>
+      billing?.subscription ? real(provider, model, billing) : price
+    );
+    restorePricing = () => spy.mockRestore();
+  });
+  afterEach(() => restorePricing());
+
+  type Charge = (
+    tracker: TokenTracker,
+    input: number,
+    output: number,
+    detail?: UsageCacheDetail,
+    billing?: pricing.RequestBilling
+  ) => void;
+  const CHARGES: Record<string, Charge> = {
+    update: (t, i, o, d, b) => t.update(i, o, d, b),
+    updateWithDelta: (t, i, o, d, b) => t.updateWithDelta(i, o, d, b),
+    "updateWithActualCost without a cost": (t, i, o, d, b) =>
+      t.updateWithActualCost(i, o, undefined, d, b),
+    accumulateBoth: (t, i, o, d, b) => t.accumulateBoth(i, o, d, b),
+    addBilledInputTokens: (t, i, o, d, b) => {
+      t.addBilledInputTokens(i, d, b);
+      t.update(0, o, undefined, b);
+    },
+  };
+
+  for (const [name, charge] of Object.entries(CHARGES)) {
+    describe(name, () => {
+      test("a published input price is charged for it, and the session is marked for good", () => {
+        price = { inputCostPer1M: 2, outputCostPer1M: 10 };
+        const { tracker, tokenFile } = createTracker();
+        charge(tracker, 101_000, 500, CACHED);
+
+        // 101,000 x 2 + 500 x 10, per million
+        expect(tracker.getTotalCost()).toBeCloseTo(0.207, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+        expect(tracker.hasUnpricedInput()).toBe(false);
+
+        tracker.update(1_000, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+      });
+
+      test("a guessed input price is not charged for it, and the session is marked for good", () => {
+        price = { inputCostPer1M: 2, outputCostPer1M: 10, isEstimate: true, isGuess: true };
+        const { tracker, tokenFile } = createTracker();
+        charge(tracker, 101_000, 500, CACHED);
+
+        // 1,000 x 2 + 500 x 10, per million
+        expect(tracker.getTotalCost()).toBeCloseTo(0.007, 10);
+        expect(tracker.hasUnpricedInput()).toBe(true);
+
+        price = { inputCostPer1M: 2, outputCostPer1M: 10, cacheReadCostPer1M: 0.1 };
+        tracker.update(1_000, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+      });
+
+      test("a published cached price, or no cached part, sets no mark", () => {
+        price = { inputCostPer1M: 2, outputCostPer1M: 10, cacheReadCostPer1M: 0.1 };
+        const { tracker, tokenFile } = createTracker();
+        charge(tracker, 101_000, 500, CACHED);
+        price = { inputCostPer1M: 2, outputCostPer1M: 10 };
+        tracker.update(1_000, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+      });
+
+      test("a subscription and a free model set no mark", () => {
+        price = { inputCostPer1M: 0, outputCostPer1M: 0 };
+        for (const billing of [SUBSCRIPTION, undefined]) {
+          const { tracker, tokenFile } = createTracker();
+          charge(tracker, 101_000, 500, CACHED, billing);
+          expect(tracker.getTotalCost()).toBe(0);
+          expect(tracker.hasUnpricedInput()).toBe(false);
+          expect(fileOf(tokenFile).is_estimated).toBe(false);
+        }
+      });
+    });
+  }
+
+  test("a side turn on a guessed price marks the session", () => {
+    price = { inputCostPer1M: 2, outputCostPer1M: 10, cacheReadCostPer1M: 0.1 };
+    const { tracker, tokenFile } = createTracker();
+    const side = { inputCostPer1M: 1, outputCostPer1M: 4, isEstimate: true, isGuess: true };
+    tracker.addSideTurn(side, 101_000, 500, CACHED);
+    // 1,000 x 1 + 500 x 4, per million
+    expect(tracker.getTotalCost()).toBeCloseTo(0.003, 10);
+    expect(fileOf(tokenFile).is_estimated).toBe(true);
+  });
+
+  test("another tracker of the same session keeps the mark, and a new session starts without it", () => {
+    price = { inputCostPer1M: 2, outputCostPer1M: 10 };
+    const { tracker, tokenFile } = createTracker();
+    tracker.updateWithDelta(101_000, 500, CACHED);
+    const other = () =>
+      new TokenTracker(nextPort++, {
+        contextWindow: 400_000,
+        providerName: "openai",
+        modelName: "other-model",
+      });
+    other().updateWithDelta(1_000, 10);
+    expect(fileOf(tokenFile).is_estimated).toBe(true);
+
+    clearTokenFileTotals(tokenFile);
+    other().updateWithDelta(1_000, 10);
+    expect(fileOf(tokenFile).is_estimated).toBe(false);
+  });
+});
+
+describe("TokenTracker on a model without any published price", () => {
+  const REQUESTS = 50;
+  const FIRST_PROMPT = 50_000;
+  const GROWTH = 1_000;
+  const OUTPUT = 300;
+
+  // The provider with a default of its own, and one that gets the generic guess.
+  for (const provider of ["openai", "deepseek"]) {
+    test(`a long cached session on ${provider} costs its uncached input and its output`, () => {
+      const { tokenFile } = createTracker();
+      const tracker = new TokenTracker(nextPort++, {
+        contextWindow: 400_000,
+        providerName: provider,
+        modelName: "test-model",
+      });
+      const guess = pricing.getModelPricing(provider, "test-model");
+      expect(guess.isGuess).toBe(true);
+
+      for (let i = 0; i < REQUESTS; i++) {
+        const prompt = FIRST_PROMPT + i * GROWTH;
+        const cached = i === 0 ? 0 : prompt - GROWTH;
+        tracker.updateWithDelta(prompt, OUTPUT, {
+          cacheReadTokens: cached,
+          cacheCreationTokens: 0,
+        });
+      }
+
+      const uncached = FIRST_PROMPT + (REQUESTS - 1) * GROWTH;
+      const bound =
+        (uncached * guess.inputCostPer1M + REQUESTS * OUTPUT * guess.outputCostPer1M) / 1_000_000;
+      expect(tracker.getTotalCost()).toBeGreaterThan(0);
+      expect(tracker.getTotalCost()).toBeLessThanOrEqual(bound + 1e-9);
+      expect(JSON.parse(readFileSync(tokenFile, "utf8")).is_estimated).toBe(true);
     });
   }
 });

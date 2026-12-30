@@ -70,6 +70,14 @@ await isolatedFile(import.meta, async () => {
     expect(t.getTotalCost()).toBeCloseTo(0.029, 10);
   });
 
+  test("a key-signed later turn is charged at that price for its whole prompt", () => {
+    const t = tracker();
+    t.updateWithDelta(100_000, 0, undefined, KEY);
+    const first = t.getTotalCost();
+    t.updateWithDelta(101_000, 500, cached(100_000), KEY);
+    expect(t.getTotalCost() - first).toBeCloseTo(0.017, 10);
+  });
+
   test("an account-signed request costs nothing", () => {
     expect(getModelPricing("openai-codex", MODEL, ACCOUNT)).toEqual({
       inputCostPer1M: 0,

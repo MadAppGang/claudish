@@ -98,6 +98,26 @@ await isolatedFile(import.meta, async () => {
     expect(written).toMatchObject({ is_estimated: true, is_free: false });
   });
 
+  test("a continuation is charged at those rates, its cached part at the cached price", () => {
+    const t = new TokenTracker(0, {
+      contextWindow: 400_000,
+      providerName: "deepseek",
+      modelName: "fallback",
+      writesTokenFile: false,
+    });
+    t.updateWithDelta(100_000, 0);
+    const first = t.getTotalCost();
+    t.updateWithDelta(101_000, 500, { cacheReadTokens: 100_000, cacheCreationTokens: 0 });
+    // 1,000 x 0.5 + 100,000 x 0.05 + 500 x 2, per million
+    expect(t.getTotalCost() - first).toBeCloseTo(0.0065, 10);
+  });
+
+  test("only a price nobody published is a guess", () => {
+    expect(getModelPricing("deepseek", "own-price").isGuess).toBeUndefined();
+    expect(getModelPricing("deepseek", "fallback").isGuess).toBeUndefined();
+    expect(getModelPricing("deepseek", "no-price").isGuess).toBe(true);
+  });
+
   for (const model of ["no-price", "free-only", "decisions-only", "unmapped"]) {
     test(`the generic estimate stays for ${model}`, () => {
       expect(getModelPricing("deepseek", model)).toMatchObject(GUESS);

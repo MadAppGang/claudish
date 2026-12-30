@@ -140,6 +140,21 @@ describe("readSessionStats", () => {
     }
   });
 
+  test("divides the cost by the output cost the file states", () => {
+    // Rates of the last request that would divide it otherwise.
+    writeTokenFile({ total_cost: 1, side_cost: 0.25, output_cost: 0.05 });
+    let stats = readSessionStats(65_000, { processStartMs: 0 })!;
+    expect(stats.outputCostUsd).toBeCloseTo(0.05, 12);
+    expect(stats.inputCostUsd).toBeCloseTo(0.7, 12);
+
+    // The last model charges nothing per token; the earlier ones did.
+    writeTokenFile({ total_cost: 1, output_cost: 0.05, input_per_m: 0, output_per_m: 0 });
+    stats = readSessionStats(65_000, { processStartMs: 0 })!;
+    expect(stats.outputCostUsd).toBeCloseTo(0.05, 12);
+    expect(stats.inputCostUsd).toBeCloseTo(0.95, 12);
+    expect(stats.undividedCostUsd).toBe(0);
+  });
+
   test("uses a zero cost split when rates are absent or the billed cost is zero", () => {
     writeTokenFile({ input_per_m: undefined, output_per_m: undefined, total_cost: 4 });
     let stats = readSessionStats(65_000, { processStartMs: 0 })!;

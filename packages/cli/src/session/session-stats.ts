@@ -55,14 +55,14 @@ export interface SessionStats {
    * How the main model's cost (`costUsd` less `sideCostUsd`) divides between reading
    * and writing tokens.
    *
-   * Derived from the published per-million rates and then RESCALED so the two parts sum
-   * to that cost exactly. The rescale is what keeps this honest on the actual-cost path,
-   * where the provider's billed total is authoritative and our rate arithmetic is only a
-   * proportion. Both zero when rates are unknown or the session was free.
+   * The output part is the file's `output_cost`, summed as each request was charged, and
+   * the input part is the rest. A file without that field is divided by the published
+   * per-million rates of its last request, RESCALED so the two parts sum to that cost
+   * exactly; both are then zero when rates are unknown. Both zero when the session was free.
    */
   inputCostUsd: number;
   outputCostUsd: number;
-  /** The main model's cost when no published rate divides it; else 0. */
+  /** The main model's cost when neither `output_cost` nor a rate divides it; else 0. */
   undividedCostUsd: number;
   /**
    * Metered calls claudish made itself, today the image descriptions
@@ -166,10 +166,12 @@ export function readSessionStats(
   const rawOut = (outputTokens / 1_000_000) * num(d.output_per_m);
   const rawTotal = rawIn + rawOut;
   // Rescale onto the authoritative total, less what claudish's own calls cost, so the
-  // parts always sum to what the user is told they paid. Without this, an OpenRouter session (whose `total_cost` is the
-  // provider's own billed figure) would show a split that visibly disagreed with it.
+  // parts always sum to what the user is told they paid.
   const mainCostUsd = Math.max(0, costUsd - sideCostUsd);
   const scale = rawTotal > 0 ? mainCostUsd / rawTotal : 0;
+  const chargedOutput = Number.isFinite(d.output_cost)
+    ? Math.min(mainCostUsd, Math.max(0, d.output_cost as number))
+    : undefined;
 
   return {
     inputTokens,
@@ -188,9 +190,9 @@ export function readSessionStats(
     // Billed volume, NOT the current context — the two differ by a factor of the turn
     // count and only one of them is comparable with a cumulative `total_cost`.
     savings: computeSavings(billedInputTokens, outputTokens, costUsd),
-    inputCostUsd: rawIn * scale,
-    outputCostUsd: rawOut * scale,
-    undividedCostUsd: rawTotal > 0 ? 0 : mainCostUsd,
+    inputCostUsd: chargedOutput === undefined ? rawIn * scale : mainCostUsd - chargedOutput,
+    outputCostUsd: chargedOutput ?? rawOut * scale,
+    undividedCostUsd: chargedOutput !== undefined || rawTotal > 0 ? 0 : mainCostUsd,
     sideCostUsd,
     billedInputTokens,
   };

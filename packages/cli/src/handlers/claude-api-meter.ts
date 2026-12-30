@@ -26,7 +26,7 @@ import { recordStats } from "../stats.js";
 import { classifyError } from "../telemetry.js";
 import type { ClaudeApiMeter, ClaudeApiTurn } from "./shared/claude-api-usage.js";
 import { type ModelPricing, getModelPricing } from "./shared/remote-provider-types.js";
-import { TokenTracker, type UsageCacheDetail, computeTurnCost } from "./shared/token-tracker.js";
+import { TokenTracker, type UsageCacheDetail } from "./shared/token-tracker.js";
 
 export type {
   AnthropicUsage,
@@ -166,9 +166,7 @@ export function createClaudeApiMeter(opts: {
           tracker.update(input, output, detail, undefined, pricing);
           totals.cost += tracker.getTotalCost() - before;
         } else {
-          const cost = computeTurnCost(pricing, input, output, detail);
-          tracker.addSideTurn(cost, input, output, detail);
-          totals.cost += cost;
+          totals.cost += tracker.addSideTurn(pricing, input, output, detail);
         }
         if (input > 0) totals.input = input;
         totals.output += output;

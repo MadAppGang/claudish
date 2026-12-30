@@ -529,9 +529,8 @@ export function createStreamingResponseHandler(
             );
             // FIRST ARGUMENT STAYS `prompt_tokens`: the tracker's input number
             // is the context-occupancy figure the status line renders and the
-            // billing baseline the delta strategy compares against. The split
-            // goes in the third argument, where only the cost arithmetic sees
-            // it.
+            // whole prompt the turn is charged for. The split goes in the third
+            // argument, where only the cost arithmetic sees it.
             const costSplit = splitPromptTokens(state.usage);
             onTokenUpdate(state.usage.prompt_tokens || 0, state.usage.completion_tokens || 0, {
               cacheReadTokens: costSplit.cacheReadTokens,
