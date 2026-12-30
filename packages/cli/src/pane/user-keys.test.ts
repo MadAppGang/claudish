@@ -97,8 +97,8 @@ test("at most 64 KiB is held; the piece past it is refused and nothing held is l
 
 test("a refused piece answers its reason; a write that failed answers lost", async () => {
   const r = rig();
-  r.state.route = "starting";
-  expect(await r.type("a")).toEqual({ accepted: false, reason: "starting" });
+  r.state.route = "busy";
+  expect(await r.type("a")).toEqual({ accepted: false, reason: "busy" });
   r.state.route = "ended";
   expect(await r.type("a")).toEqual({ accepted: false, reason: "ended" });
   r.state.route = "pass";
@@ -153,7 +153,7 @@ test("a bracketed paste stays whole, however it is cut, and the Enter after it i
 
 test("the rest of a paste whose start was refused is still pasted text", async () => {
   const r = rig();
-  r.state.route = "starting";
+  r.state.route = "busy";
   await r.type("\x1b[200~one\r");
   r.state.route = "pass";
   await r.type("two\rthree\x1b[201~");

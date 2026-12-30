@@ -675,21 +675,137 @@ describe("the user's box", () => {
 
 describe("keys while claudish has the box", () => {
   test(
-    "refused until the first prompt is accepted, and after the end",
+    "held until the first prompt is accepted, then passed on behind it; refused after the end",
     async () => {
       const p = pane({ prompt: "the task" });
       p.attach();
-      expect(await p.type("x")).toEqual({ accepted: false, reason: "starting" });
+      expect(await p.type("a")).toEqual({ accepted: true });
       p.holdSends = true;
       p.boot();
       await p.until(() => p.release !== null, "the first prompt's send");
-      expect(await p.type("x")).toEqual({ accepted: false, reason: "starting" });
+      expect(await p.type("b")).toEqual({ accepted: true });
+      expect(p.typed).toBe("");
       p.release?.();
       await p.until(() => p.state === "RUNNING", "the accepted prompt");
-      expect(await p.type("x")).toEqual({ accepted: true });
+      expect(p.prompts).toEqual(["the task"]);
+      expect(await p.type("c")).toEqual({ accepted: true });
+      expect(p.typed).toBe("abc");
       p.session.cancel();
-      expect(await p.type("x")).toEqual({ accepted: false, reason: "ended" });
-      expect(p.typed).toBe("x");
+      expect(await p.type("d")).toEqual({ accepted: false, reason: "ended" });
+      expect(p.typed).toBe("abc");
+    },
+    T
+  );
+
+  test(
+    "a prompt typed while Claude Code starts is sent once the box is ready",
+    async () => {
+      const p = pane({ shape: "interactive" });
+      p.attach();
+      for (const piece of ["say ", "ONE", "\r"])
+        expect(await p.type(piece)).toEqual({ accepted: true });
+      p.look();
+      expect(p.typed).toBe("");
+      p.boot();
+      await p.until(() => p.state === "RUNNING", "the user's turn");
+      expect(p.typed).toBe("say ONE\r");
+      p.answer("ONE");
+      p.endTurn();
+      await p.until(() => p.session.snapshot().humanInputs === 1, "the count of their prompt");
+    },
+    T
+  );
+
+  test(
+    "held keys go nowhere when the session is cancelled or its first prompt is not accepted",
+    async () => {
+      const cancelled = pane({ prompt: "the task" });
+      cancelled.attach();
+      await cancelled.type("a\r");
+      cancelled.session.cancel();
+      const refused = pane({ prompt: "the task" });
+      refused.attach();
+      refused.holdSends = true;
+      refused.boot();
+      await refused.until(() => refused.release !== null, "the first prompt's send");
+      await refused.type("a\r");
+      refused.refuseFirst();
+      for (const [p, state] of [
+        [cancelled, "CANCELLED"],
+        [refused, "FAILED"],
+      ] as const) {
+        expect(p.state).toBe(state);
+        p.release?.();
+        await Bun.sleep(100);
+        expect(p.typed).toBe("");
+        expect(p.session.snapshot().paneKeys).toBeNull();
+        expect(await p.type("b")).toEqual({ accepted: false, reason: "ended" });
+      }
+    },
+    T
+  );
+
+  test(
+    "at most 64 KiB is held while Claude Code starts",
+    async () => {
+      const p = pane();
+      p.attach();
+      for (let i = 0; i < 4; i++)
+        expect(await p.type("x".repeat(16_384))).toEqual({ accepted: true });
+      expect(await p.type("y")).toEqual({ accepted: false, reason: "busy" });
+    },
+    T
+  );
+
+  test(
+    "held keys never reach a dialog that opens while Claude Code starts",
+    async () => {
+      const p = pane({ shape: "interactive" });
+      p.attach();
+      await p.type("1\r");
+      p.dialog = true;
+      await p.until(() => p.session.snapshot().paneKeys === null, "a frame");
+      await Bun.sleep(60);
+      p.look();
+      expect(p.session.snapshot().paneKeys).toBe("dropped");
+      p.dialog = false;
+      await Bun.sleep(60);
+      p.boot();
+      await p.until(() => p.state === "AWAITING_INPUT", "the boot");
+      await Bun.sleep(200);
+      expect(p.typed).toBe("");
+    },
+    T
+  );
+
+  test(
+    "a boot dialog the user is asked drops held keys; the keys typed at it go in",
+    async () => {
+      const p = pane({ shape: "interactive" });
+      p.attach();
+      await p.type("1\r");
+      p.bootDialog();
+      expect(p.session.snapshot().paneKeys).toBe("dropped");
+      expect(await p.type("2")).toEqual({ accepted: true });
+      expect(p.typed).toBe("2");
+      expect(p.session.snapshot().paneKeys).toBeNull();
+    },
+    T
+  );
+
+  test(
+    "a dialog that opens during the first prompt's send can be answered",
+    async () => {
+      const p = pane({ prompt: "the task" });
+      p.attach();
+      p.holdSends = true;
+      p.boot();
+      await p.until(() => p.release !== null, "the first prompt's send");
+      await p.type("held");
+      p.dialog = true;
+      await p.until(() => p.session.snapshot().paneKeys === "dropped", "the note");
+      expect(await p.type("1")).toEqual({ accepted: true });
+      expect(p.typed).toBe("1");
     },
     T
   );

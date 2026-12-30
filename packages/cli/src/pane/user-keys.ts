@@ -18,7 +18,7 @@ import { type KeyWrite, PasteMarks, type TypedText, writesOf } from "./key-write
 
 /** The most decoded bytes one piece may carry. */
 export const MAX_KEY_BYTES = 16_384;
-/** The most bytes held while claudish types. */
+/** The most bytes held while Claude Code starts or claudish types. */
 export const MAX_HELD_BYTES = 64 * 1024;
 /**
  * How long a piece that ends inside a possible ctrl-z sequence waits for its rest. A terminal
@@ -41,7 +41,7 @@ const SUSPEND_KEYS = ["\x1a", ...SUSPEND_SEQUENCES] as const;
 export type KeyRefusal = "starting" | "ended" | "busy" | "lost";
 export type KeyAnswer = { accepted: true } | { accepted: false; reason: KeyRefusal };
 /** What happens to a piece that arrives now. */
-export type KeyRoute = "pass" | "hold" | "starting" | "ended" | "busy";
+export type KeyRoute = "pass" | "hold" | "ended" | "busy";
 
 export interface UserKeysOwner {
   route(): KeyRoute;
@@ -83,7 +83,7 @@ export class UserKeys {
 
   constructor(private readonly owner: UserKeysOwner) {}
 
-  /** When the user's last key arrived or was written; 0 before the first. */
+  /** When the user's last key came to be written, or was written; 0 before the first. */
   get lastKeyAt(): number {
     return this.lastKey;
   }
@@ -91,6 +91,11 @@ export class UserKeys {
   /** Keys are on their way to the pane, or wait to go. */
   get pending(): boolean {
     return this.writing > 0 || this.held.length > 0 || this.open !== "";
+  }
+
+  /** Keys are being written to the pane; held ones do not count. */
+  get writes(): boolean {
+    return this.writing > 0;
   }
 
   get holding(): boolean {
@@ -113,7 +118,7 @@ export class UserKeys {
     const waits = route === "hold" || this.held.length > 0;
     if (waits && this.heldBytes + bytes.byteLength > MAX_HELD_BYTES)
       return { accepted: false, reason: "busy" };
-    this.lastKey = Date.now();
+    if (!waits) this.lastKey = Date.now();
     if (this.droppedNote) {
       this.droppedNote = false;
       this.owner.changed();

@@ -2153,6 +2153,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    */
   private pressDialogDefault(name: string, dialog: BootDialog): void {
     this.dialogHeadersPressed.add(dialog.header);
+    this.userKeys.drop();
     const chosen = dialog.options[dialog.defaultIndex] ?? "";
     void this.dialogKey("enter").then((r) => {
       if (r === "ok") {
@@ -4266,23 +4267,27 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (isTerminalPhase(this.phase)) return "ended";
     const adm = this.admission;
     const boxWait = this.controlBoxWait || adm?.waitsForUser === true;
-    if (this.phase === "BOOTING" || (this.initialDelivery && !boxWait)) return "starting";
+    if (this.phase === "BOOTING") return "hold";
     if (this.phase === "DIALOG")
       return this.answeringDialog || this.dialogKeyPending ? "busy" : "pass";
     if (!this.paneAttached || !this.trustedConnection()) return "hold";
     if (boxWait || this.dialogOpen()) return "pass";
     // nothing more is typed for a prompt whose Enter was pressed: only its record is awaited
     const typing = adm !== null && (adm.inFlight || adm.submittedUnproven === null);
-    return typing || this.controlPending ? "hold" : "pass";
+    return typing || this.initialDelivery || this.controlPending ? "hold" : "pass";
   }
 
   /** A dialog that a key typed for the input box would answer. */
   private dialogOpen(): boolean {
-    if (this.phase === "QUESTION" || this.phase === "PERMISSION") return true;
+    if (this.phase === "DIALOG" || this.phase === "QUESTION" || this.phase === "PERMISSION")
+      return true;
     return !!this.gateNow()?.dialog || hasChoiceDialog(this.screen);
   }
 
-  /** Held keys go in once claudish's send is over, or are dropped once a dialog opened. */
+  /**
+   * Held keys go in once Claude Code's box is ready and claudish's send is over, or are dropped once
+   * a dialog opened.
+   */
   private tendUserKeys(): void {
     if (!this.userKeys.holding) return;
     if (this.dialogOpen()) this.userKeys.drop();
@@ -4328,7 +4333,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     return {
       ...this.gateAndRecord(),
       lastKeyAt: this.userKeys.lastKeyAt,
-      keysPending: this.userKeys.pending,
+      // what waits behind the first prompt is not at the box yet, so that prompt does not wait for it
+      keysPending: this.initialDelivery ? this.userKeys.writes : this.userKeys.pending,
     };
   }
 

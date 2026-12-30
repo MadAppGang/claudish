@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { sessionItem } from "../herdr/test-helpers/view-items.js";
+import { MAX_INPUT_BYTES, PaneTyping } from "./pane-typing.js";
 import { capturedFrames } from "./test-data/captured-frames.js";
 import {
   FakeMagmuxView,
@@ -141,6 +142,80 @@ test(
 );
 
 test(
+  "keys typed before the session exists are offered again until it takes them",
+  async () => {
+    const r = await rig();
+    r.ep.answerInput = () => ({ accepted: false, reason: "starting" });
+    r.press("a");
+    await until(() => r.typed().length > 1, "the second offer");
+    r.press("b");
+    r.press("x".repeat(64 * 1024));
+    await until(() => r.text().includes("too many are waiting"), "the bound");
+    r.ep.answerInput = () => ({ accepted: true });
+    await until(() => String(r.typed().at(-1)) === "ab", "both keys");
+    r.press("c");
+    await until(() => String(r.typed().at(-1)) === "c", "the next key alone");
+  },
+  T
+);
+
+/** Keys sent straight to a server that answers what `answer` says; `taken` is what it accepted. */
+function typingTo(answer: () => { accepted: boolean; reason?: string } | "gone") {
+  const s = { offers: 0, taken: "" };
+  const typing = new PaneTyping({
+    send: async (data) => {
+      s.offers++;
+      const a = answer();
+      if (a === "gone") throw new Error("the connection closed");
+      const bytes = Buffer.from(data, "base64");
+      expect(bytes.length).toBeLessThanOrEqual(MAX_INPUT_BYTES);
+      if (a.accepted) s.taken += bytes;
+      return a;
+    },
+    changed: () => {},
+  });
+  return { typing, s };
+}
+
+test(
+  "a long text typed before the session exists arrives whole and once, with the keys behind it",
+  async () => {
+    const text = Array.from({ length: 5_000 }, (_, i) => `${i} `).join("");
+    expect(text.length).toBeGreaterThan(MAX_INPUT_BYTES);
+    const { typing, s } = typingTo(() =>
+      s.offers < 4 ? { accepted: false, reason: "starting" } : { accepted: true }
+    );
+    typing.type(Buffer.from(text));
+    for (const key of "abcdef") {
+      await Bun.sleep(40);
+      typing.type(Buffer.from(key));
+    }
+    await until(() => s.taken.endsWith("f"), "the last key");
+    expect(s.taken).toBe(`${text}abcdef`);
+  },
+  T
+);
+
+test(
+  "the offers end with a session that never started, and with the connection",
+  async () => {
+    for (const end of [{ accepted: false, reason: "ended" }, "gone"] as const) {
+      const { typing, s } = typingTo(() =>
+        s.offers < 3 ? { accepted: false, reason: "starting" } : end
+      );
+      typing.type(Buffer.from("x".repeat(MAX_INPUT_BYTES + 1)));
+      await until(() => s.offers >= 3, "the end");
+      await Bun.sleep(50);
+      const { offers } = s;
+      await Bun.sleep(300);
+      expect(s.offers).toBe(offers);
+      expect(s.taken).toBe("");
+    }
+  },
+  T
+);
+
+test(
   "the status row says what happens to the keys",
   async () => {
     const r = await rig();
@@ -150,7 +225,17 @@ test(
       await until(() => r.text().includes(text), text);
     };
     const become = (over: object) => () => r.ep.upsert({ ...r.item, ...over } as typeof r.item);
-    await says("sending the first prompt", become({ state: "STARTING" }));
+    const starting = "starting: typed keys go in when ready";
+    await says(starting, become({ state: "STARTING" }));
+    await says(
+      "keys dropped: a dialog opened",
+      become({ state: "STARTING", pane_keys: "dropped" })
+    );
+    r.ep.answerInput = () => ({ accepted: false, reason: "busy" });
+    await says(starting, become({ state: "STARTING" }));
+    await says("too many are waiting", () => r.press("x"));
+    r.ep.answerInput = () => ({ accepted: true });
+    await says(starting, () => r.press("x"));
     await says("answer the dialog here", become({ state: "AWAITING_DIALOG" }));
     await says("sending a prompt", become({ state: "RUNNING", pane_keys: "held" }));
     await says("keys dropped: a dialog opened", become({ pane_keys: "dropped" }));

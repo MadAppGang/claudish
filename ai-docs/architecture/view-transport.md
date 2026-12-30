@@ -426,11 +426,35 @@ beside load). `KEY_PAUSE_MS` (20 ms) is the least time between a control key and
 counted from that write, so keys typed by hand rarely wait. The price: several lines pasted with no paste
 marks (tmux `paste-buffer` without `-p`) are typed keys, and each line submits.
 
+Keys typed before the session is ready wait (`PaneSession.keyRoute`), in order and within the same 64 KiB,
+and go in once the input gate says the box is ready. With a first prompt they go in once that prompt is
+accepted: held keys are not yet at the box, so the first prompt does not wait for them. A boot dialog drops
+them, the one claudish answers itself included. Keys can be typed before the session exists at all; the
+server then answers `starting`, and the viewer offers the same bytes again every 100 ms.
+
+**Known limit: a long text loses its Enter while Claude Code starts.** For some seconds after its box
+appears Claude Code is still busy and reads a text and the Enter behind it together, although they are two
+writes; from 64 bytes on that Enter becomes a new line. The text stays in the box, and one more Enter sends
+it. Measured on 2.1.358, load 140 to 350, 93 bytes and Enter 20 ms later:
+
+| typed | Enter lost |
+|---|---|
+| while the session starts (held, then sent) | 20 of 25 |
+| 0 to 2.5 s after the box was ready | 15 of 16 |
+| 5 s after | 6 of 10 (3 more: the box empty, no prompt counted within 12 s) |
+| 8 s after | 1 of 4 |
+| 10 s after | 0 of 5 |
+| plain Claude Code, no claudish: at the first box | 4 of 4 |
+| plain Claude Code, 5 s later | 1 of 3 |
+| 31 bytes while the session starts, with and without a first prompt | 0 of 25 |
+
+It is Claude Code's own, so claudish adds no wait and no second Enter.
+
 What the status row says:
 
 | When | Keys | Row |
 |---|---|---|
-| boot, or the first prompt not accepted | refused, `starting` | `sending the first prompt` |
+| boot, or the first prompt not accepted | held, then go in, in order | `starting: typed keys go in when ready` |
 | a boot dialog (AWAITING_DIALOG) | go in | `answer the dialog here` |
 | claudish types its own prompt | held, then go in, in order | `sending a prompt` |
 | a dialog opened while keys were held | dropped: typed for the box, they would answer it | `keys dropped: a dialog opened` |

@@ -185,6 +185,21 @@ export class AttachedPane {
     this.inside.step(() => this.inside.bootReady());
   }
 
+  /** A frame came while Claude Code still starts: the session looks at its pane again. */
+  look(): void {
+    this.inside.step(() => {});
+  }
+
+  /** Claude Code never took the first prompt. */
+  refuseFirst(): void {
+    this.inside.step(() => this.inside.admitExpired(this.inside.admission));
+  }
+
+  /** A boot dialog waits for the user's answer. */
+  bootDialog(): void {
+    this.inside.step(() => this.inside.fire("boot_dialog_wait"));
+  }
+
   async stop(): Promise<void> {
     clearInterval(this.timer);
     await this.session.shutdownReap("test over");

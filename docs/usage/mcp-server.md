@@ -716,7 +716,12 @@ This works when Claude Code runs in tmux or in herdr terminal. Up to six panes o
 to a column.
 
 You can type in a pane as in any Claude Code: add a prompt, answer a question, press Escape to interrupt.
-While the session starts and its first prompt is sent, your keys are not taken; the bottom row says so.
+While the session starts, what you type waits and goes in, in order, once the session is ready and its first
+prompt is sent; the bottom row says so. If a dialog opens meanwhile, those keys are dropped, and the row says
+that too.
+
+In the first 10 seconds or so after its input box appears, Claude Code can take the Enter after a long text
+(about 60 characters or more) for a new line, also without claudish. The text stays in the box: press Enter again.
 Ctrl-z does nothing in the pane.
 
 - A session does not finish while you have text in its input box or a panel open. Send it, clear it or
