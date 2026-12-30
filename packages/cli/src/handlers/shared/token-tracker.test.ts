@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
@@ -19,7 +19,13 @@ import { join } from "node:path";
 import { acquireSigningLease } from "../../redact.js";
 import { readSessionStats } from "../../session/session-stats.js";
 import { resolveTokenFilePath } from "../../session/token-file.js";
-import { TokenTracker, computeCacheReadDiscount, stripProviderPrefix } from "./token-tracker.js";
+import * as pricing from "./remote-provider-types.js";
+import {
+  TokenTracker,
+  clearTokenFileTotals,
+  computeCacheReadDiscount,
+  stripProviderPrefix,
+} from "./token-tracker.js";
 
 interface TokenFile {
   input_tokens: number;
@@ -341,6 +347,80 @@ describe("TokenTracker cache-read discount", () => {
     tracker.updateWithDelta(CAPTURE_PROMPT_TOKENS + CAPTURE_GROWTH, 5, detail);
     expect(tracker.getTotalCost()).toBeGreaterThanOrEqual(0);
   });
+});
+
+describe("TokenTracker charges a request", () => {
+  const PRICE = { inputCostPer1M: 2, outputCostPer1M: 10, cacheReadCostPer1M: 0.1 };
+  const ESTIMATED = { cacheReadTokens: 0, cacheCreationTokens: 0, inputEstimated: true as const };
+  let price: pricing.ModelPricing = PRICE;
+  let restorePricing: () => void;
+
+  beforeEach(() => {
+    price = PRICE;
+    const real = pricing.getModelPricing;
+    const spy = spyOn(pricing, "getModelPricing").mockImplementation((provider, model, billing) =>
+      billing?.subscription ? real(provider, model, billing) : price
+    );
+    restorePricing = () => spy.mockRestore();
+  });
+  afterEach(() => restorePricing());
+
+  const fileOf = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+
+  for (const strategy of ["updateWithDelta", "update"] as const) {
+    describe(`${strategy} with an estimated prompt count`, () => {
+      test("the token file is marked estimated after the unpriced turn and after later measured ones", () => {
+        const { tracker, tokenFile } = createTracker();
+        tracker[strategy](100_000, 0);
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+
+        tracker[strategy](100_000, 500, ESTIMATED);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+
+        tracker[strategy](101_000, 500);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+
+        tracker.rewrite();
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+      });
+
+      test("another tracker of the same session keeps the mark, and a new session starts without it", () => {
+        const { tracker, tokenFile } = createTracker();
+        const other = () =>
+          new TokenTracker(nextPort++, {
+            contextWindow: 400_000,
+            providerName: "openai",
+            modelName: "other-model",
+          });
+        tracker[strategy](100_000, 500, ESTIMATED);
+
+        other()[strategy](1_000, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(true);
+
+        clearTokenFileTotals(tokenFile);
+        other()[strategy](1_000, 10);
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+      });
+
+      test("a subscription is never marked", () => {
+        const { tracker, tokenFile } = createTracker();
+        tracker[strategy](100_000, 500, ESTIMATED, { subscription: true });
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+
+        tracker[strategy](101_000, 500, undefined, { subscription: true });
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+        expect(tracker.getTotalCost()).toBe(0);
+      });
+
+      test("a free model is never marked", () => {
+        price = { inputCostPer1M: 0, outputCostPer1M: 0 };
+        const { tracker, tokenFile } = createTracker();
+        tracker[strategy](100_000, 500, ESTIMATED);
+        expect(fileOf(tokenFile).is_estimated).toBe(false);
+        expect(fileOf(tokenFile).total_cost).toBe(0);
+      });
+    });
+  }
 });
 
 describe("TokenTracker in-band API error record", () => {

@@ -267,11 +267,12 @@ export function createStreamingResponseHandler(
    * breakdown rides in the third argument and is for COST ONLY; handing the
    * reduced wire figure to the tracker would report a nearly-full conversation
    * as almost empty and disarm auto-compaction (`context-window.md`).
+   * `inputEstimated` marks an `input` the provider did not report.
    */
   onTokenUpdate?: (
     input: number,
     output: number,
-    detail?: { cacheReadTokens: number; cacheCreationTokens: number }
+    detail?: { cacheReadTokens: number; cacheCreationTokens: number; inputEstimated?: true }
   ) => void,
   toolSchemas?: any[], // Tool schemas for validation
   toolNameMap?: Map<string, string>, // Truncated → original tool name mapping
@@ -905,7 +906,12 @@ export function createStreamingResponseHandler(
                   // Carry the previous context size forward rather than a literal
                   // 100 — the status line reads this value, and 100 would make the
                   // bar collapse to "empty" on any turn the provider skips usage.
-                  onTokenUpdate(priorInputTokens || 100, estimatedOutputTokens);
+                  // Nobody measured it, so it is marked and never priced.
+                  onTokenUpdate(priorInputTokens || 100, estimatedOutputTokens, {
+                    cacheReadTokens: 0,
+                    cacheCreationTokens: 0,
+                    inputEstimated: true,
+                  });
                 }
               }
             } finally {

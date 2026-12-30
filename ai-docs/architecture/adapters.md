@@ -840,6 +840,17 @@ Located in `handlers/shared/stream-parsers/`:
   (how the message ends, in-turn retry, usage), `parallel-wrapper.ts`, `stall-guard.ts`. See
   "Codex tool calls" below.
 
+### What a turn is charged (`token-tracker.ts`)
+
+When a chat stream ends without usage, `openai-sse.ts` reports the previous prompt count as the
+context figure and marks it `inputEstimated`. Nobody measured it, so `update` and `updateWithDelta`
+charge that turn for its output only and add nothing to the billed input. The session's cost is then
+too low, so the token file keeps `is_estimated: true` for the rest of the session, across a `/model`
+switch, and the stats record does not call a model free for a total of 0 (`hasUnpricedInput`). A turn
+whose input price is zero (a subscription, a free model) misses no cost and sets no mark, yet its
+prompt is left out of `billed_input_tokens` too, so a slot's `tokens_in` and the session summary's
+savings are then too low with nothing to say so.
+
 ## Gemini tool schemas are protobuf, not JSON Schema (`handlers/shared/gemini-schema.ts`)
 
 `convertToolsToGemini` serves BOTH the Gemini direct-API handler and the Antigravity

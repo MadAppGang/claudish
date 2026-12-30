@@ -4329,7 +4329,8 @@ export class ComposedHandler implements ModelHandler {
 
     const onStreamComplete = () => {
       try {
-        const isFreeModel = this.tokenTracker.getTotalCost() === 0;
+        const isFreeModel =
+          this.tokenTracker.getTotalCost() === 0 && !this.tokenTracker.hasUnpricedInput();
         this.emitStats({
           model_id: this.targetModel,
           provider_name: this.provider.name,

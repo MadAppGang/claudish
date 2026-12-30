@@ -124,6 +124,22 @@ describe("readSessionStats", () => {
     expect(readSessionStats(65_000, { processStartMs: 0 })?.sideCostUsd).toBe(0);
   });
 
+  test("keeps a billed input of zero: the whole cost is output", () => {
+    writeTokenFile({ billed_input_tokens: 0, total_cost: 0.2 });
+
+    const stats = readSessionStats(65_000, { processStartMs: 0 })!;
+    expect(stats.billedInputTokens).toBe(0);
+    expect(stats.inputCostUsd).toBe(0);
+    expect(stats.outputCostUsd).toBeCloseTo(0.2, 12);
+  });
+
+  test("falls back to the context size when the billed input is absent or not a number", () => {
+    for (const billed of [undefined, null, "90000"]) {
+      writeTokenFile({ billed_input_tokens: billed });
+      expect(readSessionStats(65_000, { processStartMs: 0 })?.billedInputTokens).toBe(100_000);
+    }
+  });
+
   test("uses a zero cost split when rates are absent or the billed cost is zero", () => {
     writeTokenFile({ input_per_m: undefined, output_per_m: undefined, total_cost: 4 });
     let stats = readSessionStats(65_000, { processStartMs: 0 })!;

@@ -156,8 +156,11 @@ export function readSessionStats(
 
   // Fall back to `input_tokens` only for a token file written before this field
   // existed. It is the wrong basis (see the field's doc comment) but it is what those
-  // files have, and it is closer than zero.
-  const billedInputTokens = num(d.billed_input_tokens) || inputTokens;
+  // files have, and it is closer than zero. A zero the file states is kept: no
+  // prompt of that session was charged.
+  const billedInputTokens = Number.isFinite(d.billed_input_tokens)
+    ? (d.billed_input_tokens as number)
+    : inputTokens;
 
   const rawIn = (billedInputTokens / 1_000_000) * num(d.input_per_m);
   const rawOut = (outputTokens / 1_000_000) * num(d.output_per_m);

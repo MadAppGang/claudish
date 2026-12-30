@@ -11,11 +11,13 @@
  * emitted `message_delta`, so it sees the wire bytes a client would.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Context } from "hono";
 
 import { DefaultAPIFormat } from "../../../adapters/base-api-format.js";
+import * as pricing from "../remote-provider-types.js";
+import { TokenTracker } from "../token-tracker.js";
 import { createStreamingResponseHandler } from "./openai-sse.js";
 import { splitPromptTokens } from "./usage-cache-split.js";
 
@@ -249,4 +251,109 @@ describe("openai-sse message_delta carries all three input counters", () => {
     expect(usage.cache_creation_input_tokens).toBe(0);
     expect(usage.input_tokens).toBe(8);
   });
+});
+
+describe("a chat stream without usage, from the parser into the tracker", () => {
+  let restorePricing: () => void;
+  beforeEach(() => {
+    const spy = spyOn(pricing, "getModelPricing").mockReturnValue({
+      inputCostPer1M: 2,
+      outputCostPer1M: 10,
+      cacheReadCostPer1M: 0.1,
+    });
+    restorePricing = () => spy.mockRestore();
+  });
+  afterEach(() => restorePricing());
+
+  /** An SSE body that closes after `chunks`, or fails there when `broken`. */
+  function upstream(chunks: string[], broken = false): Response {
+    const encoder = new TextEncoder();
+    let next = 0;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (next < chunks.length) {
+            controller.enqueue(encoder.encode(`data: ${chunks[next++]}\n\n`));
+          } else if (broken) controller.error(new Error("socket closed"));
+          else controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } }
+    );
+  }
+
+  const delta = (content: string, finish_reason: string | null) =>
+    JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason }] });
+
+  /** 100,000 measured prompt tokens and no output: 0.20 USD. */
+  const measuredTurn = () =>
+    upstream([
+      delta("", "stop"),
+      JSON.stringify({ choices: [], usage: { prompt_tokens: 100_000, completion_tokens: 0 } }),
+      "[DONE]",
+    ]);
+  /** 2,000 characters, counted as 500 output tokens, and no usage: 0.005 USD of output. */
+  const turnWithoutUsage = (broken: boolean) =>
+    broken
+      ? upstream([delta("a".repeat(2000), null)], true)
+      : upstream([delta("a".repeat(2000), "stop"), "[DONE]"]);
+
+  function session(strategy: "updateWithDelta" | "update") {
+    const tracker = new TokenTracker(0, {
+      contextWindow: 400_000,
+      providerName: "openai",
+      modelName: "test-model",
+      writesTokenFile: false,
+    });
+    const details: unknown[] = [];
+    const turn = (response: Response) =>
+      createStreamingResponseHandler(
+        createMockContext(),
+        response,
+        new DefaultAPIFormat("test-model"),
+        "test-model",
+        null,
+        (input, output, detail) => {
+          details.push(detail);
+          tracker[strategy](input, output, detail);
+        },
+        undefined,
+        undefined,
+        tracker.getLastInputTokens()
+      ).text();
+    return { tracker, details, turn };
+  }
+
+  for (const broken of [false, true]) {
+    const ending = broken ? "a broken stream" : "a clean end";
+
+    test(`${ending}: the parser marks the prompt count as an estimate`, async () => {
+      const { details, turn } = session("update");
+      await turn(measuredTurn());
+      await turn(turnWithoutUsage(broken));
+      expect(details).toEqual([
+        { cacheReadTokens: 0, cacheCreationTokens: 0 },
+        { cacheReadTokens: 0, cacheCreationTokens: 0, inputEstimated: true },
+      ]);
+    });
+
+    for (const strategy of ["updateWithDelta", "update"] as const) {
+      test(`${strategy}, ${ending}: a continuation is charged for its output only`, async () => {
+        const { tracker, turn } = session(strategy);
+        await turn(measuredTurn());
+        expect(tracker.getTotalCost()).toBeCloseTo(0.2, 10);
+
+        await turn(turnWithoutUsage(broken));
+        expect(tracker.getTotalCost()).toBeCloseTo(0.205, 10);
+        expect(tracker.getLastInputTokens()).toBe(100_000);
+      });
+
+      test(`${strategy}, ${ending}: a first turn is charged for its output only`, async () => {
+        const { tracker, turn } = session(strategy);
+        await turn(turnWithoutUsage(broken));
+        expect(tracker.getOutputTokens()).toBe(500);
+        expect(tracker.getTotalCost()).toBeCloseTo(0.005, 10);
+      });
+    }
+  }
 });
