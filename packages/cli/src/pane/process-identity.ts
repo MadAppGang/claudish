@@ -15,9 +15,10 @@
  *     not reused while any member lives, so a passing check proves the group is the
  *     pane's — even when only an unidentifiable grandchild is left.
  *
- * Every process-table read is ONE
+ * Every read that identifies a pane is ONE
  * `LC_ALL=C ps -ax -ww -o pid=,ppid=,pgid=,etime=,lstart=,command=` (portable across macOS
- * and Linux; `ps -g` means different things on the two).
+ * and Linux; `ps -g` means different things on the two). A signal shutdown needs only the
+ * tree and the start times, and reads fewer columns (`readTreeTableAsync`, `readLstartAsync`).
  *
  * Paths are validated before any `rm` (R3-M2): a control or turn directory is a DIRECT
  * child of the socket root named `launch-` + six `[A-Za-z0-9]`; a socket is exactly
@@ -73,6 +74,8 @@ export interface PaneIdentity {
 }
 
 const PS_ARGS = ["-ax", "-ww", "-o", "pid=,ppid=,pgid=,etime=,lstart=,command="];
+/** The columns that place a process in the tree and identify it. */
+const TREE_COLUMNS = "pid=,ppid=,pgid=,lstart=";
 // `etime` is `[[dd-]hh:]mm:ss`; it is optional so a recorded table without it still parses
 const PS_ROW =
   /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(?:((?:\d+-)?(?:\d+:)?\d+:\d+)\s+)?(\S+\s+\S+\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s?(.*)$/;
@@ -219,23 +222,58 @@ export function readProcessTable(): ProcessTable {
 
 /**
  * The whole process table without blocking the event loop (the registry tick); null when
- * unavailable. Never rejects: Bun throws a spawn failure (EPERM in a sandbox) from
- * `execFile` itself rather than passing it to the callback, so the call is guarded too.
- * With `cancelAfterMs`, a `ps` still running then is SIGKILLed and the read is unavailable.
+ * unavailable. With `cancelAfterMs`, a `ps` still running then is SIGKILLed and the read is
+ * unavailable.
+ */
+export async function readProcessTableAsync(cancelAfterMs?: number): Promise<ProcessTable> {
+  const spawnedAt = Date.now();
+  return tableOf(await runPsAsync(PS_ARGS, { cancelAfterMs }), spawnedAt);
+}
+
+/**
+ * The whole process table with an empty `command` and no `startMs`; null when unavailable
+ * or once `signal` aborts, which SIGKILLs the `ps`. The command line is the costly column:
+ * on a Mac with 2,550 processes and a load near 230 this read took 342-1,454 ms, and one
+ * with every column 579-1,889 ms.
+ */
+export async function readTreeTableAsync(signal: AbortSignal): Promise<ProcessTable> {
+  const spawnedAt = Date.now();
+  return tableOf(await runPsAsync(["-ax", "-o", TREE_COLUMNS], { signal }), spawnedAt);
+}
+
+/**
+ * `lstart` of the live process `pid`; null when there is none, or when `ps` failed or took
+ * longer than `cancelAfterMs`. One pid at a time: on the Mac measured above `ps -p <pid>`
+ * took 4-52 ms, and `ps -p` with a list of five pids 6-21 s.
+ */
+export async function readLstartAsync(pid: number, cancelAfterMs: number): Promise<string | null> {
+  const args = ["-o", TREE_COLUMNS, "-p", String(pid)];
+  const stdout = await runPsAsync(args, { cancelAfterMs });
+  return stdout === null ? null : lstartOf(pid, parsePsTable(stdout));
+}
+
+/**
+ * What one `ps` run printed, or null when it failed or was cancelled, by `cancelAfterMs` or
+ * by `signal`: either SIGKILLs it. Never rejects: Bun throws a spawn failure (EPERM in a
+ * sandbox) from `execFile` itself rather than passing it to the callback, so the call is
+ * guarded too.
  *
- * The read answers on whichever comes first: `execFile`'s callback, or `PS_EXIT_DRAIN_MS`
+ * The run answers on whichever comes first: `execFile`'s callback, or `PS_EXIT_DRAIN_MS`
  * after `ps` exits. The callback alone waits for the stdout pipe to close, and a process
  * spawned at the same moment can inherit the pipe's write end (macOS has no
- * pipe2(O_CLOEXEC)) and hold it open long after `ps` is gone. The cancel is a timer of
- * its own, independent of both the exit and the pipe.
+ * pipe2(O_CLOEXEC)) and hold it open long after `ps` is gone. A cancel is independent of
+ * both the exit and the pipe.
  */
-export function readProcessTableAsync(cancelAfterMs?: number): Promise<ProcessTable> {
+function runPsAsync(
+  args: string[],
+  { cancelAfterMs, signal }: { cancelAfterMs?: number; signal?: AbortSignal }
+): Promise<string | null> {
+  if (signal?.aborted) return Promise.resolve(null);
   const options =
     cancelAfterMs === undefined
       ? PS_OPTIONS
       : { ...PS_OPTIONS, timeout: cancelAfterMs, killSignal: "SIGKILL" as const };
   return new Promise((resolve) => {
-    const spawnedAt = Date.now();
     let settled = false;
     let child: PsChild | undefined;
     let cancel: ReturnType<typeof setTimeout> | undefined;
@@ -243,21 +281,22 @@ export function readProcessTableAsync(cancelAfterMs?: number): Promise<ProcessTa
       if (settled) return;
       settled = true;
       clearTimeout(cancel);
+      signal?.removeEventListener("abort", cancelNow);
       child?.stdout?.destroy?.();
-      resolve(tableOf(stdout, spawnedAt));
+      resolve(stdout);
     };
-    if (cancelAfterMs !== undefined) {
-      cancel = setTimeout(() => {
-        try {
-          child?.kill?.("SIGKILL");
-        } catch {
-          // already gone
-        }
-        finish(null);
-      }, cancelAfterMs);
-    }
+    const cancelNow = (): void => {
+      try {
+        child?.kill?.("SIGKILL");
+      } catch {
+        // already gone
+      }
+      finish(null);
+    };
+    if (cancelAfterMs !== undefined) cancel = setTimeout(cancelNow, cancelAfterMs);
+    signal?.addEventListener("abort", cancelNow);
     try {
-      const spawned = psSpawn.execFile("ps", PS_ARGS, options, (err, stdout) =>
+      const spawned = psSpawn.execFile("ps", args, options, (err, stdout) =>
         finish(err ? null : String(stdout))
       );
       if (settled || !isPsChild(spawned)) return;

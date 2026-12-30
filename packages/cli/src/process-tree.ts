@@ -34,10 +34,9 @@
 import type { ChildProcess } from "node:child_process";
 import {
   type GroupMember,
-  type ProcessTable,
   type PsRow,
-  liveMembers,
-  readProcessTableAsync,
+  readLstartAsync,
+  readTreeTableAsync,
 } from "./pane/process-identity.js";
 
 /**
@@ -125,61 +124,125 @@ export function descendantsOf(
   return out;
 }
 
-/**
- * The process table, or null when it cannot be read within `budgetMs`. The `ps` is
- * cancelled at that point; the timer holds the bound even if the cancel has no effect.
- */
-async function readTableWithin(budgetMs: number): Promise<ProcessTable> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const table = await Promise.race([
-    readProcessTableAsync(budgetMs),
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), budgetMs);
-      timer.unref?.();
-    }),
-  ]);
-  clearTimeout(timer);
-  return table;
+/** How long a watched process gets to exit before its descendants cost a `ps`. */
+const DESCENDANT_FIRST_READ_MS = 250;
+
+/** The pause between two reads of a watch. */
+const DESCENDANT_READ_PAUSE_MS = 500;
+
+/** The descendants of one process, read again and again until it is time to kill them. */
+export interface DescendantWatch {
+  /**
+   * The descendants as fresh as `budgetMs` allows, and the end of the watch. A read started
+   * now answers if it finishes in time; otherwise the newest one that did finish does. Empty
+   * when none did, so a failed or hung `ps` costs the descendants and never the kill that
+   * follows. Settles at once when the watch is stopped.
+   */
+  latest(budgetMs: number): Promise<GroupMember[]>;
+  /** Ends the watch and cancels its running `ps`. */
+  stop(): void;
 }
 
 /**
- * The descendants of `rootPid` now, for a kill that cannot be aimed at a process group:
+ * Watches the descendants of `rootPid`, for a kill that cannot be aimed at a process group:
  * a child that is not detached shares its parent's group, and the tree has to be read
  * before the kill, because a dead parent's children reparent to init.
  *
- * Empty when the process table cannot be read within `budgetMs`, so a failed or hung
- * `ps` costs the descendants and never the kill that follows.
+ * One read of the process table can take longer than the kill may wait, so the reads run
+ * while the process is still being given time to exit, one at a time.
  */
-export async function snapshotDescendants(
-  rootPid: number,
-  budgetMs: number
-): Promise<GroupMember[]> {
-  const table = await readTableWithin(budgetMs);
-  return table ? descendantsOf(table, rootPid) : [];
+export function watchDescendants(rootPid: number): DescendantWatch {
+  const cancel = new AbortController();
+  let newest: { read: number; members: GroupMember[] } = { read: 0, members: [] };
+  let reads = 0;
+  let running: Promise<boolean> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let refreshing = true;
+
+  /** Whether the table was read. A read that started later wins, whichever ends first. */
+  const read = async (): Promise<boolean> => {
+    const started = ++reads;
+    const table = await readTreeTableAsync(cancel.signal);
+    if (!table) return false;
+    if (started > newest.read) newest = { read: started, members: descendantsOf(table, rootPid) };
+    return true;
+  };
+  const scheduleRead = (delayMs: number): void => {
+    timer = setTimeout(async () => {
+      running = read();
+      await running;
+      if (refreshing) scheduleRead(DESCENDANT_READ_PAUSE_MS);
+    }, delayMs);
+    timer.unref?.();
+  };
+  const stopRefreshing = (): void => {
+    refreshing = false;
+    clearTimeout(timer);
+  };
+  const stop = (): void => {
+    stopRefreshing();
+    cancel.abort();
+  };
+
+  scheduleRead(DESCENDANT_FIRST_READ_MS);
+  return {
+    async latest(budgetMs) {
+      stopRefreshing();
+      const earlier = running;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        // A failed read leaves the one still running from before as the freshest to hope for.
+        read().then((ok) => ok || earlier),
+        new Promise<void>((resolve) => {
+          deadline = setTimeout(resolve, budgetMs);
+        }),
+      ]);
+      clearTimeout(deadline);
+      stop();
+      return newest.members;
+    },
+    stop,
+  };
 }
 
+/** How many descendants are identified at once: each costs a `ps`, and its spawn blocks. */
+const IDENTITY_CHECKS_AT_ONCE = 4;
+
 /**
- * SIGKILLs the `members` that a fresh table read shows are still the same processes,
- * and returns how many. A pid can be reused once its process exits, and reparenting
- * changes neither pid nor start time, so the match survives the parent's death. With no
- * table within `budgetMs` nothing is signalled: a wrong kill is worse than a missed one.
+ * SIGKILLs each of the `members` that a fresh `ps` shows is still the same process, as soon
+ * as it does, and returns how many. A pid can be reused once its process exits, and
+ * reparenting changes neither pid nor start time, so the match survives the parent's death.
+ * A member not identified within `budgetMs` is not signalled: a wrong kill is worse than a
+ * missed one. `members` nearest first are killed nearest first when the budget runs out.
  */
 export async function killStillLiveMembers(
   members: readonly GroupMember[],
   budgetMs: number
 ): Promise<number> {
-  if (members.length === 0) return 0;
-  const table = await readTableWithin(budgetMs);
-  if (!table) return 0;
-  const pids = liveMembers(table, members);
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone, or not this user's to signal.
+  const deadline = Date.now() + budgetMs;
+  const pending = members.values();
+  let killed = 0;
+  const checkPending = async (): Promise<void> => {
+    for (const { pid, lstart } of pending) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return;
+      if ((await readLstartAsync(pid, remainingMs)) !== lstart) continue;
+      try {
+        process.kill(pid, "SIGKILL");
+        killed += 1;
+      } catch {
+        // Already gone, or not this user's to signal.
+      }
     }
+  };
+  const checks: Promise<void>[] = [];
+  for (let i = 0; i < Math.min(IDENTITY_CHECKS_AT_ONCE, members.length); i++) {
+    checks.push(checkPending());
+    // A turn of the event loop between spawns lets a check that has answered signal its pid.
+    await new Promise((resolve) => setImmediate(resolve));
   }
-  return pids.length;
+  await Promise.all(checks);
+  return killed;
 }
 
 /** Default pause between SIGTERM and the SIGKILL that follows it. */

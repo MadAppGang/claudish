@@ -318,7 +318,8 @@ function runHandlersOverStuckChild(opts: {
     | "childExitsDuringRead"
     | "descendantKept"
     | "descendantPidReused"
-    | "secondReadFails";
+    | "secondReadFails"
+    | "tableSlowerThanItsBudget";
   /** A real process the injected table lists as Claude Code's child. */
   descendant?: number;
   /** Leaves the handlers with no Claude Code attached, as before the spawn. */
@@ -331,37 +332,45 @@ function runHandlersOverStuckChild(opts: {
   const ready = join(dir, "ready");
   const script = join(dir, "handlers.ts");
   writeFileSync(settings, "{}");
-  const logRead = `appendFileSync(${JSON.stringify(killLog)}, "PS " + Date.now() + "\\n");`;
+  const logRead = (what: "PS" | "CHECK") =>
+    `appendFileSync(${JSON.stringify(killLog)}, "${what} " + Date.now() + "\\n");`;
   const started = "Mon Oct  6 12:34:56 2026";
   const startedLater = "Mon Oct  6 12:35:57 2026";
   const tableRow = (pid: string, ppid: string, lstart: string) =>
     `\`\${${pid}} ${ppid} ${ppid} 00:01 ${lstart} cmd\``;
-  /** A first read listing the descendant under Claude Code, then `second`. */
-  const scriptedReads = (second: string) => `${logRead}
-  reads += 1;
-  const own = ${tableRow("process.pid", "1", started)};
-  if (reads === 1) {
-    cb(null as never, own + "\\n" + ${tableRow(String(opts.descendant), "99999999", started)});
+  /**
+   * Every table read lists the descendant under Claude Code, `tableDelayMs` after it starts;
+   * a read of one pid runs `check` at once.
+   */
+  const scriptedReads = (check: string, tableDelayMs = 0) => `if (args.includes("-p")) {
+    ${logRead("CHECK")}
+    ${check}
     return;
   }
-  ${second}`;
+  ${logRead("PS")}
+  const table = ${tableRow("process.pid", "1", started)} + "\\n" + ${tableRow(String(opts.descendant), "99999999", started)};
+  setTimeout(() => cb(null as never, table), ${tableDelayMs});`;
   /** The descendant reparented to init, with start time `lstart`. */
   const reparented = (lstart: string) =>
-    `cb(null as never, own + "\\n" + ${tableRow(String(opts.descendant), "1", lstart)});`;
+    `cb(null as never, ${tableRow(String(opts.descendant), "1", lstart)});`;
   const psBody = {
     fails: 'throw new Error("EPERM");',
     hangs: "",
-    childExitsDuringRead: `${logRead}
+    // The read during the grace never answers, so the second one is the SIGKILL step's.
+    childExitsDuringRead: `${logRead("PS")}
+  reads += 1;
+  if (reads === 1) return;
   stuck.exitCode = 0;
   cb(new Error("exit 1"), "");`,
     descendantKept: scriptedReads(reparented(started)),
     descendantPidReused: scriptedReads(reparented(startedLater)),
     secondReadFails: scriptedReads('cb(new Error("exit 1"), "");'),
+    tableSlowerThanItsBudget: scriptedReads(reparented(started), 700),
   };
   const replacePs = opts.ps
     ? `import { setPsSpawnForTest } from ${JSON.stringify(join(import.meta.dir, "pane/process-identity.ts"))};
 let reads = 0;
-setPsSpawnForTest({ execFileSync: () => "", execFile: (_f: string, _a: string[], _o: unknown, cb: (e: Error, s: string) => void) => {
+setPsSpawnForTest({ execFileSync: () => "", execFile: (_f: string, args: string[], _o: unknown, cb: (e: Error, s: string) => void) => {
   ${psBody[opts.ps]}
 } } as never);
 `
@@ -511,7 +520,7 @@ describe.skipIf(process.platform === "win32")("Claude Code's descendants on a si
 
   /** Runs a shutdown over a real sacrificial process that a scripted table lists as a child. */
   async function shutdownOverDescendant(
-    ps: "descendantKept" | "descendantPidReused" | "secondReadFails",
+    ps: "descendantKept" | "descendantPidReused" | "secondReadFails" | "tableSlowerThanItsBudget",
     check: (sacrificial: ChildProcess, signals: () => (string | undefined)[]) => Promise<void>
   ): Promise<void> {
     const sacrificial = spawn("/bin/sleep", ["30"], {
@@ -525,11 +534,14 @@ describe.skipIf(process.platform === "win32")("Claude Code's descendants on a si
       await waitFor("the SIGKILL", () => {
         return existsSync(run.killLog) && readFileSync(run.killLog, "utf8").includes("SIGKILL");
       });
+      // The table is read again while Claude Code is given time to exit; how often depends
+      // on the machine, so a run of reads counts once.
       await check(sacrificial, () =>
         readFileSync(run.killLog, "utf8")
           .trim()
           .split("\n")
           .map((line) => line.split(" ")[0])
+          .filter((entry, i, all) => entry !== "PS" || all[i - 1] !== "PS")
       );
     } finally {
       run.proc.kill("SIGKILL");
@@ -542,7 +554,17 @@ describe.skipIf(process.platform === "win32")("Claude Code's descendants on a si
     await shutdownOverDescendant("descendantKept", async (sacrificial, signals) => {
       expect(await waitForExit(sacrificial, 2_000)).toBe(true);
       expect(sacrificial.signalCode).toBe("SIGKILL");
-      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "PS"]);
+      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "CHECK"]);
+    });
+  }, 30_000);
+
+  test("SIGKILLs a descendant when every table read outlasts the SIGKILL step's budget", async () => {
+    const { SIGNAL_DESCENDANT_READ_MS } = await import("./claude-runner.js");
+    expect(SIGNAL_DESCENDANT_READ_MS).toBeLessThan(700);
+    await shutdownOverDescendant("tableSlowerThanItsBudget", async (sacrificial, signals) => {
+      expect(await waitForExit(sacrificial, 2_000)).toBe(true);
+      expect(sacrificial.signalCode).toBe("SIGKILL");
+      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "CHECK"]);
     });
   }, 30_000);
 
@@ -551,16 +573,16 @@ describe.skipIf(process.platform === "win32")("Claude Code's descendants on a si
       await Bun.sleep(300);
       expect(sacrificial.signalCode).toBeNull();
       expect(sacrificial.exitCode).toBeNull();
-      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "PS"]);
+      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "CHECK"]);
     });
   }, 30_000);
 
-  test("a failed second read signals no descendant, and Claude Code is still killed", async () => {
+  test("a failed identity check signals no descendant, and Claude Code is still killed", async () => {
     await shutdownOverDescendant("secondReadFails", async (sacrificial, signals) => {
       await Bun.sleep(300);
       expect(sacrificial.signalCode).toBeNull();
       expect(sacrificial.exitCode).toBeNull();
-      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "PS"]);
+      expect(signals()).toEqual(["SIGTERM", "PS", "SIGKILL", "CHECK"]);
     });
   }, 30_000);
 
@@ -569,15 +591,15 @@ describe.skipIf(process.platform === "win32")("Claude Code's descendants on a si
     try {
       await waitFor("the handlers to install", () => existsSync(run.ready));
       run.proc.kill("SIGTERM");
-      await waitFor("the table read", () => {
-        return existsSync(run.killLog) && readFileSync(run.killLog, "utf8").includes("PS");
+      await waitFor("the SIGKILL step's table read", () => {
+        return existsSync(run.killLog) && /PS[\s\S]*PS/.test(readFileSync(run.killLog, "utf8"));
       });
       await Bun.sleep(150);
       const sent = readFileSync(run.killLog, "utf8")
         .trim()
         .split("\n")
         .map((line) => line.split(" ")[0]);
-      expect(sent).toEqual(["SIGTERM", "PS"]);
+      expect(sent).toEqual(["SIGTERM", "PS", "PS"]);
     } finally {
       run.proc.kill("SIGKILL");
       await run.exit;
@@ -762,7 +784,8 @@ describe.skipIf(process.platform === "win32")("sessionEnd during a signal shutdo
       SIGNAL_SHUTDOWN_BUDGET_MS
     );
     expect(SIGNAL_SHUTDOWN_BUDGET_MS).toBeLessThan(TERMINATE_GRACE_MS);
-    // Both descendant reads come out of the SIGKILL step, and leave it time to wait.
+    // The last table read comes out of the SIGKILL step, and leaves the identity checks more
+    // time than it took.
     expect(2 * SIGNAL_DESCENDANT_READ_MS).toBeLessThan(SIGNAL_CHILD_KILL_WAIT_MS);
   });
 });

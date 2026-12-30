@@ -28,8 +28,10 @@ import {
   paneIdentityMatches,
   parseGroupFile,
   parsePsTable,
+  readLstartAsync,
   readProcessTable,
   readProcessTableAsync,
+  readTreeTableAsync,
   sameSnapshot,
   setPsSpawnForTest,
   startedAt,
@@ -511,6 +513,55 @@ describe("the watcher when its owner dies and ps cannot run", () => {
     const r = watcherAfterOwnerDeath(`echo "    1     1 ${leader.lstart} /sbin/launchd"`);
     expect(r.status).toBe(0);
     expect(r.left).toEqual({ ctl: false, turn: false, sock: false, rec: false });
+  });
+});
+
+describe("the reads of the tree columns only", () => {
+  test("a table read identifies this process as a read of every column does", async () => {
+    const self = (await readTreeTableAsync(new AbortController().signal))?.find(
+      (r) => r.pid === process.pid
+    );
+    const full = readProcessTable()?.find((r) => r.pid === process.pid) as PsRow;
+    expect(self).toEqual({
+      pid: full.pid,
+      ppid: full.ppid,
+      pgid: full.pgid,
+      lstart: full.lstart,
+      command: "",
+    });
+  });
+
+  test("a read of one pid gives its start time, and null once the process is gone", async () => {
+    const full = readProcessTable()?.find((r) => r.pid === process.pid) as PsRow;
+    expect(await readLstartAsync(process.pid, 20_000)).toBe(full.lstart);
+    const gone = spawnSync("/bin/sh", ["-c", "echo $$"], {
+      env: { PATH: process.env.PATH },
+      encoding: "utf8",
+    });
+    expect(await readLstartAsync(Number(gone.stdout), 20_000)).toBeNull();
+  }, 45_000);
+
+  test("both are unavailable, never rejected, when ps cannot start", async () => {
+    await withProcessTableUnavailable(async () => {
+      expect(await readTreeTableAsync(new AbortController().signal)).toBeNull();
+      expect(await readLstartAsync(process.pid, 1_000)).toBeNull();
+    });
+  });
+
+  test("a table read asked for after its signal aborted starts no ps", async () => {
+    let runs = 0;
+    const real = setPsSpawnForTest({
+      execFileSync: () => "",
+      execFile: () => {
+        runs += 1;
+      },
+    });
+    try {
+      expect(await readTreeTableAsync(AbortSignal.abort())).toBeNull();
+      expect(runs).toBe(0);
+    } finally {
+      setPsSpawnForTest(real);
+    }
   });
 });
 

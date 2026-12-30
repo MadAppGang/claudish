@@ -94,7 +94,7 @@ import { type ModelVarsScrub, recordModelVars, scrubInheritedModelVars } from ".
 import { PANE_LAUNCH_VARS, isPaneChild } from "./pane/child-env.js";
 import { flagsRemoveRead } from "./pane/pane-launch.js";
 import { type ProcessTable, pidMayBeAlive, readProcessTable } from "./pane/process-identity.js";
-import { killStillLiveMembers, snapshotDescendants, waitForExit } from "./process-tree.js";
+import { killStillLiveMembers, waitForExit, watchDescendants } from "./process-tree.js";
 import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
@@ -3756,16 +3756,23 @@ function sessionOutcomeOf(exitCode: number | null): {
 export const SIGNAL_CHILD_EXIT_GRACE_MS = 2_000;
 
 /**
- * The SIGKILL step of a signal shutdown, from the end of the child grace: reading
+ * The SIGKILL step of a signal shutdown, from the end of the child grace: the last read of
  * Claude Code's descendants, sending the SIGKILLs and waiting for Claude Code to exit.
  */
 export const SIGNAL_CHILD_KILL_WAIT_MS = 500;
 
 /**
- * How long each of the SIGKILL step's two process-table reads may take: the snapshot
- * of Claude Code's descendants, and the re-read that checks they are the same processes.
- * Measured at 95 ms median and 111 ms worst over 40 reads of a 1,900-process table.
- * Both come out of `SIGNAL_CHILD_KILL_WAIT_MS`, so they add nothing to the shutdown.
+ * How long the SIGKILL step waits for its last read of the process table, which finds
+ * Claude Code's descendants.
+ *
+ * A read takes about 100 ms on a quiet Mac (111 ms worst over 40 reads of 1,900 processes)
+ * and does not fit on a busy one: 342-1,454 ms with 2,550 processes and a load near 230.
+ * The table is therefore also read during `SIGNAL_CHILD_EXIT_GRACE_MS`, and the newest
+ * finished read is used when the last one is late.
+ *
+ * It comes out of `SIGNAL_CHILD_KILL_WAIT_MS`, so it adds nothing to the shutdown. The rest
+ * of that step checks that the descendants are still the same processes, one `ps` each
+ * (4-52 ms on that busy Mac); those left when it ends are not signalled.
  */
 export const SIGNAL_DESCENDANT_READ_MS = 200;
 
@@ -3853,18 +3860,19 @@ export function setupSignalHandlers(
   };
 
   const stopClaudeCode = async (proc: ChildProcess): Promise<void> => {
+    // A SIGKILL leaves Claude Code no chance to stop its MCP servers and Bash tool
+    // children, and it shares claudish's process group, so they are found by pid.
+    const watch = proc.pid ? watchDescendants(proc.pid) : null;
+    const stopWatching = (): void => watch?.stop();
+    proc.once("exit", stopWatching);
     try {
       proc.kill("SIGTERM");
       if (await waitForExit(proc, SIGNAL_CHILD_EXIT_GRACE_MS)) return;
       debugLog(
         `[claudish] Claude Code did not exit within ${SIGNAL_CHILD_EXIT_GRACE_MS} ms of SIGTERM; sending SIGKILL`
       );
-      const killStepStartedAt = Date.now();
-      // A SIGKILL leaves Claude Code no chance to stop its MCP servers and Bash tool
-      // children, and it shares claudish's process group, so they are found by pid.
-      const descendants = proc.pid
-        ? await snapshotDescendants(proc.pid, SIGNAL_DESCENDANT_READ_MS)
-        : [];
+      const killStepEndsAt = Date.now() + SIGNAL_CHILD_KILL_WAIT_MS;
+      const descendants = (await watch?.latest(SIGNAL_DESCENDANT_READ_MS)) ?? [];
       // It exited on its own while the table was read: nothing needs killing.
       if (proc.exitCode !== null || proc.signalCode !== null) return;
       // Claude Code first, so that it cannot start another child in between.
@@ -3872,14 +3880,17 @@ export function setupSignalHandlers(
       try {
         proc.kill("SIGKILL");
       } finally {
-        killed = await killStillLiveMembers(descendants, SIGNAL_DESCENDANT_READ_MS);
+        killed = await killStillLiveMembers(descendants, killStepEndsAt - Date.now());
       }
       debugLog(
         `[claudish] Sent SIGKILL to Claude Code and ${killed} of ${descendants.length} descendants`
       );
-      await waitForExit(proc, SIGNAL_CHILD_KILL_WAIT_MS - (Date.now() - killStepStartedAt));
+      await waitForExit(proc, killStepEndsAt - Date.now());
     } catch (err) {
       debugLog(`[claudish] Signal shutdown error: ${err}`);
+    } finally {
+      proc.off("exit", stopWatching);
+      stopWatching();
     }
   };
 
