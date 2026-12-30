@@ -4593,7 +4593,7 @@ export class ComposedHandler implements ModelHandler {
           // Always pass the options object: without it `onToolCallObserved` is not
           // installed on the busiest wire in claudish (GLM, Kimi, Grok, DeepSeek,
           // Qwen, OpenRouter, LiteLLM).
-          { onToolCallObserved: observeToolCall }
+          { onToolCallObserved: observeToolCall, onApiError }
         );
 
       case "openai-responses-sse":
@@ -4665,6 +4665,7 @@ export class ComposedHandler implements ModelHandler {
           onTokenUpdate,
           onToolCall,
           onToolCallObserved: observeToolCall,
+          onApiError,
           unwrapResponse: this.options.unwrapGeminiResponse,
           priorInputTokens,
           mapToolName: restoreToolName,

@@ -110,6 +110,7 @@ async function replay(text: string, toolSchemas?: any[]) {
   const starts = events.filter((e) => e.type === "content_block_start");
   return {
     stopReason: events.find((e) => e.type === "message_delta")?.delta?.stop_reason ?? null,
+    error: events.find((e) => e.type === "error")?.error ?? null,
     messageStop: events.some((e) => e.type === "message_stop"),
     blockKinds: starts.map((e) => e.content_block?.type),
     blockStarts: starts.length,
@@ -144,18 +145,18 @@ describe("item 12 FIRES: end_turn with nothing produced", () => {
     expect(r.text).toBe("");
     expect(r.messageStop).toBe(true);
   });
-
-  test("a turn that ends with no finish_reason and no content gets the same block", async () => {
-    // Only the role-only opener survives: nothing was produced, so this is not a
-    // truncation — there is nothing to have been cut off.
-    const r = await replay(body(records("SEED-openai-text-only.sse").slice(0, 1)));
-    expect(r.stopReason).toBe("end_turn");
-    expect(r.blockKinds).toEqual(["text"]);
-    expect(r.text).toBe("");
-  });
 });
 
 describe("item 12 does NOT fire where emptiness is meaningful", () => {
+  test("a stream that stops with no finish_reason and no content is an error, not an answer", async () => {
+    // Only the role-only opener survives: the provider never said that it finished.
+    const r = await replay(body(records("SEED-openai-text-only.sse").slice(0, 1)));
+    expect(r.error?.type).toBe("api_error");
+    expect(r.stopReason).toBeNull();
+    expect(r.messageStop).toBe(false);
+    expect(r.blockKinds).toEqual([]);
+  });
+
   test("a complete turn keeps its one real text block and gains nothing", async () => {
     const r = await replay(body(records("SEED-openai-text-only.sse")));
     expect(r.stopReason).toBe("end_turn");

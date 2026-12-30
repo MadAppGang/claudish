@@ -99,7 +99,7 @@ describe("openai-sse: held text that is no call reaches the client", () => {
     ["length", "max_tokens"],
     ["content_filter", "refusal"],
     ["none", "max_tokens"],
-    ["error", "error"],
+    ["error", "max_tokens"],
   ];
   for (const [form, pieces] of noCalls) {
     it(form, async () => {
@@ -125,7 +125,7 @@ describe("openai-sse: thinking that arrives while text is held", () => {
     const deltas = [text("A "), text("<tool_call> B"), thought("hm"), thought("m"), text(" C")];
     const blocks = ["text:A <tool_call> B", "thinking:hmm", "text: C"];
     expect(await answer(deltas)).toEqual([...blocks, "end_turn"]);
-    expect(await answer(deltas, "error")).toEqual([...blocks, "error"]);
+    expect(await answer(deltas, "error")).toEqual([...blocks, "max_tokens"]);
 
     const long = "x".repeat(1000);
     expect(await answer([...deltas, text(long), thought("done")])).toEqual([
@@ -167,8 +167,8 @@ describe("openai-sse: an answer that ends without a finish_reason", () => {
     ["a function in a sentence", `Never send ${inTags} here.`],
     ["JSON in a sentence", `Never send ${LS} here.`],
   ]) {
-    it(`is an error behind ${form}, so that the client asks again`, async () => {
-      expect((await answer([text(content)], "none")).at(-1)).toBe("error");
+    it(`is cut off behind ${form}, and keeps the text`, async () => {
+      expect(await answer([text(content)], "none")).toEqual([`text:${content}`, "max_tokens"]);
       expect(await answer([text(content)])).toEqual([`text:${content}`, "end_turn"]);
     });
   }
@@ -189,8 +189,11 @@ describe("openai-sse: held text that is a call, or stands beside one", () => {
   });
 
   it("is not sent as text when the turn fails and the call is suppressed", async () => {
-    expect(await answer([text("A "), text(CALL)], "error")).toEqual(["text:A ", "error"]);
-    expect(await answer([text("A "), text(CALL)], "none")).toEqual(["text:A ", "error"]);
+    for (const end of ["error", "none"] as const) {
+      expect(await answer([text("A "), text(CALL)], end)).toEqual(["text:A ", "max_tokens"]);
+      // Nothing visible is left, so the client asks again.
+      expect(await answer([text(CALL)], end)).toEqual(["error"]);
+    }
   });
 
   it("is not sent as text when the provider sends a call of its own", async () => {

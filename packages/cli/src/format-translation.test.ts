@@ -344,7 +344,10 @@ describe("OpenAI SSE → Claude SSE (createStreamingResponseHandler)", () => {
     const errorEvent = events.find((event) => event.event === "error");
 
     expect(errorEvent?.data?.type).toBe("error");
-    expect(errorEvent?.data?.error?.type).toBe("api_error");
+    // The provider's 400 keeps its type, behind a finished block, so the client shows it
+    // instead of sending the same request again.
+    expect(errorEvent?.data?.error?.type).toBe("invalid_request_error");
+    expect(events.some((event) => event.data?.type === "content_block_stop")).toBe(true);
     expect(errorEvent?.data?.error?.message).toBe(
       "[Google AI Studio] 400 invalid_request SYNTHETIC upstream message (real text unknown)"
     );

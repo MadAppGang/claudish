@@ -33,6 +33,7 @@ process.env.CLAUDISH_DISABLE_KEYCHAIN = "1";
 process.env.CLAUDISH_ACCOUNT_STORE = "file";
 process.env.CLAUDISH_ALLOWANCE_LEDGER = "on";
 
+const { GeminiAPIFormat } = await import("../adapters/gemini-api-format.js");
 const { ComposedHandler } = await import("./composed-handler.js");
 const { flushUsageLedger } = await import("../auth/accounts/ledger/ledger-writer.js");
 const { SINGLE_LOGIN_LEDGER_PROVIDERS } = await import("../auth/accounts/ledger/ledger-row.js");
@@ -96,7 +97,10 @@ function transportNamed(providerName: string): ProviderTransport {
 }
 
 async function serve(providerName: string, model = "test-model-1") {
-  const handler = new ComposedHandler(transportNamed(providerName), model, model, 8080, {});
+  const handler = new ComposedHandler(transportNamed(providerName), model, model, 8080, {
+    // Without it the Gemini frames would go to the chat parser.
+    adapter: new GeminiAPIFormat(model),
+  });
   const response = await handler.handle(makeContext(), {
     model,
     max_tokens: 64,

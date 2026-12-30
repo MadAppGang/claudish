@@ -553,7 +553,8 @@ measured on Claude Code 2.1.358:
 
 ## Stream Parsers
 Located in `handlers/shared/stream-parsers/`:
-- `openai-sse.ts` — OpenAI SSE → Claude SSE (used by most providers)
+- `openai-sse.ts` — OpenAI SSE → Claude SSE (used by most providers). A broken stream ends by the
+  table in "How a broken stream ends" below, as in `gemini-sse.ts`
 - `anthropic-sse.ts` — Anthropic SSE passthrough (MiniMax, Kimi direct). A stream that broke
   ends by the table in "How a broken stream ends" below
 - `gemini-sse.ts` — Gemini SSE → Claude SSE. Output tokens are `geminiOutputTokens`
@@ -833,9 +834,11 @@ that arrives while text is held waits behind it: the text may still have to go o
 cannot be inserted before one that is already on the wire. Nothing that waits counts as activity, so
 the client gets pings meanwhile. Thinking is never dropped.
 
-**A stream that ends without a `finish_reason`** is an `error` event, on which Claude Code asks again,
-when the text names a tool of the client in `<function=NAME>` or in complete JSON (`namesCall`). The
-call may have been cut off. Other prose ends as `max_tokens`.
+**A stream that ends without a `finish_reason`** ends by the table in "How a broken stream ends".
+Text goes out whole and the turn is `max_tokens`, also when the text names a tool of the client: an
+`error` after a finished block stops an interactive session instead of asking again. Only when the
+client has no text yet and the held text names a tool in `<function=NAME>` or in complete JSON
+(`namesCall`) is that text left out, and the `error` makes Claude Code ask again.
 
 `TokenTracker.recordToolUse` re-checks the shape and buckets a failure under `malformed`.
 The map is written to `stats/*.json` and printed in the session summary, neither of which is
@@ -904,6 +907,23 @@ Measured on Claude Code 2.1.358, in `-p` and interactive mode:
 answer, and a fault inside a stream must not become a 401. Every row but the first calls
 `onApiError` before `onTokenUpdate`, because the usage report completes the turn's record. The body's
 last line is read even without a line break; one that was cut inside is dropped.
+
+What counts as the provider's own ending, per wire:
+
+- **Chat** (`openai-sse.ts`): only a `finish_reason`. `[DONE]` and a usage object are not one. Without
+  it no buffered call and no call written as text goes out, because nothing proves that its arguments
+  are whole; a call that a later block replaced is already closed and counts as complete. A fault after
+  the `finish_reason` does not change the ending and is not a failure. `content_filter` stays `refusal`.
+- **Gemini** (`gemini-sse.ts`): only `finishReason` `STOP` or `MAX_TOKENS`. `SAFETY`, `RECITATION`,
+  `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE` and a `promptFeedback.blockReason` are a
+  terminal error that names the reason. They are never `stop_reason: "refusal"`: Claude Code answers
+  that with Anthropic's own policy text. Any other reason (`MALFORMED_FUNCTION_CALL`, `OTHER`, a new
+  one) is an `api_error` that names it. The error and reason frames in the tests are written to
+  Google's documented shape; the repository has no capture of one. Gemini sends a call whole, so every
+  call that arrived is complete.
+
+With a retryable error no open block is closed first, thinking included: a finished block would make
+the client stop instead of asking again.
 
 ## A stream that dies mid tool-call (`openai-responses-sse.ts`)
 

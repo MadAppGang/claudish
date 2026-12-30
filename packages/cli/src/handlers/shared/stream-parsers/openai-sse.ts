@@ -24,6 +24,7 @@ import { isWebSearchToolCall, warnWebSearchUnsupported } from "../web-search-det
 import { namesCall } from "../written-call-places.js";
 import { CallWatch } from "../written-call-watch.js";
 import { type BlockRef, createBlockWriter } from "./block-writer.js";
+import { brokenEnding, streamErrorType } from "./broken-ending.js";
 import { messageStartUsage } from "./message-start-usage.js";
 import { sseDataPayload } from "./sse-line.js";
 import { type ThinkSplit, createThinkTagSplitter } from "./think-tag-splitter.js";
@@ -272,9 +273,13 @@ export function createStreamingResponseHandler(
    * `onToolCallObserved` feeds the token tracker's tool count. Tool-argument
    * interception is not this parser's job: it happens at the hook response
    * seam, above every parser.
+   * `onApiError` reports a stream that broke before the provider finished it: the
+   * error type, or `stream_cut` when it only stopped, and the message. Called
+   * before `onTokenUpdate`, which completes the turn's record.
    */
   observers?: {
     onToolCallObserved?: (name: string) => void;
+    onApiError?: (code: string, message: string) => void;
   }
 ): Response {
   log(`[Streaming] ===== HANDLER STARTED for ${target} =====`);
@@ -291,8 +296,13 @@ export function createStreamingResponseHandler(
     new ReadableStream(
       cancelEndsUpstreamWork<Uint8Array>(upstream, {
         async start(controller) {
+          /** The client got text the user can see. */
+          let visibleText = false;
+          let blockFinished = false;
           const send = (e: string, d: any) => {
             if (!isClosed) {
+              if (e === "content_block_delta" && d.delta.type === "text_delta") visibleText = true;
+              if (e === "content_block_stop") blockFinished = true;
               // Observe every tool call HERE, at the single frame writer, rather than at
               // the `content_block_start` sites. (Those now all run through
               // `block-writer.ts`, which is itself a single site — but this hook stays
@@ -513,7 +523,8 @@ export function createStreamingResponseHandler(
             });
           };
 
-          const finalize = async (reason: string, err?: string) => {
+          /** `error` is the provider's error object; a cut stream has none. */
+          const finalize = async (reason: string, err?: string, error?: unknown) => {
             // A second call still has to tear down: the first may have thrown
             // before reaching its own `finally`.
             if (state.finalized) {
@@ -589,102 +600,86 @@ export function createStreamingResponseHandler(
 
               // ── How this turn ENDED ────────────────────────────────────────────
               //
-              // Classified HERE — after recovery has run but BEFORE anything it
-              // found is emitted — because recovery adds both content and tools, and
-              // a classification taken before it runs would read a pre-recovery
-              // state. Local models, the population text recovery exists for, are
-              // exactly the ones most likely to end with no finish_reason.
-              //
               // `finish_reason` is the ONLY completion signal. Neither the `[DONE]`
               // sentinel nor a final usage object counts: both are transport
               // punctuation that a proxy, a load balancer or a truncated body can
-              // produce without the model ever having finished.
-              const producedContent =
-                state.accumulatedText.length > 0 ||
-                writer.anyBlockEmitted ||
-                state.tools.size > 0 ||
-                textToolCalls.length > 0;
-              const toolInFlight =
-                // Already on the wire, including text-recovered calls from earlier
-                // turns of this same finalize — `state.tools` does not cover those.
-                writer.emittedToolRefs.length > 0 ||
-                // `&& !t.closed` is load-bearing: `buffered && !started` is TRUE for
-                // a tool that already failed validation and was closed.
-                Array.from(state.tools.values()).some(
-                  (t) => !t.closed && (t.started || t.buffered)
-                ) ||
-                textToolCalls.length > 0 ||
-                // A call that was cut off, or that cannot be read clearly, may as well
-                // be one the model meant.
-                (state.finishReason === null &&
-                  state.tools.size === 0 &&
-                  namesCall(state.accumulatedText, toolOf));
+              // produce without the model ever having finished. A provider that did say
+              // how it finished has finished, whatever its socket does afterwards.
+              const finished = state.finishReason !== null;
 
-              /**
-               * `success`  — the provider said how it finished, or produced nothing.
-               * `silent-truncation` — no finish_reason, content, but no tool: the
-               *   partial prose is harmless and VISIBLE, and `max_tokens` is
-               *   Anthropic's own "the turn was cut off" label. An `error` here would
-               *   discard text the user can read.
-               * `failure` — the turn cannot be presented as complete. Ends with an
-               *   SSE `error` event, which Claude Code honours by discarding a
-               *   partial `tool_use` and retrying (verified against a real client,
-               *   reports/truncated-toolcall-live-verification.md).
-               */
-              const ending: "success" | "silent-truncation" | "failure" =
-                reason === "error"
-                  ? "failure"
-                  : state.finishReason !== null || !producedContent
-                    ? "success"
-                    : toolInFlight
-                      ? "failure"
-                      : "silent-truncation";
-
-              if (ending !== "success") {
+              // Without a `finish_reason` nothing proves that a call is whole, so
+              // buffered calls and calls written as text do not go out.
+              if (textToolCalls.length > 0) {
                 log(
-                  `[Streaming] Stream ending error: reason=${reason} finish_reason=${state.finishReason ?? "null"} content=${producedContent} tool_in_flight=${toolInFlight} → ${ending}`
+                  finished
+                    ? `[Streaming] Found ${textToolCalls.length} text-based tool call(s), converting to structured format`
+                    : `[Streaming] Suppressing ${textToolCalls.length} text-recovered tool call(s): the turn did not finish`
                 );
               }
 
-              // On a failure ending claudish emits NO NEW tool block and NO completed
-              // tool call: the buffered flush below is skipped and recovered calls are
-              // suppressed. It cannot recall a non-buffered tool block already on the
-              // wire — `content_block_start` went out before a single argument byte
-              // existed — but that partial is exactly the case the client-side
-              // measurement covers.
-              const emitToolCalls = ending !== "failure";
-
-              if (textToolCalls.length > 0 && !emitToolCalls) {
-                log(
-                  `[Streaming] Suppressing ${textToolCalls.length} text-recovered tool call(s): the turn ended in failure`
-                );
-              } else if (textToolCalls.length > 0) {
-                log(
-                  `[Streaming] Found ${textToolCalls.length} text-based tool call(s), converting to structured format`
-                );
+              // Held text that no call came of is the model's words, also in a turn
+              // that broke. The text of a call is not, even when the call itself does
+              // not run: then only the words around it go out. When the client has no
+              // text yet, a broken turn that names a call sends none: asking again is
+              // better than an answer that begins with half a call.
+              if (finished || visibleText || !namesCall(state.accumulatedText, toolOf)) {
+                sendHeld(written, finished && textToolCalls.length > 0);
               }
 
-              // Held text that no call came of is the model's words, also in front of
-              // an error. The text of a call is not, even when the call itself does
-              // not run: then only the words around it go out.
-              sendHeld(written, emitToolCalls && textToolCalls.length > 0);
+              // Classified after the held text went out, because that is part of what
+              // the client has. A tool block that something else replaced is closed;
+              // one that is still open was cut inside its arguments.
+              const errorType = error ? streamErrorType(error) : null;
+              const message =
+                err ?? "Upstream stream ended with no finish_reason before it finished its answer.";
+              const broken = finished
+                ? null
+                : brokenEnding({
+                    errorType,
+                    completeToolCall: writer.emittedToolRefs.some((ref) => ref !== writer.openRef),
+                    visibleText,
+                  });
 
-              // Whatever is still open — thinking, text, or a tool — closes here.
-              // This replaces the hand-written reasoning-then-text pair, which could
-              // only ever close the two kinds it named.
-              writer.closeCurrent();
+              if (broken) {
+                log(
+                  `[Streaming] Stream ending error: reason=${reason} type=${errorType ?? "stream_cut"} → ${broken}: ${message}`
+                );
+                try {
+                  observers?.onApiError?.(errorType ?? "stream_cut", message);
+                } catch (e) {
+                  log(`[Streaming] onApiError threw: ${e}`);
+                }
+              }
+
+              // Whatever is still open closes here, with two exceptions in a broken
+              // turn. Claude Code runs a closed tool block, truncated JSON included,
+              // and drops an open one. And it retries an error only while no block is
+              // finished.
+              if (
+                !broken ||
+                (broken !== "retryable-error" && writer.openRef?.kind !== "tool_use")
+              ) {
+                writer.closeCurrent();
+              }
+              // It shows a terminal error only after a finished block. The writer would
+              // close an open tool block first, so this one goes out without it.
+              if (broken === "terminal-error" && !blockFinished) {
+                const index = writer.reserve();
+                send("content_block_start", {
+                  type: "content_block_start",
+                  index,
+                  content_block: { type: "text", text: "" },
+                });
+                send("content_block_stop", { type: "content_block_stop", index });
+              }
 
               // Handle buffered-but-unsent structured tool calls.
               // Some models (e.g., Gemini via LiteLLM) send tool calls with finish_reason="stop"
               // instead of "tool_calls", so the normal validation path (line ~695) is never reached.
               // We must send these buffered tools here so Claude Code can execute them.
               //
-              // SKIPPED ENTIRELY on a failure ending. Before this gate a failed turn
-              // shipped a COMPLETE, parseable tool call and then an `error` event, so
-              // the protection rested wholly on the client discarding it. Now only an
-              // incomplete partial can reach the client on a failure ending, which is
-              // precisely the case the client-side measurement covers.
-              for (const t of emitToolCalls ? Array.from(state.tools.values()) : []) {
+              // SKIPPED ENTIRELY in a turn that did not finish: the arguments may be cut.
+              for (const t of finished ? Array.from(state.tools.values()) : []) {
                 if (!t.closed && t.buffered && !t.started) {
                   if (toolSchemas && toolSchemas.length > 0) {
                     const validation = validateToolArguments(
@@ -731,7 +726,7 @@ export function createStreamingResponseHandler(
               // one-open-block invariant at most one of these is still open; the
               // rest were closed when the block that superseded them opened, and
               // `writer.close` is a no-op for those.
-              for (const t of Array.from(state.tools.values())) {
+              for (const t of finished ? Array.from(state.tools.values()) : []) {
                 if (t.started && !t.closed) {
                   if (t.ref) writer.close(t.ref);
                   t.closed = true;
@@ -740,19 +735,14 @@ export function createStreamingResponseHandler(
 
               if (raw) await raw.streamEnd();
 
-              if (ending === "failure") {
-                // An SSE `error` event is the ONE ending Claude Code honours by
-                // discarding a partial `tool_use` and retrying the turn. `end_turn`
-                // means "the turn finished, run the tool" and made the client execute
-                // truncated JSON; `max_tokens` was assumed to rescue it and measurably
-                // does not (adapters.md, and the 2026-09-10 live verification).
-                const message =
-                  err ??
-                  "Upstream stream ended with no finish_reason while a tool call was in flight. " +
-                    "The tool call is incomplete and was not dispatched.";
+              if (broken === "terminal-error" || broken === "retryable-error") {
+                const type =
+                  broken === "terminal-error"
+                    ? "invalid_request_error"
+                    : (errorType ?? "api_error");
                 send("error", {
                   type: "error",
-                  error: { type: "api_error", message: redactForClient(message) },
+                  error: { type, message: redactForClient(message) },
                 });
               } else {
                 // Set stop_reason based on whether we sent ANY tool calls (text-based or structured)
@@ -766,20 +756,18 @@ export function createStreamingResponseHandler(
                 // Anthropic's "refusal", not a turn the model chose to end.
                 // openai-responses-sse.ts already maps both this way.
                 // `length` still OUTRANKS `tool_use` — a truncated turn is reported as
-                // truncated even when it carries a tool call. A silent truncation (no
-                // finish_reason, content produced, no tool in flight) takes the same
-                // label: it IS a cut-off turn, and `max_tokens` is Anthropic's word
-                // for one. Neither can collide with the other: `finishReason` is
-                // non-null in the first case and null in the second.
-                const truncated = state.finishReason === "length" || ending === "silent-truncation";
+                // truncated even when it carries a tool call.
+                const truncated = state.finishReason === "length";
                 const refused = state.finishReason === "content_filter";
-                const stopReason = refused
-                  ? "refusal"
-                  : truncated
-                    ? "max_tokens"
-                    : textToolCalls.length > 0 || hasStructuredTools
-                      ? "tool_use"
-                      : "end_turn";
+                const stopReason =
+                  broken ??
+                  (refused
+                    ? "refusal"
+                    : truncated
+                      ? "max_tokens"
+                      : textToolCalls.length > 0 || hasStructuredTools
+                        ? "tool_use"
+                        : "end_turn");
                 if (truncated || refused) {
                   log(
                     `[Streaming] Upstream finish_reason=${state.finishReason} → stop_reason=${stopReason} (${state.accumulatedText.length} chars produced)`
@@ -792,13 +780,12 @@ export function createStreamingResponseHandler(
                 // block, or renders the turn, has nothing to work with — the turn
                 // reads as a success that delivered nothing, with no diagnostic.
                 //
-                // The test is `stop_reason === "end_turn"` rather than "the ending was
-                // a success", because that single value already excludes every case
-                // where emptiness is MEANINGFUL and must be preserved:
+                // The test is `stop_reason === "end_turn"`, because that single value
+                // already excludes every case where emptiness is MEANINGFUL and must be
+                // preserved:
                 //   • "max_tokens" — reasoning consumed the whole budget and the turn
                 //     was cut off. `gemini-3.1-pro-or-maxtokens-empty.sse` is a real
                 //     capture of exactly this; it must not be papered over.
-                //   • "max_tokens" from a silent truncation (item 4) — same reasoning.
                 //   • "refusal" — the provider refused. Emptiness IS the answer.
                 //   • "tool_use" — a tool block was emitted, so it is not contentless.
                 //
@@ -899,12 +886,15 @@ export function createStreamingResponseHandler(
             upstream.reader = reader;
             let buffer = "";
 
-            while (true) {
+            let bodyEnded = false;
+            while (!bodyEnded) {
               const { done, value } = await reader.read();
-              if (done) break;
-              buffer += decoder.decode(value, { stream: true });
+              bodyEnded = done;
+              buffer += decoder.decode(value, { stream: !done });
               const lines = buffer.split("\n");
               buffer = lines.pop() || "";
+              // The last line may have no line break.
+              if (done) lines.push(buffer);
 
               for (const line of lines) {
                 const dataStr = line.trim() ? sseDataPayload(line) : null;
@@ -938,7 +928,7 @@ export function createStreamingResponseHandler(
                   const inStreamError = describeInStreamError(chunk);
                   if (inStreamError) {
                     log(`[Streaming] Upstream error inside a 200 stream: ${inStreamError}`);
-                    await finalize("error", inStreamError);
+                    await finalize("error", inStreamError, chunk.error);
                     return;
                   }
 
@@ -1270,7 +1260,10 @@ export function createStreamingResponseHandler(
             }
             await finalize("unexpected");
           } catch (e) {
-            await finalize("error", String(e));
+            await finalize(
+              "error",
+              `The provider's stream broke before it finished its answer: ${e}`
+            );
           }
         },
         // Downstream went away: cancelEndsUpstreamWork cancels the upstream reader

@@ -11,14 +11,28 @@ import type { BaseAPIFormat } from "../../../adapters/base-api-format.js";
 import type { RawStreamTap } from "../../../hooks/raw.js";
 import { log } from "../../../logger.js";
 import { redactForClient } from "../../../redact.js";
+import { brokenEnding, streamErrorType } from "./broken-ending.js";
 import { geminiOutputTokens } from "./gemini-usage.js";
 import { messageStartUsage } from "./message-start-usage.js";
+import { describeInStreamError } from "./openai-sse.js";
 import { sseDataPayload } from "./sse-line.js";
 import {
   type ParserSource,
   type UpstreamReaderSlot,
   cancelEndsUpstreamWork,
 } from "./upstream-cancel.js";
+
+const CUT_MESSAGE = "The provider closed the stream before it finished its answer.";
+
+/** Finish reasons by which the provider refuses the content: the same request fails again. */
+const REFUSAL_REASONS = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "LANGUAGE",
+]);
 
 export interface GeminiSseOptions {
   modelName: string;
@@ -40,6 +54,12 @@ export interface GeminiSseOptions {
    * response seam, above every parser.
    */
   onToolCallObserved?: (name: string) => void;
+  /**
+   * The stream broke before the provider finished it: the error type, or
+   * `stream_cut` when it only stopped, and the message. Called before
+   * `onTokenUpdate`, which completes the turn's record.
+   */
+  onApiError?: (code: string, message: string) => void;
 
   /** Last request's context size — seeds message_start.usage (see message-start-usage.ts) */
   priorInputTokens?: number;
@@ -134,7 +154,11 @@ export function createGeminiSseStream(
         }
       };
 
-      const finalize = async (reason: string, err?: string) => {
+      /**
+       * `reason` is "done" only when the provider said that the answer is finished.
+       * `error` is the provider's error object; a cut stream has none.
+       */
+      const finalize = async (reason: "done" | "broken", err = "", error?: unknown) => {
         // A repeat call still tears down: the first may have thrown before
         // reaching its own `finally`.
         if (finalized) {
@@ -160,18 +184,34 @@ export function createGeminiSseStream(
           return;
         }
 
+        const errorType = error ? streamErrorType(error) : null;
+        const ending =
+          reason === "broken"
+            ? brokenEnding({
+                errorType,
+                completeToolCall: toolCalls.size > 0,
+                visibleText: textIdx !== -1,
+              })
+            : null;
+
         try {
-          if (thinkingStarted) {
-            send("content_block_stop", { type: "content_block_stop", index: thinkingIdx });
-          }
-          if (textStarted) {
-            send("content_block_stop", { type: "content_block_stop", index: textIdx });
-          }
-          for (const t of toolCalls.values()) {
-            if (t.started && !t.closed) {
-              send("content_block_stop", { type: "content_block_stop", index: t.blockIndex });
-              t.closed = true;
+          // Claude Code retries an error only while no block is finished.
+          if (ending !== "retryable-error") {
+            if (thinkingStarted) {
+              send("content_block_stop", { type: "content_block_stop", index: thinkingIdx });
             }
+            if (textStarted) {
+              send("content_block_stop", { type: "content_block_stop", index: textIdx });
+            }
+          }
+          // It shows a terminal error only after a finished block.
+          if (ending === "terminal-error" && curIdx === 0) {
+            send("content_block_start", {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "" },
+            });
+            send("content_block_stop", { type: "content_block_stop", index: 0 });
           }
 
           if (opts.raw) await opts.raw.streamEnd();
@@ -183,23 +223,33 @@ export function createGeminiSseStream(
             log(`[GeminiSSE] Usage: prompt=${inputTokens}, completion=${outputTokens}`);
           }
 
+          if (ending) {
+            log(
+              `[GeminiSSE] Stream error (${errorType ?? "stream_cut"}), ending ${ending}: ${err}`
+            );
+            try {
+              opts.onApiError?.(errorType ?? "stream_cut", err);
+            } catch (e) {
+              log(`[GeminiSSE] onApiError threw: ${e}`);
+            }
+          }
+
           if (opts.onTokenUpdate) {
             opts.onTokenUpdate(inputTokens, outputTokens);
           }
 
-          if (reason === "error") {
-            log(`[GeminiSSE] Stream error: ${err}`);
-            send("error", {
-              type: "error",
-              error: { type: "api_error", message: err === undefined ? err : redactForClient(err) },
-            });
+          if (ending === "terminal-error" || ending === "retryable-error") {
+            const type =
+              ending === "terminal-error" ? "invalid_request_error" : (errorType ?? "api_error");
+            send("error", { type: "error", error: { type, message: redactForClient(err) } });
           } else {
             const hasToolCalls = toolCalls.size > 0;
             // Anthropic's contract for a cut-off turn is "max_tokens". Reporting
             // "end_turn" presents a truncated answer — or an empty one, when a
             // thinking model spent the whole budget reasoning — as the model's
             // complete final word.
-            const stopReason = truncated ? "max_tokens" : hasToolCalls ? "tool_use" : "end_turn";
+            const stopReason =
+              ending ?? (truncated ? "max_tokens" : hasToolCalls ? "tool_use" : "end_turn");
             if (truncated) {
               log("[GeminiSSE] finishReason=MAX_TOKENS → stop_reason=max_tokens");
             }
@@ -226,18 +276,21 @@ export function createGeminiSseStream(
         upstream.reader = reader;
         let buffer = "";
 
-        while (true) {
+        let bodyEnded = false;
+        while (!bodyEnded) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          bodyEnded = done;
+          buffer += decoder.decode(value, { stream: !done });
           const lines = buffer.split("\n");
           buffer = lines.pop() || "";
+          // The last line may have no line break.
+          if (done) lines.push(buffer);
 
           for (const line of lines) {
             const dataStr = line.trim() ? sseDataPayload(line) : null;
             if (dataStr === null) continue;
             if (dataStr === "[DONE]") {
-              await finalize("done");
+              await finalize("broken", CUT_MESSAGE);
               return;
             }
 
@@ -249,6 +302,27 @@ export function createGeminiSseStream(
 
               if (responseData.usageMetadata) {
                 usage = responseData.usageMetadata;
+              }
+
+              const error = chunk.error ?? responseData.error;
+              if (error) {
+                await finalize("broken", describeInStreamError({ error }), error);
+                return;
+              }
+
+              const blocked = responseData.promptFeedback;
+              if (blocked?.blockReason) {
+                await finalize(
+                  "broken",
+                  [
+                    `The provider blocked the prompt: ${blocked.blockReason}.`,
+                    blocked.blockReasonMessage,
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
+                  { type: "invalid_request_error" }
+                );
+                return;
               }
 
               const candidate = responseData.candidates?.[0];
@@ -408,6 +482,21 @@ export function createGeminiSseStream(
                   await finalize("done");
                   return;
                 }
+                await finalize(
+                  "broken",
+                  [
+                    `The provider stopped the answer: ${candidate.finishReason}.`,
+                    candidate.finishMessage,
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
+                  {
+                    type: REFUSAL_REASONS.has(candidate.finishReason)
+                      ? "invalid_request_error"
+                      : "api_error",
+                  }
+                );
+                return;
               }
             } catch (e) {
               log(`[GeminiSSE] Parse error: ${e}`);
@@ -415,9 +504,9 @@ export function createGeminiSseStream(
           }
         }
 
-        await finalize("done");
+        await finalize("broken", CUT_MESSAGE);
       } catch (e) {
-        await finalize("error", String(e));
+        await finalize("broken", `The provider's stream broke before it finished its answer: ${e}`);
       }
     },
     // Downstream went away: cancelEndsUpstreamWork cancels the upstream reader

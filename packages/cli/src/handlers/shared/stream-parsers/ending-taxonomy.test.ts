@@ -24,16 +24,14 @@
  *
  * ## What each ending promises
  *
- * - `success` — the provider said how it finished, or produced nothing.
- * - `silent-truncation` — no finish_reason, content, no tool in flight. Reported
- *   as `max_tokens`, which is Anthropic's own word for a cut-off turn. NOT an
- *   error: the partial prose is harmless and visible, and an error would discard
- *   text the user can read.
- * - `failure` — an SSE `error` event, the one ending Claude Code honours by
- *   discarding a partial `tool_use` and retrying. No NEW tool block and no
- *   COMPLETED tool call: the buffered flush is skipped and recovered calls are
- *   suppressed. It cannot recall a non-buffered block already on the wire, and
- *   that partial is exactly what the client-side measurement covers.
+ * - A `finish_reason` — the provider said how it finished; that is the ending.
+ * - No `finish_reason`, text the user can see — `max_tokens`, Anthropic's own word
+ *   for a cut-off turn. NOT an error: after a finished block an error stops the
+ *   session, and the text is lost as an answer.
+ * - No `finish_reason`, nothing visible — an SSE `error` event, which makes the
+ *   client ask again.
+ * - In both, no call the provider did not finish: the buffered flush is skipped,
+ *   recovered calls are suppressed, and a block already on the wire stays open.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -136,6 +134,13 @@ async function replay(text: string, toolSchemas?: any[]) {
     stopReason: events.find((e) => e.type === "message_delta")?.delta?.stop_reason ?? null,
     error: events.find((e) => e.type === "error")?.error?.message ?? null,
     messageStop: events.some((e) => e.type === "message_stop"),
+    neverClosed: events
+      .filter(
+        (e) =>
+          e.type === "content_block_start" &&
+          !events.some((s) => s.type === "content_block_stop" && s.index === e.index)
+      )
+      .map((e) => e.content_block.type),
     toolBlocks: events
       .filter((e) => e.type === "content_block_start" && e.content_block?.type === "tool_use")
       .map((e) => e.content_block.name),
@@ -194,31 +199,28 @@ describe("a complete capture is unaffected", () => {
 
 // ─── The new rows — a stream that just stopped ──────────────────────────────
 
-describe("no finish_reason, a tool in flight → failure", () => {
+describe("no finish_reason, a tool in flight → the text is cut off, the call never completes", () => {
   test("cut mid tool-arguments, BUFFERED: no tool block is emitted at all", async () => {
     const r = await replay(cut("SEED-openai-tool-call.sse", 4), SCHEMAS);
-    expect(r.error).toContain("no finish_reason");
-    expect(r.stopReason).toBeNull();
+    expect(r.stopReason).toBe("max_tokens");
     // The buffered flush is skipped entirely, so nothing parseable reaches the
-    // client. Before item 4 this shipped a COMPLETE tool call and then an error.
+    // client: only `finish_reason` proves that the arguments are whole.
     expect(r.toolBlocks).toEqual([]);
   });
 
   test("cut mid tool-arguments, STREAMING: the partial block has no completion", async () => {
     const r = await replay(cut("SEED-openai-tool-call.sse", 4));
-    expect(r.error).toContain("no finish_reason");
-    expect(r.stopReason).toBeNull();
-    // What finalization can promise is bounded here and stated plainly: the
-    // `content_block_start` went out before a single argument byte existed and
-    // cannot be recalled. It carries one delta and no completion, which is
-    // precisely the case the client-side measurement covers.
+    expect(r.stopReason).toBe("max_tokens");
+    // The block went out before a single argument byte existed and cannot be
+    // recalled. It stays OPEN: the client runs a closed one and drops this one.
+    expect(r.neverClosed).toEqual(["tool_use"]);
     expect(r.toolBlocks).toEqual(["Read"]);
     expect(r.toolArgDeltas).toBe(1);
   });
 
   test("cut after the tool NAME only", async () => {
     const r = await replay(cut("SEED-openai-tool-call.sse", 3), SCHEMAS);
-    expect(r.error).toContain("no finish_reason");
+    expect(r.stopReason).toBe("max_tokens");
     expect(r.toolBlocks).toEqual([]);
   });
 });
@@ -229,7 +231,7 @@ describe("neither [DONE] nor a usage object is a completion signal", () => {
     // The capture's own sentinel, re-appended verbatim — the transport
     // punctuation a proxy emits after the model has already gone away.
     const r = await replay(body([...recs.slice(0, 4), recs[5]]), SCHEMAS);
-    expect(r.error).toContain("no finish_reason");
+    expect(r.stopReason).toBe("max_tokens");
     expect(r.toolBlocks).toEqual([]);
   });
 
@@ -237,7 +239,7 @@ describe("neither [DONE] nor a usage object is a completion signal", () => {
     // grok-4.6: 51 records. #49 carries `finish_reason: "tool_calls"`, #50 is a
     // standalone usage object and #51 is `[DONE]`. Deleting #49 alone leaves a
     // stream that produced a complete tool call and then received both pieces of
-    // punctuation — and it must STILL be a failure, because neither of them is
+    // punctuation — and it must STILL not run the call, because neither of them is
     // the model saying it finished.
     const recs = records("grok-4.6-openai-edit-empty-new-string.sse");
     expect(recs.length).toBe(51);
@@ -246,8 +248,7 @@ describe("neither [DONE] nor a usage object is a completion signal", () => {
     expect(recs[50]).toBe("data: [DONE]");
 
     const r = await replay(body([...recs.slice(0, 48), recs[49], recs[50]]), SCHEMAS);
-    expect(r.error).toContain("no finish_reason");
-    expect(r.stopReason).toBeNull();
+    expect(r.stopReason).toBe("max_tokens");
   });
 });
 
@@ -264,12 +265,10 @@ describe("no finish_reason, NO tool in flight", () => {
     expect(r.messageStop).toBe(true);
   });
 
-  test("nothing produced at all → end_turn, no error", async () => {
-    // Emptiness with no content is not a truncation — there is nothing to have
-    // been cut off. Item 12 supplies the empty text block here.
+  test("nothing produced at all → error, never an empty answer", async () => {
     const r = await replay(cut("SEED-openai-text-only.sse", 1));
-    expect(r.error).toBeNull();
-    expect(r.stopReason).toBe("end_turn");
-    expect(r.messageStop).toBe(true);
+    expect(r.error).toContain("no finish_reason");
+    expect(r.stopReason).toBeNull();
+    expect(r.messageStop).toBe(false);
   });
 });
