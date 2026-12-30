@@ -75,19 +75,29 @@ function conversation(
       },
     }),
   } as unknown as ProviderTransport;
-  const handler = new ComposedHandler(transport, `openai-codex@${MODEL}`, MODEL, 0, {
-    adapter: new CodexAPIFormat(MODEL),
-    codeMode: "on",
-    ...options,
-  });
-  handlers.push(handler);
+  const byModel = new Map<string, ComposedHandler>();
+  /** One handler per model, as the proxy keeps them; the login and the session are shared. */
+  const handlerFor = (model: string): ComposedHandler => {
+    let handler = byModel.get(model);
+    if (!handler) {
+      handler = new ComposedHandler(transport, `openai-codex@${model}`, model, 0, {
+        adapter: new CodexAPIFormat(model),
+        codeMode: "on",
+        ...options,
+      });
+      byModel.set(model, handler);
+      handlers.push(handler);
+    }
+    return handler;
+  };
   const session = crypto.randomUUID();
 
-  const send = async (messages: Message[], extra: object = {}) => {
+  const send = async (messages: Message[], extra: object = {}, model = MODEL) => {
+    const handler = handlerFor(model);
     const app = new Hono();
     app.post("/", (c) =>
       handler.handle(c, {
-        model: MODEL,
+        model,
         stream: true,
         max_tokens: 1000,
         system: "BASE-SYSTEM",
@@ -285,6 +295,57 @@ describe("code mode: a classic request after a script", () => {
     expect(reasoningFor(`openai-codex|${MODEL}`)).toHaveLength(1);
     expect(reasoningFor("openai-codex|gpt-6.1-luna")).toEqual([]);
     clearReasoningCache();
+  }, 20_000);
+});
+
+describe("code mode: a switch between two models of one account", () => {
+  const OTHER_MODEL = "gpt-6-luna";
+  /** A captured turn with a captured reasoning item of its own in front. */
+  const withReasoning = (value: string, turn: string) =>
+    sseBody(
+      itemEvents(readCapture("muse-wonder-full-1.0-commentary-then-call.sse"), "reasoning")
+    ).replaceAll("ENCRYPTED_REASONING_PLACEHOLDER", value) + turn;
+  const encryptedIn = (input: any[]) =>
+    input.flatMap((item) => (item.encrypted_content ? [item.encrypted_content] : []));
+  const phasesIn = (input: any[]) => input.flatMap((item) => (item.phase ? [item.phase] : []));
+  const callIds = (input: any[], type: string) =>
+    input.filter((item) => item.type === type).map((item) => item.call_id);
+
+  test("each model gets only its own encrypted reasoning and phase, and every script", async () => {
+    const { sent, send } = conversation([
+      withReasoning("A-ANSWER", ANSWER_TURN),
+      withReasoning("A-SCRIPT", EXEC_TURN),
+      withReasoning("B-ANSWER", ANSWER_TURN),
+      ANSWER_TURN,
+    ]);
+    const messages: Message[] = [{ role: "user", content: "ask" }];
+    messages.push((await send(messages)).reply, { role: "user", content: "read the files" });
+    // The script blocks twice; its second batch comes back with no upstream request.
+    for (let batch = 0; batch < 2; batch++) {
+      const { reply } = await send(messages);
+      messages.push(reply, { role: "user", content: resultsFor(reply) });
+    }
+    expect(sent).toHaveLength(2);
+
+    messages.push((await send(messages, {}, OTHER_MODEL)).reply, {
+      role: "user",
+      content: "go on",
+    });
+    await send(messages);
+    expect(sent.map((body) => body.model)).toEqual([MODEL, MODEL, OTHER_MODEL, MODEL]);
+
+    const other = sent[2].input;
+    expect(encryptedIn(other)).toEqual([]);
+    expect(phasesIn(other)).toEqual([]);
+    expect(callIds(other, "custom_tool_call")).toHaveLength(1);
+    expect(callIds(other, "custom_tool_call_output")).toEqual(callIds(other, "custom_tool_call"));
+
+    const back = sent[3].input;
+    expect(encryptedIn(back)).toEqual(["A-ANSWER", "A-SCRIPT"]);
+    expect(phasesIn(back)).toEqual(["final_answer", "commentary"]);
+    expect(callIds(back, "custom_tool_call_output")).toEqual(callIds(back, "custom_tool_call"));
+    // The first model's earlier request is an exact prefix of this one.
+    expect(JSON.stringify(back.slice(0, sent[1].input.length))).toBe(JSON.stringify(sent[1].input));
   }, 20_000);
 });
 

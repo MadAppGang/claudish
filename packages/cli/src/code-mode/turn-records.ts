@@ -2,10 +2,11 @@
  * Turn records: the exact ordered Responses items of one downstream Claude
  * message across all its upstream legs — reasoning, commentary messages,
  * interstitial `custom_tool_call` + output pairs, the final leg's preceding
- * items — so the next request replays them verbatim instead of the lossy view
- * Claude Code's message keeps. A record ENDS BEFORE the final
- * `custom_tool_call` when the message ended on nested calls: that call belongs
- * to its exec group, which the input builder emits exactly once.
+ * items — so the next request to the same model replays them verbatim (another
+ * model: `itemsFor` in input-builder.ts) instead of the lossy view Claude
+ * Code's message keeps. A record ENDS BEFORE the final `custom_tool_call` when
+ * the message ended on nested calls: that call belongs to its exec group, which
+ * the input builder emits exactly once.
  *
  * Keyed by `(sessionKey, anchor)`. The anchor is the message's first tool_use
  * id when it has one, else a hash of the session, the message it answered and
@@ -29,6 +30,8 @@ export interface TurnRecord {
   anchor: string;
   items: ResponsesItem[];
   bytes: number;
+  /** Who made the items: provider name and wire model id. */
+  origin?: string;
 }
 
 export interface TurnRecordLimits {
@@ -101,7 +104,7 @@ export class TurnRecords {
    * Store the items of one downstream message. False (logged) when the record
    * alone exceeds the per-record ceiling; it is then never stored.
    */
-  put(sessionKey: string, anchor: string, items: ResponsesItem[]): boolean {
+  put(sessionKey: string, anchor: string, items: ResponsesItem[], origin?: string): boolean {
     const bytes = Buffer.byteLength(JSON.stringify(items), "utf8");
     if (bytes > this.limits.maxRecordBytes) {
       log(
@@ -115,7 +118,7 @@ export class TurnRecords {
       this.records.delete(key);
       this.totalBytes -= existing.bytes;
     }
-    this.records.set(key, { sessionKey, anchor, items, bytes });
+    this.records.set(key, { sessionKey, anchor, items, bytes, origin });
     this.totalBytes += bytes;
     this.evicted.delete(key);
     this.enforceCaps();

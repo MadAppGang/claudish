@@ -539,9 +539,10 @@ built payload and is not affected. Code mode reads the result at 5r (resume) and
 `[ComposedHandler] not sent: thinking x2, something_new x1`. It holds the blocks 2c could not place,
 those 2e removed, and the thinking the wire does not carry. Notes are not counted; the model reads
 them. It is written after 5d because a code-mode turn record replays reasoning: code mode counts a
-thinking block only in a message with no record (`input-builder.ts`). A request that 5r answers from
-a script writes no line, because nothing is sent. The counts belong to the request and never to the
-adapter: one adapter serves overlapping requests.
+thinking block only in a message with no record, or whose record lost its encrypted reasoning because
+another origin made it (`input-builder.ts`). A request that 5r answers from a script writes no line,
+because nothing is sent. The counts belong to the request and never to the adapter: one adapter
+serves overlapping requests.
 
 Tests: `composed-handler-wire-fidelity.test.ts` (every wire, and the final `ag@` envelope) and
 `composed-handler-code-mode-content.test.ts` (one code-mode request, a turn record found again, a

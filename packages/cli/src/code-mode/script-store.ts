@@ -141,6 +141,8 @@ export interface ExecRecord {
   outputs: Map<string, StoredOutput>;
   /** The reasoning items of the leg that produced the exec. */
   reasoningItems?: ResponsesItem[];
+  /** Who made the exec and its reasoning: provider name and wire model id. */
+  origin?: string;
   /** The exec's output budget in tokens (pragma, else the default) when it was relayed. */
   maxOutputTokens?: number;
   startedAt: number;
@@ -174,6 +176,7 @@ export interface NewExecRecord {
   shape: "lite" | "classic";
   state?: ExecState;
   reasoningItems?: ResponsesItem[];
+  origin?: string;
   maxOutputTokens?: number;
 }
 
@@ -274,6 +277,7 @@ export class ScriptStore {
       batches: [],
       outputs: new Map(),
       reasoningItems: init.reasoningItems,
+      origin: init.origin,
       maxOutputTokens: init.maxOutputTokens,
       startedAt: now,
       lastTouched: now,

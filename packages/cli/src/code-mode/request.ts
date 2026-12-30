@@ -212,6 +212,8 @@ function logDecision(
 
 export interface PrepareCodeModeInput {
   providerName: string;
+  /** Who receives this request: provider name and wire model id. */
+  replayOrigin?: string;
   setting: CodeModeSetting;
   /** THIS request's auth binding (step 5b). */
   binding: AuthBinding | undefined;
@@ -344,7 +346,7 @@ async function prepare(input: PrepareCodeModeInput): Promise<PreparedCodeMode> {
     const codeModeInput = buildCodeModeInput(
       Array.isArray(claudeRequest.messages) ? claudeRequest.messages : [],
       stores,
-      { accountKey, sessionKey },
+      { accountKey, sessionKey, replayOrigin: input.replayOrigin },
       {
         defaultMaxOutputTokens,
         toolNames: rendered.names,

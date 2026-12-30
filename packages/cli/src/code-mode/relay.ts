@@ -77,8 +77,8 @@ export interface CodeModeTurnContext {
    */
   previousMessage: ClaudeMessage | undefined;
   /**
-   * Who sends this response: provider name and wire model id. A classic request
-   * gets the script's encrypted reasoning back only when it goes to the same one.
+   * Who sends this response: provider name and wire model id. A later request
+   * gets this turn's encrypted reasoning back only when it goes to the same one.
    */
   replayOrigin?: string;
   /** Test seam: the sandbox module. Default `loadQuickJSModule`. */
@@ -190,6 +190,7 @@ class CodeModeTurn implements CodeModeTurnHooks {
         source: input,
         shape: this.ctx.shape(),
         reasoningItems: reasoning.length > 0 ? reasoning : undefined,
+        origin: this.ctx.replayOrigin,
         maxOutputTokens,
       });
       // This session relayed an exec: a later discovery failure cannot flip it back.
@@ -270,7 +271,7 @@ class CodeModeTurn implements CodeModeTurnHooks {
         { role: "assistant", content: turn.texts.map((text) => ({ type: "text", text })) },
         this.ctx.previousMessage
       );
-    this.ctx.stores.turns.put(this.ctx.sessionKey, anchor, turn.items);
+    this.ctx.stores.turns.put(this.ctx.sessionKey, anchor, turn.items, this.ctx.replayOrigin);
   }
 
   onTurnAbandoned(callId: string): void {

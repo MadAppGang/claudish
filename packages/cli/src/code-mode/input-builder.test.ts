@@ -98,7 +98,10 @@ const build = (messages: ClaudeMessage[], s: CodeModeStores) =>
 
 // Derived Claude Code message arrays use the real tool_use/tool_result shapes in
 // tools-session.jsonl and permission-bash-esc.jsonl. Only IDs and text are local.
-async function history(intervening = false) {
+async function history(
+  intervening = false,
+  script: { precedingItems?: ResponsesItem[]; replayOrigin?: string } = {}
+) {
   const s = stores();
   const module = await loadQuickJSModule();
   const hooks = createCodeModeTurnHooks({
@@ -111,13 +114,14 @@ async function history(intervening = false) {
     previousMessage: undefined,
     loadModule: async () => module,
     limits: { cpuMs: 100 },
+    replayOrigin: script.replayOrigin,
   });
   const callId = "call_abcdef0123456789abcdef0123456789";
   const first = await hooks.onExecCall({
     callId,
     input:
       'text(await tools.Read({file_path:"first"})); text(await tools.Read({file_path:"second"}));',
-    precedingItems: [],
+    precedingItems: script.precedingItems ?? [],
     truncated: false,
   });
   if (first.kind !== "emit-tool-uses") throw new Error("Expected initial nested calls");
@@ -370,6 +374,131 @@ import {
   SESSION_ENDED_NOTE,
   UNKNOWN_OUTCOME_NOTE,
 } from "./input-builder.js";
+
+describe("a stored item goes only to the model that made it", () => {
+  const MODEL_A = "openai-codex|gpt-6.1-sol";
+  const MODEL_B = "openai-codex|gpt-6-luna";
+  const encrypted = (value: string): ResponsesItem => ({
+    type: "reasoning",
+    content: [],
+    encrypted_content: value,
+    summary: [],
+  });
+  const plaintext: ResponsesItem = {
+    type: "reasoning",
+    content: [{ type: "reasoning_text", text: "Both files are needed." }],
+    summary: [],
+  };
+  const note: ResponsesItem = {
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: "Reading both files." }],
+  };
+  const buildFor = (messages: ClaudeMessage[], s: CodeModeStores, replayOrigin?: string) =>
+    buildCodeModeInput(messages, s, { ...keys, replayOrigin }, { toolNames: names });
+  /** Every script call and its output, in order, by call id. */
+  const pairs = (input: ResponsesItem[]) =>
+    input
+      .filter((i) => i.type.startsWith("custom_tool_call"))
+      .map((i) => [i.type, i.call_id] as const);
+
+  test("a turn record loses its encrypted reasoning and phase for another model, nothing else", async () => {
+    const { messages, s, callId } = await history();
+    const captured = JSON.parse(
+      readFileSync(
+        new URL("../test-fixtures/code-mode/roundtrip-parts.request.json", import.meta.url),
+        "utf8"
+      )
+    );
+    const script: ResponsesItem[] = captured.body.input.slice(-2);
+    const items = [
+      encrypted("TURN"),
+      plaintext,
+      { ...note, phase: "commentary" },
+      ...script,
+      encrypted("TURN-2"),
+    ];
+    const stored = JSON.stringify(items);
+    const anchor = (messages[1].content as ClaudeContentBlock[])[0].id!;
+    s.turns.put(keys.sessionKey, anchor, items, MODEL_A);
+
+    const own = buildFor(messages, s, MODEL_A);
+    expect(own.slice(1, 7)).toEqual(items);
+    const other = buildFor(messages, s, MODEL_B);
+    expect(other).toEqual([own[0], plaintext, note, ...script, ...own.slice(7)]);
+    expect(other.some((i) => "phase" in i)).toBe(false);
+    expect(pairs(other)).toEqual([
+      ["custom_tool_call", "call_probe_1"],
+      ["custom_tool_call_output", "call_probe_1"],
+      ["custom_tool_call", callId],
+      ["custom_tool_call_output", callId],
+    ]);
+    expect(JSON.stringify(buildFor(messages, s, MODEL_A))).toBe(JSON.stringify(own));
+    expect(JSON.stringify(s.turns.get(keys.sessionKey, anchor)?.items)).toBe(stored);
+  }, 20000);
+
+  test("a script keeps its call, output and plaintext reasoning for another model", async () => {
+    const { messages, s, callId } = await history(false, {
+      precedingItems: [encrypted("SCRIPT"), plaintext],
+      replayOrigin: MODEL_A,
+    });
+    const own = buildFor(messages, s, MODEL_A);
+    expect(own.slice(1, 3)).toEqual([encrypted("SCRIPT"), plaintext]);
+    const other = buildFor(messages, s, MODEL_B);
+    expect(other).toEqual([own[0], ...own.slice(2)]);
+    expect(pairs(other)).toEqual([
+      ["custom_tool_call", callId],
+      ["custom_tool_call_output", callId],
+    ]);
+    expect(JSON.stringify(buildFor(messages, s, MODEL_A))).toBe(JSON.stringify(own));
+  }, 20000);
+
+  test("thinking counts as not sent when the record's encrypted reasoning is left out", () => {
+    const s = stores();
+    const use = { type: "tool_use", id: "toolu_1", name: "Read", input: {} };
+    const messages: ClaudeMessage[] = [
+      { role: "user", content: "ask" },
+      { role: "assistant", content: [{ type: "thinking", thinking: "Hm." }, use] },
+    ];
+    const notSentTo = (replayOrigin: string) => {
+      const counts: number[] = [];
+      buildCodeModeInput(
+        messages,
+        s,
+        { ...keys, replayOrigin },
+        { toolNames: names, onThinkingNotSent: (count) => counts.push(count) }
+      );
+      return counts;
+    };
+    s.turns.put(keys.sessionKey, "toolu_1", [encrypted("TURN"), note], MODEL_A);
+    expect(notSentTo(MODEL_A)).toEqual([]);
+    expect(notSentTo(MODEL_B)).toEqual([1]);
+    // Plaintext reasoning goes to every model, so nothing is missing.
+    s.turns.put(keys.sessionKey, "toolu_1", [plaintext, note], MODEL_A);
+    expect(notSentTo(MODEL_B)).toEqual([]);
+  });
+
+  test("a fork of the session on the same model still gets the script's reasoning", async () => {
+    const { messages, s } = await history(false, {
+      precedingItems: [encrypted("SCRIPT")],
+      replayOrigin: MODEL_A,
+    });
+    const forkKeys = {
+      accountKey,
+      sessionKey: sessionKeyFor("44444444-4444-4444-8444-444444444444", accountKey)!,
+      replayOrigin: MODEL_A,
+    };
+    const fork = buildCodeModeInput(messages, s, forkKeys, { toolNames: names });
+    expect(fork[1]).toEqual(encrypted("SCRIPT"));
+    expect(fork).toEqual(buildFor(messages, s, MODEL_A));
+  }, 20000);
+
+  test("a record and a request that both name no origin match", async () => {
+    const { messages, s } = await history(false, { precedingItems: [encrypted("SCRIPT")] });
+    expect(buildFor(messages, s)[1]).toEqual(encrypted("SCRIPT"));
+    expect(JSON.stringify(buildFor(messages, s, MODEL_A))).not.toContain("SCRIPT");
+  }, 20000);
+});
 
 describe("T6 D1 system-transparent captured histories", () => {
   test.each(["cc-2.1.303-inbound-trailing-system.jsonl", "cc-2.1.304-inbound-system.jsonl"])(

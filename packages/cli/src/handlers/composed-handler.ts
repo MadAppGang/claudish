@@ -2460,6 +2460,7 @@ export class ComposedHandler implements ModelHandler {
     if (this.provider.name === "openai-codex") {
       const prepared = await prepareCodeModeRequest({
         providerName: this.provider.name,
+        replayOrigin: this.replayOrigin,
         setting: this.options.codeMode ?? DEFAULT_CODE_MODE_SETTING,
         binding,
         api:

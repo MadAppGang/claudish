@@ -129,6 +129,11 @@ can change in-process (`reloadCredentials`).
   (`--fork-session`: new session id, same history, same account) still finds its execs and renders
   their completed outputs byte-identically. Each record stores its OWNER session; only the owner may
   resume it. Turn records and the pin are keyed by `sessionKey`.
+- Neither key names the model, so each exec and turn record also stores its origin (the provider name
+  and wire model id that made it). A request to another origin gets the record without its items with
+  `encrypted_content` and without `phase`, the rule of the classic path ([`adapters.md`](adapters.md)).
+  Scripts, calls, outputs, texts and plaintext reasoning stay in place. The stored record is never
+  changed, so a switch back replays it byte-identically.
 - Another account never finds, resumes or renders this account's records (their encrypted reasoning
   would be rejected under another account anyway).
 

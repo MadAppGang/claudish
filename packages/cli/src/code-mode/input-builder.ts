@@ -6,9 +6,10 @@
  * knows nothing of exec scripts.
  *
  * Walk, in order (architecture §5.10):
- *  - assistant message: its turn record's items verbatim when one exists (how
- *    interstitial execs and multi-leg text come back in order), else its text
- *    blocks as one `output_text` message each; then the exec groups it starts.
+ *  - assistant message: its turn record's items when one exists, which is how
+ *    interstitial execs and multi-leg text come back in order: verbatim for the
+ *    model that made them, through `itemsFor` for another one. Else its text
+ *    blocks as one `output_text` message each. Then the exec groups it starts.
  *    Thinking blocks are not sent (reasoning travels as encrypted items).
  *  - exec group (the nested tool_uses whose ids decode to one exec, across every
  *    round trip of that script): the exec's reasoning items and its
@@ -34,8 +35,8 @@
  *
  * Two sets keep the once-only rules mechanical for the whole walk: emitted
  * `call_id`s and emitted reasoning (by item id, else the sha256 of its
- * `encrypted_content`). Output is byte-identical for byte-identical history
- * and store state, so the prompt-cache prefix is stable; the eviction
+ * `encrypted_content`). Output is byte-identical for byte-identical history,
+ * store state and origin, so the prompt-cache prefix is stable; the eviction
  * renderings are pure functions of history plus the eviction sets, so the
  * prefix changes once, on the first request after an eviction.
  */
@@ -75,6 +76,8 @@ import {
 export interface CodeModeKeys {
   accountKey: string;
   sessionKey: string;
+  /** Who receives the request: provider name and wire model id. See `itemsFor`. */
+  replayOrigin?: string;
 }
 
 export interface BuildCodeModeInputOptions {
@@ -84,7 +87,7 @@ export interface BuildCodeModeInputOptions {
   toolNames?: ToolNameTable;
   /**
    * Told how many thinking blocks one assistant message holds that no turn
-   * record replays; Responses takes no thinking text back.
+   * record replays to this origin; Responses takes no thinking text back.
    */
   onThinkingNotSent?: (count: number) => void;
 }
@@ -166,6 +169,28 @@ export function reconstructExecSource(
     lines.push(`await Promise.allSettled([${calls.join(", ")}]);`);
   }
   return lines.join("\n");
+}
+
+/**
+ * A stored record's items as a request to `origin` may carry them. For the
+ * origin that made them, verbatim. For another one, without the encrypted items
+ * and without `phase`; the scripts, outputs, texts and plaintext reasoning stay
+ * in place. The stored items are never changed, so the first origin gets them
+ * verbatim again.
+ */
+function itemsFor(
+  origin: string | undefined,
+  madeBy: string | undefined,
+  items: ResponsesItem[]
+): ResponsesItem[] {
+  if (origin === madeBy) return items;
+  return items
+    .filter((item) => !item.encrypted_content)
+    .map((item) => {
+      if (item.type !== "message") return item;
+      const { phase: _phase, ...message } = item;
+      return message;
+    });
 }
 
 class InputBuilder {
@@ -265,10 +290,13 @@ class InputBuilder {
     const message = this.messages[i];
     const anchor = turnAnchorFor(this.keys.sessionKey, message, this.messages[i - 1]);
     const record = this.stores.turns.get(this.keys.sessionKey, anchor);
+    const items = record && itemsFor(this.keys.replayOrigin, record.origin, record.items);
     const thinking = thinkingBlocksIn(message.content);
-    if (!record && thinking > 0) this.onThinkingNotSent?.(thinking);
-    if (record) {
-      for (const item of record.items) this.push(item);
+    // `itemsFor` leaves out only encrypted reasoning, so fewer items means it did.
+    const replayed = record !== undefined && items?.length === record.items.length;
+    if (!replayed && thinking > 0) this.onThinkingNotSent?.(thinking);
+    if (items) {
+      for (const item of items) this.push(item);
     } else if (typeof message.content === "string") {
       this.assistantText(message.content);
     } else {
@@ -341,7 +369,8 @@ class InputBuilder {
 
   private startGroup(group: ExecGroup): void {
     const record = this.stores.scripts.peek(this.keys.accountKey, group.execKey);
-    for (const item of record?.reasoningItems ?? []) this.push(item);
+    const reasoning = record?.reasoningItems ?? [];
+    for (const item of itemsFor(this.keys.replayOrigin, record?.origin, reasoning)) this.push(item);
     const source =
       record?.source ??
       reconstructExecSource(
