@@ -52,15 +52,23 @@ export interface SessionStats {
   durationMs: number;
   savings: Saving[];
   /**
-   * How `costUsd` divides between reading and writing tokens.
+   * How the main model's cost (`costUsd` less `sideCostUsd`) divides between reading
+   * and writing tokens.
    *
    * Derived from the published per-million rates and then RESCALED so the two parts sum
-   * to `costUsd` exactly. The rescale is what keeps this honest on the actual-cost path,
+   * to that cost exactly. The rescale is what keeps this honest on the actual-cost path,
    * where the provider's billed total is authoritative and our rate arithmetic is only a
    * proportion. Both zero when rates are unknown or the session was free.
    */
   inputCostUsd: number;
   outputCostUsd: number;
+  /** The main model's cost when no published rate divides it; else 0. */
+  undividedCostUsd: number;
+  /**
+   * Metered calls claudish made itself, today the image descriptions
+   * (`TokenTracker.addSideCost`). Part of `costUsd`.
+   */
+  sideCostUsd: number;
   /**
    * Cumulative input tokens the session was BILLED for, across every turn.
    *
@@ -80,8 +88,8 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 /**
  * Read and interpret the token file. Returns `null` when there is nothing to report —
  * the file is missing (the session died before its first response), unparseable, or
- * records no tokens at all. The caller prints no panel in that case, which is correct:
- * a summary of a session that never ran is noise, not information.
+ * records neither tokens nor a side cost. The caller prints no panel in that case, which
+ * is correct: a summary of a session that never ran is noise, not information.
  */
 export function readSessionStats(
   port: number,
@@ -117,9 +125,12 @@ export function readSessionStats(
 
   const inputTokens = num(d.input_tokens);
   const outputTokens = num(d.output_tokens);
-  if (inputTokens <= 0 && outputTokens <= 0) return null;
-
   const costUsd = num(d.total_cost);
+  const sideCostUsd = Math.max(0, num(d.side_cost));
+  // A side cost without tokens is a session whose main model never answered, but
+  // for which claudish made a metered call of its own (`TokenTracker.addSideCost`).
+  if (inputTokens <= 0 && outputTokens <= 0 && sideCostUsd <= 0) return null;
+
   const isFree = d.is_free === true;
 
   // `context_window` is the string "unknown" when the catalog had no entry, so a
@@ -151,10 +162,11 @@ export function readSessionStats(
   const rawIn = (billedInputTokens / 1_000_000) * num(d.input_per_m);
   const rawOut = (outputTokens / 1_000_000) * num(d.output_per_m);
   const rawTotal = rawIn + rawOut;
-  // Rescale onto the authoritative total so the two parts always sum to what the user
-  // is told they paid. Without this, an OpenRouter session (whose `total_cost` is the
+  // Rescale onto the authoritative total, less what claudish's own calls cost, so the
+  // parts always sum to what the user is told they paid. Without this, an OpenRouter session (whose `total_cost` is the
   // provider's own billed figure) would show a split that visibly disagreed with it.
-  const scale = rawTotal > 0 && costUsd > 0 ? costUsd / rawTotal : 0;
+  const mainCostUsd = Math.max(0, costUsd - sideCostUsd);
+  const scale = rawTotal > 0 ? mainCostUsd / rawTotal : 0;
 
   return {
     inputTokens,
@@ -175,6 +187,8 @@ export function readSessionStats(
     savings: computeSavings(billedInputTokens, outputTokens, costUsd),
     inputCostUsd: rawIn * scale,
     outputCostUsd: rawOut * scale,
+    undividedCostUsd: rawTotal > 0 ? 0 : mainCostUsd,
+    sideCostUsd,
     billedInputTokens,
   };
 }

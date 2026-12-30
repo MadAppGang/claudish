@@ -35,6 +35,8 @@ function makeStats(overrides: Partial<SessionStats> = {}): SessionStats {
     savings: [],
     inputCostUsd: 0.12,
     outputCostUsd: 0.3,
+    undividedCostUsd: 0,
+    sideCostUsd: 0,
     billedInputTokens: 240_000,
     ...overrides,
   };
@@ -156,6 +158,45 @@ describe("renderSessionSummary status and cost wording", () => {
 
     expect(costRow).toContain("free");
     expect(costRow).not.toContain("$");
+  });
+
+  const spendRow = (stats: Partial<SessionStats>): string | undefined =>
+    render({ stats })
+      .map(stripAnsi)
+      .find((line) => line.includes("spend"));
+
+  test("names image costs beside in and out, only when there are any", () => {
+    expect(spendRow({})).toContain("in $0.120 out $0.300");
+    expect(spendRow({})).not.toContain("images");
+    expect(spendRow({ costUsd: 0.47, sideCostUsd: 0.05 })).toContain(
+      "in $0.120 out $0.300 images $0.050"
+    );
+  });
+
+  test("names a main model cost that has no in and out split", () => {
+    expect(
+      spendRow({
+        costUsd: 0.25,
+        inputCostUsd: 0,
+        outputCostUsd: 0,
+        undividedCostUsd: 0.2,
+        sideCostUsd: 0.05,
+      })
+    ).toContain("model $0.200 images $0.050");
+    // Without image costs the total says it all, and there is no row.
+    expect(spendRow({ inputCostUsd: 0, outputCostUsd: 0, undividedCostUsd: 0.42 })).toBeUndefined();
+  });
+
+  test("keeps every part of the widest spend row inside a narrow card", () => {
+    setTerminalWidth(64);
+    const row = spendRow({
+      costUsd: 0.0147,
+      inputCostUsd: 0.0012,
+      outputCostUsd: 0.0034,
+      sideCostUsd: 0.0051,
+    })!;
+    expect(row).toContain("in $0.0012 out $0.0034 images $0.0051");
+    expect(visibleWidth(row)).toBe(62);
   });
 
   test("labels negative savings as overage and never as saved", () => {

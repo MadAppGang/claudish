@@ -163,7 +163,15 @@ export function computeTurnCost(
  * proxy that owns the file shuts down (`clearTokenFileTotals`).
  */
 interface TokenFileTotals {
+  /** The main model's turns, as each tracker's strategy counts them. */
   totalCost: number;
+  /**
+   * Metered calls claudish made itself for this session (`addSideCost`). In no
+   * tracker's own total: `accumulateBoth` assigns that from cumulative tokens, so
+   * a cost added there is lost on the next turn. Apart from `totalCost`, because
+   * any of it makes the session not free. The file's `total_cost` is the sum.
+   */
+  sideCost: number;
   billedInputTokens: number;
   outputTokens: number;
   /** Per tracker, its latest request context plus its cumulative output; summed. */
@@ -446,6 +454,17 @@ export class TokenTracker {
   }
 
   /**
+   * Add the cost of a metered call claudish made for this session on another
+   * model, such as an image description. Cost only: its tokens are not the
+   * conversation's. The session is then no longer free, whatever its main model is.
+   */
+  addSideCost(cost: number): void {
+    if (this.config.writesTokenFile === false || !(cost > 0)) return;
+    this.fileTotals(resolveTokenFilePath(this.port)).sideCost += cost;
+    this.rewrite();
+  }
+
+  /**
    * Accumulate both input and output tokens.
    * Used by OllamaCloud where cost is calculated on cumulative totals.
    */
@@ -685,19 +704,13 @@ export class TokenTracker {
     return name.charAt(0).toUpperCase() + name.slice(1);
   }
 
-  /**
-   * Adds what this tracker charged since its last write to the totals of the
-   * token file at `path`, and returns those totals. Deltas, never this
-   * tracker's whole figures, so trackers sharing a file sum without overlap.
-   * `inputTokens` is the context of the request being written: this tracker's
-   * `total_tokens` share is that context plus its own cumulative output.
-   */
   /** The totals of the token file at `path`, created empty on first use. */
   private fileTotals(path: string): TokenFileTotals {
     let totals = tokenFileTotals.get(path);
     if (!totals) {
       totals = {
         totalCost: 0,
+        sideCost: 0,
         billedInputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
@@ -709,6 +722,13 @@ export class TokenTracker {
     return totals;
   }
 
+  /**
+   * Adds what this tracker charged since its last write to the totals of the
+   * token file at `path`, and returns those totals. Deltas, never this
+   * tracker's whole figures, so trackers sharing a file sum without overlap.
+   * `inputTokens` is the context of the request being written: this tracker's
+   * `total_tokens` share is that context plus its own cumulative output.
+   */
   private addToFileTotals(path: string, inputTokens: number): TokenFileTotals {
     const totals = this.fileTotals(path);
     totals.startedAt = Math.min(totals.startedAt, this.startedAt);
@@ -777,12 +797,13 @@ export class TokenTracker {
         input_tokens: inputTokens,
         output_tokens: outputTokens,
         total_tokens: total,
-        total_cost: totals.totalCost,
+        total_cost: totals.totalCost + totals.sideCost,
+        ...(totals.sideCost > 0 ? { side_cost: totals.sideCost } : {}),
         context_window: cw > 0 ? cw : "unknown",
         context_left_percent: leftPct,
         provider_name: this.getDisplayName(),
         updated_at: Date.now(),
-        is_free: isFreeModel,
+        is_free: isFreeModel && totals.sideCost === 0,
         is_estimated: isEstimate || false,
         // Session-summary fields. The status line ignores both; they exist because
         // the token file is the only durable record of a session that survives the

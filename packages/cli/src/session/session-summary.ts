@@ -256,17 +256,30 @@ export function renderSessionSummary(input: SummaryInput): string[] {
     ),
     dim("in ") + body(compact(stats.inputTokens)) + dim(" out ") + body(compact(stats.outputTokens))
   );
-  if (!stats.isFree && stats.inputCostUsd + stats.outputCostUsd > 0) {
-    dataRow(
-      "spend",
-      stackedBar(
-        [
-          { value: stats.inputCostUsd, color: area(C.blue) },
-          { value: stats.outputCostUsd, color: area(C.cyan) },
-        ],
-        barW
-      ),
-      dim("in ") + body(usd(stats.inputCostUsd)) + dim(" out ") + body(usd(stats.outputCostUsd))
+  // Image descriptions are another model's bill, so they are a part of their own. A
+  // main model cost no rate divides is then named whole, or the parts would not add up.
+  const images = stats.sideCostUsd;
+  if (!stats.isFree && stats.inputCostUsd + stats.outputCostUsd + images > 0) {
+    const undivided = stats.undividedCostUsd > 0;
+    const values =
+      (undivided
+        ? dim("model ") + body(usd(stats.undividedCostUsd))
+        : dim("in ") +
+          body(usd(stats.inputCostUsd)) +
+          dim(" out ") +
+          body(usd(stats.outputCostUsd))) + (images > 0 ? dim(" images ") + body(usd(images)) : "");
+    // A third part can be wider than the value column: the bar gives up the columns.
+    const valueW = Math.max(VALUE_W, visibleWidth(values));
+    const spendBarW = Math.min(barW, inner - LABEL_W - valueW - 1);
+    const segments: BarSegment[] = [
+      { value: undivided ? stats.undividedCostUsd : stats.inputCostUsd, color: area(C.blue) },
+      { value: stats.outputCostUsd, color: area(C.cyan) },
+      { value: images, color: area(C.magenta) },
+    ];
+    row(
+      dim(padTo("spend", LABEL_W)) +
+        padVisible(stackedBar(segments, spendBarW), inner - LABEL_W - valueW) +
+        padVisible(values, valueW, "right")
     );
   }
 

@@ -83,6 +83,47 @@ describe("readSessionStats", () => {
     expect(stats.outputCostUsd).toBeCloseTo(3.5, 12);
   });
 
+  test("a side cost is its own part, never the main model's spend", () => {
+    writeTokenFile({
+      billed_input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      total_cost: 7,
+      side_cost: 3,
+      input_per_m: 1,
+      output_per_m: 1,
+    });
+    const stats = readSessionStats(65_000, { processStartMs: 0 })!;
+    expect(stats.costUsd).toBe(7);
+    expect(stats.sideCostUsd).toBe(3);
+    expect(stats.inputCostUsd).toBeCloseTo(2, 12);
+    expect(stats.outputCostUsd).toBeCloseTo(2, 12);
+    expect(stats.undividedCostUsd).toBe(0);
+  });
+
+  test("the parts add up to the total when the main model's rates are zero or unknown", () => {
+    for (const [total, rate, undivided] of [
+      [3, 0, 0],
+      [5, undefined, 2],
+    ] as const) {
+      writeTokenFile({
+        total_cost: total,
+        side_cost: 3,
+        input_per_m: rate,
+        output_per_m: rate,
+      });
+      const stats = readSessionStats(65_000, { processStartMs: 0 })!;
+      expect(stats.undividedCostUsd).toBe(undivided);
+      expect(
+        stats.inputCostUsd + stats.outputCostUsd + stats.undividedCostUsd + stats.sideCostUsd
+      ).toBeCloseTo(stats.costUsd, 12);
+    }
+  });
+
+  test("a file without a side cost has none", () => {
+    writeTokenFile();
+    expect(readSessionStats(65_000, { processStartMs: 0 })?.sideCostUsd).toBe(0);
+  });
+
   test("uses a zero cost split when rates are absent or the billed cost is zero", () => {
     writeTokenFile({ input_per_m: undefined, output_per_m: undefined, total_cost: 4 });
     let stats = readSessionStats(65_000, { processStartMs: 0 })!;
