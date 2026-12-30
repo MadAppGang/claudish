@@ -8,7 +8,7 @@
 
 import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import type { StreamFormat } from "../providers/transport/types.js";
-import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
+import { type AdapterResult, BaseAPIFormat, type ControlPointers } from "./base-api-format.js";
 import { lookupModelMaxOutputTokens } from "./model-catalog.js";
 
 /** Text of one inline system message, whatever content shape it arrived in. */
@@ -168,6 +168,10 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
     return lookupModelMaxOutputTokens(this.modelId);
   }
 
+  override controlPointers(): ControlPointers {
+    return { top_p: "/top_p", stop_sequences: "/stop_sequences", tool_choice: "/tool_choice" };
+  }
+
   /**
    * Rebuild the Anthropic-format payload from the claudeRequest.
    * This reconstructs the same payload that Claude Code originally sent,
@@ -217,6 +221,9 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
     }
     if (claudeRequest.temperature !== undefined) {
       payload.temperature = claudeRequest.temperature;
+    }
+    if (typeof claudeRequest.top_p === "number") {
+      payload.top_p = claudeRequest.top_p;
     }
     if (claudeRequest.stop_sequences) {
       payload.stop_sequences = claudeRequest.stop_sequences;

@@ -2427,6 +2427,91 @@ describe("the simple format called without the handler", () => {
   });
 });
 
+describe("the controls of a request on every wire", () => {
+  const controls = { top_p: 0.4, stop_sequences: ["", "STOP-MARK", ""] };
+  const ask = (model: string, extra: object = {}) => ({
+    model,
+    max_tokens: 64,
+    messages: [user(text("GO"))],
+    ...extra,
+  });
+  /** Where the wire holds top_p and the stop sequences; undefined: it has no such field. */
+  const sentControls = (body: any) => ({
+    top_p: body.top_p ?? body.generationConfig?.topP ?? body.options?.top_p,
+    stop:
+      body.stop ??
+      body.stop_sequences ??
+      body.generationConfig?.stopSequences ??
+      body.options?.stop,
+  });
+  const BOTH = { top_p: 0.4, stop: ["STOP-MARK"] };
+  const notTaken = (lines: string[]) =>
+    lines.filter((line) => line.includes("controls this wire does not take"));
+
+  for (const format of FORMATS) {
+    const isResponses = format.label.startsWith("Responses");
+    const isDevin = format.label.startsWith("Devin");
+    const isOllama = format.label.startsWith("Ollama Cloud");
+
+    test(`${format.label}: top_p and stop_sequences`, async () => {
+      const request = ask(format.model, controls);
+      const { body, lines } = await wire(format, request);
+      expect(sentControls(body)).toEqual(
+        isDevin
+          ? { top_p: undefined, stop: undefined }
+          : isResponses
+            ? { top_p: 0.4, stop: undefined }
+            : format.claudeShaped
+              ? { top_p: 0.4, stop: controls.stop_sequences }
+              : BOTH
+      );
+      const missing = [
+        ...(isDevin ? ["top_p"] : []),
+        ...(isDevin || isResponses ? ["stop_sequences"] : []),
+      ];
+      expect(notTaken(lines)).toHaveLength(missing.length > 0 ? 1 : 0);
+      for (const name of missing) expect(notTaken(lines)[0]).toContain(name);
+      expect(lines.filter((line) => line.includes("STOP-MARK"))).toEqual([]);
+    });
+
+    test(`${format.label}: neither field without the control, and an unsent tool_choice is named`, async () => {
+      const { body, lines } = await wire(format, ask(format.model, { stop_sequences: [""] }));
+      if (!format.label.startsWith("local") && !format.claudeShaped) {
+        expect(sentControls(body)).toEqual({ top_p: undefined, stop: undefined });
+      }
+      expect(notTaken(lines)).toEqual([]);
+      const forced = await wire(
+        format,
+        ask(format.model, {
+          tools: [{ name: "Probe", input_schema: { type: "object" } }],
+          tool_choice: { type: "tool", name: "Probe" },
+        })
+      );
+      expect(notTaken(forced.lines)).toHaveLength(isDevin || isOllama ? 1 : 0);
+      if (isDevin || isOllama) {
+        expect(notTaken(forced.lines)[0]).toContain("tool_choice");
+        expect(JSON.stringify(forced.body)).not.toContain("tool_choice");
+      }
+    });
+  }
+
+  test("ag@: the envelope is the same with and without them, and the log names both", async () => {
+    const route = antigravity();
+    const without = await wire(route, ask(route.model));
+    const withThem = await wire(route, ask(route.model, controls));
+    // The one difference is the envelope's own count of the conversation's requests.
+    const uncounted = (body: any) => {
+      const text = JSON.stringify(body);
+      const id: string = body.request.labels.request_id;
+      return text.replace(id, id.replace(/-\d+$/, "-N"));
+    };
+    expect(uncounted(withThem.body)).toBe(uncounted(without.body));
+    expect(notTaken(without.lines)).toEqual([]);
+    expect(notTaken(withThem.lines)).toHaveLength(1);
+    expect(notTaken(withThem.lines)[0]).toContain("top_p, stop_sequences");
+  });
+});
+
 describe("Ollama Cloud: tools, tool rounds and sampling on the native chat wire", () => {
   const MODEL = "llama4";
   // 65 characters, one more than the OpenAI-shaped wires allow.

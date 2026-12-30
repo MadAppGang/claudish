@@ -60,7 +60,7 @@ lists, effort ladders by `gpt-5.x`) being falsified by each new model release.
 | Topic | Backend spec | claudish |
 |---|---|---|
 | Effort not in `effort.values` | refuse | clamp to the nearest published value, ties up |
-| `tokenParam` / `reasoning` `unknown` | send nothing | try the owner's direct-connection value when it is on the SAME API; drop exactly those borrowed fields on the 400 that names them (`recoverBorrowedWireFields`) |
+| `tokenParam` / `reasoning` `unknown` | send nothing | try the owner's direct-connection value when it is on the SAME API; drop exactly those borrowed fields on the 400 that names them (§ Refused fields) |
 | `wire.status: unknown`, or model not published for the provider | APIs in fixed order | same (`TryInTurnHandler`): advance only on 404/405/protocol-400, remember the winner per generation |
 | No catalog | wait or fail | local providers only; catalog providers wait, then refuse per request (below). On the bundled recommended list a hop is built from its bundled connection; an explicit spec with no bundled connection is refused, and a routed hop with none tries in turn. A handler built from the list is tagged and rebuilt once a catalog file exists |
 | Pro / speed | `--mode`, `--speed` suggested | `model+pro`, `model#fast`; Claude Code `/fast` is a non-explicit `fast` (below) |
@@ -219,14 +219,75 @@ shapes carry it), asks `getCodexModelInfo` and `decideCodexSpeed` (`codex-servic
 `fast` is the tier the account names "Fast" (matched by id or name, never a pinned id). Not
 offered → explicit refuses, `/fast` notes. On the api-key arm no account can be asked: `/fast` is
 dropped as above, and `#fast` is refused because no subscription account signed the request.
-A non-explicit tier joins the fields `recoverBorrowedWireFields` drops on the 400 that names
-them; a `service_tier` from `--model-params` is never overwritten or dropped. The first speed
+A non-explicit tier joins the borrowed fields, which are dropped on the 400 that names them
+(§ Refused fields); a `service_tier` from `--model-params` is never overwritten or dropped. The first speed
 request of a process may wait up to 2 s for `/models` (code mode's prefetch runs later, at 5d). A
 catalog `supported`, `rejected` or `not_applicable` speed is applied by 5w as before; when
 the backend publishes Codex speed, 5s goes dormant on its own. Measured (one A/B pair,
 `ai-docs/reports/codex-fast-mode-service-tier-20261028.md`): `priority` streamed about 2× faster, but
 the response's own `service_tier` reads `default` with or without it, so verify by timing, never
 by that field.
+
+## Refused fields
+
+Some fields go out without knowing that the upstream takes them: `top_p`, the stop sequences, and
+the borrowed fields above. On any 4xx that refuses one, `ComposedHandler` drops it and sends the
+request again. One function reads the error for the sampling controls: `refusalOf`
+(`adapters/optional-param-rejection.ts`); `BaseAPIFormat.recoverFromRejection` uses it too.
+
+- **It reads messages, never JSON keys:** the strings under `message`, `msg`, `detail`, `error`,
+  `errors`, `error_message`, `description` and `raw` (OpenRouter's `metadata.raw` holds the provider's
+  own error) at any depth, alone or in an array, with the structured name beside them (`param`,
+  `field`, the last item of `loc`) and a `code` such as `unsupported_parameter`. A message that is JSON is parsed once more, a leading `data: ` is skipped,
+  and a body with none of these keys gives its string values. A body that is no JSON is read as it is.
+  The keys matter: `type` stands in almost every error body and is also the last segment of
+  `/thinking/type`, so "prompt is too long" read as raw JSON cost a request its reasoning.
+- **An echoed request is not read:** nothing under `input`, `request`, `body` or `messages`.
+- **It is bounded and never throws:** the first 8 KB of each message, 12 levels, 200 objects. An
+  exception here would leave the handler, and the routing chain would try its next hop, perhaps a
+  metered one. A body that cannot be read means no repair, and the client gets the error.
+- **A field complaint counts only in a field position** (quoted, first in a clause, after a colon or
+  after a word such as "parameter") of the same clause. A clause with a limit ("must be", "maximum",
+  "only") counts for a name anywhere in it. A bare `stop` always needs the position, because it is also
+  an ordinary word. "Stop sequences", with a space, is a name of the field.
+- **A list of what is accepted names nothing**, for the borrowed fields and the tool choice too.
+- **Field or value.** "Unsupported parameter", "unknown", "not supported", "not currently supported",
+  "extra inputs" refuse the FIELD. A limit, "unsupported value" and "only the default" refuse the
+  VALUE, and so does a condition in any sentence of the message ("It cannot be used when
+  `temperature` is set"). "With this model" and "with gpt-5.6" are no condition. Unclear means value.
+  Both are dropped from this request; only a refused field is remembered.
+
+The order for one 4xx: the code-mode lite shape goes classic; then every optional field the error
+names, sampling controls and borrowed fields (by their own name) together; then
+`recoverBorrowedWireFields`, a borrowed field by its parent's name, or all of them when the error
+names none (never when it repeats a field already dropped, under any wire's name for it); then the
+adapters' own repair (Grok effort). Before this order a refusal of `topP` removed
+the borrowed `includeThoughts`, kept `topP`, and spent the only resend.
+
+**A resend's own 4xx is read in the same way.** Each round removes at least one field, and the lite
+shape and the adapters' repair happen once per request, so it ends. The client gets the last provider
+error. All resends share the request's one deadline.
+
+**`tool_choice` is never dropped and never remembered.** Without it the model can answer with text or
+call another tool, and nothing says so. An error that names it (`tool_choice`, `toolChoice`,
+`toolConfig`, `tool_config`, `functionCallingConfig`) also drops no sampling control and no borrowed
+field, starts no repair by an adapter, and goes to the client.
+
+**The memory** (`handlers/shared/refused-controls.ts`) holds `top_p` and the stop sequences only. It is
+in the process and never on disk, so a new process asks again.
+
+- *Key:* `routeId`, `routeProfileId`, the wire id and the API, because `TryInTurnHandler` tries several
+  APIs on one route. A custom endpoint, a local server and a dynamic subscription have no route
+  binding; their provider name, address, model and API stand for it. The address is never logged.
+- *Use:* step 5x, after the wire (5w) and before `--model-params` (5a), which stays the user's last
+  word. A field left out is named in the debug log: `controls refused earlier by this connection`.
+- *Not kept:* a borrowed field. It costs one resend per request until the catalog publishes the
+  connection's own field.
+- *Stated limit:* `openai-codex` has one key for its two hosts. A field the ChatGPT backend refuses is
+  also left out on the api-key credential for the rest of the process.
+
+Tests: `optional-param-rejection.test.ts` (the wordings, each in every body form),
+`refused-controls.test.ts` (counts, keys, order, the field on each wire), `resend-deadline.test.ts`.
 
 ## Traps
 

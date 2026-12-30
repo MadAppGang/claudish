@@ -40,6 +40,20 @@ import {
  */
 const OPTIONAL_SAMPLING_PARAMS: readonly string[] = ["stop", "top_p"];
 
+/** Where a wire holds the controls of a request, as JSON pointers; absent where it has no field. */
+export interface ControlPointers {
+  top_p?: string;
+  stop_sequences?: string;
+  tool_choice?: string;
+}
+
+/** The request's usable stop sequences: an empty string is none anywhere, and strict relays 400 on one. */
+export function stopSequencesOf(claudeRequest: any): string[] {
+  const sequences = claudeRequest?.stop_sequences;
+  if (!Array.isArray(sequences)) return [];
+  return sequences.filter((s: unknown): s is string => typeof s === "string" && s.length > 0);
+}
+
 /**
  * OpenAI validates a function name against `^[a-zA-Z0-9_-]{1,64}$` on both the
  * Chat Completions and the Responses shape. 64 is that limit, not a guess about
@@ -300,10 +314,11 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
   /**
    * Repair a request that a provider rejected because of an OPTIONAL parameter
    * this format/dialect added speculatively. See `ModelDialect` for the full
-   * rationale; ComposedHandler calls it at most once per request.
+   * rationale; ComposedHandler takes at most one repair of this kind per request.
    *
    * The base implementation covers the sampling controls
-   * {@link applyOpenAISamplingParams} forwards. A dialect that overrides this
+   * {@link applyOpenAISamplingParams} forwards, by the same reading of the error
+   * the handler uses for {@link controlPointers}. A dialect that overrides this
    * for its own parameter MUST end by delegating to `super`, or it silently
    * removes that cover for its own models (GrokModelDialect does).
    */
@@ -335,6 +350,28 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
   }
 
   /**
+   * Where this wire holds each control of a Claude request. An adapter whose
+   * wire has another field name, or none, overrides it: the handler recovers a
+   * refused control at these pointers and logs a control that has none.
+   */
+  controlPointers(): ControlPointers {
+    return { top_p: "/top_p", stop_sequences: "/stop", tool_choice: "/tool_choice" };
+  }
+
+  /** The names of the controls `claudeRequest` holds and this wire has no field for. */
+  unsentControls(claudeRequest: any): string[] {
+    const pointers = this.controlPointers();
+    const held = {
+      top_p: typeof claudeRequest?.top_p === "number",
+      stop_sequences: stopSequencesOf(claudeRequest).length > 0,
+      tool_choice: Boolean(claudeRequest?.tool_choice),
+    };
+    return (Object.keys(held) as (keyof ControlPointers)[]).filter(
+      (name) => held[name] && pointers[name] === undefined
+    );
+  }
+
+  /**
    * Forward the two sampling controls Claude Code sends that every
    * OpenAI-shaped builder in this tree used to drop: `stop_sequences` → `stop`,
    * and `top_p`.
@@ -347,8 +384,7 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
    * OpenAI-shaped half only.
    *
    * Both are OPTIONAL parameters sent speculatively:
-   * {@link recoverFromRejection} drops whichever one a strict relay rejects and
-   * the request is retried once.
+   * whichever one a strict relay rejects is dropped and the request is sent again.
    *
    * No cap is applied to the sequence count. OpenAI documents a limit of four,
    * but capping here would silently discard the fifth sequence — the failure
@@ -361,13 +397,8 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
   protected applyOpenAISamplingParams(payload: any, claudeRequest: any): void {
     if (!payload || !claudeRequest) return;
 
-    const sequences = claudeRequest.stop_sequences;
-    if (Array.isArray(sequences)) {
-      // An empty string is not a stop sequence anywhere, and strict relays 400
-      // on one. Dropping the empty entries keeps the real ones.
-      const usable = sequences.filter((s: unknown) => typeof s === "string" && s.length > 0);
-      if (usable.length > 0) payload.stop = usable;
-    }
+    const sequences = stopSequencesOf(claudeRequest);
+    if (sequences.length > 0) payload.stop = sequences;
 
     if (claudeRequest.top_p !== undefined && claudeRequest.top_p !== null) {
       payload.top_p = claudeRequest.top_p;

@@ -3,7 +3,7 @@
  * sends again. The request's one deadline covers that second call too, so Claude Code
  * gets the same named timeout as for a silent first call.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Context, Hono } from "hono";
 import { GrokModelDialect } from "../adapters/grok-model-dialect.js";
 import { FRAME_FLAG_END_OF_STREAM, FRAME_HEADER_BYTES } from "../providers/devin/proto-codec.js";
@@ -77,13 +77,20 @@ const outcomes = new Map<string, Outcome>();
 const servers: Array<{ stop(force: boolean): unknown }> = [];
 let restoreEnv: () => void;
 
-async function run(format: string, first: () => Response): Promise<Outcome> {
+async function run(
+  format: string,
+  first: () => Response,
+  second?: () => Response
+): Promise<Outcome> {
   let calls = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
-    fetch: () => (++calls === 1 ? first() : new Promise<Response>(() => {})),
+    fetch: () => {
+      const answer = [first, second][calls++];
+      return answer ? answer() : new Promise<Response>(() => {});
+    },
   });
   servers.push(server);
   const transport = {
@@ -103,6 +110,7 @@ async function run(format: string, first: () => Response): Promise<Outcome> {
     max_tokens: 16,
     stream: true,
     output_config: { effort: "high" },
+    ...(second && { top_p: 0.4, stop_sequences: ["END"] }),
     messages: [{ role: "user", content: "hi" }],
   };
   const app = new Hono();
@@ -150,6 +158,23 @@ for (const site of Object.keys(SITES)) {
     expect(error.message).toMatch(/Silent Provider.*sent no answer within \d+ s\b/);
   });
 }
+
+describe("two refused parameters, one after the other", () => {
+  test("silence after the second resend ends in the named timeout", async () => {
+    const started = performance.now();
+    const outcome = await run(
+      "openai-sse",
+      () => refusal(400, "Unknown parameter: 'top_p'"),
+      () => refusal(400, "Unknown parameter: 'stop'")
+    );
+    expect(outcome.calls).toBe(3);
+    expect(outcome.status).toBe(504);
+    expect(outcome.shouldRetry).toBe("false");
+    expect(outcome.body).toContain("sent no answer within");
+    // One deadline for all three calls, not one for each.
+    expect(performance.now() - started).toBeLessThan(GIVE_UP_MS);
+  }, 15_000);
+});
 
 test("a call that starts after the deadline is not ended by it", () => {
   expect(deadlineClamp(recoveryClock().now() - 1).signal).toBeUndefined();

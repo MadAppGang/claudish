@@ -29,8 +29,10 @@ import type { StreamFormat } from "../providers/transport/types.js";
 import {
   type AdapterResult,
   BaseAPIFormat,
+  type ControlPointers,
   type EffortLevel,
   matchesModelFamily,
+  stopSequencesOf,
 } from "./base-api-format.js";
 
 /**
@@ -337,6 +339,21 @@ export class GeminiAPIFormat extends BaseAPIFormat {
 
   // ─── Payload Building ─────────────────────────────────────────────
 
+  /**
+   * The Antigravity CLI's recorded requests hold neither topP nor stopSequences,
+   * and a request sent there matches them field for field. That transport is the
+   * one that echoes server call ids.
+   */
+  override controlPointers(): ControlPointers {
+    return {
+      ...(!this.serverCallIds && {
+        top_p: "/generationConfig/topP",
+        stop_sequences: "/generationConfig/stopSequences",
+      }),
+      tool_choice: "/toolConfig",
+    };
+  }
+
   override buildPayload(claudeRequest: any, messages: any[], tools: any[]): any {
     const payload: any = {
       contents: messages,
@@ -345,6 +362,12 @@ export class GeminiAPIFormat extends BaseAPIFormat {
         maxOutputTokens: claudeRequest.max_tokens,
       },
     };
+    const { top_p: topP, stop_sequences: stop } = this.controlPointers();
+    const stopSequences = stopSequencesOf(claudeRequest);
+    if (topP && typeof claudeRequest.top_p === "number") {
+      payload.generationConfig.topP = claudeRequest.top_p;
+    }
+    if (stop && stopSequences.length > 0) payload.generationConfig.stopSequences = stopSequences;
 
     // System instruction
     if (claudeRequest.system) {

@@ -15,7 +15,7 @@ import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-conte
 import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-tools.js";
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
-import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
+import { type AdapterResult, BaseAPIFormat, type ControlPointers } from "./base-api-format.js";
 import { reasoningForCall, recordedFinalNotes, recordedItemsForCalls } from "./reasoning-cache.js";
 
 /**
@@ -91,6 +91,11 @@ export class CodexAPIFormat extends BaseAPIFormat {
     return { ...super.claudeContentPolicy(), thinking: "not-carried" };
   }
 
+  /** The Responses API has no field for stop sequences. */
+  override controlPointers(): ControlPointers {
+    return { top_p: "/top_p", tool_choice: "/tool_choice" };
+  }
+
   override buildPayload(claudeRequest: any, messages: any[], tools: any[]): any {
     const convertedMessages = this.convertMessagesToResponsesAPI(messages);
     const replayedReasoning = convertedMessages.filter((i: any) => i.type === "reasoning").length;
@@ -116,6 +121,7 @@ export class CodexAPIFormat extends BaseAPIFormat {
       stream: true,
       ...(this.codexExtras ? { store: false, include: ["reasoning.encrypted_content"] } : {}),
     };
+    if (typeof claudeRequest.top_p === "number") payload.top_p = claudeRequest.top_p;
 
     // Flattened (a block array joined with "\n\n", as the Chat Completions
     // converter does) and identity-filtered, as Gemini filters its system

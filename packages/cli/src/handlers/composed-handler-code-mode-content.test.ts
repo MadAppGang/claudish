@@ -19,6 +19,7 @@ import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
 import { itemEvents, nextInput, readCapture, sseBody } from "../test-helpers/responses-replay.js";
 import { ComposedHandler, type ComposedHandlerOptions } from "./composed-handler.js";
+import { _resetRefusedControlsForTest } from "./shared/refused-controls.js";
 
 const readData = (path: string) =>
   readFileSync(new URL(`../test-fixtures/${path}`, import.meta.url), "utf8");
@@ -47,7 +48,7 @@ type Message = { role: string; content: unknown };
 
 /** One conversation: each `send` is one request, answered by the next of `answers`. */
 function conversation(
-  answers: string[],
+  answers: (string | Response)[],
   options: Pick<ComposedHandlerOptions, "connection" | "catalogCachePath"> = {}
 ) {
   const sent: any[] = [];
@@ -58,6 +59,7 @@ function conversation(
     const answer = answers[sent.length];
     sent.push(JSON.parse(String(init?.body)));
     if (answer === undefined) throw new Error("no answer left for this request");
+    if (answer instanceof Response) return answer;
     return new Response(answer, { headers: { "content-type": "text/event-stream" } });
   }) as typeof fetch;
   const token = `tok_${crypto.randomUUID().replaceAll("-", "").slice(0, 22)}`;
@@ -606,4 +608,26 @@ describe("code mode: one PDF object as the content of a tool result", () => {
     );
     expect(block({ type: "row", n: 7 })).toBe('{"type":"row","n":7}');
   });
+});
+
+describe("code mode: a refused control and a refused lite shape in one turn", () => {
+  test("the classic body does not bring the refused control back", async () => {
+    _resetRefusedControlsForTest();
+    const refusal = (message: string) => Response.json({ error: { message } }, { status: 400 });
+    const { sent, send } = conversation([
+      refusal("Unsupported parameter: 'top_p'"),
+      refusal("reasoning.context is not supported"),
+      ANSWER_TURN,
+    ]);
+    try {
+      await send([{ role: "user", content: "GO" }], {
+        top_p: 0.4,
+        output_config: { effort: "high" },
+      });
+      expect(sent.map((body) => body.top_p)).toEqual([0.4, undefined, undefined]);
+      expect(sent.map((body) => body.tools !== undefined)).toEqual([false, false, true]);
+    } finally {
+      _resetRefusedControlsForTest();
+    }
+  }, 20_000);
 });

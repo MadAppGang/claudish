@@ -42,7 +42,12 @@ import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-conte
 import type { DevinMessage, DevinRequest, DevinTool } from "../providers/devin/devin-request.js";
 import { applyDevinToolDescriptions } from "../providers/devin/tool-descriptions.js";
 import type { StreamFormat } from "../providers/transport/types.js";
-import { type AdapterResult, BaseAPIFormat, type EffortLevel } from "./base-api-format.js";
+import {
+  type AdapterResult,
+  BaseAPIFormat,
+  type ControlPointers,
+  type EffortLevel,
+} from "./base-api-format.js";
 
 /**
  * The payload {@link DevinAPIFormat.buildPayload} produces.
@@ -134,6 +139,11 @@ export class DevinAPIFormat extends BaseAPIFormat {
 
   getName(): string {
     return "DevinAPIFormat";
+  }
+
+  /** The backend's request holds no sampling control and no tool choice. */
+  override controlPointers(): ControlPointers {
+    return {};
   }
 
   override getStreamFormat(): StreamFormat {

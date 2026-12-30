@@ -6,7 +6,7 @@
  * - Tools are declared as functions. A call holds its arguments as an object and
  *   has no id, so a result is a `tool` message that names the tool, and only the
  *   order says which of two calls of one tool it answers.
- * - The output limit and the temperature go into `options`. The wire has no
+ * - The output limit and the sampling controls go into `options`. The wire has no
  *   `tool_choice`.
  */
 
@@ -15,7 +15,12 @@ import {
   unacceptedInputNote,
 } from "../handlers/shared/format/claude-content.js";
 import type { StreamFormat } from "../providers/transport/types.js";
-import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
+import {
+  type AdapterResult,
+  BaseAPIFormat,
+  type ControlPointers,
+  stopSequencesOf,
+} from "./base-api-format.js";
 
 /** A block as text; one that is not text becomes a note, never its data. */
 function textOf(block: any): string {
@@ -83,17 +88,24 @@ export class OllamaAPIFormat extends BaseAPIFormat {
     return messages.filter((m) => m.role !== "assistant" || m.content !== "" || m.tool_calls);
   }
 
+  override controlPointers(): ControlPointers {
+    return { top_p: "/options/top_p", stop_sequences: "/options/stop" };
+  }
+
   /**
    * Build Ollama native format payload.
    */
   override buildPayload(claudeRequest: any, messages: any[], tools: any[]): any {
-    const options: Record<string, number> = {};
+    const options: Record<string, number | string[]> = {};
     if (typeof claudeRequest.max_tokens === "number") {
       options.num_predict = claudeRequest.max_tokens;
     }
     if (typeof claudeRequest.temperature === "number") {
       options.temperature = claudeRequest.temperature;
     }
+    if (typeof claudeRequest.top_p === "number") options.top_p = claudeRequest.top_p;
+    const stop = stopSequencesOf(claudeRequest);
+    if (stop.length > 0) options.stop = stop;
     return {
       model: this.modelId,
       messages,

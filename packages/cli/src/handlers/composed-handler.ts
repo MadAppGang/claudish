@@ -73,6 +73,12 @@ import {
   lookupModelAcceptsImages,
   lookupModelForProvider,
 } from "../adapters/model-catalog.js";
+import {
+  errorSentences,
+  namesOf,
+  namesToolChoice,
+  refusalOf,
+} from "../adapters/optional-param-rejection.js";
 import type { QuotaAdapter } from "../auth/quota/adapter.js";
 import { resolveQuotaAdapter } from "../auth/quota/registry.js";
 import { PLAN_POLL_INTERVAL_MS } from "../auth/quota/types.js";
@@ -120,11 +126,15 @@ import {
   type WireMode,
   type WireSpeed,
   applyWireSpeed,
+  borrowedFieldsNamed,
+  deletePointer,
   mergeWireHeaders,
+  readPointer,
   recoverBorrowedWireFields,
   shapeRequestFromWire,
   wireChoicesFromClaudeRequest,
   wireSpeedOffered,
+  withoutPointers,
 } from "../providers/wire-request.js";
 import { recoveryClock } from "../recovery/clock.js";
 import {
@@ -217,6 +227,7 @@ import {
   recoveryHoldHeaders,
   requestDeadlineHeaders,
 } from "./shared/recovery-marker.js";
+import { refusedControls, rememberRefusedControl } from "./shared/refused-controls.js";
 import {
   CREDENTIAL_DECIDED_PROVIDERS,
   type RequestBilling,
@@ -744,6 +755,36 @@ export class ComposedHandler implements ModelHandler {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Which connection a refused control is remembered for: the catalog's route
+   * binding, the wire id and the API, because one route can be tried on several
+   * APIs. A custom endpoint, a local server and a dynamic subscription have no
+   * route binding, so their provider name and address stand for it. The address
+   * is never logged: a custom endpoint's can hold a credential.
+   */
+  private refusedControlsKey(): string {
+    const { connection } = this.options;
+    const api =
+      connection?.wire.status === "known" ? connection.wire.api : this.resolveStreamFormat();
+    if (connection && connection.generationId !== "declared") {
+      const { routeId, routeProfileId } = connection.route;
+      return JSON.stringify([routeId, routeProfileId, connection.externalModelId, api]);
+    }
+    const address = this.provider.getEndpoint(this.targetModel);
+    return JSON.stringify([this.provider.name, address, this.bareModelName, api]);
+  }
+
+  /** Remove the controls at `pointers` that this connection has refused before. */
+  private leaveOutRefusedControls(payload: any, pointers: string[]): void {
+    const held = pointers.filter((path) => readPointer(payload, path) !== undefined);
+    if (held.length === 0) return;
+    const known = refusedControls(this.refusedControlsKey());
+    const leftOut = held.filter((path) => known.includes(path));
+    if (leftOut.length === 0) return;
+    for (const path of leftOut) deletePointer(payload, path);
+    log(`[ComposedHandler] controls refused earlier by this connection: ${leftOut.join(", ")}`);
   }
 
   /** Get the active adapter name for stats reporting. */
@@ -1723,7 +1764,7 @@ export class ComposedHandler implements ModelHandler {
       replacementBinding: undefined as AuthBinding | undefined,
       exclude: [] as AccountRef[],
       selectionContext: undefined as AccountSelectionContext | undefined,
-      parameterSpent: false,
+      adapterRepairSpent: false,
       forcedSignSpent: false,
       reSigned: false,
       overload: { attempts: 0 },
@@ -2019,6 +2060,10 @@ export class ComposedHandler implements ModelHandler {
 
     // 4. Build request payload
     let requestPayload = adapter.buildPayload(claudeRequest, messages, tools);
+    const unsentControls = adapter.unsentControls(claudeRequest);
+    if (unsentControls.length > 0) {
+      log(`[ComposedHandler] controls this wire does not take: ${unsentControls.join(", ")}`);
+    }
 
     // Merge provider-specific extra fields
     const extraFields = await this.provider.getExtraPayloadFields?.();
@@ -2145,6 +2190,14 @@ export class ComposedHandler implements ModelHandler {
         cachePath: this.options.catalogCachePath,
       });
     }
+
+    // 5x. The sampling controls this connection refused in an earlier request are
+    // left out. Before --model-params, so a field the user names there is sent.
+    const { top_p: topPAt, stop_sequences: stopAt } = adapter.controlPointers();
+    const optionalControls = [topPAt, stopAt].filter((path) => path !== undefined);
+    this.leaveOutRefusedControls(requestPayload, optionalControls);
+    /** Every field a 4xx made this request drop. */
+    const droppedFields: string[] = [];
 
     // 5a. --model-params: the user's last word on the payload.
     if (this.options.modelParams) {
@@ -3065,47 +3118,37 @@ export class ComposedHandler implements ModelHandler {
         }
 
         if (!response.ok) {
-          // 4xx caused by an OPTIONAL parameter the model dialect added
-          // speculatively: let the dialect rewrite the payload and retry ONCE.
+          // A 4xx about an OPTIONAL field: drop it and send the request again.
           //
-          // This is what lets a dialect send a capability parameter optimistically
-          // instead of withholding it from every model it cannot prove supports it.
-          // Withholding fails silently — the user's setting vanishes and the only
-          // symptom is different model behaviour — whereas sending fails here,
-          // loudly, and is repaired in one round-trip that is then remembered.
-          // Motivating case: grok-4.6 accepts `reasoning_effort` but postdated the
-          // allowlist, so it silently ran at the provider's default (near-`high`)
-          // tier and blew a 900s team deadline.
+          // Optional fields are sent without knowing that the upstream takes them.
+          // Withholding them fails silently: the user's setting vanishes and the only
+          // symptom is different model behaviour. Sending them fails here, loudly.
           //
-          // Bounded to a single attempt on purpose: the dialect records the verdict,
-          // so a second failure means the error was never about that parameter.
+          // The order: a code-mode lite request goes classic; every optional field the
+          // error names, sampling controls and borrowed fields together; a borrowed
+          // field by its parent, or all of them for an error that names none; the
+          // adapters' own repair. An error about the tool choice drops no field: the
+          // caller asked for that choice, and the client gets the refusal.
           //
-          // BOTH ADAPTERS ARE ASKED, in Layer order. This used to call
-          // `this.modelAdapter` alone, which silently excluded every model that
-          // resolves to `DefaultAPIFormat`: `resolveModelDialect` returns it for any
-          // model no dialect recognises, and the constructor above deliberately
-          // leaves `modelAdapter` unset for exactly that value. So an unrecognized
-          // model on a custom OpenAI-compatible endpoint — a brand-new
-          // `vendor/new-model`, which is the population most likely to meet a strict
-          // relay — reached a 400 `Unknown parameter: 'stop'` with no recovery at
-          // all, even though `BaseAPIFormat.recoverFromRejection` is written to
-          // repair precisely that. The Layer 1 converter is also the adapter that
-          // BUILT the payload (`getAdapter()` is `explicitAdapter || resolvedDialect`),
-          // so it is the one that added the optional parameter in the first place.
+          // The answer to the resend comes back to this block, so a host that refuses
+          // two fields one at a time costs two resends. That ends: each resend holds
+          // at least one field less, and the lite shape and the adapters' repair,
+          // which can replace a value instead, happen once per request.
           //
-          // Deduped by identity, first non-null wins. Every implementation is
-          // stateless with respect to the payload — it returns a NEW object and
-          // mutates nothing — so asking a second one after the first declines costs
-          // nothing and cannot corrupt the retry.
-          if (!state.parameterSpent && response.status >= 400 && response.status < 500) {
-            const candidates = [this.modelAdapter, this.getAdapter()].filter(
-              (a, i, all): a is BaseModelAdapter =>
-                !!a?.recoverFromRejection && all.indexOf(a) === i
-            );
-            const errorText =
-              candidates.length > 0 || wireBorrowed.length > 0 || codeModeShape === "lite"
-                ? await response.clone().text()
-                : "";
+          // A sampling control refused as a FIELD is remembered for this connection
+          // and left out of its next requests (`leaveOutRefusedControls`). A refused
+          // value is dropped from this request only, because the next request can hold
+          // another value. A borrowed field is not remembered: it costs one resend per
+          // request, until the catalog publishes the connection's own field. The Grok
+          // dialect keeps its own memory of `reasoning_effort`, per model.
+          //
+          // BOTH ADAPTERS ARE ASKED for their own repair, in Layer order: `modelAdapter`
+          // is unset for a model no dialect recognises, and the converter that built
+          // the payload (`getAdapter()`) is then the only one that knows it. Deduped by
+          // identity, first non-null wins. Each returns a NEW object and mutates
+          // nothing, so asking the second after the first declines costs nothing.
+          if (response.status >= 400 && response.status < 500) {
+            const errorText = await response.clone().text();
             let recovery: { payload: any; note: string } | null = null;
             // A code-mode LITE request the backend rejects for the lite header or
             // `reasoning.context` (the raw upstream status, before the terminal
@@ -3130,23 +3173,70 @@ export class ComposedHandler implements ModelHandler {
               if (this.options.modelParams) {
                 deepMergeParams(classic.payload, this.options.modelParams);
               }
+              // Built from the payload before any refusal: what an earlier round
+              // dropped stays dropped.
+              for (const path of droppedFields) deletePointer(classic.payload, path);
               recovery = { payload: classic.payload, note: "lite request rejected; classic shape" };
             }
-            // Fields this connection's wire does not publish (borrowed from the
-            // owner's connection, or a non-explicit Codex `service_tier` from 5s)
-            // are the first suspects: tried in turn, dropped on the 400 that names
-            // them. Only those fields — never one the wire published.
-            if (!recovery) {
-              recovery = recoverBorrowedWireFields(requestPayload, wireBorrowed, errorText);
-              if (recovery) wireBorrowed = [];
+            const aboutToolChoice = namesToolChoice(errorText);
+            if (!recovery && !aboutToolChoice) {
+              wireBorrowed = wireBorrowed.filter(
+                (path) => readPointer(requestPayload, path) !== undefined
+              );
+              const refused = optionalControls
+                .filter((path) => readPointer(requestPayload, path) !== undefined)
+                .map((path) => ({
+                  path,
+                  refusal: refusalOf(errorText, path.slice(path.lastIndexOf("/") + 1)),
+                }))
+                .filter(({ refusal }) => refusal !== undefined);
+              for (const { path, refusal } of refused) {
+                if (refusal === "field") rememberRefusedControl(this.refusedControlsKey(), path);
+              }
+              const sentences = errorSentences(errorText);
+              const named = [
+                ...borrowedFieldsNamed(wireBorrowed, sentences),
+                ...refused.map(({ path }) => path),
+              ];
+              // An error that repeats a field this request has already dropped is not
+              // about the borrowed fields that are left.
+              const droppedNames = droppedFields.flatMap((path) =>
+                namesOf(path.slice(path.lastIndexOf("/") + 1)).map((name) => `/${name}`)
+              );
+              const repeated = borrowedFieldsNamed(droppedNames, sentences).length > 0;
+              recovery =
+                named.length > 0
+                  ? {
+                      payload: withoutPointers(requestPayload, named),
+                      note: `dropped ${named.join(", ")} (refused by the provider)`,
+                    }
+                  : repeated
+                    ? null
+                    : recoverBorrowedWireFields(requestPayload, wireBorrowed, sentences);
+              if (recovery) {
+                const { payload: next } = recovery;
+                const gone = [...wireBorrowed, ...optionalControls].filter(
+                  (path) =>
+                    readPointer(requestPayload, path) !== undefined &&
+                    readPointer(next, path) === undefined
+                );
+                droppedFields.push(...gone);
+                wireBorrowed = wireBorrowed.filter((path) => !gone.includes(path));
+              }
             }
-            for (const candidate of recovery ? [] : candidates) {
-              recovery = candidate.recoverFromRejection(requestPayload, errorText);
-              if (recovery) break;
+            if (!recovery && !aboutToolChoice && !state.adapterRepairSpent) {
+              const candidates = [this.modelAdapter, this.getAdapter()].filter(
+                (a, i, all): a is BaseModelAdapter =>
+                  !!a?.recoverFromRejection && all.indexOf(a) === i
+              );
+              for (const candidate of candidates) {
+                recovery = candidate.recoverFromRejection(requestPayload, errorText);
+                if (recovery) break;
+              }
+              state.adapterRepairSpent = recovery !== null;
             }
             if (recovery) {
               log(`[${this.provider.displayName}] Parameter rejected — retrying: ${recovery.note}`);
-              state.parameterSpent = true;
               state.payloadVersion++;
               requestPayload = recovery.payload;
               // Re-serialize: a transport that owns its own encoding (Devin) must
@@ -3203,35 +3293,19 @@ export class ComposedHandler implements ModelHandler {
                 if (outcome.kind === "respond") return outcome.response;
                 retryResp = outcome.value;
               }
-              if (retryResp.ok || (await pooledHttpQuota(retryResp))) {
-                // A pooled quota response is newer evidence than the parameter complaint.
-                await response.body?.cancel();
-                response = retryResp;
-                continue;
-              }
-              if (isCredentialRejection(retryResp.status, await retryResp.clone().text())) {
-                // The re-fetch's credential was REJECTED (401/403 that is not a
-                // model, quota or region answer). That is the newer, decisive fact:
-                // the parameter is fixed and the login is what is wrong now. It
-                // replaces the original 400 and takes the normal error path, so a
-                // 401 still gets the forced refresh, and a subscription's rejection
-                // answers the terminal 400 with the verdict and the
-                // `claudish login …` line (D10). Reporting the parameter 400
-                // instead dropped both, and a metered key could not advance.
+              // The resend's answer is the newer fact, whatever it is: an answer, a
+              // refusal of another field, a spent account, or a rejected login, which
+              // must reach the 401 path below and not be hidden behind the parameter
+              // complaint. It takes the first answer's place and goes through the same
+              // checks, so the client gets the last provider error.
+              if (!retryResp.ok) {
                 log(
-                  `[${this.provider.displayName}] Retry after ${recovery.note} was rejected ` +
-                    `(HTTP ${retryResp.status}); reporting the credential rejection`
+                  `[${this.provider.displayName}] Resend after ${recovery.note}: HTTP ${retryResp.status}`
                 );
-                await response.body?.cancel();
-                response = retryResp;
-                continue;
               }
-              // Other providers retain the original parameter complaint.
-              log(
-                `[${this.provider.displayName}] Retry after ${recovery.note} still failed ` +
-                  `(HTTP ${retryResp.status})`
-              );
-              await retryResp.body?.cancel();
+              await response.body?.cancel();
+              response = retryResp;
+              continue;
             }
           }
         }

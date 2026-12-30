@@ -535,6 +535,31 @@ export function shapeRequestFromWire(
   return result;
 }
 
+/** A field is named only as a whole identifier: `max_tokens`, never `x` inside "exceeded". */
+const namesField = (text: string, field: string): boolean =>
+  new RegExp(
+    `(^|[^A-Za-z0-9_])${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Za-z0-9_])`
+  ).test(text);
+
+/**
+ * The borrowed fields `text` names by their own name, the pointer's last
+ * segment. An error that quotes a path names the parents of every borrowed
+ * field under it, and only the last segment says which one was refused.
+ */
+export function borrowedFieldsNamed(borrowed: string[], text: string): string[] {
+  return borrowed.filter((path) => namesField(text, pointerTokens(path).at(-1) ?? ""));
+}
+
+/** A copy of `payload` without the fields at `paths`. */
+export function withoutPointers(
+  payload: Record<string, unknown>,
+  paths: string[]
+): Record<string, unknown> {
+  const next = structuredClone(payload);
+  for (const path of paths) deletePointer(next, path);
+  return next;
+}
+
 /**
  * The resend for a 4xx when the request carried fields this connection's
  * catalog wire does not publish — borrowed from the owner's connection, or a
@@ -543,6 +568,8 @@ export function shapeRequestFromWire(
  * pointer's last segment, e.g. `reasoning_effort`, `max_completion_tokens`),
  * or without all of them when a 400 rejects a parameter without naming which.
  * `null` when nothing was borrowed or the error is not about a parameter.
+ * `errorText` is the error's sentences, not its JSON: `type` is a key in almost
+ * every error body and also the last segment of `/thinking/type`.
  * Returns a new payload; the original is not mutated.
  */
 export function recoverBorrowedWireFields(
@@ -551,28 +578,22 @@ export function recoverBorrowedWireFields(
   errorText: string
 ): { payload: Record<string, unknown>; note: string } | null {
   if (borrowed.length === 0 || !errorText) return null;
-  // A field is named only as a whole identifier: `max_tokens` in "Unknown
-  // parameter: 'max_tokens'", never `x` inside "exceeded".
-  const names = (token: string) =>
-    new RegExp(
-      `(^|[^A-Za-z0-9_])${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Za-z0-9_])`
-    ).test(errorText);
-  // The field's own name decides first: an error that quotes a path names the
-  // parents of every borrowed field under it, and only the leaf says which one
-  // was refused.
-  const byLeaf = borrowed.filter((path) => names(pointerTokens(path).at(-1) ?? ""));
+  // The field's own name decides first, its parents only when no field is named.
+  const byLeaf = borrowedFieldsNamed(borrowed, errorText);
   const named =
-    byLeaf.length > 0 ? byLeaf : borrowed.filter((path) => pointerTokens(path).some(names));
+    byLeaf.length > 0
+      ? byLeaf
+      : borrowed.filter((path) =>
+          pointerTokens(path).some((token) => namesField(errorText, token))
+        );
   const generic =
     /unknown|unrecognized|unsupported|not supported|not allowed|not permitted|extra (inputs|fields)|invalid (param|field|argument)/i.test(
       errorText
     );
   const drop = named.length > 0 ? named : generic ? borrowed : [];
   if (drop.length === 0) return null;
-  const next = structuredClone(payload);
-  for (const path of drop) deletePointer(next, path);
   return {
-    payload: next,
+    payload: withoutPointers(payload, drop),
     note: `dropped ${drop.join(", ")} (not published by this connection's catalog wire)`,
   };
 }

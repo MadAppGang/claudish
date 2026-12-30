@@ -652,8 +652,8 @@ through the wire handler, and with no catalog it is refused.
   result's id. A result with no call is user text, `[Tool Result]: …`.
 - `content` is always a string. A result's text items are joined with a line break. The converter writes
   an image or a document it is given directly as the note of that type, never as JSON.
-- `max_tokens` goes out as `options.num_predict` and `temperature` as `options.temperature`. A request
-  without them sends neither.
+- `max_tokens` goes out as `options.num_predict`, and `temperature`, `top_p` and the stop sequences as
+  `options.temperature`, `options.top_p` and `options.stop`. A request without them sends none.
 - The API documents no `tool_choice`, so a forced call is not sent.
 
 Measured on the cloud host on 2026-12-30: one request to `https://ollama.com/api/chat` with
@@ -678,6 +678,28 @@ it keeps, idempotency, what is never touched, the inputs of both review rounds) 
 `composed-handler-identity.test.ts` (the wire body for a gateway and for `antigravity`, which
 fail without step 2a; a real Claude model, a control that must stay unchanged; both outcomes on
 the real Gemini and Responses adapters).
+
+**Controls per wire.** `BaseAPIFormat.controlPointers()` says where a wire holds each control. The
+handler uses the same table to recover a refused control and to log an unsent one.
+
+| Wire | `top_p` | `stop_sequences` | `tool_choice` |
+|---|---|---|---|
+| Chat Completions, local included | `top_p` | `stop` | `tool_choice` |
+| Responses | `top_p` | no field | `tool_choice` |
+| Anthropic-shaped | `top_p` | `stop_sequences` | `tool_choice` |
+| Gemini | `generationConfig.topP` | `generationConfig.stopSequences` | `toolConfig` |
+| `ag@` | withheld | withheld | `toolConfig` |
+| Ollama Cloud | `options.top_p` | `options.stop` | no field |
+| Devin | no field | no field | no field |
+
+`ag@` gets neither sampling control because the Antigravity CLI's recorded requests hold neither.
+`GeminiAPIFormat` withholds them: the envelope removes only `temperature`, so a field added before it
+would go through. An empty string is not a stop sequence: Chat Completions (local included), Gemini
+and Ollama Cloud leave it out. The Anthropic-shaped wire sends the list as it came.
+
+A control the request holds and the wire has no place for is named in one debug-log line, never with
+its value: `controls this wire does not take: top_p, stop_sequences`. A refused control:
+`wire.md` § Refused fields.
 
 ## Antigravity refuses two passages of Claude Code's system prompt (`format/provider-refused-text.ts`)
 
