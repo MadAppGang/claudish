@@ -642,7 +642,12 @@ Located in `handlers/shared/stream-parsers/`:
   already holds them is not counted twice. On `g@gemini-3.8-flash` the answer count also leaves
   them out (2026-11-17: one answer logged 2 output tokens before the change and 7,581 after).
   Not measured on Vertex
-- `ollama-jsonl.ts` — Ollama JSONL → Claude SSE
+- `ollama-jsonl.ts` — Ollama JSONL → Claude SSE. `message.thinking`, `message.content` and
+  `message.tool_calls` become thinking, text and `tool_use` blocks, read from every chunk, the
+  `done` chunk included. The parser makes each call's id. It does not depend on the request's shape:
+  a custom endpoint may pair it with an OpenAI- or Anthropic-shaped request, and it has no tool-name
+  decoder, so names are never shortened for it. A broken stream ends by the table in "How a broken
+  stream ends" below
 - `openai-responses-sse.ts` — OpenAI Responses API → Claude SSE (Codex). The module entry point
   only; the work is under `responses/`: `claude-sse-sink.ts` (the one writer of Claude SSE for a
   downstream message), `responses-leg.ts` (one upstream body → a `LegOutcome`), `responses-turn.ts`
@@ -998,6 +1003,14 @@ What counts as the provider's own ending, per wire:
   one) is an `api_error` that names it. The error and reason frames in the tests are written to
   Google's documented shape; the repository has no capture of one. Gemini sends a call whole, so every
   call that arrived is complete.
+- **Ollama** (`ollama-jsonl.ts`): only a chunk with `done: true`. `done_reason: "length"` is
+  `max_tokens`; any other reason, or none, is `tool_use` when a call was sent and `end_turn`
+  otherwise. An `{"error": …}` line is the provider's error: a plain string is an `api_error`, an
+  object keeps its type through the allow-list. A call is whole on its line, so every call that was
+  sent is complete and closed, and a call on a line that was cut is never sent. A call with no name,
+  or with arguments that are not an object, is skipped. A line that is not a JSON object is skipped,
+  and the log has its length only. The documentation does not say how an error arrives in the stream;
+  the error lines in the tests are not captures.
 
 With a retryable error no open block is closed first. After finished text an interactive session stops
 instead of asking again, and after finished thinking it asks only 3 times.

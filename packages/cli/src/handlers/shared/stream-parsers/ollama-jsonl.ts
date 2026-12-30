@@ -2,9 +2,12 @@
  * Ollama JSONL → Claude SSE stream parser.
  *
  * Ollama sends line-by-line JSON (NOT SSE):
+ *   {"message": {"thinking": "hm"}, "done": false}
  *   {"message": {"content": "hello"}, "done": false}
- *   {"message": {"content": " world"}, "done": false}
- *   {"done": true, "prompt_eval_count": N, "eval_count": M}
+ *   {"message": {"tool_calls": [{"function": {"name": "f", "arguments": {}}}]}, "done": false}
+ *   {"done": true, "done_reason": "stop", "prompt_eval_count": N, "eval_count": M}
+ *
+ * A call is whole on its line, so a call whose line was cut is never sent on.
  *
  * Converts to Claude SSE (message_start, content_block_start/delta/stop, message_stop).
  */
@@ -12,12 +15,28 @@
 import type { Context } from "hono";
 import { log } from "../../../logger.js";
 import { redactForClient } from "../../../redact.js";
+import { brokenEnding, streamErrorType } from "./broken-ending.js";
 import { messageStartUsage } from "./message-start-usage.js";
+import { describeInStreamError } from "./openai-sse.js";
 import {
   type ParserSource,
   type UpstreamReaderSlot,
   cancelEndsUpstreamWork,
 } from "./upstream-cancel.js";
+
+const CUT_MESSAGE = "The provider closed the stream before it finished its answer.";
+
+const isObject = (value: unknown): value is Record<string, any> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parseLine(line: string): Record<string, any> | null {
+  try {
+    const chunk = JSON.parse(line);
+    if (isObject(chunk)) return chunk;
+  } catch {}
+  log(`[OllamaJSONL] Skipped a line that is not a JSON object (${line.length} characters)`);
+  return null;
+}
 
 export function createOllamaJsonlStream(
   _c: Context,
@@ -25,6 +44,14 @@ export function createOllamaJsonlStream(
   opts: {
     modelName: string;
     onTokenUpdate?: (input: number, output: number) => void;
+    /** Called once per `tool_use` block, for the token tracker's tool count. */
+    onToolCallObserved?: (name: string) => void;
+    /**
+     * The stream broke before the provider finished it: the error type, or
+     * `stream_cut` when it only stopped, and the message. Called before
+     * `onTokenUpdate`, which completes the turn's record.
+     */
+    onApiError?: (code: string, message: string) => void;
     /** Last request's context size — seeds message_start.usage (see message-start-usage.ts) */
     priorInputTokens?: number;
   }
@@ -46,7 +73,12 @@ export function createOllamaJsonlStream(
       };
 
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      let textStarted = false;
+      let openBlock: { kind: "text" | "thinking"; index: number } | null = null;
+      let nextIndex = 0;
+      let visibleText = false;
+      let toolCallCount = 0;
+      /** `done_reason` was `length`: the turn was cut off, not completed. */
+      let truncated = false;
       let promptTokens = 0;
       let completionTokens = 0;
       let lastActivity = Date.now();
@@ -95,7 +127,60 @@ export function createOllamaJsonlStream(
         }
       };
 
-      const finalize = (reason: string, err?: string) => {
+      const closeBlock = () => {
+        if (!openBlock) return;
+        send("content_block_stop", { type: "content_block_stop", index: openBlock.index });
+        openBlock = null;
+      };
+
+      const append = (kind: "text" | "thinking", content: string) => {
+        if (openBlock?.kind !== kind) {
+          closeBlock();
+          openBlock = { kind, index: nextIndex++ };
+          send("content_block_start", {
+            type: "content_block_start",
+            index: openBlock.index,
+            content_block: { type: kind, [kind]: "" },
+          });
+        }
+        if (kind === "text") visibleText = true;
+        send("content_block_delta", {
+          type: "content_block_delta",
+          index: openBlock.index,
+          delta: { type: `${kind}_delta`, [kind]: content },
+        });
+      };
+
+      const sendToolCall = (call: any) => {
+        const name = call?.function?.name;
+        const args = call?.function?.arguments ?? {};
+        if (!name || !isObject(args)) {
+          log("[OllamaJSONL] Skipped a tool call with no name or with unreadable arguments");
+          return;
+        }
+        closeBlock();
+        const index = nextIndex++;
+        // The wire gives a call no id that is unique in the conversation.
+        const id = `toolu_${Date.now()}_${Math.random().toString(36).slice(2)}_${toolCallCount++}`;
+        opts.onToolCallObserved?.(name);
+        send("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: { type: "tool_use", id, name },
+        });
+        send("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(args) },
+        });
+        send("content_block_stop", { type: "content_block_stop", index });
+      };
+
+      /**
+       * `reason` is "done" only when the provider said that the answer is finished.
+       * `error` is the provider's error; a cut stream has none.
+       */
+      const finalize = (reason: "done" | "broken", err = "", error?: unknown) => {
         if (finalized) {
           teardown();
           return;
@@ -117,20 +202,35 @@ export function createOllamaJsonlStream(
           return;
         }
 
+        const errorType = error ? streamErrorType(error) : null;
+        const ending =
+          reason === "broken"
+            ? brokenEnding({ errorType, completeToolCall: toolCallCount > 0, visibleText })
+            : null;
+
         try {
-          if (textStarted) {
+          // Claude Code retries an error only while no block is finished.
+          if (ending !== "retryable-error") closeBlock();
+          // It shows a terminal error only after a finished block.
+          if (ending === "terminal-error" && nextIndex === 0) {
+            send("content_block_start", {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "" },
+            });
             send("content_block_stop", { type: "content_block_stop", index: 0 });
           }
 
-          if (reason === "error") {
-            send("error", {
-              type: "error",
-              error: { type: "api_error", message: err === undefined ? err : redactForClient(err) },
-            });
+          if (ending === "terminal-error" || ending === "retryable-error") {
+            const type =
+              ending === "terminal-error" ? "invalid_request_error" : (errorType ?? "api_error");
+            send("error", { type: "error", error: { type, message: redactForClient(err) } });
           } else {
+            const stopReason =
+              ending ?? (truncated ? "max_tokens" : toolCallCount > 0 ? "tool_use" : "end_turn");
             send("message_delta", {
               type: "message_delta",
-              delta: { stop_reason: "end_turn", stop_sequence: null },
+              delta: { stop_reason: stopReason, stop_sequence: null },
               // Ollama reports the FULL context each turn in prompt_eval_count;
               // forwarding it lets Claude Code arm auto-compaction instead of
               // holding message_start's estimate. See message-start-usage.ts.
@@ -140,6 +240,15 @@ export function createOllamaJsonlStream(
               },
             });
             send("message_stop", { type: "message_stop" });
+          }
+
+          if (ending) {
+            log(`[OllamaJSONL] Stream error (${errorType ?? "stream_cut"}), ending ${ending}`);
+            try {
+              opts.onApiError?.(errorType ?? "stream_cut", err);
+            } catch (e) {
+              log(`[OllamaJSONL] onApiError threw: ${e}`);
+            }
           }
 
           if (opts.onTokenUpdate) {
@@ -155,58 +264,45 @@ export function createOllamaJsonlStream(
         upstream.reader = reader;
         let buffer = "";
 
-        while (true) {
+        let bodyEnded = false;
+        while (!bodyEnded) {
           const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
+          bodyEnded = done;
+          buffer += decoder.decode(value, { stream: !done });
           const lines = buffer.split("\n");
           buffer = lines.pop() || "";
+          // The last line may have no line break.
+          if (done) lines.push(buffer);
 
           for (const line of lines) {
-            if (!line.trim()) continue;
+            const chunk = line.trim() ? parseLine(line) : null;
+            if (!chunk) continue;
 
-            try {
-              const chunk = JSON.parse(line);
+            if (chunk.error) {
+              finalize("broken", describeInStreamError(chunk), chunk.error);
+              return;
+            }
 
-              if (chunk.done) {
-                if (chunk.prompt_eval_count) promptTokens = chunk.prompt_eval_count;
-                if (chunk.eval_count) completionTokens = chunk.eval_count;
-                log(`[OllamaJSONL] Done: prompt=${promptTokens}, completion=${completionTokens}`);
-                finalize("done");
-                return;
-              }
+            const { thinking, content, tool_calls: toolCalls } = chunk.message ?? {};
+            if (thinking || content || toolCalls) lastActivity = Date.now();
+            if (thinking) append("thinking", thinking);
+            if (content) append("text", content);
+            for (const call of Array.isArray(toolCalls) ? toolCalls : []) sendToolCall(call);
 
-              const content = chunk.message?.content || "";
-              if (content) {
-                lastActivity = Date.now();
-
-                if (!textStarted) {
-                  send("content_block_start", {
-                    type: "content_block_start",
-                    index: 0,
-                    content_block: { type: "text", text: "" },
-                  });
-                  textStarted = true;
-                }
-
-                send("content_block_delta", {
-                  type: "content_block_delta",
-                  index: 0,
-                  delta: { type: "text_delta", text: content },
-                });
-              }
-            } catch {
-              log(`[OllamaJSONL] Parse error: ${line.slice(0, 100)}`);
+            if (chunk.done) {
+              if (chunk.prompt_eval_count) promptTokens = chunk.prompt_eval_count;
+              if (chunk.eval_count) completionTokens = chunk.eval_count;
+              truncated = chunk.done_reason === "length";
+              log(`[OllamaJSONL] Done: prompt=${promptTokens}, completion=${completionTokens}`);
+              finalize("done");
+              return;
             }
           }
         }
 
-        // Stream ended without done=true
-        finalize("done");
+        finalize("broken", CUT_MESSAGE);
       } catch (error) {
-        if (!cancelled) log(`[OllamaJSONL] Stream error: ${error}`);
-        finalize("error", String(error));
+        finalize("broken", `The provider's stream broke before it finished its answer: ${error}`);
       }
     },
     // Downstream went away: cancelEndsUpstreamWork cancels the upstream reader

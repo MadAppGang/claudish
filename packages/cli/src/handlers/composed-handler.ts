@@ -4730,6 +4730,8 @@ export class ComposedHandler implements ModelHandler {
         return createOllamaJsonlStream(c, response, {
           modelName: this.bareModelName,
           onTokenUpdate,
+          onToolCallObserved: observeToolCall,
+          onApiError,
           priorInputTokens,
         });
 
