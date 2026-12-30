@@ -413,8 +413,12 @@ came, and `AnthropicAPIFormat` does not strip it. The converter answers this wit
 `expandsToolReferences()`: by provider name, never by model name, so another provider that serves
 a Claude model on the same message shape still gets the sentence. `vertex` is passed only for the
 `anthropic` publisher, and no custom endpoint can take either name. Both places must agree: with
-only one of them the pointer is still lost. The body is proven offline; that the two services
-expand the pointer in a request from claudish is not measured.
+only one of them the pointer is still lost.
+
+Measured on the Claude API (30 December 2026, one request through `claudish serve` to
+`claude-haiku-5-5`): with `WebFetch` sent as `defer_loading` and named only by the pointer, the
+answer was 200 and listed the two invented property names of its schema. Claude on Vertex is
+proven by the request body alone; no request was sent there.
 
 A pointer to a tool the request does not declare still becomes the `Not loaded` sentence, because
 Anthropic answers 400 to an undeclared pointer. Anthropic documents a result that holds pointers
