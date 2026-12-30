@@ -160,7 +160,12 @@ describe("anthropicMessageToChatCompletion", () => {
       },
     });
     expect(cc.choices[0].finish_reason).toBe("length");
-    expect(cc.usage).toEqual({ prompt_tokens: 323, completion_tokens: 100, total_tokens: 423 });
+    expect(cc.usage).toEqual({
+      prompt_tokens: 323,
+      completion_tokens: 100,
+      total_tokens: 423,
+      prompt_tokens_details: { cached_tokens: 323 },
+    });
   });
 
   test("an uncached remainder and its cache counters add back to the whole prompt (#1578 C)", () => {
@@ -177,7 +182,12 @@ describe("anthropicMessageToChatCompletion", () => {
         output_tokens: 237,
       },
     });
-    expect(mix.usage).toEqual({ prompt_tokens: 46445, completion_tokens: 237, total_tokens: 46682 });
+    expect(mix.usage).toEqual({
+      prompt_tokens: 46445,
+      completion_tokens: 237,
+      total_tokens: 46682,
+      prompt_tokens_details: { cached_tokens: 45729 },
+    });
     // The native lane's shape: a turn that also WROTE to the cache.
     const creating = anthropicMessageToChatCompletion({
       id: "m",
@@ -185,7 +195,26 @@ describe("anthropicMessageToChatCompletion", () => {
       content: [],
       usage: { input_tokens: 3, cache_creation_input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 5 },
     });
-    expect(creating.usage).toEqual({ prompt_tokens: 3003, completion_tokens: 5, total_tokens: 3008 });
+    expect(creating.usage).toEqual({
+      prompt_tokens: 3003,
+      completion_tokens: 5,
+      total_tokens: 3008,
+      // The 1000 tokens WRITTEN to the cache were not read from it.
+      prompt_tokens_details: { cached_tokens: 2000 },
+    });
+  });
+
+  test("cached_tokens: a reported 0 is kept, an unreported counter stays absent", () => {
+    const of = (usage: any) =>
+      anthropicMessageToChatCompletion({ id: "m", model: "m", content: [], usage }).usage;
+    expect(
+      of({ input_tokens: 9, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 })
+        .prompt_tokens_details
+    ).toEqual({ cached_tokens: 0 });
+    expect(of({ input_tokens: 9, output_tokens: 1 })).not.toHaveProperty("prompt_tokens_details");
+    expect(of({ input_tokens: 9, cache_read_input_tokens: null, output_tokens: 1 })).not.toHaveProperty(
+      "prompt_tokens_details"
+    );
   });
 
   test("stream:false through the production collector: same prompt, same total (#1578 C)", async () => {
@@ -195,7 +224,12 @@ describe("anthropicMessageToChatCompletion", () => {
     expect(message.usage).toMatchObject({ input_tokens: 0, cache_read_input_tokens: 323 });
     const cc = anthropicMessageToChatCompletion(message, "k3.1-pro");
     expect(cc.choices[0].finish_reason).toBe("length");
-    expect(cc.usage).toEqual({ prompt_tokens: 323, completion_tokens: 100, total_tokens: 423 });
+    expect(cc.usage).toEqual({
+      prompt_tokens: 323,
+      completion_tokens: 100,
+      total_tokens: 423,
+      prompt_tokens_details: { cached_tokens: 323 },
+    });
   });
 });
 
@@ -249,7 +283,12 @@ describe("createOpenAIChatStreamFromAnthropic", () => {
     expect(out.done).toBe(true);
     const terminal = out.chunks[out.chunks.length - 1];
     expect(terminal.choices[0].finish_reason).toBe("length");
-    expect(terminal.usage).toEqual({ prompt_tokens: 323, completion_tokens: 100, total_tokens: 423 });
+    expect(terminal.usage).toEqual({
+      prompt_tokens: 323,
+      completion_tokens: 100,
+      total_tokens: 423,
+      prompt_tokens_details: { cached_tokens: 323 },
+    });
   });
 
   test("a message_delta carrying only output_tokens keeps the start frame's input counters (#1578 C)", async () => {
@@ -270,6 +309,7 @@ describe("createOpenAIChatStreamFromAnthropic", () => {
       prompt_tokens: 46445,
       completion_tokens: 237,
       total_tokens: 46682,
+      prompt_tokens_details: { cached_tokens: 45729 },
     });
   });
 

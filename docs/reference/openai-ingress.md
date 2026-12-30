@@ -369,7 +369,9 @@ env read, effort ladder).
 `cache_creation_input_tokens` and `cache_read_input_tokens`; `mapUsage` sums the three, on both
 translators. Copying `input_tokens` alone reported only the uncached remainder — and exactly `0`
 on a turn served entirely from cache, which an Epita seat reported as `prompt_tokens: 0` on
-`k3.1-pro`. Measured on the hub's `k3.1-pro` response captures of 2026-12-07 (archive
+`k3.1-pro`. The cached share travels beside it, in `prompt_tokens_details.cached_tokens`
+(= `cache_read_input_tokens`; a cache write is not a read): it is how an OpenAI client reads its
+own cache on every provider. It is absent when the usage carries no such counter. Measured on the hub's `k3.1-pro` response captures of 2026-12-07 (archive
 `captures-2026-12-07.7z`, 2 822 streams, 2 816 of them completed, between 20:44Z and midnight):
 **93.4 % of the prompt volume sat in the cache counters**, 2 795 carried a split, **14 ended
 with `input_tokens: 0`** (cache-read 323 to 153 662), and the provider moves the split between

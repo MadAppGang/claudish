@@ -55,14 +55,36 @@ function finishReason(stopReason: string | null | undefined): string | null {
  * parsers net the cached share out of `input_tokens` themselves
  * (`splitPromptTokens` — the three sum to the provider's `prompt_tokens`), and
  * an Anthropic-wire provider already reports the split. No double count.
+ *
+ * `prompt_tokens_details.cached_tokens` is the share of `prompt_tokens` read from
+ * the provider's cache (`cache_read_input_tokens`; a cache WRITE is not a read).
+ * It is the only way an OpenAI client can see its own cache, whatever provider
+ * served it. The field is present as soon as the usage carries the counter, 0
+ * included, and absent when it does not: the proxy never invents a zero.
  */
-function mapUsage(usage: any): { prompt_tokens: number; completion_tokens: number; total_tokens: number } {
+interface OpenAIUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  prompt_tokens_details?: { cached_tokens: number };
+}
+
+function mapUsage(usage: any): OpenAIUsage {
+  const cacheRead = Number(usage?.cache_read_input_tokens) || 0;
   const input =
     (Number(usage?.input_tokens) || 0) +
     (Number(usage?.cache_creation_input_tokens) || 0) +
-    (Number(usage?.cache_read_input_tokens) || 0);
+    cacheRead;
   const output = Number(usage?.output_tokens) || 0;
-  return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+  const mapped: OpenAIUsage = {
+    prompt_tokens: input,
+    completion_tokens: output,
+    total_tokens: input + output,
+  };
+  if (typeof usage?.cache_read_input_tokens === "number") {
+    mapped.prompt_tokens_details = { cached_tokens: cacheRead };
+  }
+  return mapped;
 }
 
 /**
