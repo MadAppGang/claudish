@@ -284,11 +284,19 @@ export class FallbackHandler implements ModelHandler {
         (rejection ? `\n ${rejection.trim()}` : "")
     );
 
+    // The shape one spent hop has inside claudish: a 400 that carries 429. The outer
+    // edge (client-status.ts) turns it into the final 429 Claude Code gets.
+    const allSpent = errors.every(isSpentAllowance);
+    const refusals = allSpent
+      ? `. Every allowance is spent. ${errors.map((e) => `${e.provider}: ${providerWords(e.message)}`).join("; ")}`
+      : "";
+
     return c.json(
       {
         error: {
           type: "all_providers_failed",
-          message: `All ${errors.length} providers failed for model '${modelName || "unknown"}'${rejection ? `.${rejection}` : ""}`,
+          message: `All ${errors.length} providers failed for model '${modelName || "unknown"}'${rejection ? `.${rejection}` : ""}${refusals}`,
+          ...(allSpent ? { upstream_status: 429 } : {}),
           attempts: errors.map((e) => ({
             provider: e.provider,
             status: e.status,
@@ -394,7 +402,7 @@ export function announceSpentAllowance(
 }
 
 /**
- * The status an EXHAUSTED chain reports — terminal 400, or transient 503.
+ * The status an EXHAUSTED chain reports: terminal 400, or transient 503.
  *
  * This used to be a flat 502, which reads to Claude Code as a retryable transport
  * fault: it shows "API error · Retrying · attempt N/10" and the turn ends with NO
@@ -413,18 +421,23 @@ export function announceSpentAllowance(
  * The split follows the same doctrine as the stream-head sniffer: terminal faults
  * are 400 so the reason surfaces inline, and only genuinely transient ones get a
  * retryable status, because retrying is the actual remedy there. Every candidate
- * being rate-limited or overloaded IS transient — Claude Code's retry loop is
- * correct for it — while an exhausted chain of capability/auth/model errors is not
- * going to fix itself, and burying it behind ten silent retries is what the
- * 400-not-5xx rule exists to prevent.
+ * being rate-limited or overloaded IS transient: Claude Code's retry loop is
+ * correct for it. An exhausted chain of capability/auth/model errors is not going to
+ * fix itself, and burying it behind ten silent retries is what the 400-not-5xx rule
+ * exists to prevent.
+ *
+ * A chain whose EVERY hop is out of allowance is terminal too ({@link isSpentAllowance}):
+ * an allowance refills in hours or days, so each retry walks the same chain into the same
+ * refusals. One hop that a retry can fix keeps the chain at 503: a short limit, an
+ * unavailable endpoint, or a 429 that does not say which limit it is.
  *
  * ── The remap has to be undone HERE too (#148) ──────────────────────────────
  *
  * The transient test reads `e.status`, and by the time a candidate's error lands
  * in this array `composed-handler` may already have rewritten that status to 400.
  * So the question "was every candidate transient?" was being asked of a number
- * that no longer says. `hasQuotaExhaustionWording` covered the common case by
- * accident — a spent plan says so in words that survive the remap — but a bare
+ * that no longer says. `hasQuotaExhaustionWording` covered the common case, a
+ * spent plan that says so in words that survive the remap, but a bare
  * `Too Many Requests`, or an upstream 503 remapped for some other reason, came out
  * as a terminal 400 and Claude Code rendered a dead end where a retry was the
  * actual remedy.
@@ -461,7 +474,7 @@ export function announceSpentAllowance(
 export function exhaustedChainStatus(
   errors: Array<{ provider: string; status: number; message: string }>
 ): number {
-  if (errors.length === 0) return 400;
+  if (errors.length === 0 || errors.every(isSpentAllowance)) return 400;
   // 502 and 504 joined 429/503 when `isRetryableError` began advancing on them:
   // a chain in which every hop was unavailable must still end retryable, as the
   // single 502 that used to be returned as-is did.
@@ -473,6 +486,29 @@ export function exhaustedChainStatus(
     return upstream !== undefined && TRANSIENT.has(upstream);
   };
   return errors.every(isTransient) ? 503 : 400;
+}
+
+/**
+ * Whether claudish judged this hop's refusal to be a spent allowance or balance.
+ *
+ * Two signs, because neither is enough alone. The hop answered with claudish's terminal
+ * remap (a 400 that carries `upstream_status`): a limit that a wait of seconds fixes
+ * stays a 429 there. And the provider's own words name an allowance, which leaves out a
+ * rejected key or a model the plan does not carry. The words alone would also match a
+ * per-minute limit, since Google writes "check quota" on every refusal.
+ */
+function isSpentAllowance(e: { status: number; message: string }): boolean {
+  return (
+    e.status === 400 &&
+    extractUpstreamStatus(e.message) !== undefined &&
+    hasQuotaExhaustionWording(parseProviderMessage(e.message))
+  );
+}
+
+/** The provider's own sentence, on one line, safe to show and short enough for a list. */
+function providerWords(errorBody: string): string {
+  const words = parseProviderMessage(redactForClient(errorBody));
+  return truncate(words.replace(/\s+/g, " ").trim(), 300);
 }
 
 /**

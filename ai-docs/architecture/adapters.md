@@ -1521,6 +1521,17 @@ The exclusion rested on "a 503 cannot silently switch the user off a pinned mode
 - `exhaustedChainStatus` counts 502 and 504 as transient beside 429 and 503, so a chain in
   which every hop was unavailable still ends retryable (503), as the single 502 that used to be
   returned as-is did.
+- A chain whose EVERY hop is out of allowance is final. `isSpentAllowance` (`fallback-handler.ts`)
+  needs two signs: the hop answered with claudish's terminal remap (a 400 that carries
+  `upstream_status`), and the provider's own words name an allowance
+  (`hasQuotaExhaustionWording`). A per-minute limit the transport or `isTerminal429` judged short is
+  still a raw 429, so the first sign is missing; a rejected key lacks the second. The combined
+  answer is then the shape one spent hop has, a 400 with `upstream_status: 429`, and its message
+  names each provider with its own words, reset time included. One hop with a short limit, an
+  unavailable endpoint or an unclear 429 keeps the chain at 503. A hop that could not be reached
+  (a thrown fault) keeps it at 400, as before. Limit of the rule: a transport without
+  `classifyTerminalError` is judged by `isTerminal429`, which reads words only, so a short 429 that
+  says "quota" counts as spent there, for one hop and for a chain alike.
 - Unchanged, and the reason this is safe: claudish's own connection verdicts
   (`x-claudish-recovery` on the 503 arm, `x-claudish-connection-error` on the 400 arm) are
   checked before any status, in `handle()` and on `isRetryableError`'s first line. A network
@@ -1706,8 +1717,8 @@ answered. The body does not change.
 | the 400 carries | Claude Code gets |
 |---|---|
 | `upstream_status` 401, 402 or 403 | 424 |
-| `upstream_status` 429 (a spent allowance) | 429 with `x-should-retry: false` |
-| type `all_providers_failed` (an exhausted chain) | 424 |
+| `upstream_status` 429 (a spent allowance, of one hop or of every hop of a chain) | 429 with `x-should-retry: false` |
+| type `all_providers_failed` (any other exhausted chain that is not retryable) | 424 |
 | `x-claudish-connection-error: 1` | 424 |
 | `x-claudish-stream-failure: 1` (a non-streamed turn whose stream ended in a terminal SSE error) | 424 |
 
