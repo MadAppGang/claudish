@@ -2,6 +2,33 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.8.0] - 2026-12-30
+
+### Bug Fixes
+
+- drop held keys when a dialog without a known name opens *(mcp)* ([`b6196e5`](https://github.com/MadAppGang/claudish/commit/b6196e5ce86011ee723cf709e8bb6679de7a0dc4))
+- report a closed visible pane when a tmux client never ends *(mcp)* ([`604bf63`](https://github.com/MadAppGang/claudish/commit/604bf6378970d665d84e8b7892af5630e9409417))
+- attach a visible pane's viewer again when its keys are refused *(mcp)* ([`e9631c0`](https://github.com/MadAppGang/claudish/commit/e9631c027670cd7305ea19dcabe797a510a4e30f))
+- keep a visible pane open when tmux answers late or not at all *(mcp)* ([`8208042`](https://github.com/MadAppGang/claudish/commit/8208042362f6112eafde7596492665dfb80d0669))
+- keep keys typed in a visible pane while its session starts *(mcp)* ([`5c77f7e`](https://github.com/MadAppGang/claudish/commit/5c77f7e0e6a86234a20bebea158a39cf107486bd))
+- write control keys apart from text typed in a visible pane *(mcp)* ([`eab0dce`](https://github.com/MadAppGang/claudish/commit/eab0dcecc76d893646b668562dd95248ce930382))
+- submit an Enter typed before a visible pane's viewer reads *(mcp)* ([`58eed98`](https://github.com/MadAppGang/claudish/commit/58eed9838924c23c221428627016629ae4269939))
+- keep a visible pane typing after its connection drops *(mcp)* ([`04989fc`](https://github.com/MadAppGang/claudish/commit/04989fcaa13699447cbbccd3fd88c338d53f8d0b))
+- detect a lost magmux connection on Bun 1.3 *(sessions)* ([`5f96d2c`](https://github.com/MadAppGang/claudish/commit/5f96d2c76da72ca46d83196aa3183b02e0ea4323))
+- correct process start times when ps answers late *(sessions)* ([`602c000`](https://github.com/MadAppGang/claudish/commit/602c0004456ec3d53caa1c6a532a530277ec3785))
+- detect a panel or a withdrawn prompt in a visible pane *(mcp)* ([`7c235a1`](https://github.com/MadAppGang/claudish/commit/7c235a11c9d825321270190530de7f61bce23262))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.6([`1ff0e5d`](https://github.com/MadAppGang/claudish/commit/1ff0e5db7c5c5616c1c182f70ee9784ed10c616a))
+- press Enter again if a new session keeps a long text unsent *(mcp)* ([`8a862ef`](https://github.com/MadAppGang/claudish/commit/8a862ef14f96941c56b195cbfc5d6397284a8701))
+- reword comments on the user in a visible pane *(mcp)* ([`ec79563`](https://github.com/MadAppGang/claudish/commit/ec79563bf38fb592a24ba66b1e16c684a8d08a06))
+
+### New Features
+
+- pass keys typed in a visible session's pane to Claude Code *(mcp)* ([`1e52b55`](https://github.com/MadAppGang/claudish/commit/1e52b55dfbc992517debb6f8e4083c7937298c6a))
+- open a tmux or herdr pane for a session with visible *(mcp)* ([`18f3618`](https://github.com/MadAppGang/claudish/commit/18f36185ee2b3a57a2d3da1f8a170736254f6b86))
+
 ## [15.7.6] - 2026-12-30
 
 ### Bug Fixes
@@ -26,20 +53,6 @@ All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
 ### Bug Fixes
 
-- refuse an unrequested web address in claude_flags *(mcp)* ([`7b7208d`](https://github.com/MadAppGang/claudish/commit/7b7208d194ad9d05413d7fa16412bff5eae19a5f))
-- ignore an address in a model variable in Claude Code *(custom-url)* ([`c33b156`](https://github.com/MadAppGang/claudish/commit/c33b1561d4cb2f49a9133c9fc8852330ffa0672d))
-- explain a redirect that names no web address *(custom-url)* ([`df01a33`](https://github.com/MadAppGang/claudish/commit/df01a3306ea1d97600340257df13b0317a59d902))
-- stop telling Claude Code the window of a local server *(context)* ([`683d3f8`](https://github.com/MadAppGang/claudish/commit/683d3f8f567841c8ecbfacaad8070db60f901df9))
-- start a web address only when the user named it *(mcp)* ([`bdb204c`](https://github.com/MadAppGang/claudish/commit/bdb204cf8adc46aeea418b66dae270c998f7c019))
-- refuse a web address the launch did not choose *(custom-url)* ([`e362278`](https://github.com/MadAppGang/claudish/commit/e362278d5fad513426b7bfe206e23424a4097c7d))
-- stop a redirect to another server *(custom-url)* ([`478ac82`](https://github.com/MadAppGang/claudish/commit/478ac821f88963557a37792e372e553194bd4c4d))
-- show a web address without the path before its model *(custom-url)* ([`7b85615`](https://github.com/MadAppGang/claudish/commit/7b8561575811c017ab70bdf3dfc70727e07e9b32))
-- refuse a web address in a + chain or --advisor *(custom-url)* ([`ef86c2a`](https://github.com/MadAppGang/claudish/commit/ef86c2ac4d989ce087a14ab22a5d69e686042248))
-- show no price for a model on a local server *(billing)* ([`46c35ec`](https://github.com/MadAppGang/claudish/commit/46c35ecde3f8316053e03bbf1471f0b7cc8519c4))
-- tell Claude Code the window an Ollama server states *(context)* ([`0607eaa`](https://github.com/MadAppGang/claudish/commit/0607eaa6d019c7a0b72d900bbca11922883813a4))
-- refuse an address with no model or with a password *(custom-url)* ([`00bd743`](https://github.com/MadAppGang/claudish/commit/00bd743e8c661789f1bc68d6c4f6d903f60184fc))
-- show no price for a model named by its web address *(custom-url)* ([`99d98b1`](https://github.com/MadAppGang/claudish/commit/99d98b11fbc70488f5140a37ac2750be0aa90d83))
-- run a model named by its web address again *(custom-url)* ([`635aaf5`](https://github.com/MadAppGang/claudish/commit/635aaf539f7ae8e9d035a2ec3caa3ab15af80262))
 - look for a line end only behind calls that were passed *(openai-sse)* ([`40484b9`](https://github.com/MadAppGang/claudish/commit/40484b9bff3e89774506b8ac0c86b957af5731ed))
 - hide closing tags before a call that comes in pieces *(openai-sse)* ([`bba4a51`](https://github.com/MadAppGang/claudish/commit/bba4a5151c8f8ff995666110dbd64bd1cacdc98d))
 - read a value over a </function_call> too *(openai-sse)* ([`f718ca5`](https://github.com/MadAppGang/claudish/commit/f718ca58869cc1d15d1f875d5b6281342a1cd706))
@@ -71,18 +84,32 @@ All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 - read JSON arguments inside a function tag *(tools)* ([`42c1f9a`](https://github.com/MadAppGang/claudish/commit/42c1f9aa05bf035694b111cb01410d28bc0e7625))
 - end a written argument at its closing tag *(tools)* ([`2fadf94`](https://github.com/MadAppGang/claudish/commit/2fadf9457e5468ff6b10e6d3e102b528707d83b0))
 - run a written tool call only when it stands apart *(tools)* ([`e3f68a8`](https://github.com/MadAppGang/claudish/commit/e3f68a83e6bdee95d7a87f44644f080fefa626d6))
+- refuse an unrequested web address in claude_flags *(mcp)* ([`7b7208d`](https://github.com/MadAppGang/claudish/commit/7b7208d194ad9d05413d7fa16412bff5eae19a5f))
+- ignore an address in a model variable in Claude Code *(custom-url)* ([`c33b156`](https://github.com/MadAppGang/claudish/commit/c33b1561d4cb2f49a9133c9fc8852330ffa0672d))
+- explain a redirect that names no web address *(custom-url)* ([`df01a33`](https://github.com/MadAppGang/claudish/commit/df01a3306ea1d97600340257df13b0317a59d902))
+- stop telling Claude Code the window of a local server *(context)* ([`683d3f8`](https://github.com/MadAppGang/claudish/commit/683d3f8f567841c8ecbfacaad8070db60f901df9))
+- start a web address only when the user named it *(mcp)* ([`bdb204c`](https://github.com/MadAppGang/claudish/commit/bdb204cf8adc46aeea418b66dae270c998f7c019))
+- refuse a web address the launch did not choose *(custom-url)* ([`e362278`](https://github.com/MadAppGang/claudish/commit/e362278d5fad513426b7bfe206e23424a4097c7d))
+- stop a redirect to another server *(custom-url)* ([`478ac82`](https://github.com/MadAppGang/claudish/commit/478ac821f88963557a37792e372e553194bd4c4d))
+- show a web address without the path before its model *(custom-url)* ([`7b85615`](https://github.com/MadAppGang/claudish/commit/7b8561575811c017ab70bdf3dfc70727e07e9b32))
+- refuse a web address in a + chain or --advisor *(custom-url)* ([`ef86c2a`](https://github.com/MadAppGang/claudish/commit/ef86c2ac4d989ce087a14ab22a5d69e686042248))
+- show no price for a model on a local server *(billing)* ([`46c35ec`](https://github.com/MadAppGang/claudish/commit/46c35ecde3f8316053e03bbf1471f0b7cc8519c4))
+- tell Claude Code the window an Ollama server states *(context)* ([`0607eaa`](https://github.com/MadAppGang/claudish/commit/0607eaa6d019c7a0b72d900bbca11922883813a4))
+- refuse an address with no model or with a password *(custom-url)* ([`00bd743`](https://github.com/MadAppGang/claudish/commit/00bd743e8c661789f1bc68d6c4f6d903f60184fc))
+- show no price for a model named by its web address *(custom-url)* ([`99d98b1`](https://github.com/MadAppGang/claudish/commit/99d98b11fbc70488f5140a37ac2750be0aa90d83))
+- run a model named by its web address again *(custom-url)* ([`635aaf5`](https://github.com/MadAppGang/claudish/commit/635aaf539f7ae8e9d035a2ec3caa3ab15af80262))
 
 ### Documentation
 
-- describe which web addresses a launch serves *(custom-url)* ([`fca0420`](https://github.com/MadAppGang/claudish/commit/fca042049ae87b5202c7d42c6644d1d438db9270))
-- describe the address forms and what is refused *(custom-url)* ([`aa4bd14`](https://github.com/MadAppGang/claudish/commit/aa4bd1424c43b2496a08b79b39aa7e856f5a2371))
-- update CHANGELOG.md for v15.7.3([`22e0c47`](https://github.com/MadAppGang/claudish/commit/22e0c478da6d02c4c19914d0e785f540466157d8))
 - state the time of the slowest written-call text *(adapters)* ([`2f3be94`](https://github.com/MadAppGang/claudish/commit/2f3be94aeae0be83e8c59cca6311acaf3e6c67ab))
 - name the limits of a value that holds its own tags *(adapters)* ([`ec01015`](https://github.com/MadAppGang/claudish/commit/ec01015911383109be0395660db352f416a42fb5))
 - describe a call whose value ends in an open block *(adapters)* ([`13e3d03`](https://github.com/MadAppGang/claudish/commit/13e3d038eef0b618819467fa6e44032157bfc05a))
 - describe wrappers, parts and hold-back of written calls *(adapters)* ([`cc37a9d`](https://github.com/MadAppGang/claudish/commit/cc37a9de6754bd5281aa56a3623eca391176be12))
 - describe what encloses a written tool call *(adapters)* ([`98ab063`](https://github.com/MadAppGang/claudish/commit/98ab06326eb0d13baa07faa584e1f418c8d80ff9))
 - describe where a written tool call may stand *(adapters)* ([`908dcb8`](https://github.com/MadAppGang/claudish/commit/908dcb88305a114855b37f860ade3d265feb49a2))
+- describe which web addresses a launch serves *(custom-url)* ([`fca0420`](https://github.com/MadAppGang/claudish/commit/fca042049ae87b5202c7d42c6644d1d438db9270))
+- describe the address forms and what is refused *(custom-url)* ([`aa4bd14`](https://github.com/MadAppGang/claudish/commit/aa4bd1424c43b2496a08b79b39aa7e856f5a2371))
+- update CHANGELOG.md for v15.7.3([`22e0c47`](https://github.com/MadAppGang/claudish/commit/22e0c478da6d02c4c19914d0e785f540466157d8))
 
 ## [15.7.3] - 2026-12-29
 
