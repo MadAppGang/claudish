@@ -2,6 +2,16 @@
 
 All notable changes to [Claudish](https://github.com/MadAppGang/claudish).
 
+## [15.7.6] - 2026-12-30
+
+### Bug Fixes
+
+- use a custom endpoint's own URL, not a same-named vendor *(routing)* ([`7ffabeb`](https://github.com/MadAppGang/claudish/commit/7ffabeb8ec1fece2a074b8491e38a90a5b173d69))
+
+### Documentation
+
+- update CHANGELOG.md for v15.7.5([`ab7d52e`](https://github.com/MadAppGang/claudish/commit/ab7d52ea65eb44117c9d5320a495fb03e194ae14))
+
 ## [15.7.5] - 2026-12-30
 
 ### Bug Fixes
