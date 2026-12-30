@@ -350,7 +350,7 @@ That rule now governs only the fallback list. When the backend sends
 
 **Token lifecycle** (`auth/antigravity-token.ts`, macOS):
 - **Shared store**: the same keychain item the `agy` CLI uses — `service=gemini, account=antigravity`, value `go-keyring-base64:<base64(JSON)>` (zalando/go-keyring). claudish reads AND writes it, so both tools reuse one live token.
-- **Refresh is delegated to `agy`**: when the access token is expired or within 2 minutes of expiry, claudish runs `agy models` (12 s timeout). That lightweight, authed command makes `agy` mint a fresh token with its OWN current client secret and write it back to the shared store, and claudish then re-reads the store. claudish never handles the Antigravity client secret in any form: no embed, no scrape, no token exchange. The secret is a literal inside `agy`, and `agy` auto-updates, so each release rotates it and Google revokes the old one. Any copy claudish held would break within days. The refresh outcome (`ran` / `not-installed` / `timeout` / `failed`, with agy's stderr) decides the error: a slow or failing `agy` is retryable, while a missing `agy` or a session that is still stale after a clean run is terminal.
+- **Refresh is delegated to `agy`**: when the access token is expired or within 2 minutes of expiry, claudish runs `agy models` (12 s timeout). That lightweight, authed command makes `agy` mint a fresh token with its OWN current client secret and write it back to the shared store, and claudish then re-reads the store. claudish never handles the Antigravity client secret in any form: no embed, no scrape, no token exchange. The secret is a literal inside `agy`, and `agy` auto-updates, so each release rotates it and Google revokes the old one. Any copy claudish held would break within days. The refresh outcome (`ran` / `not-installed` / `timeout` / `failed`, with agy's stderr) decides the error: a slow or failing `agy` is retryable, while a missing `agy` or a session that is still stale after a clean run is terminal. Each caller asks `agy` once. Only `claudish subscription models antigravity` and `claudish subscription probe antigravity` ask again after a time-out, up to three tries (see the raw model list section).
 - **Degradation**: no store (agy not installed / not signed in) or non-macOS → actionable error pointing at `g@` + `GEMINI_API_KEY`.
 
 **Model ids — LIVE discovery, no hardcoded map**: the Antigravity backend requires a reasoning-tier suffix (bare `gemini-3.6-flash` → 404), but which variants a subscription serves is **per-account and drifts**, so claudish never hardcodes a model list. `getServedAntigravityModels()` fetches the live set from the backend's own `v1internal:fetchAvailableModels` (body `{project}`) — the served ids are the response `models` keys, plus a backend `defaultAgentModelId` — cached with a TTL. `resolveAntigravityModelId(requested, servedIds, defaultId)` then resolves against that LIVE set: exact match passes through; a bare family (e.g. `gemini-3.6-flash`) resolves to the backend's `defaultAgentModelId` when it's a variant of that family, else to the strongest reasoning tier by a *rank rule* (`high>medium>low>extra-low>tiered` — a rule, like `rankCodeAssistModel`, not pinned ids); anything else passes through to the F1–F7 404 rewrite. The only literals are the tier-rank ordering and endpoint strings — no concrete model ids in source.
@@ -458,6 +458,18 @@ records whether `runAgyRefresh` was called, and its `AgyRefreshOutcome`:
 - `not-installed`, `timeout` or `failed`: the matching `agy_*` code.
 - `ran`, but the re-read token is still stale: `agy_refresh_no_valid_token`.
 
+**A refresh that times out is tried again**, up to three tries of 12 s, one after the other
+(`MAX_REFRESH_TRIES` in `subscription-antigravity-session.ts`). Both `subscription` commands do
+this. The store is read again after each run, a timed-out one included: an `agy` that reached its
+limit may still have written the token, and then it does not run again. Any other outcome ends the command at once, on whichever try,
+with the code of that outcome. Three time-outs give `agy_refresh_timeout`.
+
+The next try starts only after the earlier `agy` process has ended: `runAgyModels` sends SIGTERM at the
+limit and waits for the exit. One run of either command makes one such sequence, so at most three
+`agy models` runs. The three limits add up to 36 s, and an `agy` that does not end on SIGTERM can take
+longer. A program that runs the command must allow that in its own deadline, besides the limits of
+the other steps.
+
 ### Keychain lock handling
 
 `defaultReadStore` maps every `security` failure to null, so a locked keychain reads as "not signed
@@ -482,8 +494,9 @@ Then the deadline reports `keychain_read_timeout`, the dialog is left to the use
 exits explicitly, because the unkilled child would otherwise keep the event loop alive.
 
 The pre-read value is handed to the token module as its first `readStore` answer, so that module
-never spawns an unbounded read of its own. The one re-read after a refresh uses the default
-synchronous read, which has no deadline. This is accepted and recorded as risk R4 of the design.
+never spawns an unbounded read of its own. The re-read after each refresh uses the
+default synchronous read, which has no deadline. The read at the start of another try repeats that
+answer from a 3 s memo. This is accepted and recorded as risk R4 of the design.
 
 ### LaunchAgent PATH
 

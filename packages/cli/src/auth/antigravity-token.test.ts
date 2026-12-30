@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AgyRefreshOutcome,
   type AntigravityToken,
@@ -8,6 +11,7 @@ import {
   forceRefreshAntigravityToken,
   getValidAntigravityAccessToken,
   readSharedAntigravityToken,
+  runAgyModels,
   writeSharedAntigravityToken,
 } from "./antigravity-token.js";
 
@@ -431,4 +435,35 @@ describe("forceRefreshAntigravityToken", () => {
       expect(fake.getRefreshCallCount()).toBe(1);
     }
   );
+});
+
+describe("runAgyModels at its limit", () => {
+  test("returns only after a slow agy has ended, so two runs never overlap", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudish-agy-limit-"));
+    const agy = join(dir, "agy");
+    const events = join(dir, "events");
+    const read = () => (existsSync(events) ? readFileSync(events, "utf8").trim().split("\n") : []);
+    writeFileSync(
+      agy,
+      `#!/bin/sh
+trap 'sleep 0.2; echo "ended $$" >> "${events}"; exit 0' TERM
+echo "start $$" >> "${events}"
+while :; do sleep 0.02; done
+`,
+      { mode: 0o755 }
+    );
+    try {
+      const expected: string[] = [];
+      for (let run = 0; run < 2; run++) {
+        expect(runAgyModels(agy, 500)).toEqual({ kind: "timeout" });
+        const pid = Number(read()[run * 2]?.split(" ")[1]);
+        expect(pid).toBeGreaterThan(0);
+        expected.push(`start ${pid}`, `ended ${pid}`);
+        expect(read()).toEqual(expected);
+        expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -18,6 +18,7 @@ import {
   fetchAntigravityAvailableModelsRaw,
   resetAntigravityUserCache,
 } from "./auth/antigravity-user.js";
+import type { SessionFailureCode } from "./subscription-antigravity-session.js";
 import {
   EXIT,
   FAILURE_CODES,
@@ -99,6 +100,9 @@ interface HarnessOptions {
   store?: AntigravityStoreRead;
   expired?: boolean;
   refreshOutcome?: AgyRefreshOutcome;
+  /** The outcome of each agy run in order, ahead of `refreshOutcome`. */
+  refreshOutcomes?: AgyRefreshOutcome[];
+  /** An agy run that finishes writes a fresh token. */
   remint?: boolean;
 }
 interface Harness {
@@ -106,6 +110,7 @@ interface Harness {
   tokenDeps: AntigravityTokenDeps;
   stdout: string[];
   stderr: string[];
+  agyRuns: number;
 }
 
 function encodeStore(expired = false, reminted = false): string {
@@ -138,8 +143,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       store = "";
     },
     runAgyRefresh: () => {
-      if (options.remint) store = encodeStore(false, true);
-      return options.refreshOutcome ?? { kind: "ran" };
+      const outcome = options.refreshOutcomes?.[harness.agyRuns] ??
+        options.refreshOutcome ?? { kind: "ran" };
+      harness.agyRuns++;
+      if (options.remint && outcome.kind === "ran") store = encodeStore(false, true);
+      return outcome;
     },
     readAgyVersion: () => "1.3.5",
     now: () => NOW,
@@ -158,7 +166,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       stderr.push(line);
     },
   };
-  const harness = { deps, tokenDeps, stdout, stderr };
+  const harness: Harness = { deps, tokenDeps, stdout, stderr, agyRuns: 0 };
   harnesses.push(harness);
   return harness;
 }
@@ -719,6 +727,91 @@ describe("subscription models D5 failures and field presence", () => {
       }
     );
   }
+
+  const TIMEOUT: AgyRefreshOutcome = { kind: "timeout" };
+  const REFUSAL: AgyRefreshOutcome = { kind: "failed", detail: "signed out" };
+
+  test.skipIf(process.platform !== "darwin")(
+    "R1: asks agy again after each time-out and uses the token of the third run",
+    async () => {
+      const harness = makeHarness({
+        expired: true,
+        remint: true,
+        refreshOutcomes: [TIMEOUT, TIMEOUT],
+      });
+      const requests = installFetch();
+
+      const exit = await runAntigravityRawModelList(harness.deps);
+
+      expect(exit).toBe(0);
+      expect(harness.agyRuns).toBe(3);
+      expectEnvelope(harness, { ...baseEnvelope(true), ...answeredFields(), body: newCaptureText });
+      for (const request of requests) expectRequestIdentity(request, REMINTED_ACCESS);
+      expectStderr(harness);
+    }
+  );
+
+  for (const [label, refreshOutcomes, runs, code] of [
+    ["three time-outs", [TIMEOUT, TIMEOUT, TIMEOUT], 3, "agy_refresh_timeout"],
+    ["a refusal", [REFUSAL], 1, "agy_refresh_failed"],
+    ["a time-out, then a refusal", [TIMEOUT, REFUSAL], 2, "agy_refresh_failed"],
+    ["a time-out, then a stale token", [TIMEOUT, { kind: "ran" }], 2, "agy_refresh_no_valid_token"],
+    ["a time-out, then no agy", [TIMEOUT, { kind: "not-installed" }], 2, "agy_missing"],
+  ] as [string, AgyRefreshOutcome[], number, SessionFailureCode][]) {
+    test.skipIf(process.platform !== "darwin")(
+      `R2: ${label} ends as ${code} after ${runs} agy run(s)`,
+      async () => {
+        const harness = makeHarness({ expired: true, refreshOutcomes });
+
+        const exit = await runAntigravityRawModelList(harness.deps);
+
+        expect(harness.agyRuns).toBe(runs);
+        expectFailure(harness, exit, { class: "mint_failed", code }, {}, true);
+      }
+    );
+  }
+
+  test.skipIf(process.platform !== "darwin")(
+    "R3: a fresh token found at the start of the next try is used without another run",
+    async () => {
+      const harness = makeHarness({ expired: true, refreshOutcome: TIMEOUT });
+      let reads = 0;
+      harness.tokenDeps.readStore = () =>
+        ++reads === 1 ? encodeStore(true) : encodeStore(false, true);
+      const requests = installFetch();
+
+      const exit = await runAntigravityRawModelList(harness.deps);
+
+      expect(exit).toBe(0);
+      expect(harness.agyRuns).toBe(1);
+      expectEnvelope(harness, { ...baseEnvelope(true), ...answeredFields(), body: newCaptureText });
+      for (const request of requests) expectRequestIdentity(request, REMINTED_ACCESS);
+    }
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "R4: a refresh token that only an earlier try read is still guarded",
+    async () => {
+      const harness = makeHarness({ expired: true, refreshOutcome: TIMEOUT });
+      const between = "CANARY_REFRESH_TOKEN_between_gggg";
+      const raw = `go-keyring-base64:${Buffer.from(
+        JSON.stringify({
+          token: { access_token: "stale", refresh_token: between, expiry: "2020-01-01T00:00:00Z" },
+        })
+      ).toString("base64")}`;
+      let reads = 0;
+      harness.tokenDeps.readStore = () => (++reads === 1 ? raw : encodeStore(false, true));
+      installFetch({
+        models: () => vendorText(newCaptureText.replace("{", `{"echo":"${between}",`)),
+      });
+
+      const exit = await runAntigravityRawModelList(harness.deps);
+
+      expect(exit).toBe(1);
+      expect(harness.stdout.join("")).not.toContain(between);
+      expect(JSON.parse(harness.stdout[0]).failure.code).toBe("secret_guard");
+    }
+  );
 
   for (const status of [400, 401, 403]) {
     test.skipIf(process.platform !== "darwin")(

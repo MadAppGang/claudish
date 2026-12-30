@@ -96,7 +96,7 @@ interface Harness {
   storeReads: number;
 }
 
-function encodeStore(): string {
+function encodeStore(expiresInMs = 3_600_000): string {
   return (
     "go-keyring-base64:" +
     Buffer.from(
@@ -105,7 +105,7 @@ function encodeStore(): string {
           access_token: ACCESS,
           token_type: "Bearer",
           refresh_token: REFRESH,
-          expiry: new Date(NOW + 3_600_000).toISOString(),
+          expiry: new Date(NOW + expiresInMs).toISOString(),
         },
       }),
       "utf8"
@@ -444,6 +444,32 @@ describe("subscription probe missing login and network", () => {
     } as SubscriptionProbeEnvelope);
     expect(requests).toHaveLength(0);
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "L1b: asks agy again after each time-out, then sends the request",
+    async () => {
+      const harness = makeHarness({
+        store: { kind: "present", raw: encodeStore(-60_000) },
+      });
+      const requests = installFetch();
+      const tokenDeps = harness.deps.tokenDeps();
+      let store = encodeStore(-60_000);
+      let agyRuns = 0;
+      harness.deps.tokenDeps = () => ({
+        ...tokenDeps,
+        readStore: () => store,
+        runAgyRefresh: () => {
+          if (++agyRuns < 3) return { kind: "timeout" };
+          store = encodeStore();
+          return { kind: "ran" };
+        },
+      });
+      expect(await subscriptionProbeCommand(ARGS, harness.deps)).toBe(0);
+      expect(agyRuns).toBe(3);
+      expect(parseLine(harness).tokenRefreshed).toBe(true);
+      expect(generateRequests(requests)).toHaveLength(1);
+    }
+  );
 
   test("L2: a locked keychain is exit 4", async () => {
     installFetch();

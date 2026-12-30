@@ -187,15 +187,21 @@ function loadCodeAssistFailure(err: unknown): SessionFailure {
   return failureOf("network", "load_code_assist_network_error");
 }
 
+/**
+ * How many times one command asks agy to refresh the token. Only a time-out leads to
+ * another try, because agy can be slow for a while.
+ */
+const MAX_REFRESH_TRIES = 3;
+
 type TokenStep = { ok: true; accessToken: string } | { ok: false; failure: SessionFailure };
 
 /**
  * A valid access token, through the token module with observed deps.
  *
  * The first `readStore` call returns the bounded pre-read, so the token module
- * never spawns an unbounded `security` for it. Later reads (the re-read after a
- * refresh) go to the real store and are kept for the secret guard. The refresh
- * is recorded: whether it was called, and what it reported.
+ * never spawns an unbounded `security` for it. Later reads (after a refresh, and at
+ * the start of another try) go to the real store and are kept for the secret guard.
+ * Each refresh is recorded: how many ran, and what the last one reported.
  */
 async function obtainAccessToken(
   deps: AntigravitySessionDeps,
@@ -205,8 +211,7 @@ async function obtainAccessToken(
 ): Promise<TokenStep> {
   const base = deps.tokenDeps();
   let firstRead = true;
-  let refreshCalled = false;
-  let refreshOutcome: AgyRefreshOutcome | null = null;
+  const refresh = { tries: 0, outcome: null as AgyRefreshOutcome | null };
   const laterReads: string[] = [];
   const observed: AntigravityTokenDeps = {
     ...base,
@@ -220,24 +225,33 @@ async function obtainAccessToken(
       return raw;
     },
     runAgyRefresh: () => {
-      refreshCalled = true;
+      refresh.tries++;
+      refresh.outcome = null;
       facts.tokenRefreshed = true;
-      refreshOutcome = base.runAgyRefresh();
-      return refreshOutcome;
+      const outcome = base.runAgyRefresh();
+      refresh.outcome = outcome;
+      return outcome;
     },
   };
 
-  let accessToken: string;
-  try {
-    accessToken = await getValidAntigravityAccessToken(observed);
-  } catch {
-    // A failure envelope holds only fixed strings, and `preRaw` is already guarded.
-    return { ok: false, failure: tokenFailure(refreshCalled, refreshOutcome) };
+  let accessToken: string | undefined;
+  while (accessToken === undefined) {
+    const triesBefore = refresh.tries;
+    try {
+      // The store is read again after each agy run, a timed-out one included, so a
+      // token that agy still wrote is used without another run.
+      accessToken = await getValidAntigravityAccessToken(observed);
+    } catch {
+      const timedOut = refresh.tries > triesBefore && refresh.outcome?.kind === "timeout";
+      if (timedOut && refresh.tries < MAX_REFRESH_TRIES) continue;
+      // A failure envelope holds only fixed strings, and `preRaw` is already guarded.
+      return { ok: false, failure: tokenFailure(refresh.tries > 0, refresh.outcome) };
+    }
   }
   addSecret(secrets, accessToken);
   // Every refresh token this run saw is a secret, whichever read it came from.
-  // Parsed only on success: every record read on this path has already parsed,
-  // so this logs nothing a second time.
+  // Parsed only on success, so a store that never held a usable record logs nothing a
+  // second time.
   for (const raw of [preRaw, ...laterReads]) {
     addSecret(secrets, raw);
     addSecret(

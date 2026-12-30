@@ -320,12 +320,31 @@ function defaultRunAgyRefresh(): AgyRefreshOutcome {
   const agy = locateAgyBinary();
   if (!agy) return { kind: "not-installed" };
   try {
+    return runAgyModels(agy);
+  } finally {
+    // agy writes the refreshed token into the SAME keychain item from ANOTHER
+    // process, and `resolveValidToken` re-reads immediately after this returns.
+    // Without this drop, that re-read would replay the expired token from the
+    // memo and the successful refresh would be reported as "couldn't be
+    // refreshed". In the `finally` because a timed-out agy may still have
+    // written before we gave up on it.
+    invalidateReadStoreMemo();
+  }
+}
+
+/**
+ * Run `agy models` and say how it ended. At the limit agy gets SIGTERM, and the call
+ * returns only after the process has ended, so a caller that runs it again never has
+ * two agy at once.
+ */
+export function runAgyModels(agy: string, limitMs = AGY_REFRESH_TIMEOUT_MS): AgyRefreshOutcome {
+  try {
     // stderr is CAPTURED, not discarded. It is the only account of why a refresh
     // failed, and sending it to /dev/null is what forced the caller to guess.
     execFileSync(agy, ["models"], {
       stdio: ["ignore", "ignore", "pipe"],
       encoding: "utf8",
-      timeout: AGY_REFRESH_TIMEOUT_MS,
+      timeout: limitMs,
     });
     return { kind: "ran" };
   } catch (err) {
@@ -335,14 +354,6 @@ function defaultRunAgyRefresh(): AgyRefreshOutcome {
     // ceiling — a timeout here means "busy", not "signed out".
     if (e.code === "ETIMEDOUT" || e.signal === "SIGTERM") return { kind: "timeout" };
     return { kind: "failed", detail: (e.stderr ?? "").trim().slice(0, 300) };
-  } finally {
-    // agy writes the refreshed token into the SAME keychain item from ANOTHER
-    // process, and `resolveValidToken` re-reads immediately after this returns.
-    // Without this drop, that re-read would replay the expired token from the
-    // memo and the successful refresh would be reported as "couldn't be
-    // refreshed". In the `finally` because a timed-out agy may still have
-    // written before we gave up on it.
-    invalidateReadStoreMemo();
   }
 }
 
