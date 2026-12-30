@@ -325,23 +325,33 @@ describe("every ladder attempt gets a FRESH transport init", () => {
    * left the process.
    *
    * So the assertion is about what the NETWORK saw, and it needs the real
-   * runtime: a real `AbortSignal.timeout`, real `fetch`, and a real refused
-   * port. A stubbed `globalThis.fetch` cannot fail this test, because the
-   * rejection being tested happens inside fetch itself.
+   * runtime: a real `fetch` and a real refused port. The transport's `fetch`
+   * below only records the signal and passes the call on. A fake one cannot fail
+   * this test, because the rejection being tested happens inside fetch itself.
+   *
+   * The test fires the transport's signal itself, with the `TimeoutError`
+   * `DOMException` that `AbortSignal.timeout` uses. A real timer could fire
+   * before the first refusal arrives on a loaded machine, and then no episode
+   * opens and there is no second attempt to check.
    */
   test("a retry after the transport's own signal has fired still reaches the socket", async () => {
     const clock = new FakeClock(0);
     setRecoveryClock(clock);
 
-    // Shorter than the gap the test then waits, so by attempt 2 the FIRST
-    // signal minted here is certainly dead.
-    const CEILING_MS = 40;
-    let initCalls = 0;
+    // One per `getRequestInit()` call, in order.
+    const ceilings: AbortController[] = [];
+    // The signal each attempt really left with: the ceiling merged with ours.
+    const sentSignals: (AbortSignal | null | undefined)[] = [];
     const transport = {
       ...(deadTransport(deadPort) as object),
       getRequestInit: () => {
-        initCalls++;
-        return { signal: AbortSignal.timeout(CEILING_MS) };
+        const ceiling = new AbortController();
+        ceilings.push(ceiling);
+        return { signal: ceiling.signal };
+      },
+      fetch: (url: string, init: RequestInit) => {
+        sentSignals.push(init.signal);
+        return fetch(url, init);
       },
     } as unknown as ProviderTransport;
 
@@ -352,20 +362,41 @@ describe("every ladder attempt gets a FRESH transport init", () => {
       signal: ac.signal,
     });
     const { c } = contextFor(req);
-    const p = handler.handle(c, PAYLOAD);
+    let settled = false;
+    const p = handler.handle(c, PAYLOAD).then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    /** The log line of a failed attempt, or "" when the request ended without one. */
+    const failureOfAttempt = async (n: number): Promise<string> => {
+      const giveUpAt = performance.now() + 4_000;
+      for (;;) {
+        // Read before the log, so a line written just before the end is not missed.
+        const ended = settled || performance.now() > giveUpAt;
+        const line = (await capturedRecoveryLines()).find((l) => l.includes(`attempt ${n} failed`));
+        if (line || ended) return line ?? "";
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
 
-    // Attempt 1 fails on a refused socket and the ladder parks on its 5 s rung.
-    // The wait is REAL time and is what kills the first signal.
-    await new Promise((r) => setTimeout(r, 150));
+    // Attempt 1 is refused by the socket while its signal is live, and the
+    // ladder parks on its 5 s rung.
+    expect(await failureOfAttempt(1)).toMatch(
+      /attempt 1 failed: (?:ConnectionRefused|ECONNREFUSED) \(/
+    );
     expect(episodeCount()).toBe(1);
-    expect(initCalls).toBe(1);
+    expect(ceilings.length).toBe(1);
+
+    // The first ceiling expires during the wait, so it is dead before attempt 2.
+    ceilings[0].abort(new DOMException("The operation timed out.", "TimeoutError"));
 
     // Fire the rung. Attempt 2 runs here.
     await clock.advance(5_000);
-    await new Promise((r) => setTimeout(r, 150));
-
-    const lines = await capturedRecoveryLines();
-    const attempt2 = lines.find((l) => /attempt 2 failed/.test(l)) ?? "";
+    const attempt2 = await failureOfAttempt(2);
 
     // THE ASSERTION. A refused connection (`ConnectionRefused` in Bun 1.3.10,
     // `ECONNREFUSED` in Bun 1.5.0) is the runtime saying it reached the network
@@ -375,11 +406,18 @@ describe("every ladder attempt gets a FRESH transport init", () => {
     // so the ladder would break out entirely.
     expect(attempt2).toMatch(/attempt 2 failed: (?:ConnectionRefused|ECONNREFUSED) \(/);
     expect(attempt2).not.toContain("TimeoutError");
-    // Re-minted, not re-used: once for the primary fetch, once per re-issue.
-    expect(initCalls).toBeGreaterThanOrEqual(2);
+    // Re-minted, not re-used: once for the primary fetch, once for the re-issue.
+    expect(ceilings.length).toBe(2);
+    // And attempt 2 left under the second ceiling. Dropping the expired one and
+    // sending none also reaches the socket, but leaves the attempt unbounded by
+    // its transport.
+    expect(sentSignals.length).toBe(2);
+    expect(sentSignals[1]?.aborted).toBe(false);
+    ceilings[1].abort(new DOMException("The operation timed out.", "TimeoutError"));
+    expect(sentSignals[1]?.aborted).toBe(true);
 
     ac.abort(new DOMException("done", "AbortError"));
-    await p.catch(() => {});
+    await p;
   });
 });
 
