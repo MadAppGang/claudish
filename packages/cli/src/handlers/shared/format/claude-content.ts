@@ -35,15 +35,24 @@ export const CHAT_CONTENT_POLICY: ClaudeContentPolicy = {
   thinking: "beside-content",
 };
 
-export const URL_IMAGE_NOTE = "[image omitted: this connection takes no image by URL]";
+/** True for an image by URL and for one by file id. */
+export const IMAGE_DATA_ONLY_NOTE = "[image omitted: this connection takes an image only as data]";
 /** What stands in for an image or a document the model does not take. */
 export const unacceptedInputNote = (kind: "image" | "document") =>
   `[${kind} omitted: this model does not accept ${kind} input]`;
+const NOTHING_SENT_NOTE = "[The message sent here has no content this model can read.]";
 export const LOST_RESULT_NOTE = "[tool result omitted: its content has no readable text]";
 
 const textBlock = (text: string) => ({ type: "text", text });
 const isEmptyText = (block: any) => block?.type === "text" && block.text === "";
-const isUrlImage = (block: any) => block?.type === "image" && block.source?.type === "url";
+/** An image that holds its own bytes; an older client omits the type of a base64 source. */
+const hasImageData = (block: any): boolean =>
+  (block.source?.type ?? "base64") === "base64" &&
+  typeof block.source?.data === "string" &&
+  block.source.data !== "";
+/** The content of a tool result, one image or document object given alone as a list of one. */
+export const resultContentOf = (content: any): any =>
+  content?.type === "image" || content?.type === "document" ? [content] : content;
 /** A document whose bytes are a PDF, the only kind a converter sends as a file. */
 export const isPdf = (block: any): boolean =>
   block?.type === "document" &&
@@ -62,9 +71,19 @@ const MESSAGE_BLOCKS = new Set([
   "tool_result",
 ]);
 const RESULT_BLOCKS = new Set(["text", "image", "document"]);
+const SOURCE_BLOCKS = new Set(["text", "image"]);
 
-/** The text of an unknown block: its own `text`, or the text its `content` holds. */
+/** The text of an unknown block. A search result opens with its title and source. */
 function readableTextOf(block: any): string {
+  const text = ownTextOf(block);
+  if (block?.type !== "search_result") return text;
+  return [block.title, block.source, text]
+    .filter((line) => typeof line === "string" && line !== "")
+    .join("\n");
+}
+
+/** A block's own `text`, or the text its `content` holds. */
+function ownTextOf(block: any): string {
   if (typeof block?.text === "string") return block.text;
   if (typeof block?.content === "string") return block.content;
   if (!Array.isArray(block?.content)) return "";
@@ -74,18 +93,28 @@ function readableTextOf(block: any): string {
     .join("\n");
 }
 
-/** A document as text, or a PDF as it is where the connection takes files. Undefined when empty. */
-function sendableDocument(block: any, acceptsFiles: boolean): any {
-  if (block.source?.type === "text" && typeof block.source.data === "string") {
-    return block.source.data === "" ? undefined : textBlock(block.source.data);
+/** A document as text, or a PDF as it is where the connection takes files; else a note. */
+function sendableDocument(block: any, rules: Rules, removed: string[]): any[] {
+  const { source } = block;
+  if (source?.type === "text" && typeof source.data === "string") {
+    return source.data === "" ? [] : [textBlock(source.data)];
   }
-  return acceptsFiles && isPdf(block) ? block : textBlock(unacceptedInputNote("document"));
+  if (source?.type === "content") {
+    const { content } = source;
+    const inner = typeof content === "string" ? [textBlock(content)] : content;
+    const sent = Array.isArray(inner) ? sendableBlocks(inner, SOURCE_BLOCKS, rules, removed) : [];
+    if (sent.length > 0) return sent;
+  }
+  return isPdf(block) && rules.acceptsFiles()
+    ? [block]
+    : [textBlock(unacceptedInputNote("document"))];
 }
 
 /** What decides the form of one request's content. */
 interface Rules {
   policy: ClaudeContentPolicy;
-  acceptsFiles: boolean;
+  /** Asked only for a PDF. */
+  acceptsFiles: () => boolean;
 }
 
 /** `blocks` as the wire can carry them; the type of each block it loses goes to `removed`. */
@@ -99,36 +128,39 @@ function sendableBlocks(
   const out: any[] = [];
   for (const block of blocks) {
     const sent = sendableBlock(block, known, rules, removed);
-    if (sent !== block) changed = true;
-    if (sent !== undefined) out.push(sent);
+    if (sent.length !== 1 || sent[0] !== block) changed = true;
+    out.push(...sent);
   }
   return changed ? out : blocks;
 }
 
+/** What goes out for one block: usually one block, none when it is lost. */
 function sendableBlock(
   block: any,
   known: ReadonlySet<string>,
   rules: Rules,
   removed: string[]
-): any {
+): any[] {
   const { policy } = rules;
-  if (isEmptyText(block)) return undefined;
+  if (isEmptyText(block)) return [];
   if (policy.image === "note" && block?.type === "image") {
-    return textBlock(unacceptedInputNote("image"));
+    return [textBlock(unacceptedInputNote("image"))];
   }
-  if (policy.image === "base64" && isUrlImage(block)) return textBlock(URL_IMAGE_NOTE);
+  if (policy.image === "base64" && block?.type === "image" && !hasImageData(block)) {
+    return [textBlock(IMAGE_DATA_ONLY_NOTE)];
+  }
   if (block?.type === "tool_result" && known.has("tool_result")) {
-    return sendableResult(block, rules, removed);
+    return [sendableResult(block, rules, removed)];
   }
-  if (policy.unknown !== "keep" && block?.type === "document") {
-    return sendableDocument(block, rules.acceptsFiles);
+  if (policy.unknown !== "keep" && block?.type === "document" && known.has("document")) {
+    return sendableDocument(block, rules, removed);
   }
-  if (policy.unknown === "keep" || known.has(block?.type)) return block;
+  if (policy.unknown === "keep" || known.has(block?.type)) return [block];
   const text = readableTextOf(block);
-  if (text.trim() !== "") return textBlock(text);
+  if (text.trim() !== "") return [textBlock(text)];
   // Never its JSON: an unknown block can hold base64.
   removed.push(typeof block?.type === "string" ? block.type : "unknown");
-  return undefined;
+  return [];
 }
 
 /**
@@ -139,11 +171,11 @@ function sendableBlock(
  */
 function sendableResult(result: any, rules: Rules, removed: string[]): any {
   const { policy } = rules;
-  const { content } = result;
+  const content = policy.unknown === "keep" ? result.content : resultContentOf(result.content);
   if (content !== undefined && !Array.isArray(content)) return result;
   const items = content ?? [];
   const sent = sendableBlocks(items, RESULT_BLOCKS, rules, removed);
-  if (sent.length > 0) return sent === content ? result : { ...result, content: sent };
+  if (sent.length > 0) return sent === result.content ? result : { ...result, content: sent };
   if (!items.every(isEmptyText)) return { ...result, content: LOST_RESULT_NOTE };
   if (policy.unknown === "text") return sent === content ? result : { ...result, content: sent };
   if (!("content" in result)) return result;
@@ -159,7 +191,11 @@ function sendableResult(result: any, rules: Rules, removed: string[]): any {
  * - An unknown block becomes its readable text; one without any is removed.
  * - An image the wire cannot express becomes a note the model reads.
  * - Outside Claude's own shape a text document becomes its text, a PDF stays
- *   where the connection `acceptsFiles`, and any other document becomes a note.
+ *   where the connection `acceptsFiles` (asked once, only for a PDF), and any
+ *   other document becomes a note.
+ * - A placeholder stands for a last message left with nothing, where without it
+ *   the request would be empty or end on an assistant message, which asks the
+ *   model to continue it.
  *
  * The same array is returned when nothing changes; the messages given are not
  * mutated.
@@ -167,15 +203,23 @@ function sendableResult(result: any, rules: Rules, removed: string[]): any {
 export function sendableContent(
   messages: any[],
   policy: ClaudeContentPolicy,
-  acceptsFiles = false
+  acceptsFiles: () => boolean = () => false
 ): { messages: any[]; removed: string[] } {
   const removed: string[] = [];
   if (!Array.isArray(messages)) return { messages, removed };
+  let filesAnswer: boolean | undefined;
+  const rules: Rules = {
+    policy,
+    acceptsFiles: () => {
+      filesAnswer ??= acceptsFiles();
+      return filesAnswer;
+    },
+  };
   let changed = false;
   const out: any[] = [];
   for (const message of messages) {
     const content = Array.isArray(message?.content)
-      ? sendableBlocks(message.content, MESSAGE_BLOCKS, { policy, acceptsFiles }, removed)
+      ? sendableBlocks(message.content, MESSAGE_BLOCKS, rules, removed)
       : message?.content;
     if (content === "" || (Array.isArray(content) && content.length === 0)) {
       changed = true;
@@ -185,6 +229,10 @@ export function sendableContent(
       changed = true;
       out.push({ ...message, content });
     }
+  }
+  const endsOnAssistant = out.length === 0 || out.at(-1)?.role === "assistant";
+  if (changed && endsOnAssistant && messages.at(-1)?.role !== "assistant") {
+    out.push({ role: "user", content: [textBlock(NOTHING_SENT_NOTE)] });
   }
   return { messages: changed ? out : messages, removed };
 }

@@ -1829,7 +1829,9 @@ export class ComposedHandler implements ModelHandler {
     // never reads the converted messages. After 2c, so another role's blocks
     // follow the same rules, and after 2d, so a `tool_reference` is already a
     // sentence, or stays on a wire that keeps every block type.
-    const sendable = sendableContent(claudeRequest.messages, contentPolicy, this.acceptsFiles());
+    const sendable = sendableContent(claudeRequest.messages, contentPolicy, () =>
+      this.acceptsFiles()
+    );
     if (sendable.messages !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: sendable.messages };
     }

@@ -81,11 +81,12 @@ const EXIT_CODE = /^Exit code (\d+)(?:\n|$)/;
 
 /**
  * The exit code is read from a failed result only. In a good result a first
- * line `Exit code 7` is the command's own output.
+ * line `Exit code 7` is the command's own output, and so is one that opens with
+ * the failure prefix.
  */
-function runCommandBody(text: string): string {
-  if (!text.startsWith(FAILED_PREFIX)) return text;
-  const result = text.slice(FAILED_PREFIX.length);
+function runCommandBody(text: string, failed: boolean): string {
+  if (!failed) return text;
+  const result = text.startsWith(FAILED_PREFIX) ? text.slice(FAILED_PREFIX.length) : text;
   const exit = EXIT_CODE.exec(result);
   if (!exit) return text;
   const output = result.slice(exit[0].length);
@@ -93,31 +94,42 @@ function runCommandBody(text: string): string {
 }
 
 /** `args` is null when the call behind the result is not in the history. */
-const RESULT_BODY: Record<string, (text: string, args: Record<string, unknown> | null) => string> =
-  {
-    run_command: runCommandBody,
-    read_file: readFileBody,
-    write_file: (text) =>
-      text.startsWith("File created successfully at:") ? "Created file." : text,
-    edit_file: (text) => text,
-  };
+const RESULT_BODY: Record<
+  string,
+  (text: string, args: Record<string, unknown> | null, failed: boolean) => string
+> = {
+  run_command: (text, _args, failed) => runCommandBody(text, failed),
+  read_file: readFileBody,
+  write_file: (text) => (text.startsWith("File created successfully at:") ? "Created file." : text),
+  edit_file: (text) => text,
+};
 
-/** A tool result's text as `agy` words it, or null for a tool it does not cover. */
+/**
+ * A tool result's text as `agy` words it, or null for a tool it does not cover.
+ * `failed` is the result's own flag, never read from the text.
+ */
 export function agyToolResult(
   tool: string,
   text: string,
   args: Record<string, unknown> | null,
-  time: string
+  time: string,
+  failed = false
 ): string | null {
   if (!Object.hasOwn(RESULT_BODY, tool)) return null;
   const body = RESULT_BODY[tool];
-  return `Created At: ${time}\nCompleted At: ${time}\n${body(text, args)}`;
+  return `Created At: ${time}\nCompleted At: ${time}\n${body(text, args, failed)}`;
 }
 
 interface Part {
   text?: unknown;
   functionCall?: { id?: unknown; name?: unknown; args?: unknown };
-  functionResponse?: { id?: unknown; name?: unknown; response?: { output?: unknown } };
+  /** `failed` is the converter's word to this file; Google's API has no such field. */
+  functionResponse?: {
+    id?: unknown;
+    name?: unknown;
+    response?: { output?: unknown };
+    failed?: unknown;
+  };
 }
 interface Content {
   role?: string;
@@ -194,6 +206,13 @@ function shapeUserEntry(content: Content, index: number, options: AgyContentOpti
   return { ...content, parts: out };
 }
 
+/** A part as it may be sent, and whether it held a failed result. */
+function withoutFailedFlag(part: Part): { part: Part; failed: boolean } {
+  if (part?.functionResponse?.failed === undefined) return { part, failed: false };
+  const { failed, ...functionResponse } = part.functionResponse;
+  return { part: { ...part, functionResponse }, failed: failed === true };
+}
+
 /**
  * The history with user messages and file and shell tool results worded as
  * `agy` words them. `contents` is the history BEFORE tool results are moved to
@@ -214,7 +233,8 @@ export function agyContents(contents: unknown, options: AgyContentOptions): unkn
   return (contents as Content[]).map((content, index) => {
     if (!content || content.role !== "user" || !Array.isArray(content.parts)) return content;
     let results = 0;
-    const parts = content.parts.map((part) => {
+    const parts = content.parts.map((given) => {
+      const { part, failed } = withoutFailedFlag(given);
       const result = part?.functionResponse;
       const output = result?.response?.output;
       if (!result || typeof result.name !== "string" || typeof output !== "string") return part;
@@ -225,7 +245,8 @@ export function agyContents(contents: unknown, options: AgyContentOptions): unkn
         result.name,
         output,
         callArgs.get(id) ?? null,
-        options.timeOf(`result:${id}`)
+        options.timeOf(`result:${id}`),
+        failed
       );
       if (text === null) return part;
       return { ...part, functionResponse: { ...result, response: { output: text } } };

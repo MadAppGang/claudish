@@ -820,9 +820,10 @@ What a tool result cannot copy, because Claude Code's result does not hold it:
 - `run_command` (`Command exited with code 1.`, an empty line, `Command output:`, then the output):
   a failed result (`is_error`) whose first line is Claude Code's own `Exit code N` gets this wording,
   with N and the rest of the text. The two signs are needed together: in a good result a first line
-  `Exit code 7` is the command's own output, so a good result is kept whole under the header, with no
-  exit code stated. The form for a command that wrote nothing was not recorded; it is sent as the
-  same lines with nothing after `Command output:`.
+  `Exit code 7`, or `[Tool error] Exit code 7`, is the command's own output, so a good result is kept whole
+  under the header, with no exit code stated. The flag itself is taken off before the envelope is
+  built. The form for a command that wrote nothing was not recorded; it is sent as the same lines with
+  nothing after `Command output:`.
 - Every other failed result (a refused command, a missing file, any other tool) opens with
   `[Tool error] `, under the header where there is one; with no text it reads
   `[Tool error] The call failed and returned no text.` This wording is claudish's own

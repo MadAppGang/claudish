@@ -20,6 +20,7 @@ import { DevinAPIFormat } from "../adapters/devin-api-format.js";
 import { GeminiAPIFormat } from "../adapters/gemini-api-format.js";
 import { LiteLLMAPIFormat } from "../adapters/litellm-api-format.js";
 import { LocalModelAdapter } from "../adapters/local-adapter.js";
+import * as modelCatalog from "../adapters/model-catalog.js";
 import { OllamaAPIFormat } from "../adapters/ollama-api-format.js";
 import { OpenAIAPIFormat } from "../adapters/openai-api-format.js";
 import { OpenRouterAPIFormat } from "../adapters/openrouter-api-format.js";
@@ -1124,7 +1125,7 @@ const antigravity = (): Route => {
   };
 };
 
-const URL_IMAGE_NOTE = "[image omitted: this connection takes no image by URL]";
+const URL_IMAGE_NOTE = "[image omitted: this connection takes an image only as data]";
 
 describe("an image by URL on a Gemini wire", () => {
   for (const [label, route, contentsOf] of [
@@ -1405,6 +1406,12 @@ describe("ag@: a failed tool result in the final envelope", () => {
     ],
     ["a command that did not run", "Permission denied.", true, `${FAILED}Permission denied.`],
     ["a good command whose output names a code", "Exit code 7\nx", false, "Exit code 7\nx"],
+    [
+      "a good command whose output is the text of a failure",
+      "[Tool error] Exit code 7\nx",
+      false,
+      "[Tool error] Exit code 7\nx",
+    ],
   ] as const) {
     test(`the shell result of ${label}`, async () => {
       expect(await shellResult(content, failed)).toBe(output);
@@ -2155,6 +2162,30 @@ describe("documents: a file where the connection takes files, else a note", () =
     }
   });
 
+  test("the catalog is asked only for a request with a PDF, and once", async () => {
+    const lookup = spyOn(modelCatalog, "lookupModelAcceptsFiles");
+    try {
+      const route = connected(RESPONSES, "responses", FILES);
+      const textDocument = { type: "document", source: { type: "text", data: "PLAIN" } };
+      // No image: a model without image input would ask the vision proxy.
+      await wire(route, ask(text("SEE"), textDocument));
+      expect(lookup).toHaveBeenCalledTimes(0);
+      await wire(route, ask(pdf(), pdf(), resultOf("gone", [pdf()])));
+      expect(lookup).toHaveBeenCalledTimes(1);
+      await wire(route, ask(pdf()));
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  test("one PDF object as a tool result is a file where the connection takes files", async () => {
+    const route = connected(RESPONSES, "responses", FILES);
+    const { input } = await wireBody(route, oneResultRequest("m", pdf("alone.pdf"), true));
+    expect(input[2].output).toBe(FAILED_NO_TEXT);
+    expect(input[3].content).toEqual([inputFile("alone.pdf")]);
+  });
+
   test("a converter called without the handler never writes a document as JSON", () => {
     const request = oneResultRequest("m", [pdf(), { type: "document", source: { type: "url" } }]);
     const simple = JSON.stringify(convertMessagesToOpenAI(request, "m", undefined, true));
@@ -2163,6 +2194,232 @@ describe("documents: a file where the connection takes files, else a note", () =
     const chat = convertMessagesToOpenAI(request, "m");
     expect(chat.find((m: any) => m.role === "tool").content).toBe(DOCUMENT_NOTE);
     expect(chat.at(-1).content[0].type).toBe("file");
+  });
+});
+
+describe("ag@: the failure flag of a result is not on the wire", () => {
+  test("a function response holds id, name and response only, for every tool", async () => {
+    const calls = ["Bash", "Probe"].map((name) => ({
+      type: "tool_use",
+      id: name,
+      name,
+      input: {},
+    }));
+    for (const failed of [true, false]) {
+      const body = await wireBody(antigravity(), {
+        ...oneResultRequest("gemini-4-carbon", ""),
+        messages: [
+          user(text("GO")),
+          assistant(...calls),
+          user(resultOf("Bash", "Exit code 3", failed), resultOf("Probe", "boom", failed)),
+        ],
+      });
+      const parts = body.request.contents
+        .flatMap((c: any) => c.parts)
+        .filter((p: any) => p.functionResponse);
+      expect(parts).toHaveLength(2);
+      for (const part of parts) {
+        expect(Object.keys(part)).toEqual(["functionResponse"]);
+        expect(Object.keys(part.functionResponse).sort()).toEqual(["name", "response"]);
+        expect(Object.keys(part.functionResponse.response)).toEqual(["output"]);
+      }
+    }
+  });
+
+  test("a Gemini body in Google's own shape holds none either", async () => {
+    const body = await wireBody(GEMINI, oneResultRequest("gemini-4-carbon", "boom", true));
+    const part = body.contents.flatMap((c: any) => c.parts).find((p: any) => p.functionResponse);
+    expect(part).toEqual({
+      functionResponse: { name: "Probe", response: { content: `${FAILED}boom` } },
+    });
+  });
+});
+
+describe("one document or image object as the content of a tool result", () => {
+  const DATA = "UERGLURBVEE=";
+  const pdf = {
+    type: "document",
+    title: "TITLE-MARK.pdf",
+    source: { type: "base64", media_type: "application/pdf", data: DATA },
+  };
+
+  for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
+    for (const failed of [false, true]) {
+      test(`${format.label}: ${failed ? "failed" : "good"}, sent as a list of one`, async () => {
+        for (const block of [pdf, PNG]) {
+          const alone = await wireBody(format, oneResultRequest(format.model, block, failed));
+          const listed = await wireBody(format, oneResultRequest(format.model, [block], failed));
+          expect(alone).toEqual(listed);
+        }
+        const body = await wireBody(format, oneResultRequest(format.model, pdf, failed));
+        expect(onlyResultText(format, body)).toBe(`${failed ? FAILED : ""}${DOCUMENT_NOTE}`);
+        expect(JSON.stringify(body)).not.toContain(DATA);
+      });
+    }
+
+    test(`${format.label}: any other object is sent as its JSON`, async () => {
+      const body = await wireBody(format, oneResultRequest(format.model, { type: "row", n: 7 }));
+      expect(onlyResultText(format, body)).toBe('{"type":"row","n":7}');
+    });
+  }
+
+  test("a wire in Claude's own shape keeps the object", async () => {
+    const format = FORMATS.find((f) => f.claudeShaped) as Format;
+    const body = await wireBody(format, oneResultRequest(format.model, pdf));
+    expect(claudeResultOf(body).content).toEqual(pdf);
+  });
+
+  test("a converter called without the handler reads it as a list of one", () => {
+    const request = oneResultRequest("m", pdf);
+    const chat = convertMessagesToOpenAI(request, "m");
+    expect(chat.find((m: any) => m.role === "tool").content).not.toContain(DATA);
+    expect(chat.at(-1).content[0].type).toBe("file");
+    const contents = new GeminiAPIFormat("gemini-4-carbon").convertMessages(request);
+    expect(contents[2].parts.map((p: any) => Object.keys(p)[0])).toEqual([
+      "functionResponse",
+      "inlineData",
+    ]);
+    expect(JSON.stringify(contents[2].parts[0])).not.toContain(DATA);
+  });
+});
+
+describe("a document whose source holds content", () => {
+  const doc = (content: unknown) => ({
+    type: "document",
+    title: "TITLE-MARK",
+    source: { type: "content", content },
+  });
+  for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
+    test(`${format.label}: its text is sent, and an image in it follows the image rule`, async () => {
+      const image = { type: "image", source: { ...PNG.source } };
+      const requests = (content: unknown) => [
+        { model: format.model, max_tokens: 64, messages: [user(doc(content))] },
+        oneResultRequest(format.model, [doc(content)]),
+      ];
+      for (const request of requests("AS-A-STRING")) {
+        const sent = JSON.stringify(await wireBody(format, request));
+        expect(sent).toContain("AS-A-STRING");
+        expect(sent).not.toContain(DOCUMENT_NOTE);
+      }
+      for (const request of requests([text("ONE-MARK"), image, text("TWO-MARK")])) {
+        const sent = JSON.stringify(await wireBody(format, request));
+        expect(sent).toContain("ONE-MARK");
+        expect(sent).toContain("TWO-MARK");
+        expect(sent).not.toContain(DOCUMENT_NOTE);
+        if (format.limits.IMAGE === undefined) expect(sent).toContain(IMAGE_DATA);
+        else expect(sent).toContain(IMAGE_NOTE);
+      }
+      for (const nothing of [undefined, "", [], [text("")]]) {
+        for (const request of requests(nothing)) {
+          const sent = JSON.stringify(await wireBody(format, request));
+          expect(sent).toContain(DOCUMENT_NOTE);
+          expect(sent).not.toContain("TITLE-MARK");
+        }
+      }
+    });
+  }
+});
+
+describe("an image by file id on a Gemini wire", () => {
+  const image = { type: "image", source: { type: "file", file_id: "FILE-ID-MARK" } };
+  for (const [label, route] of [
+    ["Gemini", () => GEMINI],
+    ["ag@", antigravity],
+  ] as const) {
+    test(`${label}: it is a note, at the top level and in a tool result`, async () => {
+      for (const request of [
+        { model: "m", max_tokens: 64, messages: [user(text("SEE"), image)] },
+        oneResultRequest("m", [image]),
+      ]) {
+        const { body, lines } = await wire(route(), request);
+        const sent = JSON.stringify(body);
+        expect(sent).toContain(URL_IMAGE_NOTE);
+        expect(sent).not.toMatch(/inlineData|FILE-ID-MARK|"OK"/);
+        expect(lines.filter((line) => line.includes("FILE-ID-MARK"))).toEqual([]);
+      }
+    });
+  }
+
+  test("an image with data and no source type is still sent", async () => {
+    const { type: _type, ...source } = PNG.source;
+    const body = await wireBody(GEMINI, {
+      model: "m",
+      max_tokens: 64,
+      messages: [user({ type: "image", source })],
+    });
+    expect(body.contents[0].parts).toEqual([
+      { inlineData: { mimeType: "image/png", data: IMAGE_DATA } },
+    ]);
+  });
+});
+
+describe("a search_result block", () => {
+  const block = (content: unknown) => ({
+    type: "search_result",
+    title: "TITLE-MARK",
+    source: "https://search.test/SOURCE-MARK",
+    content,
+  });
+  for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
+    test(`${format.label}: title and source stand before its text`, async () => {
+      for (const request of [
+        { model: format.model, max_tokens: 64, messages: [user(block([text("BODY-MARK")]))] },
+        oneResultRequest(format.model, [block([text("BODY-MARK")])]),
+      ]) {
+        const { body, lines } = await wire(format, request);
+        expect(JSON.stringify(body)).toContain(
+          "TITLE-MARK\\nhttps://search.test/SOURCE-MARK\\nBODY-MARK"
+        );
+        expect(lines.filter((l) => /TITLE-MARK|SOURCE-MARK|BODY-MARK/.test(l))).toEqual([]);
+      }
+      const empty = await wireBody(format, oneResultRequest(format.model, [block([])]));
+      expect(onlyResultText(format, empty)).toContain("SOURCE-MARK");
+    });
+  }
+});
+
+describe("a last user message with nothing to send", () => {
+  const PLACEHOLDER = "[The message sent here has no content this model can read.]";
+  for (const format of FORMATS) {
+    const sentFor = async (...messages: unknown[]) =>
+      wireBody(format, { model: format.model, max_tokens: 64, messages });
+    const count = (body: any) => JSON.stringify(body).split(PLACEHOLDER).length - 1;
+
+    test(`${format.label}: the request never ends on an assistant message, and is never empty`, async () => {
+      for (const last of [
+        { role: "user", content: "" },
+        user(text("")),
+        user(),
+        ...(format.claudeShaped ? [] : [user({ type: "opaque_new", data: "OPAQUE" })]),
+      ]) {
+        expect(count(await sentFor(last))).toBe(1);
+        const body = await sentFor(user(text("GO")), assistant(text("SAID")), last);
+        expect(count(body)).toBe(1);
+        expectInOrder(JSON.stringify(body), ["SAID", PLACEHOLDER]);
+      }
+    });
+
+    test(`${format.label}: nothing is added when the request ends well without it`, async () => {
+      const empty = { role: "user", content: "" };
+      expect(count(await sentFor(user(text("GO")), empty))).toBe(0);
+      expect(count(await sentFor(empty, user(text("GO"))))).toBe(0);
+      // The client's own list ends on an assistant message.
+      expect(count(await sentFor(user(text("GO")), empty, assistant(text("SAID"))))).toBe(0);
+    });
+  }
+});
+
+describe("the simple format called without the handler", () => {
+  test("an image is a note at its place, beside text and in a tool result", () => {
+    const convert = (request: unknown) =>
+      convertMessagesToOpenAI(request, "m", undefined, true).at(-1)?.content;
+    expect(convert({ messages: [user(text("ONE"), PNG, text("TWO"))] })).toBe(
+      `ONE\n\n${IMAGE_NOTE}\n\nTWO`
+    );
+    expect(convert({ messages: [user(PNG)] })).toBe(IMAGE_NOTE);
+    expect(convert(oneResultRequest("m", [text("ONE"), PNG]))).toBe(
+      `[Tool Result: Probe #1]: ONE\n${IMAGE_NOTE}`
+    );
   });
 });
 

@@ -16,6 +16,7 @@
 import {
   type ClaudeContentPolicy,
   isPdf,
+  resultContentOf,
   unacceptedInputNote,
 } from "../handlers/shared/format/claude-content.js";
 import { mapToolChoiceToGemini } from "../handlers/shared/format/openai-tools.js";
@@ -80,10 +81,15 @@ export class GeminiAPIFormat extends BaseAPIFormat {
     { name: string; thoughtSignature?: string; callId?: string; fromResponse?: boolean }
   >();
 
-  /** A tool result's part: `output` and the server's call id where the transport echoes them. */
+  /**
+   * A tool result's part: `output` and the server's call id where the transport
+   * echoes them. That transport words a failed result in its own way, so the part
+   * also says `failed`, which `agyContents` removes before the body is sent.
+   */
   private functionResponsePart(
     toolInfo: { name: string; callId?: string },
-    text: string
+    text: string,
+    failed: boolean
   ): Record<string, unknown> {
     if (!this.serverCallIds) {
       return { functionResponse: { name: toolInfo.name, response: { content: text } } };
@@ -93,6 +99,7 @@ export class GeminiAPIFormat extends BaseAPIFormat {
         ...(toolInfo.callId ? { id: toolInfo.callId } : {}),
         name: toolInfo.name,
         response: { output: text },
+        ...(failed && { failed: true }),
       },
     };
   }
@@ -205,14 +212,16 @@ export class GeminiAPIFormat extends BaseAPIFormat {
           }
 
           const firstResultPart = parts.length;
+          const failed = block.is_error === true;
+          const resultContent = resultContentOf(block.content);
           // Extract images from array content and send as separate inlineData parts.
           // Claude sends tool_results like browser_screenshot as [{type:"text",...},{type:"image",...}].
           // Gemini can't interpret images embedded in a JSON string — they need inlineData parts.
-          if (Array.isArray(block.content)) {
+          if (Array.isArray(resultContent)) {
             const textParts: string[] = [];
             const mediaParts: any[] = [];
 
-            for (const item of block.content) {
+            for (const item of resultContent) {
               if (item.type === "image" && item.source?.data) {
                 mediaParts.push({
                   inlineData: {
@@ -229,7 +238,7 @@ export class GeminiAPIFormat extends BaseAPIFormat {
               }
             }
 
-            parts.push(this.functionResponsePart(toolInfo, textParts.join("\n") || "OK"));
+            parts.push(this.functionResponsePart(toolInfo, textParts.join("\n") || "OK", failed));
 
             // Append image and PDF parts after the functionResponse
             parts.push(...mediaParts);
@@ -237,7 +246,8 @@ export class GeminiAPIFormat extends BaseAPIFormat {
             parts.push(
               this.functionResponsePart(
                 toolInfo,
-                typeof block.content === "string" ? block.content : JSON.stringify(block.content)
+                typeof resultContent === "string" ? resultContent : JSON.stringify(resultContent),
+                failed
               )
             );
           }

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { CodexAPIFormat } from "../adapters/codex-api-format.js";
 import { getCodeModeStores, resetCodeModeStores } from "../code-mode/stores.js";
+import { toolResultText } from "../code-mode/tool-results.js";
 import * as logger from "../logger.js";
 import { clearCodexModelsMemo } from "../providers/codex-models-discovery.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
@@ -483,4 +484,42 @@ describe("code mode: a PDF is always a note", () => {
       }
     }, 20_000);
   }
+});
+
+describe("code mode: one PDF object as the content of a tool result", () => {
+  test("it is a note, for a good, a failed and an unanswered result", async () => {
+    const pdf = {
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: "UERGLURBVEE=" },
+    };
+    const { sent, send } = conversation([ANSWER_TURN]);
+    const call = (id: string) => ({ type: "tool_use", id, name: "exec_command", input: {} });
+    await send([
+      { role: "user", content: "GO" },
+      { role: "assistant", content: [call("toolu_a"), call("toolu_b")] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_a", content: pdf },
+          { type: "tool_result", tool_use_id: "toolu_b", content: pdf, is_error: true },
+          { type: "tool_result", tool_use_id: "toolu_gone", content: pdf },
+        ],
+      },
+    ]);
+    const NOTE = "[document omitted: this model does not accept document input]";
+    const body = JSON.stringify(sent[0].input);
+    expect(body).not.toContain("UERGLURBVEE");
+    const output = sent[0].input.find((item: any) => item.type === "custom_tool_call_output");
+    expect(output.output.slice(1).map((p: any) => p.text)).toEqual([NOTE, `Error: ${NOTE}`]);
+    expect(body).toContain(`[Tool Result]: ${NOTE}`);
+  }, 20_000);
+
+  test("the reader of a result takes it as a list of one", () => {
+    const block = (content: unknown) =>
+      toolResultText({ type: "tool_result", tool_use_id: "a", content } as any);
+    expect(block({ type: "document", source: { type: "base64", data: "UERGLURBVEE=" } })).toBe(
+      "[document omitted: this model does not accept document input]"
+    );
+    expect(block({ type: "row", n: 7 })).toBe('{"type":"row","n":7}');
+  });
 });

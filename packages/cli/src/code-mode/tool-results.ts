@@ -10,7 +10,7 @@
  * output.
  */
 
-import { unacceptedInputNote } from "../handlers/shared/format/claude-content.js";
+import { resultContentOf, unacceptedInputNote } from "../handlers/shared/format/claude-content.js";
 import { imageBlockToUrlPart } from "../handlers/shared/format/openai-messages.js";
 import type { ImageRef } from "./output.js";
 import type { NestedResult } from "./sandbox/script-runtime.js";
@@ -27,7 +27,7 @@ function blocksOf(content: unknown): ClaudeContentBlock[] {
 
 /** The image blocks of a tool_result, in order. */
 export function toolResultImages(block: ClaudeContentBlock): ClaudeContentBlock[] {
-  return blocksOf(block.content).filter((inner) => inner?.type === "image");
+  return blocksOf(resultContentOf(block.content)).filter((inner) => inner?.type === "image");
 }
 
 /**
@@ -36,7 +36,7 @@ export function toolResultImages(block: ClaudeContentBlock): ClaudeContentBlock[
  * (code mode sends no files), and any other block as JSON.
  */
 export function toolResultText(block: ClaudeContentBlock): string {
-  const content = block.content;
+  const content = resultContentOf(block.content);
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return content === undefined ? "" : JSON.stringify(content);
   const pieces: string[] = [];

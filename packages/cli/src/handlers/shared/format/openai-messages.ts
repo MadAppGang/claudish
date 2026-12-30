@@ -5,7 +5,7 @@
  */
 
 import { log } from "../../../logger.js";
-import { isPdf, unacceptedInputNote } from "./claude-content.js";
+import { isPdf, resultContentOf, unacceptedInputNote } from "./claude-content.js";
 
 /**
  * Convert Claude/Anthropic messages to OpenAI format
@@ -402,8 +402,9 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
         if (!simpleFormat) {
           const part = imageBlockToUrlPart(block);
           if (part) contentParts.push(part);
+        } else {
+          textParts.push(unacceptedInputNote("image"));
         }
-        // Skip images in simple format - MLX doesn't support vision
       } else if (block.type === "document") {
         const part = simpleFormat ? null : documentToFilePart(block);
         if (part) contentParts.push(part);
@@ -418,9 +419,10 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
         // Split tool_result content into text (stays in the tool message) and
         // images (forwarded as a user message). String content passes through.
         let resultText: string;
-        if (typeof block.content === "string") {
-          resultText = block.content;
-        } else if (Array.isArray(block.content)) {
+        const resultContent = resultContentOf(block.content);
+        if (typeof resultContent === "string") {
+          resultText = resultContent;
+        } else if (Array.isArray(resultContent)) {
           const texts: string[] = [];
           const others: any[] = [];
           // BOTH counters are per RESULT, and that is the whole point.
@@ -435,7 +437,7 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
           let forwardedImages = 0;
           let droppedImages = 0;
           let forwardedFiles = 0;
-          for (const inner of block.content) {
+          for (const inner of resultContent) {
             if (inner.type === "text") {
               texts.push(inner.text);
             } else if (inner.type === "image" && inner.source) {
@@ -450,6 +452,8 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
                 } else {
                   droppedImages++;
                 }
+              } else {
+                texts.push(unacceptedInputNote("image"));
               }
             } else if (inner.type === "document") {
               const part = simpleFormat ? null : documentToFilePart(inner);
@@ -480,7 +484,7 @@ function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpl
             else resultText = "";
           }
         } else {
-          resultText = JSON.stringify(block.content);
+          resultText = JSON.stringify(resultContent);
         }
 
         if (simpleFormat) {

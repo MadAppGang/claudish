@@ -179,7 +179,8 @@ describe("a tool result", () => {
         "run_command",
         "[Tool error] Exit code 1\nls: missing-file-xyz: No such file or directory",
         {},
-        T
+        T,
+        true
       )
     ).toBe(
       `${header}Command exited with code 1.\n\nCommand output:\nls: missing-file-xyz: No such file or directory`
@@ -188,7 +189,7 @@ describe("a tool result", () => {
 
   test("a failed command that exited with a code and wrote nothing", () => {
     for (const text of ["[Tool error] Exit code 2", "[Tool error] Exit code 2\n"]) {
-      expect(agyToolResult("run_command", text, {}, T)).toBe(
+      expect(agyToolResult("run_command", text, {}, T, true)).toBe(
         `${header}Command exited with code 2.\n\nCommand output:`
       );
     }
@@ -200,10 +201,15 @@ describe("a tool result", () => {
       "[Tool error] Exit code 1 is what the user asked for",
       "[Tool error] boom\nExit code 1",
     ]) {
-      expect(agyToolResult("run_command", text, {}, T)).toBe(`${header}${text}`);
+      expect(agyToolResult("run_command", text, {}, T, true)).toBe(`${header}${text}`);
     }
     const read = "[Tool error] Exit code 1\nx";
-    expect(agyToolResult("read_file", read, {}, T)).toBe(`${header}${read}`);
+    expect(agyToolResult("read_file", read, {}, T, true)).toBe(`${header}${read}`);
+  });
+
+  test("a good command that prints the text of a failure keeps it", () => {
+    const text = "[Tool error] Exit code 7\nfrom a log";
+    expect(agyToolResult("run_command", text, {}, T)).toBe(`${header}${text}`);
   });
 
   test("a whole file names its lines and its length", () => {

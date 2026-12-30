@@ -445,10 +445,16 @@ message), was sent as JSON (in a Chat Completions tool result, base64 included) 
 - Empty text is removed on every wire, the Anthropic-shaped ones included, and so is a message
   left with nothing. Two user messages can then stand side by side; they are not joined.
 - An unknown block becomes its readable text (its `text`, or the text in its `content`). One with no
-  text is removed and counted. It is never written as JSON.
-- An image the wire cannot express becomes a note: `[image omitted: this connection takes no image
-  by URL]`, at the top level and inside a tool result. Gemini's `inlineData` holds bytes only, and
-  claudish does not download a URL from a prompt.
+  text is removed and counted. It is never written as JSON. A `search_result` opens with its title and
+  its source, each on a line of its own, so the model can still cite the page.
+- An image the wire cannot express becomes a note: `[image omitted: this connection takes an image only
+  as data]`, at the top level and inside a tool result. It stands for an image by URL and for one by
+  file id. Gemini's `inlineData` holds bytes only, and claudish does not download a URL from a prompt.
+- One `image` or `document` object given alone as a tool result's content is read as a list of one
+  (`resultContentOf`, also in the converters and in code mode). Any other object is sent as its JSON.
+- A last message left with nothing gets `[The message sent here has no content this model can read.]`
+  where the request would otherwise be empty or end on an assistant message, which asks the model to
+  continue it. Not when the client's own list ends on an assistant message.
 - A tool result is never removed, because its call needs an answer. When all its content was lost it
   reads `[tool result omitted: its content has no readable text]`. One that was empty from the start
   (`undefined`, `[]`, or only empty text) stays empty: no `content` field on an Anthropic-shaped wire,
@@ -480,6 +486,7 @@ result as JSON text, base64 included, and dropped one at the top level. Gemini d
 |---|---|
 | Any, on an Anthropic-shaped wire | the block as it came; the vision check still replaces it on a model with no image input |
 | Source is text | its text |
+| Source is `content` (a string or a list of blocks) | its text; an image in it follows the image rule; the note below when it holds neither |
 | Base64 PDF, and the connection takes files | a file: Responses `input_file` (`filename` is the block's `title`, else `document.pdf`), Gemini `inlineData` |
 | Everything else (another base64 type, a URL, a file id) | `[document omitted: this model does not accept document input]`, with no title and no URL |
 
@@ -489,6 +496,13 @@ with a known wire, whose API is `responses` or `gemini`; not a custom endpoint's
 `inputModalities` (`lookupModelAcceptsFiles`). A missing list is a no: an upstream that takes no file
 refuses the whole request. So the note is the common case today, and it goes away by itself when the
 catalog lists `file` for a model.
+
+The catalog is asked only for a request that holds a PDF, and once per request.
+
+*Measured:* on 30 December 2026 one live request to `google@gemini-helium` sent a PDF as `inlineData`,
+byte for byte. The answer was 200, and the model read the invented word in the PDF. The Responses
+`input_file` form is not measured: the catalog of that day lists `file` for no Codex subscription model
+and for no model on OpenAI's direct API, so those get the note.
 
 *Stated limit:* `vertex@gemini-*` has no catalog connection, so it always gets the note, although its wire
 has a type for a file.
@@ -544,8 +558,11 @@ call with no text. Step 2f puts the failure into the text the converter reads:
   good result.
 - An Anthropic-shaped wire (`unknown: "keep"`) keeps the flag and gets no prefix.
 - On `ag@`, a failed `run_command` result that starts with Claude Code's `Exit code N` line leaves in
-  `agy`'s recorded wording, without the prefix (`providers/antigravity-content.ts`, which reads the
-  prefix as the sign of failure). Every other failed result keeps it.
+  `agy`'s recorded wording, without the prefix (`providers/antigravity-content.ts`). Every other failed
+  result keeps it. The sign of failure is the result's own `is_error`, never the text: a good command can
+  print `[Tool error] Exit code 7` from a log. The Gemini converter writes it as `failed` on the function
+  response, for this transport only, and `agyContents` removes it, so the envelope never holds it. It is a
+  plain field because the raw hooks clone the messages, and a clone loses a symbol or an object's identity.
 
 *Order.* After 2e, so the note that stands for lost content is marked too, and an image the wire
 cannot express is already a note. Conversion (3) follows, then the vision check, which works on the
