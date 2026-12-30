@@ -258,6 +258,54 @@ function matchFrom(shown: string, line: string): BoxMatch {
   return at === want.length ? "line" : "prefix";
 }
 
+/**
+ * What the box shows of a text that was typed into it:
+ * - `exact`: this text and nothing else;
+ * - `with_other`: the whole text, and other text before or after it;
+ * - `start`: no more than its start, an empty box and one unchanged since before included;
+ * - `other`: other text;
+ * - `unknown`: not to be told from this frame.
+ */
+export type BoxHolds = "exact" | "with_other" | "start" | "other" | "unknown";
+
+/** The rule of a box with more rows than it shows: `─── ↑ 13 more ───`. */
+const HIDDEN_ROWS = /^─+ [↑↓] \d+ more ─/;
+
+/** What Claude Code draws in place of a long text or an image. A row can end inside it. */
+const PLACEHOLDER = /\[(?:Pastedtext|Image|\.\.\.Truncatedtext)#\d/;
+
+const withoutSpace = (s: string): string => s.replace(/\s+/g, "");
+
+/**
+ * What the box of this frame shows of `text`, when it held `before` ahead of it. `exact` is said
+ * only of a box read whole: with rows scrolled out of sight, a placeholder in the text's place, or
+ * no box found, the answer is `unknown`. A text that holds the words of one itself is compared as
+ * it is. Two things stay unseen in any frame: how many spaces stand
+ * at a row's break, and, with the cursor on another row, spaces after the last character.
+ */
+export function boxHolds(s: ScreenState, text: string, before = ""): BoxHolds {
+  const box = locateBox(s);
+  if (!box || [box.top, box.bottom].some((y) => HIDDEN_ROWS.test(s.lines[y] ?? "")))
+    return "unknown";
+  // a `!` box is bash mode: the same text is another input there
+  if ((s.lines[box.top + 1] ?? "").startsWith("!")) return "other";
+  const shown = locatedBoxText(s, box);
+  const seen = withoutSpace(shown);
+  if (PLACEHOLDER.test(seen) && !PLACEHOLDER.test(withoutSpace(text))) return "unknown";
+  const both = withoutSpace(before + text);
+  const fromBefore = before !== "" && both !== seen && both.startsWith(seen);
+  // a row loses its last spaces: only the cursor shows them
+  const want = text.replace(/ +$/, "");
+  const match = matchFrom(shown, want);
+  if (match === "line") {
+    if (fromBefore) return "unknown";
+    const more = (cursorGapAfterText(s, box) ?? 0) - (text.length - want.length);
+    return more === 0 ? "exact" : more < 0 ? "start" : "with_other";
+  }
+  if (match === "prefix" || fromBefore) return "start";
+  return seen.includes(withoutSpace(text)) ? "with_other" : "other";
+}
+
 /** The located box shows exactly `line` (`matchBoxText`). */
 export function boxShowsLine(shown: string, line: string): boolean {
   return matchBoxText(shown, line) === "line";

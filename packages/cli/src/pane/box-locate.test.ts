@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isRuleRow, locateBox } from "./box-locate.js";
+import { boxHolds, isRuleRow, locateBox } from "./box-locate.js";
 import { type ScreenState, boxTopRow } from "./screen-model.js";
 import { loadScreen } from "./test-helpers/fixtures.js";
 
@@ -209,6 +209,77 @@ describe("U5 locateBox at captured widths", () => {
       expect(locateBox(withRuleDistances(above, below))).toBeNull();
     }
   });
+});
+
+describe("boxHolds: what the box shows of a typed text", () => {
+  const RULE = "─".repeat(40);
+  const P = "❯\xa0";
+
+  /** A box of these rows, the cursor `gap` cells after the last one's text. */
+  function box(
+    rows: string[],
+    o: { top?: string; bottom?: string; gap?: number } = {}
+  ): ScreenState {
+    const lines = ["", o.top ?? RULE, ...rows, o.bottom ?? RULE, "  ? for shortcuts"];
+    return {
+      ...loadScreen("size-40x24-repl-boot-empty"),
+      lines,
+      spans: lines.map(() => []),
+      cursor: { x: Bun.stringWidth(rows.at(-1) ?? "") + (o.gap ?? 0), y: 1 + rows.length },
+    };
+  }
+
+  const LINE = "/status lorem ipsum dolor sit amet lorem ipsum dolor";
+  const WRAPPED = [`${P}/status lorem ipsum dolor sit amet`, "  lorem ipsum dolor"];
+  const MORE = (arrow: string) => `─── ${arrow} 13 more ${"─".repeat(26)}`;
+
+  test.each([
+    ["one row", box([`${P}/config`]), "/config", "exact"],
+    ["wrapped over rows", box(WRAPPED), LINE, "exact"],
+    ["wide characters", box([`${P}/status 日本語 é`]), "/status 日本語 é", "exact"],
+    ["its own last spaces drawn", box([`${P}/config`], { gap: 2 }), "/config  ", "exact"],
+    ["its own last spaces not drawn", box([`${P}/config`], { gap: 1 }), "/config  ", "start"],
+    ["text behind it", box([`${P}/config mine`]), "/config", "with_other"],
+    ["text ahead of it", box([`${P}my /config`]), "/config", "with_other"],
+    ["a space behind it", box([`${P}/config`], { gap: 1 }), "/config", "with_other"],
+    ["its first row only", box([WRAPPED[0] ?? ""]), LINE, "start"],
+    ["an empty box", box(["❯"]), LINE, "start"],
+    ["other text", box([`${P}my words`]), "/config", "other"],
+    ["one character changed", box([`${P}/conflg`]), "/config", "other"],
+    ["bash mode", box(["!\xa0/config"]), "/config", "other"],
+    ["a placeholder", box([`${P}[Pasted text #1 +12 lines]`]), LINE, "unknown"],
+    ["a placeholder and text", box([`${P}[Pasted text #1]ence only makes`]), LINE, "unknown"],
+    ["a placeholder cut by the row", box([`${P}see [Pasted text`, "  #9]"]), LINE, "unknown"],
+    ["rows out of sight above", box(["  lorem ipsum"], { top: MORE("↑") }), LINE, "unknown"],
+    ["rows out of sight below", box([`${P}/config`], { bottom: MORE("↓") }), "/config", "unknown"],
+    ["no box", loadScreen("usage-panel"), LINE, "unknown"],
+  ] as const)("%s", (_name, screen, text, holds) => {
+    expect(boxHolds(screen, text)).toBe(holds);
+  });
+
+  test.each([
+    ["unchanged", "a draft", "start"],
+    ["with the start of the text behind it", "a draft/con", "start"],
+    ["with the whole text behind it", "a draft/config", "with_other"],
+    ["replaced by the text", "/config", "exact"],
+    ["replaced by other text", "my words", "other"],
+  ] as const)("a box that held a draft, %s", (_name, shown, holds) => {
+    expect(boxHolds(box([`${P}${shown}`]), "/config", "a draft")).toBe(holds);
+  });
+
+  test("text that is both the whole text and the draft with its start is not told apart", () => {
+    expect(boxHolds(box([`${P}abab`]), "abab", "ab")).toBe("unknown");
+  });
+
+  for (const name of ["size-40x24-repl-typed-long", "size-80x24-repl-typed-long"])
+    test(`${name}: a captured text wrapped over rows is read whole`, () => {
+      const screen = loadScreen(name);
+      const at = locateBox(screen);
+      const rows = screen.lines.slice((at?.top ?? 0) + 1, at?.bottom);
+      const text = rows.map((r) => r.replace(/^(❯\s| {2})/, "").trimEnd()).join(" ");
+      expect(boxHolds(screen, text)).toBe("exact");
+      expect(boxHolds(screen, `${text} more`)).toBe("start");
+    });
 });
 
 describe("U6 isRuleRow without a width test", () => {

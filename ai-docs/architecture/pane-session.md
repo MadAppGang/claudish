@@ -647,7 +647,7 @@ sees never reaches any of it.
 
 **The box is the user's.** claudish sends no ctrl-u and clears nothing, not even text of its own that a
 lost or partly written send may have left: that text and a draft look the same on the screen. A prompt
-of claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes,
+of claudish's waits while the box holds text of theirs, or a panel or a dialog is open, however long that takes,
 and the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity`
 says `waiting: the user has a draft in the box`, or `waiting: a panel is open in the pane` (not whose it
 is: a dialog with no name reads the same). When the user
@@ -655,6 +655,61 @@ sends a prompt meanwhile, their turn runs first and claudish's prompt goes back 
 queue. An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
 (`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text 0.45 s later and an emptied box 1.1 s later
 (measured, 2.1.358).
+
+**The Enter that goes apart from its text.** A command is typed first and gets its Enter in a second
+send, and so does an ordinary prompt whose text showed late (`box_drawn_after_mismatch`). magmux checks
+such an Enter only for "the box is not empty", so it would submit whatever the user put there meanwhile.
+`awaitOwnText` therefore comes before it, and before each retry:
+
+- a panel or a dialog over the box is waited out by claudish. magmux could wait for it as well, up to
+  10 s, but the user's Escape and their next words would queue behind the Enter on the same connection
+  and be read together with it. So this send has the shortest readiness wait there is
+  (`ENTER_MIN_READY_TIMEOUT_MS`, 250 ms), and the box is read again before the next one;
+- the Enter goes only when `boxHolds` (`pane/box-locate.ts`) says `exact`: a frame of the trusted
+  connection shows the line and nothing else. Rows scrolled out of sight, a `[Pasted text #1]` in the
+  text's place, or no box found is `unknown`: no Enter. A line that itself holds the words
+  `[Image #1]` or `[Pasted text #1]` is compared as it is;
+- after a key of the user's that went to the pane, was refused or was dropped (`UserKeys.used`), any
+  other text makes the box theirs: no Enter and no clear. Once they emptied the box, a prompt is typed
+  again, with an admission's whole time from then on, and a command is given up (below). A key whose
+  write got no answer does the same, whatever the box shows, because it may still land (`UserKeys.lostAt`). If the box still shows exactly
+  the line in a gate reading received 1500 ms after their last key, that key did nothing here (an Escape
+  that closed a panel), and the Enter goes. The gate reading stands for the frame: an unchanged screen
+  sends none, and a frame of a change would have come before that reading on the same connection. One
+  change leaves the text as it is: an arrow key moves the open `/` menu, and the Enter runs its
+  highlighted item. With a menu open on anything but the command's own name (`menuOnOther`, the rule of
+  `menuCheck`) the box is theirs as well, and claudish does not close that menu. Keys
+  that only wait to go in do not count, and go in after the Enter;
+- when the viewer is gone after such a key and text stands in the box, the line is typed again too, by
+  the rules of a session nobody sees, which clear the box first.
+
+**A command the user may have run.** `/config` leaves no transcript record, so an empty box after a key
+of the user's can mean that they pressed Enter on the command themselves. claudish then never types it
+again (`userEmptiedBox`), also when it was drawn otherwise. With the viewer gone, anything but text in
+the box counts as empty: their panel may be open over it. The admission ends at its deadline as after
+`empty_box`, and the session's `detail` says that the command was not confirmed as run and that the user
+may have run it (`notConfirmedLine`). An ordinary prompt is typed again as before: had they submitted
+it, its record would have accepted it.
+
+**Text of claudish's own is no draft.** While no key of the user's was used since claudish last put text
+into the box, what stands there is claudish's (`ownTextLeft`). Nothing waits for the user over it: a
+command whose box cannot be read, or whose text is drawn otherwise (a joined emoji: `text_mismatch`),
+costs its own time, ends at its deadline with magmux's last reply as the reason, and is neither entered
+nor cleared. The row then says `unsent text from claudish is in the box`, and each later send
+ends the same way until the user empties the box. A line too long for a small pane is one of these:
+magmux stops typing when the box scrolls (`text_mismatch`; 330 characters at 40x24, 510 at 60x24).
+The user's first key makes the box theirs, and their draft is waited for without a limit. `/exit` is
+sent once and not again, so it stays queued until claudish's own text has left the box as well. Only
+a viewer can empty that box: with none, or once the viewer is gone, `/exit` is sent over the text.
+
+Known limits:
+
+- between claudish's look at the box and its Enter there is a gap. Text of the user's that lands in the
+  box in that gap is submitted. Only magmux could compare the text at the key itself;
+- a line break the user typed where the line has a space looks like a wrapped row, so the box still
+  reads as `exact` and is submitted with that break in it;
+- when the viewer goes, the box is cleared by the rules of a session nobody sees. A clear on its way at
+  that moment can land just after a viewer attached again, and takes what the user typed by then.
 
 **What a panel looks like.** Measured on Claude Code 2.1.358 with `/config`, `/model`, `/help` and the
 list of `/resume` open and no turn running, and with `/config` opened during a turn (the same values).
@@ -679,7 +734,8 @@ While a panel is open the user's keys go in; keys that were held when it opened 
 **A panel a command of claudish's meets.** Three cases, by when it opened:
 
 - before the command's text: `awaitUserBox` waits, nothing is typed;
-- between its text and its Enter: `awaitPanelGone` waits, and the Enter goes once the panel is gone;
+- between its text and its Enter: `awaitOwnText` waits, and the Enter goes once the panel is gone and
+  the box still holds the command alone;
 - after the Enter (`unconfirmed`), or met by it (`busy dialog:select`): `leavesPanelToUser` leaves it
   open unless `ownPanel` proves that it is claudish's own.
 
@@ -1235,11 +1291,12 @@ stays a command's; after `still_in_box` nothing more is sent (above). Other text
 (`box_drawn_other_after_mismatch`). The witness accepts at any point; a boot dialog or vim mode
 takes the stop rows.
 
-Accepted limits, each needing a second writer to the pane, which there is not: since magmux
-0.20.2 claudish is the only one. A draft drawn before Claude Code reads our copy settles as other
-text and is cleared; a box row boundary that is a real newline reads as the wrap of a space; and an
-Enter-only retry after `busy` does not read the box again before its key. Our lines hold no
-newline, and nothing else types into the box.
+Accepted limits, each needing a second writer to the pane. In a session nobody sees there is none:
+since magmux 0.20.2 claudish is the only one. A draft drawn before Claude Code reads our copy settles
+as other text and is cleared; a box row boundary that is a real newline reads as the wrap of a space;
+and an Enter-only retry after `busy` does not read the box again before its key. Our lines hold no
+newline. While a viewer is attached the user is a second writer: nothing is cleared then, and every
+Enter-only send reads the box first ("The user in the pane", the Enter that goes apart from its text).
 
 *The Enter-only send is sized for one key.* `readyTimeoutFor("enter", …)` ports magmux's
 SendBudget for a keys-only send: its fixed part (10 824 ms: two verify attempts of 1 412 ms, three

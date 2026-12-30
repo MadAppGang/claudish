@@ -53,6 +53,7 @@ import { redactSecrets } from "../redact.js";
 import {
   type BoxMatch,
   boxEndsWith,
+  boxHolds,
   cursorGapAfterText,
   locateBox,
   locatedBoxText,
@@ -208,6 +209,7 @@ import {
 import type { FinalVerdict, PaneSnapshot, SettledTurn, WaitingDialog } from "./types.js";
 import { type KeyAnswer, type KeyRoute, type KeyTarget, UserKeys } from "./user-keys.js";
 import {
+  BOX_READ_AFTER_KEY_MS,
   type GateAndRecord,
   PANEL_WAITING_FOR,
   QUEUE_REST_MS,
@@ -399,6 +401,7 @@ const USER_KEYS_REPLY_MS = 10_000;
 const SCROLLING_KEYS = ["\x1b[5~", "\x1b[<64;", "\x1b[<65;", "\x1b[1;5H"];
 /** How long Claude Code has to rest on an unanswered prompt before it counts as withdrawn. */
 const WITHDRAWN_HOLD_MS = 500;
+const OWN_TEXT_LEFT = "unsent text from claudish is in the box";
 const WAITS_FOR_DRAFT = "waiting: the user has a draft in the box";
 /** Not "the user has": a dialog with no name reads the same, and nobody may have opened it. */
 const WAITS_FOR_PANEL = "waiting: a panel is open in the pane";
@@ -1031,6 +1034,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   private answeredInputs = new WeakMap<MagmuxClient, number>();
   private gateInFlight = false;
   private gateTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * `UserKeys.used` when the last send that put text of claudish's into the box began; -1: none
+   * did. While it is still the same, whatever stands there is claudish's (`ownTextLeft`).
+   */
+  private keysAtText = -1;
   /** when `list` first showed pane 0 dead with no `exit` event yet; 0 = not dead */
   private gateDeadSince = 0;
   /** the last gated send's outcome (`get_diagnostics`) */
@@ -2421,6 +2429,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (this.phase === "IDLE" && this.paneAttached && !this.userLetsType()) return;
     const d = nextQueueDecision(this.q, Date.now(), this.phase, this.canDeliver);
     if (this.phase === "IDLE") {
+      // `/exit` is sent once and not again: while a viewer can empty the box, it waits until
+      // claudish's own unsent text is gone too; with no viewer nothing would ever empty it.
+      // For a copy that may be unread `awaitControlCopy` does, which has to see it drawn
+      const exit = d.deliver?.kind === "caller" && isControl(d.deliver.text);
+      if (exit && this.paneAttached && this.ownTextLeft() && this.unreadCopy === null) return;
       // a hook item is typed only on current evidence; it stays queued until then
       if (d.deliver?.kind === "hook" && !this.idleForHookItem()) return;
       this.q.items = d.remaining;
@@ -2663,7 +2676,11 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     if (!c) return true; // the loop waits for the redial
     const step = adm.step;
     const shape = sendShape(step, adm.line);
-    const rt = readyTimeoutFor(step, adm.line, adm.deadline - Date.now());
+    const fits = readyTimeoutFor(step, adm.line, adm.deadline - Date.now());
+    // magmux presses an Enter into any text it finds once it stopped waiting: with the user there it
+    // waits no longer than it must, and the box is read again before the next try
+    const short = step === "enter" && this.paneAttached && fits !== null;
+    const rt = short ? ENTER_MIN_READY_TIMEOUT_MS : fits;
     if (rt === null) {
       // the loop ends here and the admission waits for its deadline: say why nothing was sent
       this.anomaly(`send_no_room:${step}`);
@@ -2672,6 +2689,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     const timeout = sendBudgetMs({ ...shape.budget, readyTimeoutMs: rt }) + SEND_CLIENT_SLACK_MS;
     // from its first send on, a record of its own line may be this turn's
     this.follower.holdTurn(false);
+    const keys = this.userKeys.used;
     const sentAt = Date.now();
     adm.inFlight = true;
     adm.attempts++;
@@ -2685,6 +2703,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     adm.last = out;
     this.noteLastSend(out, adm.attempts);
     this.noteTyping(adm, step, out);
+    if (step !== "enter" && (mayHaveTyped(step, out) || provesReadWhole(out)))
+      this.keysAtText = keys;
     // the witness accepted it, or the session ended, while the send was out
     if (!this.admitting(adm)) return false;
     await this.onSendOutcome(adm, out, step, { client: c, at: sentAt, until: sentAt + timeout });
@@ -2861,7 +2881,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /**
    * The preconditions of a send: after a mismatch whose box stayed empty, the box showing
    * text (`awaitDraw`); then, for a send that types, leftover text cleared and the pre-check.
-   * A command's Enter types nothing and has no other.
+   * An Enter of its own has only `awaitOwnText`.
    */
   private async beforeSend(adm: Admission): Promise<"send" | "stopped" | "waited"> {
     if (adm.awaitingDraw !== null) {
@@ -2869,7 +2889,12 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       await this.awaitDraw(adm);
       return "waited";
     }
-    if (adm.step === "enter") return this.paneAttached ? this.awaitPanelGone(adm) : "send";
+    if (this.userEmptiedBox(adm)) {
+      this.anomaly(leftBoxAnomaly(adm.plan));
+      adm.submittedUnproven = "maybe_submitted_by_other";
+      return "stopped";
+    }
+    if (adm.step === "enter") return this.awaitOwnText(adm);
     if (this.paneAttached) return this.awaitUserBox(adm);
     // no send fits once the clear has taken its time: nothing is cleared, so the box keeps what
     // it shows. The pre-check still stops on vim mode or a boot dialog at once; otherwise a send
@@ -3444,7 +3469,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * Enter; the admission waits, and expires at its deadline with the menu still open.
    */
   private async menuCheck(adm: Admission): Promise<boolean> {
-    const name = adm.line.match(/^\/\S+/)?.[0] ?? "";
+    const name = commandName(adm.line);
     // our frames trail magmux's own verify by up to one frame interval
     await this.waitFor(() => {
       if (!this.admitting(adm)) return true;
@@ -3457,8 +3482,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
       this.anomaly("menu_unverified");
       return true;
     }
-    const menu = menuAbove(this.screen.lines, box.top);
-    if (!menu.menuOpen || menu.menuItem === name) return true;
+    if (!menuOnOther(this.screen, box.top, name)) return true;
     // Enter would run the highlighted item: with the Escape not sent, nothing proves it closed
     if (await this.key("escape")) return true;
     this.anomaly("menu_unverified");
@@ -4063,7 +4087,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     this.anomaly("send_not_accepted");
     // a witness that still arrives re-wakes the session as this turn (evalIdle)
     this.abandonedIndex = adm.index;
-    this.fire("admit_abandoned");
+    this.fire("admit_abandoned", this.userMayHaveRun(adm) ? { detail: notConfirmedLine(adm) } : {});
   }
 
   /**
@@ -4091,6 +4115,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * gate's own answer (the magus session reads it).
    */
   private notAcceptedLine(adm: Admission): string {
+    if (this.userMayHaveRun(adm)) return notConfirmedLine(adm);
     const secs = Math.round((Date.now() - adm.startedAt) / 1000);
     switch (adm.submittedUnproven) {
       case "maybe_submitted_by_other":
@@ -4508,6 +4533,17 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     };
   }
 
+  /** The box holds text, and no key of the user's went to it since claudish typed there. */
+  private ownTextLeft(): boolean {
+    const { used, pending } = this.userKeys;
+    return this.gateNow()?.reason === "box_not_empty" && used === this.keysAtText && !pending;
+  }
+
+  /** `boxHolder`; text of claudish's own is not the user's, so nothing waits for them over it. */
+  private boxHolderNow(): ReturnType<typeof boxHolder> {
+    return this.ownTextLeft() ? "unknown" : boxHolder(this.userAtPane());
+  }
+
   private noteQueueMoves(now: number): void {
     const { moves } = this.follower.claudeQueue;
     if (moves === this.queueMoves) return;
@@ -4649,7 +4685,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
     // what waits in Claude Code's queue runs first; a count that never comes down is given up on
     const queueStuck = Date.now() - this.queueMovedAt >= this.t("gateGraceMs", GATE_GRACE_MS);
     if (this.claudeQueueOpen() && !queueStuck) return false;
-    return this.gateNow() !== null && boxHolder(this.userAtPane()) !== "user";
+    return this.gateNow() !== null && this.boxHolderNow() !== "user";
   }
 
   /**
@@ -4658,7 +4694,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
    * lost or refused send may have left there is not cleared either: the box has to be seen empty.
    */
   private async awaitUserBox(adm: Admission): Promise<"send" | "stopped" | "waited"> {
-    const holder = boxHolder(this.userAtPane());
+    const holder = this.boxHolderNow();
     if (holder === "user" || this.userRunsBefore(adm)) {
       await this.waitOutUser(adm);
       return this.admitting(adm) ? "waited" : "stopped";
@@ -4689,19 +4725,115 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   }
 
   /**
-   * Before a command's Enter while the user has the pane: its text is in the box already, so only a
-   * panel over the box is waited out.
+   * Before an Enter that goes apart from its text. magmux asks only whether the box holds anything, so
+   * the Enter would submit whatever stands there. While the user has the pane it goes only when a
+   * frame shows the line and nothing else (`ownTextIn`). A panel, a dialog, or a box that cannot be
+   * read is waited out here and not by magmux, where the user's keys would queue behind the Enter.
+   * Once the box is the user's, a prompt is typed again when it is empty, and a command is given up
+   * (`userEmptiedBox`). A box that cannot be read
+   * costs the command its time while no key of the user's went there: the text is claudish's own then.
    */
-  private async awaitPanelGone(adm: Admission): Promise<"send" | "stopped" | "waited"> {
+  private async awaitOwnText(adm: Admission): Promise<"send" | "stopped" | "waited"> {
+    if (!this.paneAttached) {
+      if (this.userKeys.used === this.keysAtText) return "send";
+      this.leaveBoxToUser(adm);
+      return "waited";
+    }
     const open = () => panelOpen(this.gateAndRecord());
-    if (!open()) return "send";
-    await this.waitOutUser(adm, open);
-    return this.admitting(adm) ? "waited" : "stopped";
+    if (open()) {
+      await this.waitOutUser(adm, open);
+      return this.admitting(adm) ? "waited" : "stopped";
+    }
+    const pre = await this.precheckGate(adm);
+    if (pre !== "send") return pre;
+    const from = Date.now();
+    const on = () => this.admitting(adm) && this.paneAttached && !open();
+    const undecided = () => on() && this.ownTextIn(adm, from) === null;
+    // a frame trails the pane, and what a key did trails the key
+    const keyRead = this.userKeys.lastKeyAt + BOX_READ_AFTER_KEY_MS - from;
+    await this.waitFor(() => !undecided(), Math.max(0, keyRead) + GATE_POLL_MS + 2 * TICK_MS);
+    if (undecided() && this.userKeys.used !== this.keysAtText)
+      await this.waitOutUser(adm, undecided);
+    if (!this.admitting(adm)) return "stopped";
+    const whose = on() ? this.ownTextIn(adm, from) : null;
+    if (whose === "own") return "send";
+    if (whose === "users") this.leaveBoxToUser(adm);
+    if (whose !== "gone") return "waited";
+    // as magmux's `empty_box`: the line may have been submitted, so it is not typed again
+    this.anomaly(leftBoxAnomaly(adm.plan));
+    adm.submittedUnproven = "maybe_submitted_by_other";
+    return "stopped";
+  }
+
+  /**
+   * Whose text the box holds after this admission's line was typed; null: not known yet. After a key
+   * of the user's any other text makes the box theirs, and so does a key whose write got no answer: it
+   * may still land. The line alone is claudish's only once a gate reading came late enough after the
+   * key: a frame comes only when something changed, and on the same connection it would have come
+   * before that reading. A key that closed a panel changed nothing here; one that moved the `/` menu
+   * to another command did, for the Enter would run that one.
+   * With no such key, other text is a frame from before the line, or a box that emptied (`gone`) once
+   * the screen and a gate reading taken well after `from` agree on it.
+   */
+  private ownTextIn(adm: Admission, from: number): "own" | "users" | "gone" | null {
+    if (!this.trustedConnection() || this.lastFrameGen !== this.trustedGen) return null;
+    const holds = boxHolds(this.screen, adm.line);
+    if (holds === "unknown") return null;
+    const { used, lostAt, writes, lastKeyAt } = this.userKeys;
+    if (used !== this.keysAtText) {
+      if (holds !== "exact" || lostAt > this.keysAtText) return "users";
+      const read = this.gateNow()?.receivedAt ?? 0;
+      if (writes || read < lastKeyAt + BOX_READ_AFTER_KEY_MS) return null;
+      const box = locateBox(this.screen);
+      const moved =
+        adm.plan.mode === "command" &&
+        box !== null &&
+        menuOnOther(this.screen, box.top, commandName(adm.line));
+      return moved ? "users" : "own";
+    }
+    if (holds === "exact") return "own";
+    const g = this.gateNow();
+    const empty = g?.ready === true && g.receivedAt > from + GATE_POLL_MS;
+    return empty && this.drawnBox(adm.line) === null ? "gone" : null;
+  }
+
+  /**
+   * This command's text went into the box, a key of the user's was used since, and claudish pressed
+   * no Enter on it: they may have run it, which leaves no trace when it only opens a panel.
+   */
+  private userMayHaveRun(adm: Admission): boolean {
+    const open = adm.submittedUnproven ?? "maybe_submitted_by_other";
+    if (adm.plan.mode !== "command" || open !== "maybe_submitted_by_other") return false;
+    return (adm.uncleared || adm.readWhole) && this.userKeys.used !== this.keysAtText;
+  }
+
+  /**
+   * The box is empty after that, and not by claudish's own clear: the command is given up. With no
+   * viewer only text in the box says that it is not empty.
+   */
+  private userEmptiedBox(adm: Admission): boolean {
+    if (adm.step !== "enter" && !adm.clearFirst && !adm.lostType) return false;
+    if (!this.userMayHaveRun(adm)) return false;
+    if (this.paneAttached) return this.boxHolderNow() === "free";
+    const g = this.gateNow();
+    if (g && g.receivedAt <= this.lastInputAt + GATE_POLL_MS) return false;
+    return g?.reason !== "box_not_empty";
+  }
+
+  /**
+   * The line is typed again once the box is empty, a command only when claudish emptied it
+   * (`userEmptiedBox`); while the user has the pane, nothing clears it.
+   */
+  private leaveBoxToUser(adm: Admission): void {
+    this.noteOnce(adm, "enter_withheld:user_keys");
+    adm.step = typingStep(adm.plan);
+    markClearFirst(adm);
+    adm.deadline = Math.max(adm.deadline, Date.now() + this.admitBoundMs(adm.initial));
   }
 
   private async waitOutUser(
     adm: Admission,
-    inTheWay = () => boxHolder(this.userAtPane()) === "user" || this.userRunsBefore(adm)
+    inTheWay = () => this.boxHolderNow() === "user" || this.userRunsBefore(adm)
   ): Promise<void> {
     const from = Date.now();
     adm.waitsForUser = true;
@@ -4736,7 +4868,7 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /** A control line's wait for the user to empty the box; then no copy of an earlier line is in it. */
   private async controlWaitForBox(live: () => boolean): Promise<void> {
     this.controlBoxWait = true;
-    const free = () => boxHolder(this.userAtPane()) === "free";
+    const free = () => this.boxHolderNow() === "free";
     await this.waitFor(() => !live() || !this.paneAttached || free(), Number.POSITIVE_INFINITY);
     this.controlBoxWait = false;
     if (live() && this.paneAttached) this.forgetCopy();
@@ -4745,8 +4877,8 @@ export class PaneSessionImpl implements PaneSession, RegisteredPane {
   /** What a waiting session says about the pane; null when nothing there is worth a word. */
   private idleActivity(): string | null {
     if (!this.paneAttached) return null;
-    const box = boxHolder(this.userAtPane());
-    if (this.controlBoxWait || (callerCount(this.q) > 0 && box === "user"))
+    if (this.ownTextLeft()) return OWN_TEXT_LEFT;
+    if (this.controlBoxWait || (callerCount(this.q) > 0 && this.boxHolderNow() === "user"))
       return this.waitActivity();
     if (this.turnInterrupted()) return "interrupted in the pane";
     return boxActivity(this.gateAndRecord());
@@ -6104,6 +6236,17 @@ function launchSize(o: PaneSessionOptions): PaneSize {
     : { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS };
 }
 
+/** The `/name` a command's line starts with; empty when it starts with none. */
+function commandName(line: string): string {
+  return line.match(/^\/\S+/)?.[0] ?? "";
+}
+
+/** A menu is open over the box and `name` is not its highlighted item: an Enter runs another one. */
+function menuOnOther(s: ScreenState, top: number, name: string): boolean {
+  const { menuOpen, menuItem } = menuAbove(s.lines, top);
+  return menuOpen && menuItem !== name;
+}
+
 /** The panel state of an admission; `enteredAt` as in `Admission.panel`. */
 function newPanel(enteredAt: number | null): NonNullable<Admission["panel"]> {
   return {
@@ -6165,6 +6308,11 @@ function newAdmission(a: {
 /** The anomaly of an Enter-only step whose text left the box without claudish's Enter. */
 function leftBoxAnomaly(plan: Delivery): string {
   return plan.mode === "command" ? "gate_command_left_box" : "gate_line_left_box";
+}
+
+/** The failure of a command the user may have run themselves (`userMayHaveRun`). */
+function notConfirmedLine(adm: Admission): string {
+  return `${commandName(adm.line)} was not confirmed as run: the user pressed keys in the pane after it was typed, so they may have run it themselves`;
 }
 
 /** Enter was pressed with no proof, so nothing more is typed and only the record accepts. */

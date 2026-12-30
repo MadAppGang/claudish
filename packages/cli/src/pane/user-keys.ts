@@ -91,12 +91,27 @@ export class UserKeys {
   private line: Promise<unknown> = Promise.resolve();
   private lastKey = 0;
   private droppedNote = false;
+  private count = 0;
+  private lost = 0;
 
   constructor(private readonly owner: UserKeysOwner) {}
 
   /** When the user's last key came to be written, or was written; 0 before the first. */
   get lastKeyAt(): number {
     return this.lastKey;
+  }
+
+  /**
+   * Rises with every key of the user's that went to the pane, was refused or was dropped, and is
+   * never reset. Keys that only wait do not count until one of these happens to them (`pending`).
+   */
+  get used(): number {
+    return this.count;
+  }
+
+  /** What `used` was when a key's write last got no answer: that key may still land. 0: none did. */
+  get lostAt(): number {
+    return this.lost;
   }
 
   /** Keys are on their way to the pane, or wait to go. */
@@ -121,15 +136,21 @@ export class UserKeys {
   async input(bytes: Uint8Array): Promise<KeyAnswer> {
     const route = this.owner.route();
     if (route !== "pass" && route !== "hold") {
+      this.count++;
       this.restart();
       // the rest of a paste is still pasted text when its start was refused
       this.paste.parts(Buffer.from(bytes).toString("latin1"));
       return { accepted: false, reason: route };
     }
     const waits = route === "hold" || this.held.length > 0;
-    if (waits && this.heldBytes + bytes.byteLength > MAX_HELD_BYTES)
+    if (waits && this.heldBytes + bytes.byteLength > MAX_HELD_BYTES) {
+      this.count++;
       return { accepted: false, reason: "busy" };
-    if (!waits) this.lastKey = Date.now();
+    }
+    if (!waits) {
+      this.count++;
+      this.lastKey = Date.now();
+    }
     if (this.droppedNote) {
       this.droppedNote = false;
       this.owner.changed();
@@ -177,13 +198,16 @@ export class UserKeys {
     this.droppedNote = false;
   }
 
+  /** Held keys end here on every way: written, dropped, or lost with the user's pane. */
   private forgetHeld(): void {
+    if (this.held.length > 0) this.count++;
     this.held = [];
     this.heldBytes = 0;
   }
 
   /** A refused piece is not the start of the next one. */
   private restart(): void {
+    if (this.open) this.count++;
     this.decoder = new StringDecoder("utf8");
     this.open = "";
     if (this.openTimer) clearTimeout(this.openTimer);
@@ -226,6 +250,7 @@ export class UserKeys {
    * `forBox` end where something else opened over it.
    */
   private send(typed: TypedText[], forBox: boolean): Promise<boolean> {
+    this.count++;
     this.writing++;
     const sent = this.line.then(async () => {
       try {
@@ -263,7 +288,9 @@ export class UserKeys {
 
   private async put({ text, control }: KeyWrite): Promise<boolean> {
     try {
-      return await this.owner.write(text);
+      const written = await this.owner.write(text);
+      if (!written) this.lost = ++this.count;
+      return written;
     } finally {
       this.lastWrite = { at: Date.now(), control };
     }

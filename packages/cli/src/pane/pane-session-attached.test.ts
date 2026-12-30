@@ -8,6 +8,7 @@ import { AttachedPane, type AttachedPaneOptions } from "./test-helpers/attached-
 
 const T = 30_000;
 const WAITING = "waiting: the user has a draft in the box";
+const LEFT_BEHIND = "unsent text from claudish is in the box";
 const PANEL = "panel open in the pane";
 const PANEL_WAITING = "waiting: a panel is open in the pane";
 const panes: AttachedPane[] = [];
@@ -41,6 +42,8 @@ async function idle(o: AttachedPaneOptions = {}): Promise<AttachedPane> {
 }
 
 const settled = (p: AttachedPane) => p.until(() => p.state === "AWAITING_INPUT", "the held turn");
+const leftBox = (p: AttachedPane) =>
+  p.session.snapshot().anomalies.includes("gate_command_left_box");
 const finished = (p: AttachedPane) => p.until(() => p.state === "COMPLETED", "the end");
 
 describe("the end of a one-shot", () => {
@@ -1149,6 +1152,502 @@ describe("a panel met by a command of claudish's", () => {
       await p.until(() => p.activity === PANEL_WAITING, "the wait");
       await Bun.sleep(1_000);
       expect(p.escapes).toBe(0);
+    },
+    T
+  );
+});
+
+describe("the Enter of a command of claudish's", () => {
+  const CLEAR = "\x15";
+  type Opens = "panel" | "dialog";
+
+  /** `/config` is typed, and something covered the box before its Enter. */
+  async function covered(what: Opens): Promise<AttachedPane> {
+    const p = await idle();
+    p.onCommandTyped = () => {
+      p.onCommandTyped = null;
+      p[what] = true;
+    };
+    p.session.send("/config");
+    await p.until(() => p[what], "the cover");
+    await Bun.sleep(600);
+    return p;
+  }
+
+  /** The user closes it and types before the gate reads the pane again. */
+  async function closesAndTypes(
+    p: AttachedPane,
+    what: Opens,
+    keys: readonly string[]
+  ): Promise<void> {
+    p.gateReads = false;
+    p[what] = false;
+    for (const key of keys) {
+      await p.type(key);
+      await Bun.sleep(60);
+    }
+    p.gateReads = true;
+  }
+
+  const NOT_CONFIRMED =
+    "/config was not confirmed as run: the user pressed keys in the pane after it was typed, so they may have run it themselves";
+
+  /** The command was typed once and gets no Enter; at its end the caller hears what is not known. */
+  async function givenUp(p: AttachedPane): Promise<void> {
+    await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the command");
+    await Bun.sleep(1_000);
+    expect([p.entered, p.prompts]).toEqual([[], ["/config"]]);
+    p.spendDeadline();
+    await p.until(() => p.state === "AWAITING_INPUT", "the next prompt's turn");
+    expect([p.entered, p.prompts]).toEqual([[], ["/config"]]);
+    expect(p.session.snapshot().detail).toBe(NOT_CONFIRMED);
+  }
+
+  /** The user closes the panel over `/config` and presses Enter on it before the gate looks again. */
+  async function userRuns(p: AttachedPane): Promise<void> {
+    p.gateReads = false;
+    await p.type("\x1b");
+    await Bun.sleep(60);
+    await p.type("\r");
+    p.gateReads = true;
+    expect([p.ran, p.panel]).toEqual([["/config"], true]);
+    await Bun.sleep(600);
+  }
+
+  test(
+    "is not pressed for a command the user ran themselves, nor is it typed again",
+    async () => {
+      const p = await covered("panel");
+      await userRuns(p);
+      await p.type("\x1b");
+      await givenUp(p);
+      expect(p.ran).toEqual(["/config"]);
+    },
+    T
+  );
+
+  test(
+    "a command the user ran before their pane went is not typed again behind its panel",
+    async () => {
+      const p = await covered("panel");
+      await userRuns(p);
+      p.attach(false);
+      await givenUp(p);
+      expect([p.ran, p.escapes, p.cleared]).toEqual([["/config"], 0, 0]);
+    },
+    T
+  );
+
+  test(
+    "a first command the user ran themselves fails as not confirmed",
+    async () => {
+      const p = pane({ shape: "interactive", prompt: "/config" });
+      p.attach();
+      p.onCommandTyped = () => {
+        p.panel = true;
+      };
+      p.boot();
+      await p.until(() => p.panel, "the cover");
+      await Bun.sleep(600);
+      await userRuns(p);
+      await p.type("\x1b");
+      await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the command");
+      p.spendDeadline();
+      await p.until(() => p.state === "FAILED", "the failure");
+      expect(p.prompts).toEqual(["/config"]);
+      expect(p.session.snapshot().detail).toStartWith(NOT_CONFIRMED);
+    },
+    T
+  );
+
+  test(
+    "a command drawn otherwise that the user ran themselves is not typed again",
+    async () => {
+      const p = await idle();
+      p.drawsInstead = "/config ??";
+      p.session.send("/config \u{1F468}");
+      await p.until(() => p.box !== "", "the text");
+      await Bun.sleep(3_000);
+      await p.type("\r");
+      await p.until(() => p.panel, "the user's panel");
+      await Bun.sleep(600);
+      await p.type("\x1b");
+      await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the command");
+      expect([p.ran, p.entered, p.prompts.length]).toEqual([["/config ??"], [], 1]);
+    },
+    T
+  );
+
+  for (const what of ["panel", "dialog"] as const)
+    for (const [name, keys, box] of [
+      ["text of theirs behind it", [" mine"], "/config mine"],
+      ["a draft in its place", [`${CLEAR}my words`], "my words"],
+    ] as const)
+      test(
+        `does not go after a ${what} with ${name}, and the command is given up once the box is empty`,
+        async () => {
+          const p = await covered(what);
+          await closesAndTypes(p, what, keys);
+          await p.until(() => p.activity === WAITING, "the wait");
+          const { deadline } = p;
+          await Bun.sleep(2_000);
+          expect([p.entered, p.box, p.cleared, p.escapes]).toEqual([[], box, 0, 0]);
+          expect(p.activity).toBe(WAITING);
+          await p.type(CLEAR);
+          await p.until(() => leftBox(p) || p.prompts.length > 1, "the end of the wait");
+          // the wait cost the command none of its time
+          expect(p.deadline).toBeGreaterThan(deadline + 2_000);
+          await givenUp(p);
+          expect(p.cleared).toBe(0);
+        },
+        T
+      );
+
+  test(
+    "goes after a panel the user closed, once their Escape is known to have changed nothing",
+    async () => {
+      const p = await covered("panel");
+      const at = Date.now();
+      await p.type("\x1b");
+      await p.until(() => p.entered.length > 0, "the Enter");
+      expect(Date.now() - at).toBeGreaterThanOrEqual(1_500);
+      expect([p.entered, p.prompts]).toEqual([["/config"], ["/config"]]);
+    },
+    T
+  );
+
+  const MENU = ["  ❯ /config   settings", "    /context  context use"];
+
+  /** The user's Escape closes the panel over `/config`, and `menu` is over the command again. */
+  async function menuBack(menu: string[], ...keys: string[]): Promise<AttachedPane> {
+    const p = await covered("panel");
+    p.menu = menu;
+    p.gateReads = false;
+    for (const key of ["\x1b", ...keys]) {
+      await p.type(key);
+      await Bun.sleep(60);
+    }
+    p.gateReads = true;
+    return p;
+  }
+
+  for (const [name, menu, keys] of [
+    ["the menu was moved to another command", MENU, ["\x1b[B"]],
+    ["the menu shows no highlighted command", ["    /config   settings"], []],
+  ] as const)
+    test(
+      `does not go after ${name}, and the command is given up once the box is empty`,
+      async () => {
+        const p = await menuBack([...menu], ...keys);
+        await p.until(() => p.activity === WAITING || p.entered.length > 0, "the wait");
+        await Bun.sleep(2_000);
+        expect([p.entered, p.box, p.cleared, p.escapes]).toEqual([[], "/config", 0, 0]);
+        expect(p.activity).toBe(WAITING);
+        await p.type(CLEAR);
+        await givenUp(p);
+        expect([p.cleared, p.escapes]).toEqual([0, 0]);
+      },
+      T
+    );
+
+  for (const [name, menu] of [
+    ["still on the command's own name", MENU],
+    ["closed", []],
+  ] as const)
+    test(
+      `goes after a key of the user's with the menu ${name}`,
+      async () => {
+        const p = await menuBack([...menu]);
+        await p.until(() => p.entered.length > 0, "the Enter");
+        expect([p.entered, p.prompts, p.escapes]).toEqual([["/config"], ["/config"], 0]);
+      },
+      T
+    );
+
+  test(
+    "is not pressed for a box that emptied without a key of the user's, nor the line typed again",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.box = "";
+      };
+      p.session.send("/config");
+      const left = () => p.session.snapshot().anomalies.includes("gate_command_left_box");
+      await p.until(left, "the empty box");
+      await Bun.sleep(1_000);
+      expect([p.entered, p.prompts, p.sends.length]).toEqual([[], ["/config"], 1]);
+    },
+    T
+  );
+
+  test(
+    "waits for a box that cannot be read, and goes once it shows the command",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.boxHidden = true;
+      };
+      p.session.send("/config");
+      await p.until(() => p.box === "/config", "the text");
+      await Bun.sleep(2_500);
+      expect([p.entered, p.box, p.activity]).toEqual([[], "/config", null]);
+      p.boxHidden = false;
+      await p.until(() => p.entered.length > 0, "the Enter");
+      expect([p.entered, p.prompts]).toEqual([["/config"], ["/config"]]);
+    },
+    T
+  );
+
+  test(
+    "does not submit what the user typed before their pane went",
+    async () => {
+      const p = await covered("panel");
+      await closesAndTypes(p, "panel", [" mine"]);
+      p.attach(false);
+      await p.until(() => p.entered.length > 0, "the command");
+      expect(p.entered).toEqual(["/config"]);
+    },
+    T
+  );
+
+  test(
+    "goes when the user's keys only wait behind it",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        void p.type("next");
+      };
+      p.session.send("/config");
+      await p.until(() => p.entered.length > 0, "the Enter");
+      expect(p.entered).toEqual(["/config"]);
+    },
+    T
+  );
+
+  test(
+    "does not go once a key of the user's was written with no answer, whatever the box shows",
+    async () => {
+      const p = await covered("panel");
+      p.losesKeys = true;
+      expect(await p.type(" mine")).toEqual({ accepted: false, reason: "lost" });
+      p.panel = false;
+      await p.until(() => p.activity === WAITING, "the wait");
+      await Bun.sleep(1_200);
+      // the key lands now, and no frame shows it yet
+      p.frameFollows = false;
+      p.box = "/config mine";
+      await Bun.sleep(1_500);
+      expect([p.entered, p.box, p.cleared]).toEqual([[], "/config mine", 0]);
+      p.frameFollows = true;
+      p.losesKeys = false;
+      await p.type(CLEAR);
+      await givenUp(p);
+    },
+    T
+  );
+
+  test(
+    "does not go on a screen from before the user's last key while nothing newer comes",
+    async () => {
+      const p = await covered("panel");
+      p.panel = false;
+      p.tick();
+      p.frameFollows = p.gateReads = false;
+      await p.type(" mine");
+      await Bun.sleep(2_500);
+      expect([p.entered, p.box]).toEqual([[], "/config mine"]);
+    },
+    T
+  );
+
+  test(
+    "goes for a command that itself holds the words of a placeholder",
+    async () => {
+      for (const words of ["[Image #1]", "[Pasted text #1]"]) {
+        const p = await idle();
+        p.session.send(`/review ${words}`);
+        await p.until(() => p.entered.length > 0, "the Enter");
+        expect(p.entered).toEqual([`/review ${words}`]);
+      }
+    },
+    T
+  );
+
+  const notAccepted = (p: AttachedPane) =>
+    p.session.snapshot().anomalies.includes("send_not_accepted");
+
+  test(
+    "is given up at the end of its time in a box that cannot be read and no key of the user's went to",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.boxHidden = true;
+      };
+      p.session.send("/config");
+      await p.until(() => p.box === "/config", "the text");
+      await Bun.sleep(2_500);
+      expect(p.activity).toBeNull();
+      p.spendDeadline();
+      await p.until(() => notAccepted(p), "the end of the command");
+      expect([p.entered, p.box, p.cleared]).toEqual([[], "/config", 0]);
+    },
+    T
+  );
+
+  test(
+    "text of claudish's own that is drawn otherwise is no draft of the user's: each send ends",
+    async () => {
+      const p = await idle();
+      p.drawsInstead = "/status family ??";
+      p.session.send("/status family \u{1F468}");
+      await p.until(() => p.box !== "", "the text");
+      await Bun.sleep(3_000);
+      expect(p.activity).not.toBe(WAITING);
+      p.spendDeadline();
+      await p.until(() => notAccepted(p), "the end of the command");
+      expect([p.entered, p.box, p.cleared]).toEqual([[], "/status family ??", 0]);
+      expect(p.activity).toBe(LEFT_BEHIND);
+      p.session.send("PLUM");
+      await p.until(() => p.state !== "AWAITING_INPUT", "the next send");
+      await Bun.sleep(1_000);
+      p.spendDeadline();
+      await p.until(() => p.state === "AWAITING_INPUT", "its end");
+      expect(p.box).toBe("/status family ??");
+      // a key of the user's makes the box theirs again
+      await p.type("x");
+      p.session.send("PLUM");
+      await p.until(() => p.activity === WAITING, "the wait");
+    },
+    T
+  );
+
+  for (const [name, leave] of [
+    [
+      "is drawn otherwise",
+      async (p) => {
+        p.drawsInstead = "/status family ??";
+        p.session.send("/status family \u{1F468}");
+        await p.until(() => p.box !== "", "the text");
+        await Bun.sleep(3_000);
+      },
+    ],
+    [
+      "could not be read until its time was over",
+      async (p) => {
+        p.onCommandTyped = () => {
+          p.boxHidden = true;
+        };
+        p.session.send("/config");
+        await p.until(() => p.box === "/config", "the text");
+        await Bun.sleep(2_500);
+      },
+    ],
+  ] satisfies [string, (p: AttachedPane) => Promise<void>][])
+    test(
+      `/exit waits until a command of claudish's own that ${name} has left the box`,
+      async () => {
+        const p = await idle();
+        await leave(p);
+        p.spendDeadline();
+        await p.until(() => notAccepted(p), "the end of the command");
+        p.boxHidden = false;
+        p.session.send("/exit");
+        await Bun.sleep(2_000);
+        expect(p.prompts).not.toContain("/exit");
+        expect(p.activity).toBe(LEFT_BEHIND);
+        p.drawsInstead = null;
+        await p.type(CLEAR);
+        await p.until(() => p.prompts.includes("/exit"), "the exit");
+        expect([p.prompts.length, p.cleared]).toEqual([2, 0]);
+      },
+      T
+    );
+
+  test(
+    "/exit already on its way waits too, when a command of claudish's own is drawn late",
+    async () => {
+      const p = await idle();
+      p.drawsInstead = "/status family ??";
+      p.session.send("/status family \u{1F468}");
+      await p.until(() => p.box !== "", "the text");
+      p.box = "";
+      p.spendDeadline();
+      await p.until(() => notAccepted(p), "the end of the command");
+      await Bun.sleep(500);
+      p.session.send("/exit");
+      await Bun.sleep(500);
+      p.box = "/status family ??";
+      await Bun.sleep(5_000);
+      expect(p.prompts).not.toContain("/exit");
+      expect(p.activity).toBe(LEFT_BEHIND);
+      p.drawsInstead = null;
+      await p.type(CLEAR);
+      await p.until(() => p.prompts.includes("/exit"), "the exit");
+      expect(p.cleared).toBe(0);
+    },
+    T
+  );
+
+  const exits = (p: AttachedPane) => p.prompts.filter((t) => t === "/exit").length;
+
+  test(
+    "/exit is sent once over claudish's own text in a session nobody sees",
+    async () => {
+      const p = pane({ shape: "interactive" });
+      p.boot();
+      await p.until(() => p.state === "AWAITING_INPUT", "the boot");
+      // a dialog opens over the typed command, so its Enter is never pressed
+      p.onCommandTyped = () => {
+        p.unnamed = true;
+      };
+      p.session.send("/config");
+      await p.until(() => p.box === "/config", "the text");
+      await Bun.sleep(1_000);
+      p.spendDeadline();
+      await p.until(() => notAccepted(p), "the end of the command");
+      p.unnamed = false;
+      p.tick();
+      expect([p.entered, p.box]).toEqual([[], "/config"]);
+      p.session.send("/exit");
+      await p.until(() => exits(p) > 0, "the exit");
+      await Bun.sleep(1_000);
+      expect([exits(p), p.box, p.cleared]).toEqual([1, "/config", 0]);
+    },
+    T
+  );
+
+  test(
+    "/exit that waits for claudish's own text to leave the box is sent once the viewer is gone",
+    async () => {
+      const p = await idle();
+      p.onCommandTyped = () => {
+        p.boxHidden = true;
+      };
+      p.session.send("/config");
+      await p.until(() => p.box === "/config", "the text");
+      await Bun.sleep(2_500);
+      p.spendDeadline();
+      await p.until(() => notAccepted(p), "the end of the command");
+      p.boxHidden = false;
+      p.session.send("/exit");
+      await Bun.sleep(1_000);
+      expect([exits(p), p.activity]).toEqual([0, LEFT_BEHIND]);
+      p.attach(false);
+      await p.until(() => exits(p) > 0, "the exit");
+      await Bun.sleep(1_000);
+      expect([exits(p), p.box, p.cleared]).toEqual([1, "/config", 0]);
+    },
+    T
+  );
+
+  test(
+    "is given up quickly by magmux when something covers the box, so that the box is read again",
+    async () => {
+      const p = await idle();
+      p.session.send("/config");
+      await p.until(() => p.entered.length > 0, "the Enter");
+      const enter = p.sends.find((m) => ((m.keys as string[]) ?? []).includes("enter"));
+      expect(enter?.readyTimeoutMs).toBe(250);
     },
     T
   );

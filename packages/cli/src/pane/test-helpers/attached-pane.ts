@@ -48,8 +48,10 @@ function screenOf(rows: string[], cursor: { x: number; y: number }): ScreenState
 }
 
 /** The input box between its two rules, as Claude Code draws it. */
-function boxScreen(text: string): ScreenState {
-  const rows: string[] = [];
+function boxScreen(text: string, menu: readonly string[] = []): ScreenState {
+  const rows: string[] = Array(14 - menu.length)
+    .fill("")
+    .concat(menu);
   const rule = "─".repeat(COLS);
   rows[14] = rule;
   rows[15] = text ? `❯\xa0${text}` : "❯";
@@ -98,7 +100,13 @@ export class AttachedPane {
   readonly sends: Json[] = [];
   /** what the user's keys wrote, in order */
   typed = "";
+  /** what an Enter of claudish's own, sent apart from its text, submitted */
+  readonly entered: string[] = [];
+  /** the commands the user ran with their own Enter; each opened its panel and left no record */
+  readonly ran: string[] = [];
   box = "";
+  /** the open `/` menu's rows over a command in the box; the one with `❯` is highlighted */
+  menu: string[] = [];
   /** a panel the user opened (`/config`, `/model`, `/help`, the list of `/resume`) */
   panel = false;
   /** the open panel's footers; each Escape takes one, and the last one closes the panel */
@@ -125,6 +133,12 @@ export class AttachedPane {
   viewFollows = true;
   /** false: no new gate reading arrives */
   gateReads = true;
+  /** false: no new frame arrives, so the screen claudish has trails the pane */
+  frameFollows = true;
+  /** true: magmux answers nothing to the user's keys, which may still land later */
+  losesKeys = false;
+  /** what Claude Code draws of claudish's text instead of it; magmux then withholds the Enter */
+  drawsInstead: string | null = null;
   /** holds a gated send open until it is called */
   release: (() => void) | null = null;
   holdSends = false;
@@ -265,6 +279,11 @@ export class AttachedPane {
   /** The time of claudish's send is over. */
   spendDeadline(): void {
     this.inside.admission.deadline = Date.now();
+  }
+
+  /** claudish's send has `ms` left. */
+  leaveTime(ms: number): void {
+    this.inside.admission.deadline = Date.now() + ms;
   }
 
   /** Another panel took the open one's place: Claude Code's record waits since now. */
@@ -437,8 +456,8 @@ export class AttachedPane {
           ? panelScreen(this.footers[0] ?? "")
           : this.boxHidden
             ? screenOf([], { x: 0, y: 0 })
-            : boxScreen(this.box);
-    if (any.screen.lines.join() !== drawn.lines.join()) any.screen = drawn;
+            : boxScreen(this.box, this.box.startsWith("/") ? this.menu : []);
+    if (this.frameFollows && any.screen.lines.join() !== drawn.lines.join()) any.screen = drawn;
     if (any.phase !== "BOOTING") any.step(() => any.evaluate());
   }
 
@@ -452,6 +471,7 @@ export class AttachedPane {
 
   private async request(message: Json): Promise<MagmuxReply> {
     if (message.type === "call" && message.op === "input") {
+      if (this.losesKeys) return { ok: false, code: "client_lost", error: "no reply" };
       this.keysIn(String((message.args as Json).text));
       return { ok: true, result: {} };
     }
@@ -467,18 +487,30 @@ export class AttachedPane {
         this.release = resolve;
       });
     const covered = this.panel || this.question || this.dialog || this.unnamed;
-    if (
-      !covered &&
-      this.box.startsWith("/") &&
-      ((message.keys as string[]) ?? []).includes("enter")
-    ) {
+    if (!covered && this.box && ((message.keys as string[]) ?? []).includes("enter")) {
+      const item = this.menu.find((row) => row.includes("❯"))?.match(/\/\S+/)?.[0];
+      this.entered.push(item ?? this.box);
       this.box = "";
       this.panel = true;
       return { ok: false, code: "not_accepted", reason: "unconfirmed", error: "no evidence" };
     }
+    if (!covered && message.keys) {
+      // an Enter for text that has left the box is not pressed
+      return { ok: false, code: "not_accepted", reason: "empty_box", error: "the box is empty" };
+    }
     if (this.box || covered) {
       const v = this.view();
       return { ok: false, code: "busy", reason: String(v.reason), error: "not ready" };
+    }
+    if (this.drawsInstead !== null) {
+      this.box = this.drawsInstead;
+      return {
+        ok: false,
+        code: "not_accepted",
+        reason: "text_mismatch",
+        typed: true,
+        error: "the box shows other text",
+      };
     }
     if (message.enter === false) {
       this.box = String(message.text);
@@ -510,10 +542,20 @@ export class AttachedPane {
       else this.interrupt();
       return;
     }
+    if (text === "\x1b[B" && this.menu.length > 0) {
+      const at = this.menu.findIndex((row) => row.includes("❯"));
+      this.menu = this.menu.map((row, y) => (y === at + 1 ? "  ❯ " : "    ") + row.slice(4));
+      return;
+    }
     for (const c of text) {
-      if (c === "\x15") this.box = "";
-      else if (c === "\r") {
-        if (this.box) this.prompt(this.box);
+      if (c === "\x15") {
+        this.box = "";
+        this.menu = [];
+      } else if (c === "\r") {
+        if (this.box.startsWith("/")) {
+          this.ran.push(this.box);
+          this.panel = true;
+        } else if (this.box) this.prompt(this.box);
         this.box = "";
       } else this.box += c;
     }
