@@ -1,12 +1,27 @@
 import * as fs from "node:fs";
 import type * as http from "node:http";
 import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as tls from "node:tls";
 import * as zlib from "node:zlib";
 import type { CertificateManager } from "./certificate-manager";
 import { CycleTLSManager } from "./cycletls-manager";
 import { HTTPRequestParser, type ParsedHTTPRequest } from "./http-parser";
 import type { ApiKeys, LogEntry } from "./types";
+
+/**
+ * The bridge's scratch files, in the OS temp dir — never a hardcoded POSIX
+ * temp path.
+ *
+ * A leading `/` is not a path on Windows: it resolves to the CURRENT DRIVE's
+ * root (`D:\tmp`), a directory that does not exist, so every debug write
+ * threw ENOENT — and the routing log write threw inside `setRoutingConfig`,
+ * which the server calls on every routing change.
+ */
+export function bridgeTempPath(name: string): string {
+  return path.join(os.tmpdir(), name);
+}
 
 /**
  * Traffic entry for logging intercepted requests
@@ -208,8 +223,14 @@ export class CONNECTHandler {
     this.routingConfig = config;
     const msg = `[CONNECTHandler] Routing ${config.enabled ? "enabled" : "disabled"}, ${Object.keys(config.modelMap).length} mappings: ${JSON.stringify(config.modelMap)}`;
     console.log(msg);
-    // Debug: write to file
-    fs.appendFileSync("/tmp/claudish-routing.log", `${new Date().toISOString()} ${msg}\n`);
+    // Debug: write to file. A debug log never breaks the routing: said, not thrown.
+    try {
+      fs.appendFileSync(bridgeTempPath("claudish-routing.log"), `${new Date().toISOString()} ${msg}\n`);
+    } catch (err) {
+      console.warn(
+        `[CONNECTHandler] routing log unavailable: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   /**
@@ -862,7 +883,7 @@ export class CONNECTHandler {
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       const timestamp = Date.now();
-      const logPrefix = `/tmp/traffic_${timestamp}`;
+      const logPrefix = bridgeTempPath(`traffic_${timestamp}`);
 
       // Build modified request without Accept-Encoding
       const lines = parsedRequest.raw.toString('utf8').split('\r\n');
@@ -1027,8 +1048,8 @@ export class CONNECTHandler {
         // Save first server message to file for comparison
         try {
           const fs = require('fs');
-          fs.writeFileSync('/tmp/server_message_sample.json', JSON.stringify(serverMsg, null, 2));
-          console.log(`[CONNECTHandler] 🔍 Server message sample saved to /tmp/server_message_sample.json`);
+          fs.writeFileSync(bridgeTempPath('server_message_sample.json'), JSON.stringify(serverMsg, null, 2));
+          console.log(`[CONNECTHandler] 🔍 Server message sample saved to ${bridgeTempPath('server_message_sample.json')}`);
         } catch (e) { /* ignore */ }
       }
 
@@ -1071,7 +1092,7 @@ export class CONNECTHandler {
       // Debug: Save modified conversation response for analysis (AFTER injection)
       try {
         const fs = require('fs');
-        fs.writeFileSync('/tmp/conversation_response_modified.json', JSON.stringify(conversationData, null, 2));
+        fs.writeFileSync(bridgeTempPath('conversation_response_modified.json'), JSON.stringify(conversationData, null, 2));
         console.log(`[CONNECTHandler] 🔍 Modified conversation saved with ${conversationData.chat_messages?.length || 0} messages`);
       } catch (e) { /* ignore */ }
 
@@ -1097,8 +1118,8 @@ export class CONNECTHandler {
       // Debug: Save exact HTTP response being sent
       try {
         const fs = require('fs');
-        fs.writeFileSync('/tmp/http_response_sent.txt', responseStr);
-        console.log(`[CONNECTHandler] 🔍 Full HTTP response saved to /tmp/http_response_sent.txt (${responseStr.length} total bytes)`);
+        fs.writeFileSync(bridgeTempPath('http_response_sent.txt'), responseStr);
+        console.log(`[CONNECTHandler] 🔍 Full HTTP response saved to ${bridgeTempPath('http_response_sent.txt')} (${responseStr.length} total bytes)`);
       } catch (e) { /* ignore */ }
 
       tlsSocket.write(responseStr);
@@ -1216,7 +1237,7 @@ export class CONNECTHandler {
       if (parsedRequest.path.includes("_rsc=") && response.body) {
         const convMatch = parsedRequest.path.match(/\/chat\/([a-f0-9-]+)/);
         const convId = convMatch?.[1]?.slice(0, 8) || "unknown";
-        const filename = `/tmp/rsc_${convId}_${Date.now()}.txt`;
+        const filename = bridgeTempPath(`rsc_${convId}_${Date.now()}.txt`);
         fs.writeFileSync(filename, response.body);
         console.log(`[CONNECTHandler] 📄 Saved RSC response to ${filename} (${response.body.length} bytes)`);
       }
@@ -1702,7 +1723,7 @@ export class CONNECTHandler {
 
       // Save transformed request for debugging
       const timestamp = Date.now();
-      const filename = `/tmp/transformed_${conversationId?.slice(0, 8) || "unknown"}_${timestamp}.json`;
+      const filename = bridgeTempPath(`transformed_${conversationId?.slice(0, 8) || "unknown"}_${timestamp}.json`);
       fs.writeFileSync(filename, JSON.stringify(anthropicRequest, null, 2));
       console.log(`[CONNECTHandler] Saved transformed request to ${filename}`);
 
@@ -1716,7 +1737,7 @@ export class CONNECTHandler {
       console.error("[CONNECTHandler] Interception failed:", errorMsg);
 
       // Log error
-      const logFilename = `/tmp/fallback_${Date.now()}.json`;
+      const logFilename = bridgeTempPath(`fallback_${Date.now()}.json`);
       fs.writeFileSync(
         logFilename,
         JSON.stringify(
@@ -1844,7 +1865,7 @@ export class CONNECTHandler {
     try {
       const timestamp = Date.now();
       const pathSlug = path.includes("/completion") ? "completion" : "request";
-      const filename = `/tmp/${pathSlug}_${conversationId?.slice(0, 8) || "unknown"}_${timestamp}.json`;
+      const filename = bridgeTempPath(`${pathSlug}_${conversationId?.slice(0, 8) || "unknown"}_${timestamp}.json`);
       fs.writeFileSync(filename, JSON.stringify(request, null, 2));
       console.log(`[CONNECTHandler] Saved completion request to ${filename}`);
     } catch (err) {
@@ -2272,8 +2293,8 @@ export class CONNECTHandler {
         // Debug: Save injected message sample for comparison
         try {
           const fs = require('fs');
-          fs.writeFileSync('/tmp/injected_message_sample.json', JSON.stringify(assistantMessage, null, 2));
-          console.log(`[CONNECTHandler] 🔍 Injected message sample saved to /tmp/injected_message_sample.json`);
+          fs.writeFileSync(bridgeTempPath('injected_message_sample.json'), JSON.stringify(assistantMessage, null, 2));
+          console.log(`[CONNECTHandler] 🔍 Injected message sample saved to ${bridgeTempPath('injected_message_sample.json')}`);
         } catch (e) { /* ignore */ }
       }
 
@@ -2282,7 +2303,7 @@ export class CONNECTHandler {
       );
 
       // Write success log for debugging
-      const successFilename = `/tmp/success_${conversationId?.slice(0, 8) || "unknown"}_${Date.now()}.json`;
+      const successFilename = bridgeTempPath(`success_${conversationId?.slice(0, 8) || "unknown"}_${Date.now()}.json`);
       fs.writeFileSync(
         successFilename,
         JSON.stringify({
