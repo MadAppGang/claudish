@@ -367,12 +367,13 @@ describe("every ladder attempt gets a FRESH transport init", () => {
     const lines = await capturedRecoveryLines();
     const attempt2 = lines.find((l) => /attempt 2 failed/.test(l)) ?? "";
 
-    // THE ASSERTION. `ConnectionRefused` is the runtime saying it reached the
-    // network and the port said no. `TimeoutError` here would mean the attempt
+    // THE ASSERTION. A refused connection (`ConnectionRefused` in Bun 1.3.10,
+    // `ECONNREFUSED` in Bun 1.5.0) is the runtime saying it reached the network
+    // and the port said no. `TimeoutError` here would mean the attempt
     // was refused by an expired signal without a socket ever being opened —
     // and with a signal whose origin is not ours it is not even classifiable,
     // so the ladder would break out entirely.
-    expect(attempt2).toContain("ConnectionRefused");
+    expect(attempt2).toMatch(/attempt 2 failed: (?:ConnectionRefused|ECONNREFUSED) \(/);
     expect(attempt2).not.toContain("TimeoutError");
     // Re-minted, not re-used: once for the primary fetch, once per re-issue.
     expect(initCalls).toBeGreaterThanOrEqual(2);

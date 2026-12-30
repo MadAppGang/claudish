@@ -71,16 +71,20 @@ const realFetch = globalThis.fetch;
 let CONNECT_FAILURE: unknown;
 
 beforeAll(async () => {
-  // Bun's fetch uses neither Node's errno names nor `.cause`; it throws a flat
-  // TypeError carrying its own `code`. A hand-written `{ code: "ECONNREFUSED" }`
-  // would test the classifier's table rather than the runtime's behaviour.
+  // Bun's fetch sets no `.cause`; it throws a flat error carrying its own `code`,
+  // and the spelling of that code depends on the Bun version. A hand-written
+  // `{ code: "ECONNREFUSED" }` would test the classifier's table rather than the
+  // runtime's behaviour.
   try {
     await realFetch("http://127.0.0.1:1/refused-on-purpose");
     throw new Error("127.0.0.1:1 accepted a connection — this fixture needs a closed port");
   } catch (e) {
     CONNECT_FAILURE = e;
   }
-  expect((CONNECT_FAILURE as { code?: string }).code).toBe("ConnectionRefused");
+  // Bun 1.3.10 says ConnectionRefused, Bun 1.5.0 says ECONNREFUSED.
+  expect((CONNECT_FAILURE as { code: string }).code).toMatch(
+    /^(?:ConnectionRefused|ECONNREFUSED)$/
+  );
 });
 
 // ───────────────────────────────────────────────────────────────────────────
