@@ -75,6 +75,10 @@ export function createOllamaJsonlStream(
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2)}`;
       let openBlock: { kind: "text" | "thinking"; index: number } | null = null;
       let nextIndex = 0;
+      /**
+       * The client got text the user can see, or a finished text block: Claude Code stops an
+       * interactive session on an error after one, white space included.
+       */
       let visibleText = false;
       let toolCallCount = 0;
       /** `done_reason` was `length`: the turn was cut off, not completed. */
@@ -129,6 +133,7 @@ export function createOllamaJsonlStream(
 
       const closeBlock = () => {
         if (!openBlock) return;
+        if (openBlock.kind === "text") visibleText = true;
         send("content_block_stop", { type: "content_block_stop", index: openBlock.index });
         openBlock = null;
       };
@@ -143,7 +148,7 @@ export function createOllamaJsonlStream(
             content_block: { type: kind, [kind]: "" },
           });
         }
-        if (kind === "text") visibleText = true;
+        if (kind === "text" && content.trim()) visibleText = true;
         send("content_block_delta", {
           type: "content_block_delta",
           index: openBlock.index,
@@ -154,7 +159,7 @@ export function createOllamaJsonlStream(
       const sendToolCall = (call: any) => {
         const name = call?.function?.name;
         const args = call?.function?.arguments ?? {};
-        if (!name || !isObject(args)) {
+        if (typeof name !== "string" || !name || !isObject(args)) {
           log("[OllamaJSONL] Skipped a tool call with no name or with unreadable arguments");
           return;
         }
@@ -280,13 +285,15 @@ export function createOllamaJsonlStream(
 
             if (chunk.error) {
               finalize("broken", describeInStreamError(chunk), chunk.error);
+              // The provider may hold the body open after its error.
+              reader.cancel().catch(() => {});
               return;
             }
 
             const { thinking, content, tool_calls: toolCalls } = chunk.message ?? {};
             if (thinking || content || toolCalls) lastActivity = Date.now();
-            if (thinking) append("thinking", thinking);
-            if (content) append("text", content);
+            if (thinking && typeof thinking === "string") append("thinking", thinking);
+            if (content && typeof content === "string") append("text", content);
             for (const call of Array.isArray(toolCalls) ? toolCalls : []) sendToolCall(call);
 
             if (chunk.done) {

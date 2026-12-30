@@ -416,3 +416,82 @@ describe("an OpenAI-shaped custom endpoint that answers in Ollama JSONL", () => 
     }
   });
 });
+
+describe("text that is only white space", () => {
+  const BLANK = said({ role: "assistant", content: "\n\n" });
+  const ERROR = line({ error: "model runner has unexpectedly stopped" });
+  const RETRY = expect.stringMatching(/^error:api_error:./);
+
+  test("in an open block it is nothing: the client asks again", async () => {
+    for (const [tail, drop] of [
+      ["", false],
+      ["", true],
+      [ERROR, false],
+    ] as const) {
+      const r = await replay(BLANK + BLANK + tail, { drop });
+      expect(r.events).toEqual(["open0:text", "delta0", "delta0", RETRY]);
+      expect(r.failures).toHaveLength(1);
+    }
+  });
+
+  test("after thinking it is still nothing", async () => {
+    const r = await replay(THOUGHT + said({ content: "\n" }));
+    expect(r.events).toEqual(["open0:thinking", "delta0", "stop0", "open1:text", "delta1", RETRY]);
+  });
+
+  test("in a closed block the turn is cut off: an error there would stop the session", async () => {
+    const r = await replay(BLANK + THOUGHT);
+    expect(r.events).toEqual([...TEXT_BLOCK, "open1:thinking", "delta1", "stop1", ...CUT_OFF]);
+  });
+
+  test("before visible text it is part of the answer", async () => {
+    const r = await replay(BLANK + TEXT);
+    expect(r.events).toEqual(["open0:text", "delta0", "delta0", "stop0", ...CUT_OFF]);
+    expect(r.blocks[0].body).toBe("\n\nhalf an answer");
+  });
+
+  test("a finished answer keeps it", async () => {
+    expect((await replay(BLANK + done())).events).toEqual([...TEXT_BLOCK, ...FINISHED]);
+  });
+});
+
+test("an error line ends the read of a body that stays open", async () => {
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(TEXT + line({ error: "stopped" })));
+    },
+    cancel() {
+      cancelled++;
+    },
+  });
+  const raw = await createOllamaJsonlStream(ctx, new Response(body), {
+    modelName: "test-model",
+  }).text();
+  expect(dataOf(raw).map(shapeOf)).toEqual([...TEXT_BLOCK, ...CUT_OFF]);
+  expect(cancelled).toBe(1);
+});
+
+describe("a field that is not a string", () => {
+  for (const value of [7, true, { a: 1 }, ["x"]]) {
+    const shown = JSON.stringify(value);
+
+    test(`${shown} as thinking or content is skipped, and the turn goes on`, async () => {
+      const r = await replay(
+        said({ thinking: value }) +
+          said({ content: value }) +
+          said({ thinking: value, content: "half an answer" }) +
+          done()
+      );
+      expect(r.events).toEqual([...TEXT_BLOCK, ...FINISHED]);
+      expect(r.failures).toEqual([]);
+    });
+
+    test(`a call named ${shown} is skipped`, async () => {
+      const bad = { function: { name: value, arguments: {} } };
+      const r = await replay(said({ tool_calls: [bad, call("Bash", { command: "ls" })] }) + done());
+      expect(r.events).toEqual([...CALL_BLOCK, ...RUN_CALL]);
+      expect(r.observed).toEqual(["Bash"]);
+    });
+  }
+});

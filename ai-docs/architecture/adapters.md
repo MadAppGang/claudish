@@ -623,9 +623,10 @@ it; each response keeps the image parts its tool result carried, and the turn's 
 follow. Step 2f already sends them in that order. Ollama Cloud's results hold the
 tool's name and no id, so there too only that order says which of two calls of one tool a result answers.
 
-**Ollama Cloud's native wire (`OllamaAPIFormat`, `/api/chat`).** It serves `oc@` only when no catalog
-connection is readable; with one, the request goes to the OpenAI-compatible `/v1` endpoint through the
-wire handler.
+**Ollama Cloud's native wire (`OllamaAPIFormat`, `/api/chat`).** It always sends the request's
+tools, and it serves `oc@` in one state only: a readable catalog whose route registry has no
+`ollama/cloud` profile. With that profile the request goes to the OpenAI-compatible `/v1` endpoint
+through the wire handler, and with no catalog it is refused.
 
 - `tools` holds the same function definitions as Chat Completions. An assistant message holds
   `tool_calls: [{function: {name, arguments}}]` with `arguments` as an object, and a result is
@@ -637,10 +638,9 @@ wire handler.
   without them sends neither.
 - The API documents no `tool_choice`, so a forced call is not sent.
 
-*Not proven:* that the cloud host (`https://ollama.com/api/chat`) accepts tools and answers with tool calls.
-The request follows Ollama's API documentation, which does not say whether the cloud host supports them;
-no live request was made. A model that takes no tools may now refuse a request it answered before, when
-no tools were sent.
+Measured on the cloud host on 2026-12-30: one request to `https://ollama.com/api/chat` with
+`mimo-v2.6-flash`, one tool and a finished tool call answered 200, and the answer held the invented
+value from the tool result. *Not measured there:* an error inside a stream.
 
 The local adapter's `mlx` mode is text only too, and labels both sides: `[Tool Call: Read #1]: {…}`
 and `[Tool Result: Read #1]: …`. Calls are numbered per tool name from the start of the history, in
