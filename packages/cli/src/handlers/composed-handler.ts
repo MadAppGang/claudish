@@ -190,6 +190,7 @@ import {
   notSentLine,
   sendableContent,
   thinkingNotCarried,
+  unacceptedInputNote,
 } from "./shared/format/claude-content.js";
 import {
   identityHeadFor,
@@ -367,7 +368,7 @@ function replaceUnsupportedParts(messages: any[], types: readonly string[]): voi
     }
     if (!types.includes(part?.type)) return part;
     const kind = part.type === "document" ? "document" : "image";
-    return { type: "text", text: `[${kind} omitted: this model does not accept ${kind} input]` };
+    return { type: "text", text: unacceptedInputNote(kind) };
   };
   for (const msg of messages) {
     if (!Array.isArray(msg.content)) continue;

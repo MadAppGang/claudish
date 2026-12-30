@@ -461,7 +461,7 @@ What a wire can carry is a constant answer of its converter, `claudeContentPolic
 | Responses | text | any source | not carried |
 | Devin | text | any source here; the vision check writes its note | not carried |
 | Ollama Cloud | text | not handled by this step; the converter skips it | not carried |
-| `mlx` (the local adapter's simple mode) | text | not handled by this step; the converter skips it | not carried |
+| `mlx` (the local adapter's simple mode) | text | none: a note, `[image omitted: this model does not accept image input]`, the vision check's own string | not carried |
 
 `LocalModelAdapter` answers the `mlx` row itself, because it writes plain strings for `mlx` only. For
 every other local provider it gives the default answer.
@@ -579,9 +579,16 @@ Two `Read` calls whose results arrive B first would each get the other's file. T
 therefore remembers the Claude call id behind each part (`callIdOf`, a `WeakMap`, because the
 parts themselves carry no id) and puts a user turn's responses in the order of the calls before
 it; each response keeps the image parts its tool result carried, and the turn's other parts
-follow. The text-only wires (Ollama Cloud, the local adapter's `mlx` mode) write
-`[Tool Result]: …` with no id or name and still pair by arrival order: a stated limit in the
-test, not fixed.
+follow. Step 2f already sends them in that order. Ollama Cloud, a text-only wire, writes
+`[Tool Result]: …` with no id or name, so only that order says which call a result answers.
+
+The local adapter's `mlx` mode is text only too, and labels both sides: `[Tool Call: Read #1]: {…}`
+and `[Tool Result: Read #1]: …`. Calls are numbered per tool name from the start of the history, in
+call order, so a later turn never changes a number already sent. A call id used again in a later
+round gets a new number, and a result takes the number of the nearest call before it with its id. A
+result with no call in the history stays `[Tool Result]: …`. The failure prefix of step 2f stands
+after the label, and an image-only failure reads
+`[Tool error] [image omitted: this model does not accept image input]`.
 
 Pinned as limits in the test, not decided here: `cache_control` on the system prompt is gone
 on every wire (step 1, above); a `tool_addition` block reaches no wire (step 2c moves only the text

@@ -19,8 +19,8 @@ export interface ClaudeContentPolicy {
    * sent as their readable text.
    */
   unknown: "keep" | "text";
-  /** The image sources the wire can express. */
-  image: "any" | "base64";
+  /** The image sources the wire can express. `note`: none, a note stands in for the image. */
+  image: "any" | "base64" | "note";
   /**
    * Thinking blocks of earlier assistant messages. `beside-content`: carried
    * only by a message that also holds text or a tool call.
@@ -36,6 +36,9 @@ export const CHAT_CONTENT_POLICY: ClaudeContentPolicy = {
 };
 
 export const URL_IMAGE_NOTE = "[image omitted: this connection takes no image by URL]";
+/** What stands in for an image or a document the model does not take. */
+export const unacceptedInputNote = (kind: "image" | "document") =>
+  `[${kind} omitted: this model does not accept ${kind} input]`;
 export const LOST_RESULT_NOTE = "[tool result omitted: its content has no readable text]";
 
 const textBlock = (text: string) => ({ type: "text", text });
@@ -88,6 +91,9 @@ function sendableBlock(
   removed: string[]
 ): any {
   if (isEmptyText(block)) return undefined;
+  if (policy.image === "note" && block?.type === "image") {
+    return textBlock(unacceptedInputNote("image"));
+  }
   if (policy.image === "base64" && isUrlImage(block)) return textBlock(URL_IMAGE_NOTE);
   if (block?.type === "tool_result" && known.has("tool_result")) {
     return sendableResult(block, policy, removed);

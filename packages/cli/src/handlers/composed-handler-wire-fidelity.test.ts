@@ -500,6 +500,25 @@ const textPairs: PairReader = (body) => {
   return out;
 };
 
+/**
+ * The local adapter's simple mode numbers the calls of each tool over the whole
+ * history and puts the number on both texts: `[Tool Call: X #1]: {args}` and
+ * `[Tool Result: X #1]: …`. Keyed by that label.
+ */
+const labelledPairs: PairReader = (body) => {
+  const paragraphs = body.messages.flatMap((m: any) => flat(m.content).split("\n\n"));
+  const calls = [
+    ...paragraphs.join("\n").matchAll(/^\[Tool Call: ((\S+) #\d+)\]: (\{[^\n]*\})$/gm),
+  ];
+  return bindById(
+    calls.map((c) => ({ id: c[1], name: c[2], args: JSON.parse(c[3]) })),
+    paragraphs
+      .map((p: string) => p.match(/^\[Tool Result: (\S+ #\d+)\]: ([^]*)$/))
+      .filter((m: RegExpMatchArray | null) => m !== null)
+      .map((m: RegExpMatchArray) => ({ id: m[1], text: m[2] }))
+  );
+};
+
 interface Format extends Route {
   label: string;
   /** The conversation part of the body: where the order is checked. */
@@ -511,7 +530,9 @@ interface Format extends Route {
   limits: Partial<Record<Piece, string>>;
   /** Text that stands in for a piece the format cannot carry. */
   standIns?: string[];
-  /** `true`, or the reason results pair by arrival order on this wire. */
+  /** Step 2e writes the image note, so step 2f finds a text to mark in an image-only result. */
+  imageIsNoted?: true;
+  /** `true`, or the reason only their order pairs results with calls on this wire (step 2f sets it). */
   outOfOrder: true | string;
   /** Whether the error flag of an `is_error` tool result is on the wire. */
   carriesErrorFlag: boolean;
@@ -528,6 +549,7 @@ const BY_ID = { toolu_A: CALL_A, toolu_B: CALL_B };
 // The calls are in `contents[1]`, the second turn.
 const BY_GEMINI_TURN = { "1:0": CALL_A, "1:1": CALL_B };
 const BY_POSITION = { "0": CALL_A, "1": CALL_B };
+const BY_LABEL = { "Read #1": CALL_A, "Grep #1": CALL_B };
 
 const chat = (
   label: string,
@@ -556,6 +578,7 @@ const EVERY_FORMAT_LIMITS: Partial<Record<Piece, string>> = {
 const NO_THINKING_TEXT =
   "a thinking block is the model's own earlier reasoning; this wire takes none back as text";
 const NO_IMAGES = "the route takes no image input";
+const IMAGE_NOTE = "[image omitted: this model does not accept image input]";
 
 /** The adapters are those the provider profiles, the wire handler and the handler set build. */
 const FORMATS: Format[] = [
@@ -585,14 +608,15 @@ const FORMATS: Format[] = [
     model: "llama4",
     adapter: () => new LocalModelAdapter("llama4", "mlx"),
     conversation: (b) => b.messages.slice(1),
-    pairs: textPairs,
-    expectedPairs: BY_POSITION,
+    pairs: labelledPairs,
+    expectedPairs: BY_LABEL,
     limits: {
       THINKING: NO_THINKING_TEXT,
-      IMAGE: "simple mode sends string content only",
+      IMAGE: "simple mode sends string content only; step 2e puts a note in its place",
     },
-    outOfOrder:
-      "REPORTED: a [Tool Result] text carries no call id or name, so results pair with calls by order",
+    standIns: [IMAGE_NOTE],
+    imageIsNoted: true,
+    outOfOrder: true,
     carriesErrorFlag: false,
   },
   {
@@ -834,7 +858,9 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
           expect(claudeResultOf(failed)).toEqual({ ...claudeResultOf(good), is_error: true });
           return;
         }
-        expect(onlyResultText(format, failed)).toContain(FAILED_NO_TEXT);
+        expect(onlyResultText(format, failed)).toContain(
+          format.imageIsNoted ? `${FAILED}${IMAGE_NOTE}` : FAILED_NO_TEXT
+        );
         expect(JSON.stringify(good)).not.toContain(FAILED.trim());
         for (const standIn of format.standIns ?? []) {
           expect(JSON.stringify(failed)).toContain(standIn);
@@ -1118,6 +1144,126 @@ describe("an image by URL on a Gemini wire", () => {
       expect(lines.filter((line) => line.includes("URL-MARK"))).toEqual([]);
     });
   }
+});
+
+describe("local, simple mode: images and tool rounds as text", () => {
+  const route: Route = {
+    provider: "mlx",
+    model: "llama4",
+    adapter: () => new LocalModelAdapter("llama4", "mlx"),
+  };
+  /** Sends `messages` and returns the conversation part of the body, and the log. */
+  const send = async (messages: unknown[]) => {
+    const { body, lines } = await wire(route, {
+      model: route.model,
+      max_tokens: 64,
+      system: "BASE-SYSTEM",
+      messages,
+    });
+    return { sent: body.messages.slice(1), lines };
+  };
+  const call = (id: string, name: string, input: unknown) => ({
+    type: "tool_use",
+    id,
+    name,
+    input,
+  });
+  const result = (id: string, content: unknown, failed = false) => ({
+    type: "tool_result",
+    tool_use_id: id,
+    content,
+    ...(failed && { is_error: true }),
+  });
+  const assistant = (...content: unknown[]) => ({ role: "assistant", content });
+  const user = (...content: unknown[]) => ({ role: "user", content });
+
+  for (const [label, source] of [
+    ["base64", { type: "base64", media_type: "image/png", data: IMAGE_DATA }],
+    ["URL", { type: "url", url: "https://images.test/URL-MARK" }],
+  ] as const) {
+    test(`a ${label} image becomes a note at its position, and the vision proxy is not asked`, async () => {
+      const image = { type: "image", source };
+      const { sent, lines } = await send([
+        user(text("before"), image, text("after")),
+        assistant(call("c1", "Read", { file_path: "/a.png" })),
+        user(result("c1", [text("shot"), image])),
+        assistant(call("c2", "Read", { file_path: "/b.png" })),
+        user(result("c2", [image])),
+      ]);
+      expect(sent.map((m: any) => m.content)).toEqual([
+        `before\n\n${IMAGE_NOTE}\n\nafter`,
+        '[Tool Call: Read #1]: {"file_path":"/a.png"}',
+        `[Tool Result: Read #1]: shot\n${IMAGE_NOTE}`,
+        '[Tool Call: Read #2]: {"file_path":"/b.png"}',
+        `[Tool Result: Read #2]: ${IMAGE_NOTE}`,
+      ]);
+      expect(lines.filter((line) => /vision proxy|URL-MARK/.test(line))).toEqual([]);
+    });
+  }
+
+  test("calls are numbered per tool, and a number does not change on a later turn", async () => {
+    const history = [
+      user(text("go")),
+      assistant(
+        call("a", "Read", { file_path: "/a" }),
+        call("g", "Grep", { pattern: "x" }),
+        call("b", "Read", { file_path: "/b" })
+      ),
+      user(result("b", "OF-B"), result("g", "OF-G"), result("a", "OF-A")),
+    ];
+    const first = (await send(history)).sent;
+    expect(first[1].content.split("\n")).toEqual([
+      '[Tool Call: Read #1]: {"file_path":"/a"}',
+      '[Tool Call: Grep #1]: {"pattern":"x"}',
+      '[Tool Call: Read #2]: {"file_path":"/b"}',
+    ]);
+    expect(first[2].content.split("\n\n").sort()).toEqual([
+      "[Tool Result: Grep #1]: OF-G",
+      "[Tool Result: Read #1]: OF-A",
+      "[Tool Result: Read #2]: OF-B",
+    ]);
+    const later = (
+      await send([
+        ...history,
+        assistant(call("c", "Read", { file_path: "/c" })),
+        user(result("c", "OF-C")),
+      ])
+    ).sent;
+    expect(later.slice(0, first.length)).toEqual(first);
+    expect(later.slice(first.length).map((m: any) => m.content)).toEqual([
+      '[Tool Call: Read #3]: {"file_path":"/c"}',
+      "[Tool Result: Read #3]: OF-C",
+    ]);
+  });
+
+  test("a call id used again gets a new number, and each result has its own call's", async () => {
+    const { sent } = await send([
+      user(text("go")),
+      assistant(call("call_0", "Read", { file_path: "/a" })),
+      user(result("call_0", "OF-A")),
+      assistant(call("call_0", "Read", { file_path: "/b" })),
+      user(result("call_0", "OF-B")),
+    ]);
+    expect(sent.slice(1).map((m: any) => m.content)).toEqual([
+      '[Tool Call: Read #1]: {"file_path":"/a"}',
+      "[Tool Result: Read #1]: OF-A",
+      '[Tool Call: Read #2]: {"file_path":"/b"}',
+      "[Tool Result: Read #2]: OF-B",
+    ]);
+  });
+
+  test("the failure prefix stands after the label, and a result with no call has no label", async () => {
+    const { sent } = await send([
+      user(result("gone", "OF-GONE"), result("gone_2", "OF-GONE-2", true)),
+      assistant(call("c1", "Read", { file_path: "/a" })),
+      user(result("c1", "boom", true)),
+    ]);
+    expect(sent.map((m: any) => m.content)).toEqual([
+      "[Tool Result]: OF-GONE\n\n[Tool Result]: [Tool error] OF-GONE-2",
+      '[Tool Call: Read #1]: {"file_path":"/a"}',
+      "[Tool Result: Read #1]: [Tool error] boom",
+    ]);
+  });
 });
 
 describe("ag@: unknown and empty content in the final envelope", () => {

@@ -62,10 +62,12 @@ export class LocalModelAdapter extends BaseAPIFormat {
 
   // ─── Message conversion with system prompt guidance ─────────────────
 
-  /** The simple format `mlx` gets is plain strings, with no place for earlier reasoning. */
+  /** The simple format `mlx` gets is plain strings: no place for an image or earlier reasoning. */
   override claudeContentPolicy(): ClaudeContentPolicy {
     const policy = super.claudeContentPolicy();
-    return this.providerName === "mlx" ? { ...policy, thinking: "not-carried" } : policy;
+    return this.providerName === "mlx"
+      ? { ...policy, image: "note", thinking: "not-carried" }
+      : policy;
   }
 
   override convertMessages(claudeRequest: any, filterIdentityFn?: (s: string) => string): any[] {

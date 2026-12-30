@@ -48,13 +48,35 @@ export function convertMessagesToOpenAI(
   }
 
   if (req.messages) {
+    const labels: CallLabels = { counts: new Map(), byId: new Map() };
     for (const msg of req.messages) {
-      if (msg.role === "user") processUserMessage(msg, messages, simpleFormat);
-      else if (msg.role === "assistant") processAssistantMessage(msg, messages, simpleFormat);
+      if (msg.role === "user") processUserMessage(msg, messages, labels, simpleFormat);
+      else if (msg.role === "assistant") {
+        processAssistantMessage(msg, messages, labels, simpleFormat);
+      }
     }
   }
 
   return normalizeMessageSequence(messages);
+}
+
+/**
+ * The names the simple format gives tool calls, `Read #1`, so that a result
+ * written as text says which call it answers. Calls are numbered per tool from
+ * the start of the history, so a later turn never changes an earlier number.
+ */
+interface CallLabels {
+  counts: Map<string, number>;
+  /** The label of the latest call with an id: an id can be used again in a later turn. */
+  byId: Map<string, string>;
+}
+
+function labelCall(labels: CallLabels, call: { id: string; name: string }): string {
+  const count = (labels.counts.get(call.name) ?? 0) + 1;
+  labels.counts.set(call.name, count);
+  const label = `${call.name} #${count}`;
+  labels.byId.set(call.id, label);
+  return label;
 }
 
 /**
@@ -340,7 +362,7 @@ export function imageBlockToUrlPart(block: any): any | null {
   return null;
 }
 
-function processUserMessage(msg: any, messages: any[], simpleFormat = false) {
+function processUserMessage(msg: any, messages: any[], labels: CallLabels, simpleFormat = false) {
   if (Array.isArray(msg.content)) {
     const textParts: string[] = [];
     const contentParts: any[] = [];
@@ -425,7 +447,8 @@ function processUserMessage(msg: any, messages: any[], simpleFormat = false) {
 
         if (simpleFormat) {
           // In simple format, include tool results as text in user message
-          textParts.push(`[Tool Result]: ${resultText}`);
+          const label = labels.byId.get(block.tool_use_id);
+          textParts.push(`[Tool Result${label ? `: ${label}` : ""}]: ${resultText}`);
         } else {
           toolResults.push({
             role: "tool",
@@ -454,7 +477,12 @@ function processUserMessage(msg: any, messages: any[], simpleFormat = false) {
   }
 }
 
-function processAssistantMessage(msg: any, messages: any[], simpleFormat = false) {
+function processAssistantMessage(
+  msg: any,
+  messages: any[],
+  labels: CallLabels,
+  simpleFormat = false
+) {
   if (Array.isArray(msg.content)) {
     const strings: string[] = [];
     const toolCalls: any[] = [];
@@ -479,7 +507,7 @@ function processAssistantMessage(msg: any, messages: any[], simpleFormat = false
         seen.add(block.id);
         if (simpleFormat) {
           // In simple format, include tool calls as text
-          strings.push(`[Tool Call: ${block.name}]: ${JSON.stringify(block.input)}`);
+          strings.push(`[Tool Call: ${labelCall(labels, block)}]: ${JSON.stringify(block.input)}`);
         } else {
           toolCalls.push({
             id: block.id,
