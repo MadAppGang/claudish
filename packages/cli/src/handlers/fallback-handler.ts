@@ -52,16 +52,16 @@ export class FallbackHandler implements ModelHandler {
     this.candidates = candidates;
   }
 
-  // INVARIANT: Each candidate handler (ComposedHandler) must NOT mutate the Hono
-  // Context `c` (e.g., c.header()) before returning a non-ok Response. Currently
-  // ComposedHandler only calls c.header() in the success path (after response.ok),
-  // so passing the same `c` to multiple handlers is safe. If ComposedHandler ever
-  // changes to set headers before checking response.ok, this would need revisiting.
   /** The next request starts at the hop that last answered. */
   endpointChange(): string | null {
     return this.candidates[this.lastSuccessIndex]?.handler.endpointChange?.() ?? null;
   }
 
+  // INVARIANT: Each candidate handler (ComposedHandler) must NOT mutate the Hono
+  // Context `c` (e.g., c.header()) before returning a non-ok Response. Currently
+  // ComposedHandler only calls c.header() in the success path (after response.ok),
+  // so passing the same `c` to multiple handlers is safe. If ComposedHandler ever
+  // changes to set headers before checking response.ok, this would need revisiting.
   async handle(c: Context, payload: any): Promise<Response> {
     const errors: Array<{ provider: string; status: number; message: string }> = [];
     const startIndex = this.lastSuccessIndex;
