@@ -71,6 +71,20 @@ Describe 'Get-CaptureArchiveMachineTag' {
         Get-CaptureArchiveMachineTag -Name $n | Should -Be 'ai-01'
         Get-CaptureArchiveDay        -Name $n | Should -Be '2026-09-20'
     }
+    It 'answers an EMPTY STRING, never $null, for an untagged day part and its quarantine' {
+        # The callers filter with `(tag) -ne $MachineTag`, and `$null -ne ''` is
+        # TRUE: a $null here makes the untagged owner skip its own parts.
+        $n = Get-CapturePartName -Day '2026-12-08' -SlotHHmm '0047'
+        $n | Should -Be 'captures-2026-12-08-p0047.7z'
+        ((Get-CaptureArchiveMachineTag -Name $n) -ne '')                               | Should -BeFalse
+        ((Get-CapturePartInfo -Name $n).Tag -ne '')                                    | Should -BeFalse
+        ((Get-CapturePartialInfo -Name "$n.partial-20261208T004700").Tag -ne '')       | Should -BeFalse
+    }
+    It 'still tells an untagged part from a tagged producer, both ways' {
+        Get-CaptureArchiveMachineTag -Name 'captures-2026-12-08-p0047-po-2024.7z' | Should -Be 'po-2024'
+        ((Get-CaptureArchiveMachineTag -Name 'captures-2026-12-08-p0047.7z') -ne 'po-2024') | Should -BeTrue
+        ((Get-CaptureArchiveMachineTag -Name 'captures-2026-12-08-p0047-po-2024.7z') -ne '') | Should -BeTrue
+    }
 }
 
 Describe 'Get-CaptureArchivePolicy' {

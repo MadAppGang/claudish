@@ -3466,13 +3466,20 @@ function Get-CapturePartInfo {
         everywhere (see Get-CaptureArchiveDay): `captures-<day>-p1200-<tag>`
         is a part of `<day>` with tag `<tag>`, not a day archive tagged
         `p1200-<tag>`.
+
+        An UNTAGGED part answers Tag = '' and never $null. The optional group
+        is absent from $matches when it did not take part, so the bare
+        $matches[3] is $null, and every ownership filter compares it with the
+        run's tag: `$null -ne ''` is TRUE. The owner of the untagged namespace
+        then took each of its own parts for another producer's and skipped it
+        without a word - no local retention, no re-upload, no quarantine purge.
     #>
     param([Parameter(Mandatory)][string]$Name)
     if ($Name -match '^captures-(\d{4}-\d{2}-\d{2})-p(\d{4})(?:-([A-Za-z0-9._-]+))?\.7z$') {
         return [pscustomobject]@{
             Day  = $matches[1]
             Slot = $matches[2]
-            Tag  = $matches[3]
+            Tag  = [string]$matches[3]
         }
     }
     return $null

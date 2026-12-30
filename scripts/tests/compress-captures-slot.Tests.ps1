@@ -37,20 +37,24 @@ BeforeAll {
             [string]$SevenZip,
             [switch]$SlotMode,
             [int]$W = 6,
-            [int]$MinAge = 30
+            [int]$MinAge = 30,
+            [int]$KeepLocalDays = -1,
+            [switch]$Untagged
         )
         $shell = (Get-Process -Id $PID).Path
         $args_ = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:CompactionScript,
                    '-CaptureDir', $CapDir, '-ArchiveDir', $ArchDir,
                    '-SevenZip', $SevenZip, '-ProgressHeartbeatSec', 0,
-                   '-MachineTag', 'testtag',
                    '-GDriveDir', $GdDir,
                    # Retention never purges a fixture (CR c.7088215899): -GDriveDir
                    # arms the local purge, default KeepLocalDays=0 cuts at today
                    # 00:00Z, and a now-10h fixture lands on the previous day --
                    # pin 1 goes red every day between 00:00Z and ~10:00Z, CI
                    # included. Negative = purge disabled (compress-captures.ps1:727).
-                   '-KeepLocalDays', '-1')
+                   '-KeepLocalDays', "$KeepLocalDays")
+        # The hub owns the untagged namespace: no -MachineTag, the explicit opt-in.
+        if ($Untagged) { $args_ += '-AllowUntaggedSharedArchive' }
+        else { $args_ += @('-MachineTag', 'testtag') }
         if ($SlotMode) {
             $args_ += @('-SlotMode', '-RollingWindowHours', $W, '-MinLooseAgeMinutes', $MinAge)
         }
@@ -218,5 +222,38 @@ Describe 'compress-captures slot mode (#1152 c)' {
 
         @(Get-ChildItem -LiteralPath $script:Arch -Filter 'captures-*.7z' -File).Count | Should -Be 0
         (Test-Path -LiteralPath (Join-Path $script:Cap $fn)) | Should -BeTrue
+    }
+
+    It 'the untagged owner retires and re-uploads its OWN day parts, and touches no other producer' {
+        # The hub's shape: -AllowUntaggedSharedArchive, -SlotMode, -KeepLocalDays 7.
+        $oldDay = $script:NowUtc.AddDays(-20).ToString('yyyy-MM-dd')
+        $newDay = $script:NowUtc.AddDays(-2).ToString('yyyy-MM-dd')
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $confirmed = "captures-$oldDay-p0047.7z"          # old, same size off-site: retired
+        $missing   = "captures-$oldDay-p0647.7z"          # old, absent off-site: re-uploaded first
+        $sizeDrift = "captures-$oldDay-p1247.7z"          # old, off-site copy has another size
+        $recent    = "captures-$newDay-p0047.7z"          # inside the window
+        $foreign   = "captures-$oldDay-p0047-po-2024.7z"  # another producer's part
+        foreach ($n in $confirmed, $missing, $sizeDrift, $recent, $foreign) {
+            [System.IO.File]::WriteAllText((Join-Path $script:Arch $n), "body-$n", $utf8)
+        }
+        foreach ($n in $confirmed, $recent, $foreign) {
+            Copy-Item -LiteralPath (Join-Path $script:Arch $n) -Destination (Join-Path $script:Gd $n)
+        }
+        [System.IO.File]::WriteAllText((Join-Path $script:Gd $sizeDrift), 'short', $utf8)
+        # One packable capture, so the pass runs end to end as it does at night.
+        $null = New-CaptureFixture -Dir $script:Cap -Ts ($script:NowUtc.AddHours(-10).ToString('yyyy-MM-ddTHH-mm-ss-000Z'))
+
+        $out = (Invoke-SlotRun -CapDir $script:Cap -ArchDir $script:Arch -GdDir $script:Gd -SevenZip $script:Fake7z `
+                -SlotMode -Untagged -KeepLocalDays 7) -join "`n"
+
+        Test-Path -LiteralPath (Join-Path $script:Arch $confirmed) | Should -BeFalse -Because $out
+        Test-Path -LiteralPath (Join-Path $script:Gd $missing)     | Should -BeTrue  -Because $out
+        Test-Path -LiteralPath (Join-Path $script:Arch $recent)    | Should -BeTrue  -Because $out
+        Test-Path -LiteralPath (Join-Path $script:Arch $foreign)   | Should -BeTrue  -Because $out
+        # A different size off-site: refused, neither side touched.
+        Test-Path -LiteralPath (Join-Path $script:Arch $sizeDrift) | Should -BeTrue  -Because $out
+        [System.IO.File]::ReadAllText((Join-Path $script:Gd $sizeDrift)) | Should -Be 'short' -Because $out
+        $out | Should -Match 'PURGE retention=7d'
     }
 }
