@@ -315,3 +315,92 @@ describe("code mode: failed tool results", () => {
     expect(output).not.toContain("[Tool error]");
   }, 20_000);
 });
+
+describe("code mode: a split tool round", () => {
+  test("its input is built from the messages as Claude Code sent them", async () => {
+    const { sent, send } = conversation([ANSWER_TURN]);
+    const call = (id: string) => ({
+      type: "tool_use",
+      id,
+      name: "exec_command",
+      input: { cmd: id },
+    });
+    const result = (id: string, content: string) => ({
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: id, content }],
+    });
+    await send([
+      { role: "user", content: "GO" },
+      { role: "assistant", content: [call("toolu_a"), call("toolu_b"), call("toolu_c")] },
+      result("toolu_b", "RESULT-B"),
+      { role: "user", content: "MID" },
+      result("toolu_a", "RESULT-A"),
+    ]);
+    // The developer items (tools, instructions) are the same for every history.
+    const history = sent[0].input.filter((item: any) => item.role !== "developer");
+    expect(history).toMatchInlineSnapshot(`
+      [
+        {
+          "content": [
+            {
+              "text": "GO",
+              "type": "input_text",
+            },
+          ],
+          "role": "user",
+          "type": "message",
+        },
+        {
+          "call_id": "call_6c1995410172e5bef27aff1742600f25",
+          "input": 
+      "const r = await Promise.allSettled([
+        tools.exec_command({"cmd":"toolu_a"}),
+        tools.exec_command({"cmd":"toolu_b"}),
+        tools.exec_command({"cmd":"toolu_c"})
+      ]);
+      for (const x of r) text(x.status === "fulfilled" ? x.value : "Error: " + x.reason);"
+      ,
+          "name": "exec",
+          "type": "custom_tool_call",
+        },
+        {
+          "call_id": "call_6c1995410172e5bef27aff1742600f25",
+          "output": [
+            {
+              "text": 
+      "Script completed
+      Wall time unknown
+      Output:
+      "
+      ,
+              "type": "input_text",
+            },
+            {
+              "text": "RESULT-A",
+              "type": "input_text",
+            },
+            {
+              "text": "RESULT-B",
+              "type": "input_text",
+            },
+            {
+              "text": "Error: no tool_result returned",
+              "type": "input_text",
+            },
+          ],
+          "type": "custom_tool_call_output",
+        },
+        {
+          "content": [
+            {
+              "text": "MID",
+              "type": "input_text",
+            },
+          ],
+          "role": "user",
+          "type": "message",
+        },
+      ]
+    `);
+  }, 20_000);
+});

@@ -750,7 +750,7 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
         expect(pairs[Object.keys(format.expectedPairs)[0]].result).not.toContain(M.RESULT_B);
       });
 
-      test(`results that arrive out of call order ${format.outOfOrder === true ? "still reach their own call" : "pair by position (stated limit)"}`, async () => {
+      test(`results that arrive out of call order still reach their own call${format.outOfOrder === true ? "" : " (paired by order alone)"}`, async () => {
         const body = await wireBody(format, outOfOrderRequest(format.model));
         const pairs = Object.values(format.pairs(body));
         // Which content each call got: "A", "B" or "?".
@@ -763,12 +763,7 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
               ? "B"
               : "?";
         };
-        if (format.outOfOrder === true) {
-          expect([got("/a"), got("/b")]).toEqual(["A", "B"]);
-        } else {
-          // The limit must still be true: the text has no id, so order decides.
-          expect([got("/a"), got("/b")]).toEqual(["B", "A"]);
-        }
+        expect([got("/a"), got("/b")]).toEqual(["A", "B"]);
       });
 
       test("cache_control on the system prompt is on no wire (stated limit)", async () => {
@@ -1253,4 +1248,467 @@ describe("ag@: a failed tool result in the final envelope", () => {
       expect(await shellResult(content, failed)).toBe(output);
     });
   }
+});
+
+/**
+ * The conversation as the wire states it, one line per piece: `call <path>`,
+ * `result <text>`, `user <text>`, `assistant <text>`, `image`. A text-only wire
+ * writes a result and a result that answers no call alike, both as `result`.
+ */
+function timeline(format: Format, body: any): string[] {
+  const said = (role: string, value: unknown): string[] =>
+    typeof value === "string"
+      ? value
+          .split(/\n+/)
+          .filter((line) => line !== "")
+          .map((line) => `${role} ${line}`)
+      : [];
+  const pathOf = (args: any) =>
+    `call ${(typeof args === "string" ? JSON.parse(args) : args).file_path}`;
+  if (format.pairs === geminiPairs) {
+    return body.contents.flatMap((content: any) =>
+      content.parts.flatMap((part: any) => {
+        if (part.functionCall) return [pathOf(part.functionCall.args)];
+        if (part.functionResponse) {
+          return [`result ${Object.values(part.functionResponse.response)[0]}`];
+        }
+        if (part.inlineData) return ["image"];
+        return said(content.role === "model" ? "assistant" : "user", part.text);
+      })
+    );
+  }
+  if (format.pairs === responsesPairs) {
+    return body.input.flatMap((item: any) => {
+      if (item.type === "function_call") return [pathOf(item.arguments)];
+      if (item.type === "function_call_output") return [`result ${item.output}`];
+      return item.content.flatMap((part: any) =>
+        part.type === "input_image" ? ["image"] : said(item.role, part.text)
+      );
+    });
+  }
+  const conversation = format.conversation(body) as any[];
+  if (format.pairs === devinPairs) {
+    return conversation.flatMap((m: any) => {
+      if (m.role === "tool_result") return [`result ${m.text}`];
+      return [...said(m.role, m.text), ...(m.toolCall ? [pathOf(m.toolCall.argumentsJson)] : [])];
+    });
+  }
+  if (format.pairs === chatPairs) {
+    return conversation.flatMap((m: any) => {
+      if (m.role === "tool") return [`result ${m.content}`];
+      const parts = Array.isArray(m.content) ? m.content : [{ text: m.content }];
+      return [
+        ...parts.flatMap((p: any) => (p.type === "image_url" ? ["image"] : said(m.role, p.text))),
+        ...(m.tool_calls ?? []).map((c: any) => pathOf(c.function.arguments)),
+      ];
+    });
+  }
+  return conversation
+    .flatMap((m: any) => said(m.role, m.content))
+    .map((line) => {
+      const call = /^assistant \[Tool Call[^\]]*\]: (\{.*\})$/.exec(line);
+      return call ? pathOf(call[1]) : line.replace(/^user \[Tool Result[^\]]*\]: /, "result ");
+    });
+}
+
+const NO_RESULT =
+  "[No tool result was provided for this `Read` call — it was interrupted, cancelled, or dropped from the conversation history.]";
+const MOVED = "[The tool result sent here is shown after its call.]";
+/** What Claude Code writes for a call the user stopped with Esc (captured, 2.1.290). */
+const REJECTED =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+const INTERRUPTED = "[Request interrupted by user for tool use]";
+
+const user = (...content: unknown[]) => ({ role: "user", content });
+const assistant = (...content: unknown[]) => ({ role: "assistant", content });
+const readCall = (id: string, path = `/${id}`) => ({
+  type: "tool_use",
+  id,
+  name: "Read",
+  input: { file_path: path },
+});
+const resultOf = (id: string, content: unknown, failed = false) => ({
+  type: "tool_result",
+  tool_use_id: id,
+  content,
+  ...(failed && { is_error: true }),
+});
+const PNG = {
+  type: "image",
+  source: { type: "base64", media_type: "image/png", data: IMAGE_DATA },
+};
+const pairingRequest = (model: string, messages: unknown[]) => ({
+  model,
+  max_tokens: 64,
+  system: "BASE-SYSTEM",
+  tools: [
+    {
+      name: "Read",
+      description: "Reads a file.",
+      input_schema: { type: "object", properties: { file_path: { type: "string" } } },
+    },
+  ],
+  messages,
+});
+
+/** Histories whose results are not all in the user turn after their call, and what the model reads. */
+const PAIRING: { label: string; messages: unknown[]; expected: string[] }[] = [
+  {
+    label: "a result later than the next message goes to its call, the text around it stays",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      user(text("MID")),
+      assistant(text("SAID")),
+      user(resultOf("a", "RESULT-A"), text("LATER")),
+    ],
+    expected: ["user GO", "call /a", "result RESULT-A", "user MID", "assistant SAID", "user LATER"],
+  },
+  {
+    label: "a user turn that held only a late result says where it went",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      user(text("MID")),
+      assistant(text("SAID")),
+      user(resultOf("a", "RESULT-A")),
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      "result RESULT-A",
+      "user MID",
+      "assistant SAID",
+      `user ${MOVED}`,
+    ],
+  },
+  {
+    label: "results split over several messages with text between, in call order",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a"), readCall("b"), readCall("c")),
+      user(resultOf("c", "RESULT-C")),
+      user(text("MID")),
+      user(resultOf("b", "RESULT-B")),
+      user(resultOf("a", "RESULT-A"), text("LATER")),
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      "call /b",
+      "call /c",
+      "result RESULT-A",
+      "result RESULT-B",
+      "result RESULT-C",
+      "user MID",
+      "user LATER",
+    ],
+  },
+  {
+    label: "two calls in a row whose results come together after the second",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      assistant(readCall("b")),
+      user(resultOf("b", "RESULT-B"), resultOf("a", "RESULT-A")),
+    ],
+    expected: ["user GO", "call /a", "result RESULT-A", "call /b", "result RESULT-B"],
+  },
+  {
+    label: "a call with no result anywhere gets a stand-in",
+    messages: [user(text("GO")), assistant(readCall("a")), { role: "user", content: "LATER" }],
+    expected: ["user GO", "call /a", `result ${NO_RESULT}`, "user LATER"],
+  },
+  {
+    label: "one of two calls with no result gets a stand-in at its place",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a"), readCall("b")),
+      user(resultOf("b", "RESULT-B")),
+    ],
+    expected: ["user GO", "call /a", "call /b", `result ${NO_RESULT}`, "result RESULT-B"],
+  },
+  {
+    label: "a call with no user turn after it gets one",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      assistant(text("SAID")),
+      user(text("LATER")),
+    ],
+    expected: ["user GO", "call /a", `result ${NO_RESULT}`, "assistant SAID", "user LATER"],
+  },
+  {
+    label: "a result whose call is not in this request is user text at its position",
+    messages: [
+      user(text("BEFORE"), resultOf("gone", "ORPHAN"), text("AFTER")),
+      assistant(text("SAID")),
+      user(resultOf("gone2", [text("ONE"), text("TWO")]), text("LATER")),
+    ],
+    expected: [
+      "user BEFORE",
+      "user [Tool Result]: ORPHAN",
+      "user AFTER",
+      "assistant SAID",
+      "user [Tool Result]: ONE",
+      "user TWO",
+      "user LATER",
+    ],
+  },
+  {
+    label: "a result before its call does not answer it",
+    messages: [
+      user(resultOf("a", "EARLY")),
+      assistant(readCall("a")),
+      user(resultOf("a", "RESULT-A")),
+    ],
+    expected: ["user [Tool Result]: EARLY", "call /a", "result RESULT-A"],
+  },
+  {
+    label: "a second result for one call is user text, in the same message and in a later one",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      user(resultOf("a", "FIRST"), resultOf("a", "SECOND")),
+      assistant(text("SAID")),
+      user(resultOf("a", "THIRD")),
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      "result FIRST",
+      "user [Tool Result]: SECOND",
+      "assistant SAID",
+      "user [Tool Result]: THIRD",
+    ],
+  },
+  {
+    label: "a failure is stated on a late result, a result with no call and a second result",
+    messages: [
+      user(resultOf("gone", { code: 7 }, true)),
+      assistant(readCall("a"), readCall("b")),
+      user(resultOf("b", "RESULT-B")),
+      user(resultOf("a", [], true), resultOf("b", "AGAIN", true), text("LATER")),
+    ],
+    expected: [
+      `user [Tool Result]: ${FAILED}{"code":7}`,
+      "call /a",
+      "call /b",
+      `result ${FAILED_NO_TEXT}`,
+      "result RESULT-B",
+      `user [Tool Result]: ${FAILED}AGAIN`,
+      "user LATER",
+    ],
+  },
+  {
+    label: "a call id used in two rounds pairs each result with its own round",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("call_0", "/a")),
+      user(resultOf("call_0", "RESULT-A")),
+      assistant(readCall("call_0", "/b")),
+      user(resultOf("call_0", "RESULT-B")),
+    ],
+    expected: ["user GO", "call /a", "result RESULT-A", "call /b", "result RESULT-B"],
+  },
+  {
+    label: "a result never answers an earlier call when the id was used again",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("call_0", "/a")),
+      user(text("MID")),
+      assistant(readCall("call_0", "/b")),
+      user(resultOf("call_0", "RESULT-B")),
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      `result ${NO_RESULT}`,
+      "user MID",
+      "call /b",
+      "result RESULT-B",
+    ],
+  },
+  {
+    label: "a turn stopped with Esc keeps the result Claude Code wrote for the call",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a"), readCall("b")),
+      user(resultOf("a", REJECTED, true)),
+      user(resultOf("b", REJECTED, true)),
+      user(text(INTERRUPTED)),
+      { role: "user", content: "LATER" },
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      "call /b",
+      `result ${FAILED}${REJECTED}`,
+      `result ${FAILED}${REJECTED}`,
+      `user ${INTERRUPTED}`,
+      "user LATER",
+    ],
+  },
+  {
+    label: "a turn stopped with Esc, sent as one user message",
+    messages: [
+      user(text("GO")),
+      assistant(readCall("a")),
+      user(resultOf("a", REJECTED, true), text(INTERRUPTED), text("LATER")),
+    ],
+    expected: [
+      "user GO",
+      "call /a",
+      `result ${FAILED}${REJECTED}`,
+      `user ${INTERRUPTED}`,
+      "user LATER",
+    ],
+  },
+  {
+    label: "a stopped call whose result is missing gets the stand-in before the interrupt text",
+    messages: [
+      user(text("GO")),
+      assistant(text("SAID"), readCall("a")),
+      user(text(INTERRUPTED), text("LATER")),
+    ],
+    expected: [
+      "user GO",
+      "assistant SAID",
+      "call /a",
+      `result ${NO_RESULT}`,
+      `user ${INTERRUPTED}`,
+      "user LATER",
+    ],
+  },
+];
+
+describe("tool results and their calls on every converted wire", () => {
+  for (const format of FORMATS.filter((f) => !f.claudeShaped)) {
+    const textOnly = ![chatPairs, responsesPairs, geminiPairs, devinPairs].includes(format.pairs);
+    const linesFor = async (messages: unknown[]) =>
+      timeline(format, await wireBody(format, pairingRequest(format.model, messages)));
+    /** `lines` as this wire can state them. */
+    const asSent = (lines: string[]) => {
+      if (textOnly) return lines.map((line) => line.replace(/^user \[Tool Result\]: /, "result "));
+      if (format.pairs !== devinPairs) return lines;
+      // Devin writes each result right after its own call, also in one round.
+      const out: string[] = [];
+      const open: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith("call ")) open.push(line);
+        else if (line.startsWith("result ")) out.push(open.shift() as string, line);
+        else out.push(line);
+      }
+      return out;
+    };
+
+    describe(format.label, () => {
+      for (const { label, messages, expected } of PAIRING) {
+        test(label, async () => {
+          const body = await wireBody(format, pairingRequest(format.model, messages));
+          expect(timeline(format, body)).toEqual(asSent(expected));
+          expect(JSON.stringify(body)).not.toContain("[object Object]");
+          // Every call round is followed by exactly its responses.
+          if (format.pairs === geminiPairs) geminiPairs(body);
+        });
+      }
+
+      test("a request that ends on a call gets no stand-in", async () => {
+        const lines = await linesFor([user(text("GO")), assistant(readCall("a"))]);
+        expect(lines).toEqual(["user GO", "call /a"]);
+      });
+
+      test("an image result split from the next result leaves both results real", async () => {
+        const lines = await linesFor([
+          user(text("GO")),
+          assistant(readCall("a"), readCall("b")),
+          user(resultOf("a", [text("RESULT-A"), PNG])),
+          user(resultOf("b", "RESULT-B")),
+        ]);
+        const results = lines.filter((line) => line.startsWith("result "));
+        expect(results).toHaveLength(2);
+        expect(results[0]).toContain("RESULT-A");
+        expect(results[1]).toBe("result RESULT-B");
+        const images = format.limits.IMAGE === undefined ? 1 : 0;
+        expect(lines.filter((line) => line === "image")).toHaveLength(images);
+      });
+
+      test("the image of a result with no call stays its own block after the text", async () => {
+        const lines = await linesFor([user(resultOf("gone", [text("SHOT"), PNG]), text("LATER"))]);
+        const shot = asSent(["user [Tool Result]: SHOT"])[0];
+        const after = format.limits.IMAGE === undefined ? "image" : undefined;
+        const at = lines.indexOf(shot);
+        expect(at).toBeGreaterThanOrEqual(0);
+        if (after) expect(lines[at + 1]).toBe(after);
+        expect(lines.at(-1)).toBe("user LATER");
+      });
+    });
+  }
+
+  test("a wire in Claude's own shape gets every message and result where it came", async () => {
+    const format = FORMATS.find((f) => f.claudeShaped) as Format;
+    for (const { messages } of PAIRING) {
+      const body = await wireBody(format, pairingRequest(format.model, messages));
+      const shape = (list: any[]) =>
+        list.map(({ role, content }) => [
+          role,
+          typeof content === "string" ? content : content.map((b: any) => b.tool_use_id ?? b.type),
+        ]);
+      expect(shape(body.messages)).toEqual(shape(messages));
+    }
+  });
+});
+
+describe("ag@: a late result and a stand-in in the final envelope", () => {
+  const SERVER_ID = "call_1607774118844346888";
+  const call = { type: "tool_use", id: "toolu_R", name: "Probe", input: { x: 1 } };
+  const send = async (messages: unknown[]) => {
+    const base = antigravity();
+    const adapter = base.adapter?.() as GeminiAPIFormat;
+    adapter.registerToolCall("toolu_R", "Probe", "signature", SERVER_ID);
+    const body = await wireBody(
+      { ...base, adapter: () => adapter },
+      { ...oneResultRequest("gemini-4-carbon", ""), messages }
+    );
+    return {
+      contents: body.request.contents,
+      steps: [body.requestId.split("/").at(-1), body.request.labels.last_step_index],
+    };
+  };
+  const responseEntry = (output: string) => ({
+    role: "model",
+    parts: [{ functionResponse: { id: SERVER_ID, name: "Probe", response: { output } } }],
+  });
+
+  test("a late result is sent as one that came in time", async () => {
+    const late = await send([
+      user(text("GO")),
+      assistant(call),
+      user(text("MID")),
+      assistant(text("SAID")),
+      user(resultOf("toolu_R", "RESULT"), text("LATER")),
+    ]);
+    const inTime = await send([
+      user(text("GO")),
+      assistant(call),
+      user(resultOf("toolu_R", "RESULT"), text("MID")),
+      assistant(text("SAID")),
+      user(text("LATER")),
+    ]);
+    expect(late.contents[1].parts[0].functionCall.id).toBe(SERVER_ID);
+    expect(late.contents[2]).toEqual(responseEntry("RESULT"));
+    expect(late).toEqual(inTime);
+  });
+
+  test("a stand-in counts as one step, like a real result", async () => {
+    const standIn = NO_RESULT.replace("Read", "Probe");
+    const missing = await send([user(text("GO")), assistant(call), user(text("LATER"))]);
+    const answered = await send([
+      user(text("GO")),
+      assistant(call),
+      user(resultOf("toolu_R", standIn), text("LATER")),
+    ]);
+    expect(missing.contents[2]).toEqual(responseEntry(standIn));
+    expect(missing).toEqual(answered);
+  });
 });

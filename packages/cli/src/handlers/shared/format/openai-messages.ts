@@ -190,7 +190,7 @@ export function normalizeMessageSequence(messages: any[]): any[] {
  * It names the omission rather than asserting a single cause: the model must not
  * read it as the tool having run and returned nothing.
  */
-function missingResultText(name: string): string {
+export function missingResultText(name: string): string {
   const call = name ? `\`${name}\` call` : "call";
   return (
     `[No tool result was provided for this ${call} — it was interrupted, cancelled, ` +

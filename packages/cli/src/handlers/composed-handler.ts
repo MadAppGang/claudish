@@ -1794,11 +1794,12 @@ export class ComposedHandler implements ModelHandler {
     }
     notSent.push(...sendable.removed);
 
-    // 2f. Say in a failed tool result's text that it failed: only Claude's own
-    // message shape has `is_error` (`tool-pairs.ts`). After 2e, so a note that
-    // stands for lost content is marked too. Given to the converter alone, never
-    // assigned to `claudeRequest`: code mode (5r, 5d) states a failure itself,
-    // and it recognizes a result by how its text starts.
+    // 2f. Put every tool result in the turn right after its call, and say in a
+    // failed result's text that it failed: only Claude's own message shape has
+    // `is_error` (`tool-pairs.ts`). After 2e, so a note that stands for lost
+    // content is marked too. Given to the converter alone, never assigned to
+    // `claudeRequest`: code mode (5r, 5d) pairs and states a failure itself, and
+    // it recognizes a result by how its text starts.
     const messagesToConvert =
       contentPolicy.unknown === "keep"
         ? claudeRequest.messages

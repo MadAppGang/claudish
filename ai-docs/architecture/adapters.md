@@ -522,6 +522,41 @@ Tests: `composed-handler-wire-fidelity.test.ts` (text, no text, an image only an
 every wire, and the final `ag@` envelope) and `composed-handler-code-mode-content.test.ts` (a result
 that answers no call, and a session-ended result that is still recognized).
 
+**Calls and their results (step 2f, same file).** Claude Code can send a result later than the turn
+after its call, split one round's results over several messages, or send none. The converting wires
+want every call answered in the turn right after it. Each converter repaired what it could see: Chat
+wrote a stand-in for a call and then lost its late result, and Gemini sent the calls of two turns
+with all their responses after the second, and dropped a result without a call. Step 2f now puts the
+messages in order once, before any converter reads them:
+
+| Case | What the converter reads |
+|---|---|
+| A result later than the next message, or a round split over several | All results in the user turn right after the call, in call order. Text and images around them stay where they were |
+| No result in the request | A stand-in result: `[No tool result was provided for this \`<name>\` call — it was interrupted, cancelled, or dropped from the conversation history.]` |
+| The call is in the last message | No stand-in |
+| No user turn after the call | One is inserted |
+| A result whose call is not in this request (compacted history), or that comes before its call | User text `[Tool Result]: <text>` at its position; its images and files follow as their own blocks |
+| A second result for the same call | The first answers the call; the later one is that user text |
+| A user turn that held only moved results | Removed beside another user turn. Otherwise it reads `[The tool result sent here is shown after its call.]`: without it two assistant messages would meet, or the request would end on one |
+
+A call id can repeat (`call_0` in every round), so a result belongs to the nearest call before it with
+its id. "In this request" is meant literally: an id that a reused Gemini adapter still holds in
+`toolCallMap` does not make a response without a call sendable. The failure prefix applies in every row.
+
+A turn stopped with Esc is not a missing result in the captured transcripts (Claude Code 2.1.290):
+each has a result with `is_error: true` ("The user doesn't want to proceed with this tool use…") and
+`[Request interrupted by user for tool use]` as text in the next user message. The stand-in covers a
+history that lost the result; the interrupt text then follows it.
+
+`normalizeMessageSequence` and `alignToolRound` (Chat) and `alignResponsesToCalls` (Gemini) stay for
+callers that use a converter directly; through the handler they find nothing to repair. Code mode
+pairs from `claudeRequest` itself (`code-mode/input-builder.ts`) and is unchanged; an Anthropic-shaped
+wire gets the messages as they came. Whether Gemini really refuses unequal counts was not measured.
+
+Tests: `composed-handler-wire-fidelity.test.ts` ("tool results and their calls on every converted
+wire", and a late result and a stand-in in the final `ag@` envelope) and
+`composed-handler-code-mode-content.test.ts` (a split round).
+
 **One test over every wire format (`composed-handler-wire-fidelity.test.ts`).** One request with
 every piece Claude Code sends, each with its own marker, goes through the handler once per
 format the code builds (Chat Completions through `DefaultAPIFormat`, `OpenAIAPIFormat`,
@@ -534,8 +569,8 @@ block type and empty text do (steps 2c and 2e above).
 
 Gemini pairs a model turn's function calls with the function responses of the ONE user turn
 after it. Claude Code splits a parallel round's results across two user messages when a
-notification arrives between them, so `GeminiAPIFormat.convertMessages` merges a user content
-into a directly preceding user content (`gemini-api-format-tool-round.test.ts`). Gemini's
+notification arrives between them. Step 2f joins them; `GeminiAPIFormat.convertMessages` also merges
+a user content into a directly preceding one (`gemini-api-format-tool-round.test.ts`). Gemini's
 published error for the split form is "the number of function response parts is equal to the
 number of function call parts of the function call turn"; it was not measured live.
 
