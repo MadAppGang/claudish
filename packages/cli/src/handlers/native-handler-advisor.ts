@@ -70,10 +70,11 @@ import {
   extractAdvice,
   hopLabel,
 } from "./advisor-route-plan.js";
+import { turnPricing } from "./claude-api-meter.js";
 import { extractProviderMessage, extractUpstreamStatus } from "./shared/anthropic-error.js";
 import { addSigningSecrets, credentialValuesFromRequest } from "./shared/call-context.js";
 import { hasPlanLimitWording, hasQuotaExhaustionWording } from "./shared/quota-exhaustion.js";
-import { calculateCost } from "./shared/remote-provider-types.js";
+import { computeTurnCost } from "./shared/token-tracker.js";
 
 const ADVISOR_SERVER_TOOL_TYPE = "advisor_20260301";
 const ADVISOR_BETA_FLAG = "advisor-tool-2026-03-01";
@@ -2279,8 +2280,9 @@ export async function runClaudeAdvisorCall(
  * requests report `estimated_cost` as their handler's running total and
  * `is_free_model` as "that total is 0" (`TokenTracker`); a Claude advisor call
  * has no handler, so this accumulator gives its events the same meaning. The
- * login arm adds 0; an API-key arm adds `calculateCost("native-anthropic", …)`,
- * the oracle every tracker prices with. Output tokens accumulate and input
+ * login adds 0; an API key adds the Claude API's price for a request of that size
+ * (`turnPricing`, which the Claude API meter uses too; `native-anthropic` is the
+ * Claude subscription, which has no per-token price). Output tokens accumulate and input
  * tokens are the latest call's, as the standard token strategy reports them.
  */
 const claudeAdvisorSpend = new Map<string, { cost: number; outputTokens: number }>();
@@ -2319,7 +2321,11 @@ export function claudeAdvisorStatsEvent(
     acc.cost +=
       arm === "oauth"
         ? 0
-        : calculateCost("native-anthropic", model, usage.input_tokens, usage.output_tokens);
+        : computeTurnCost(
+            turnPricing(model, usage.input_tokens),
+            usage.input_tokens,
+            usage.output_tokens
+          );
     acc.outputTokens += usage.output_tokens;
     claudeAdvisorSpend.set(spendKey, acc);
   }

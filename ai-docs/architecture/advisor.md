@@ -592,12 +592,12 @@ retry-leg input included, so a concurrent request's signing cannot reprice this 
 
 Every advisor call records stats with `request_role: "advisor"`, with main's semantics:
 `estimated_cost` is the emitting handler's running total for the launch and `is_free_model` is
-"that total is 0, with no unmeasured input missing from it". Routed calls get it from their
-advisor-set `TokenTracker`; Claude calls from a per-launch accumulator per model id
-(`claudeAdvisorSpend`, `:2182`), which adds 0 on the login arm and
-`calculateCost("native-anthropic", …)` on an API-key arm. A launch's
-advisor spend is the last `estimated_cost` per `(model_id, provider_name)` with
-`request_role = advisor`. Panel spend stays off the main status line by design.
+"that total is 0", for a routed call also with no unpriced input missing from it. Routed calls get it
+from their advisor-set `TokenTracker`; Claude calls from a per-launch accumulator per model id
+(`claudeAdvisorSpend`, `:2182`), which adds 0 on the login arm and the Claude API's price, in the band
+the call's input falls in (`turnPricing`), when an API key signs. A launch's advisor spend is the last
+`estimated_cost` per `(model_id, provider_name)` with `request_role = advisor`. Panel spend stays off
+the main status line by design.
 
 ### The notice
 

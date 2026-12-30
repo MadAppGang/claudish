@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildAuthControl } from "../child-auth-types.js";
+import { catalog, connection } from "../test-helpers/claude-behaviour.js";
 import type { ClaudeAdvisorAuth, ClaudeRequestFacts } from "./native-handler-advisor.js";
 import type { SigningSecrets } from "./shared/call-context.js";
 
@@ -388,7 +389,7 @@ if (process.env.T4_ISOLATED_FILE !== FILE) {
           provider_name: "native-anthropic",
         });
         const cost = calculateCost(
-          "native-anthropic",
+          "anthropic",
           accepted.tier,
           outcome.usage.input_tokens,
           outcome.usage.output_tokens
@@ -407,6 +408,101 @@ if (process.env.T4_ISOLATED_FILE !== FILE) {
         });
         expect(failed).toMatchObject({ request_role: "advisor", success: false, http_status: 429 });
         expect(failed.estimated_cost).toBeCloseTo(cost * 2, 12);
+      },
+      TIMEOUT
+    );
+
+    test(
+      "a metered call is priced from the Claude API connection, a login call costs nothing",
+      async () => {
+        const { ALL_MODELS_CACHE_PATH, _clearAllModelsCacheMemo, writeAllModelsCache } =
+          await import("../providers/all-models-cache.js");
+        const { warmPricingCache } = await import("../services/pricing-cache.js");
+        expect(ALL_MODELS_CACHE_PATH.startsWith(process.env.HOME!)).toBe(true);
+        const entry = {
+          modelId: accepted.tier,
+          aliases: [],
+          provider: "anthropic",
+          contextWindow: 200_000,
+          aggregators: [
+            connection("anthropic", "claude-code-subscription", accepted.tier),
+            connection("anthropic", "direct-api", accepted.tier, {
+              type: "flat",
+              input: 3,
+              output: 15,
+            }),
+          ],
+        };
+        writeAllModelsCache(
+          catalog([entry]) as Parameters<typeof writeAllModelsCache>[0],
+          ALL_MODELS_CACHE_PATH
+        );
+        try {
+          await warmPricingCache();
+          const outcome = {
+            upstreamStatus: 200,
+            latencyMs: 1,
+            usage: { input_tokens: 100_000, output_tokens: 2_000 },
+          };
+          const login = api.claudeAdvisorStatsEvent(accepted.tier, "oauth", outcome);
+          expect(login).toMatchObject({ estimated_cost: 0, is_free_model: true });
+
+          const metered = api.claudeAdvisorStatsEvent(accepted.tier, "api-key", outcome);
+          // 100,000 x 3 + 2,000 x 15, per million
+          expect(metered.estimated_cost).toBeCloseTo(0.33, 10);
+          expect(metered).toMatchObject({
+            provider_name: "native-anthropic",
+            is_free_model: false,
+          });
+        } finally {
+          rmSync(ALL_MODELS_CACHE_PATH, { force: true });
+          _clearAllModelsCacheMemo();
+        }
+      },
+      TIMEOUT
+    );
+
+    test(
+      "a metered call above the first price band is priced at the band its input falls in",
+      async () => {
+        const { _resetCatalogClient, _setCatalogEntriesForTest } = await import(
+          "../providers/catalog-client.js"
+        );
+        const model = "claude-advisor-band-test";
+        _setCatalogEntriesForTest([
+          {
+            modelId: model,
+            aliases: [],
+            provider: "anthropic",
+            contextWindow: 1_000_000,
+            aggregators: [
+              connection("anthropic", "direct-api", model, {
+                type: "tiered",
+                input: 0.1,
+                output: 0.5,
+                tiers: [
+                  { maxInputTokens: 100_000, input: 0.1, output: 0.5 },
+                  { maxInputTokens: 1_000_000, input: 0.5, output: 2.5 },
+                ],
+              }),
+            ],
+          },
+        ] as unknown as Parameters<typeof _setCatalogEntriesForTest>[0]);
+        try {
+          const event = (input_tokens: number) =>
+            api.claudeAdvisorStatsEvent(model, "api-key", {
+              upstreamStatus: 200,
+              latencyMs: 1,
+              usage: { input_tokens, output_tokens: 2_000 },
+            });
+          // 100,000 x 0.1 + 2,000 x 0.5, per million
+          const below = event(100_000).estimated_cost ?? 0;
+          expect(below).toBeCloseTo(0.011, 10);
+          // 300,000 x 0.5 + 2,000 x 2.5, per million
+          expect((event(300_000).estimated_cost ?? 0) - below).toBeCloseTo(0.155, 10);
+        } finally {
+          _resetCatalogClient();
+        }
       },
       TIMEOUT
     );

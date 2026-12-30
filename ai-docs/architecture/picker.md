@@ -391,8 +391,10 @@ use. Nothing else enumerates provider readiness for a picker.
 a `SUBSCRIPTION_PROVIDERS` member and for `native-anthropic`. The OpenTUI row prints `SUB` from it
 (`billingModeOf`, `priceLabel` in `picker/rows.tsx`), and so does `resolveProviderDisplayPrice` for
 the classic and profile pickers. It is display only: `calculateCost` never asks it.
-`native-anthropic` stays out of `SUBSCRIPTION_PROVIDERS` because the advisor prices its Claude
-API-key arm through `calculateCost("native-anthropic", …)`, which must stay metered.
+`native-anthropic` stays out of `SUBSCRIPTION_PROVIDERS` because a metered request can carry the
+name: an advisor call signed with an Anthropic API key is recorded under it. That call is priced as
+`anthropic` ([advisor.md](advisor.md)), so no cost claudish computes today depends on the exclusion;
+it keeps a lookup by this name from answering $0 for a call that costs money.
 
 **Each row lists its own connections.** The Claude subscription row lists the mapped catalog
 connections bound to `anthropic/claude-code-subscription`, the Claude API row those bound to
