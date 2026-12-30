@@ -204,6 +204,7 @@ as `work_dir`. `create_session` is in the session tool group, which the default
 - `min_output_bytes` - Report a slot EMPTY when its answer is shorter than this (default 0 = off)
 - `agent` - Claude Code subagent every slot runs as (e.g. `dev:reviewer`); an unknown agent fails the slot `agent_rejected`
 - `task_type` - A short label shown beside each slot, e.g. `research`, `review`, `implement`. It is a label only: it changes nothing about where a slot runs, so an `implement` or `test` run still puts every slot in your own checkout
+- `visible` - For `run` and `run-and-judge` (default `false`): show every answering slot in its own tmux or herdr pane beside yours. See "Watching sessions in your terminal"
 - `claude_flags` - Other Claude Code flags and their values, space-separated, never positional text (write `--allowedTools Read,Bash`; a value after a Claude Code switch, as in `--brief now`, would be the session's first prompt and is refused). Flags that would break the interactive pane (`-p`, `--output-format`, `--resume`, …) and print-mode-only flags (`--max-turns`, `--max-budget-usd`, …) are refused. A web address as a model in them (`--model-opus http://host/m`) needs `user_required_model` too
 - `slot` - For `capture`, `resize`, `scroll`, `transcript`, `replay` and `answer` (required) and `cancel` (omit to stop the whole run): the anonymised slot id
 - `option` - For `answer` (required): the label of the dialog option to choose, one of the slot row's `dialog.options` (case is ignored when no label matches exactly)
@@ -410,6 +411,7 @@ is interactive and waits for `send_input`.
 - `prompt` (optional) - Initial prompt. If omitted, send later via `send_input`.
 - `timeout_seconds` (optional) - Session timeout in whole seconds, 1-3600 (default: 600). A fractional value is rounded and an out-of-range one clamped, so `spawn.json` always carries an integer in that range
 - `agent` (optional) - Claude Code subagent the session runs as, e.g. `dev:reviewer`
+- `visible` (optional) - `true` shows the session in a tmux or herdr pane beside yours (default `false`). See "Watching sessions in your terminal"
 - `claude_flags` (optional) - Other Claude Code / claudish flags and their values, space-separated, never positional text (write `--allowedTools Read,Bash`; a value after a Claude Code switch, as in `--brief now`, would be the session's first prompt and is refused). Flags the pane owns (`-p`, `--resume`, `--model`, …) and print-mode-only flags (`--max-turns`, `--max-budget-usd`, …) are refused. A web address as a model in them (`--model-opus http://host/m`) needs `user_required_model` too
 - `user_required_provider` (optional) - `true` when you, the user, named the provider. A `provider@` on a cloud catalog model is removed so claudish routing picks the provider from your setup; the answer names what was removed. Local providers, custom URLs and chains are never changed
 - `user_required_model` (optional) - `true` when you, the user, named this exact model. Without it, a bare name outside the recommended list starts nothing: a name that is not a model answers `unknown_model:`, a catalog model that is not recommended answers `not_recommended:`, both with the matching recommended ids and the whole recommended list. A web address (`http://host/<model>`) answers `unknown_model:` too
@@ -417,7 +419,7 @@ is interactive and waits for `send_input`.
 - `work_dir` (optional) - Working directory for the session (default: current directory). A folder Claude Code has not trusted yet is marked trusted in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) before the session starts, so the session does not stop at the trust dialog. Only that folder is written, never your home folder, and nothing else in the file changes
 - `setup_from` (optional) - Directory whose `.claude/settings.json` and `settings.local.json` the session inherits, so a session in another `work_dir` keeps your project's plugins and agents. Outside your repository the session is also given the plugin versions your project loads (`--plugin-dir`), read from Claude Code's config; a managed policy that sets `disableSideloadFlags` or a marketplace rule hands over none. Default: your project directory, when `work_dir` differs from it. `null` keeps the session on `work_dir`'s own settings only
 
-**Returns:** `{ session_id: "...", state: "STARTING" }` as soon as the pane exists; Claude Code then boots in it.
+**Returns:** `{ session_id: "...", state: "STARTING" }` as soon as the pane exists; Claude Code then boots in it. With `visible: true` the answer also has `visible`.
 
 ---
 
@@ -481,7 +483,8 @@ for native Claude models), `tool_calls`, `turns_completed`, `last_activity_at`, 
 `completed_at` and `elapsed_seconds`. `reason_detail` is one line (at most 160 characters) saying
 why a failed session failed — for `api_error`, the provider's own error message (`no-such-model-zz9
 is not a valid model ID`) — and null while the session is live, on COMPLETED, and when nothing
-readable exists. Team status rows carry the same field. Nothing stops a session for being idle; `idle_seconds` is for
+readable exists. A COMPLETED row has one possible `reason`, `conversation_left`. Team status rows carry
+the same fields. Nothing stops a session for being idle; `idle_seconds` is for
 you to judge.
 
 ---
@@ -700,6 +703,59 @@ take about 12 seconds.
 process could not be verified gone, the answer adds `"reap_unverified":true`. After a close,
 `capture_session`, `resize_session` and `scroll_session` on that id answer `unknown_session`. A missing
 `replay_id` answers `invalid_args`.
+
+---
+
+### Watching sessions in your terminal
+
+Ask Claude Code to show the sessions, for example "run this with Kimi and GPT and let me watch". It
+passes `visible: true` to `create_session` or `team`, and each session opens in a pane of its own to
+the right of Claude Code. Your focus stays where it is.
+
+This works when Claude Code runs in tmux or in herdr terminal. Up to six panes open at a time, three
+to a column.
+
+You can type in a pane as in any Claude Code: add a prompt, answer a question, press Escape to interrupt.
+While the session starts, what you type waits and goes in, in order, once the session is ready and its first
+prompt is sent; the bottom row says so. If a dialog opens meanwhile, those keys are dropped, and the row says
+that too.
+
+**Your text is in the box but was not sent: press Enter again.** In the first 10 seconds or so after its input
+box appears, Claude Code can take the Enter after a long text (about 60 characters or more) for a new line, also
+without claudish. The text stays in the box.
+
+Ctrl-z does nothing in the pane.
+
+- A session does not finish while you have text in its input box or a panel open. Send it, clear it or
+  close the pane, and the session finishes as it would without you. Claude Code sees
+  `draft in the pane` as the session's `activity`.
+- What you send is part of the session's answer. `human_inputs` in the `list_sessions` and `team` rows and
+  in `get_output` counts your prompts.
+- `/clear` or `/resume` ends the session with what it had answered (`reason: "conversation_left"`).
+
+- The session follows its pane's size when you resize it. While Claude Code reads the session at a
+  size of its own, that size stays until about 10 seconds after its last read.
+- When a session ends, its last screen stays for 10 seconds. Press any key to keep it, `q` to close it.
+- To stop watching earlier, close the pane. The session goes on without it.
+
+A session runs whether or not its pane opened. `visible` in the answer and in the `list_sessions` and
+`team` rows says which:
+
+| `visible.status` | Meaning |
+|---|---|
+| `opened` | the pane is there; `mux` and `pane_id` name it |
+| `closed` | the pane was there and is gone |
+| `none` | no pane; `reason` says why |
+
+| Reason mentions | What to do |
+|---|---|
+| `neither tmux nor herdr` | start Claude Code inside tmux or herdr terminal |
+| `Herdr.app` | use the claudish panel of the Herdr.app mod |
+| `no room` | make the window larger: neither half of a split may be under 40 columns by 10 rows |
+| `the window is zoomed` | leave the zoom, then start the session again |
+| `6 session panes are open` | close one of them |
+
+claudish only splits Claude Code's own pane and the panes it opened itself, and closes only its own.
 
 ---
 

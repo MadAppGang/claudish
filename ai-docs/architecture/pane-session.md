@@ -215,19 +215,21 @@ counts come from the subagent file, whose offsets only grow, so the main chain r
 `rewindTo` leaves the rows as they were. `subagentsVersion` moves with every change and feeds the
 status stream's stage-1 key.
 
-## The session registry: a second reader, telemetry only
+## The session registry: a second reader
 
 Every interactive Claude Code writes `<CLAUDE_CONFIG_DIR or $HOME/.claude>/sessions/<pid>.json` and
 rewrites it on each state change: `status` is `idle`, `busy`, `waiting` (with `waitingFor`:
-`permission prompt`, `input needed`) or `shell` (a background Bash still running after the turn); the
+`permission prompt`, `input needed`, `dialog open`) or `shell` (a background Bash still running after the turn); the
 first record has no `status` for 100–440 ms. Its `sessionId` is the `--session-id` claudish mints, so
 `pane/session-registry.ts` finds the pane's record by that uuid (11/11 measured), never by a bare
 pid, and drops a record whose pid is dead. It reads the raw file because `claude agents --json`, the
 documented reader, refuses under a user's `disableAgentView` and omits fields; the file itself is
 undocumented, and a torn write can leave a trailing `}` (#96438), which the parser tolerates.
 
-It is TELEMETRY in claudish: no claudish decision reads it. (magmux's gate does read it, by the
-bound session id, for its own readiness.) Each evaluation compares it with the input gate and
+For a session that was never shown in a pane it is TELEMETRY: no claudish decision reads it. For one
+that was, three do: whether a `question` gate is a panel the user opened, whether they withdrew their
+prompt, and whether Claude Code left the conversation (§ The user in the pane). (magmux's gate reads it
+too, by the bound session id, for its own readiness.) Each evaluation compares it with the input gate and
 counts the onset of a disagreement held for 2 s as an anomaly — `registry_record_missing` (no live
 record 5 s after boot was ready), `registry_idle_gate_starting` (registry idle while the gate still
 says `starting`/`no_input_box`, held 5 s because the gate legitimately says `starting` for up to
@@ -621,6 +623,118 @@ Known limit: without the witness only the record time orders the end after the a
 turn Claude Code starts by itself after the acceptance (a background shell's task notification,
 say) can be settled as the prompt's turn, its answer taken for the prompt's.
 `unwitnessed_turn_duration` marks every such settle.
+
+## The user in the pane
+
+A session asked for with `visible` is shown in a terminal pane, and the user can type in it
+([`view-transport.md`](view-transport.md) § Visible panes). `PaneSession.setPaneAttached` says whether
+the viewer in that pane is attached. **Everything in this section holds only while it is**; the moment it
+is not, every rule of the other sections holds again, for the draft left in the box too. A session nobody
+sees never reaches any of it.
+
+**The box is the user's.** claudish sends no ctrl-u and clears nothing, not even text of its own that a
+lost or partly written send may have left: that text and a draft look the same on the screen. A prompt
+of claudish's waits while the box holds text, or a panel or a dialog is open, however long that takes,
+and the time limit of its send starts only when the box is empty (`awaitUserBox`). The row's `activity`
+says `waiting: the user has a draft in the box`, or `waiting: the user has a panel open`. When the user
+sends a prompt meanwhile, their turn runs first and claudish's prompt goes back to the head of the
+queue. An empty box counts only from a gate reading taken at least 1500 ms after the user's last key
+(`BOX_READ_AFTER_KEY_MS`): Claude Code draws typed text 0.45 s later and an emptied box 1.1 s later
+(measured, 2.1.358).
+
+**What a panel looks like.** Measured on Claude Code 2.1.358 with `/config`, `/model`, `/help` and the
+list of `/resume` open and no turn running, and with `/config` opened during a turn (the same values).
+The record's word for a permission dialog was measured on 2.1.293:
+
+| open in the pane | magmux's gate | the session record |
+|---|---|---|
+| a panel | `ready: false`, `dialog:question`, `Claude's session registry says waiting (dialog open)` | `waiting`, `waitingFor: "dialog open"` |
+| an AskUserQuestion | `ready: false`, `dialog:question`, `Claude's session registry says waiting (input needed)` | `waiting`, `waitingFor: "input needed"` |
+| a permission dialog | `ready: false`, `dialog:permission` | `waiting`, `waitingFor: "permission prompt"` |
+
+The gate's reason is the same for a panel and a question, so `panelOpen` (`pane/user-pane.ts`) asks the
+record: a `question` gate is a panel when the record says `waiting` and `dialog open`. `no_input_box` and
+`dialog:select` are panels too. The record is read again after each gate reading that names a question,
+so an older one is never matched with it. A gate can still name a panel for a moment after it closed;
+for 1 s after a panel was last seen, a `question` gate whose record is not `waiting` is no question.
+A panel never makes a turn a QUESTION, and the turn's end is confirmed under it. That rule stays after
+the viewer detached, because a panel may be left open; with no viewer the end is then confirmed only
+after the settle rule's 32 s grace. Boot dialogs have gate reasons of their own and are never panels.
+While a panel is open the user's keys go in; keys that were held when it opened are dropped.
+
+**A dialog with no name.** Claude Code can open one that neither magmux nor `CHOICE_DIALOGS` knows, such as
+its offer to install an LSP plugin: the gate says `no_input_box`. `keyTarget` therefore asks whether the box
+is there, not only whether a dialog is. Keys typed for the box go in only while it is: held keys, the Enter
+that waits `KEY_PAUSE_MS` behind its text, and a lone Escape waiting for its rest are each checked right before
+they are written. Where the screen (`locateBox`) and the gate agree that there is no box, or a dialog is
+known, the keys are dropped with the row's note. Where they disagree, the keys wait, since one frame of a
+redraw can miss the box and the gate reads later than the screen; after 1.5 s (`BOX_DOUBT_MS`) the gate
+decides. Keys typed while something covers the box go to it. A dialog that opens after the check, while the
+write is on its way, can still get that one key.
+
+**When a one-shot session finishes.** The settle rule decides, as without a pane, when a turn ended. A
+settled turn is then published through `onTurnRecorded`, so `get_output` and the slot's response file have
+the answer, and the verdict waits (`paneHold`, `pane/user-pane.ts`) until all of this is true:
+
+- no turn runs, claudish's queue is empty, and Claude Code's own queue is empty: every `enqueue` in the
+  transcript has its `dequeue`, `remove` or `popAll`, and 1 s passed since (a queued prompt's record is
+  written 35 ms after the turn's end at the median and 798 ms at most, measured);
+- the box is empty, by the reading rule above, and no dialog and no panel is open;
+- the last turn was not interrupted.
+
+Otherwise the session is AWAITING_INPUT, and `activity` says why: `draft in the pane`,
+`panel open in the pane` or `interrupted in the pane`. `cancel` and the caller's own time limit work as
+always. An interrupted turn is not a verdict here because the user is about to type what they want
+instead; that prompt runs a normal turn, judged by the same rule. A settled turn whose queue is still open
+stays RUNNING for the settle rule's 32 s grace, then waits as AWAITING_INPUT; it does not finish.
+
+**Esc before the model's first word** gives the prompt back: Claude Code puts its text into the empty
+input box and writes no record at all, no interrupt marker and no `turn_duration`. With text already in
+the box the same Esc writes the usual marker and leaves that text. Measured on Claude Code 2.1.358:
+
+| | session record | gate |
+|---|---|---|
+| Enter | `busy` 12 to 48 ms after it | `ready` once drawn |
+| a slow first word, 16 s, a draft typed meanwhile | `busy` all the time | `box_not_empty` |
+| Esc 0.1 to 1 s after Enter | `idle` 102 to 241 ms after the Esc, and it stays so | `box_not_empty` 0.13 to 0.33 s after the Esc |
+| the same with a background shell running | `shell`, as before the prompt | the same |
+| the box emptied | `idle` | `ready` |
+
+A slash command that prompts the model comes back in the same way. The next prompt's record has the same
+`parentUuid` as the withdrawn one, which is a dead branch from then on.
+
+`promptWithdrawn` takes it for an interrupt when all of this holds for 500 ms and over two readings of the
+record: the latest prompt has no assistant record, marker or command output after it; the record says
+`idle` or `shell` since a moment after that prompt; and the user pressed a key after it. The transcript is
+read once more before it is concluded, and any word in it wins. The turn is then AWAITING_INPUT,
+`interrupted in the pane`, with no answer, and `turns_completed` does not count it. The text in the box is
+the user's draft like any other. A prompt they send before the 500 ms are over is recognised by its
+`parentUuid`, and the turn goes on with it.
+
+A task delivered as a file and not read when they stopped it, by either Esc, is no longer what the turn
+answers once they send another prompt: their prompt's answer is the session's, and `prompt_not_read`
+does not fail it. When the prompt they send names the task file again, the file has to be read as before
+(`runOnFrom`). When the viewer detaches while the withdrawn prompt is the last one, the hidden rules
+judge the turn, and a one-shot with a task file fails `prompt_not_read`.
+
+**A prompt the user sends** after or during a turn of claudish's runs that turn on, so its answer is part
+of the session's answer, a team slot's too. It shares that turn's index, which owners read an answer by
+(`settledIndex`). In a session claudish sent no prompt to, it opens a turn of its own (`openUserTurn`).
+Either way the session is RUNNING while it runs, and `turns_completed` is one more after it.
+`human_inputs` counts these prompts; a `queued_command` taken into a running turn counts once, and a
+prompt of claudish's own, recognised by its turn directory or its text, never. The judges' input is built
+from the response files and does not carry the number.
+
+**`/clear` and `/resume`** move Claude Code to another conversation: the `sessionId` in
+`<config dir>/sessions/<pid>.json` changes, 0.24 s after a `/clear` and 5.1 s after a `/resume <id>`
+(measured). The session ends with what was said until then, `conversation_left`: COMPLETED when it has an
+answer, EMPTY when it has none, and nothing of the other conversation is read. It is the one reason a
+COMPLETED row shows (`shownReason`). A record that is missing or cannot be read proves nothing. The check
+runs once a pane was ever attached, since the change can be read after the user closed the pane.
+
+**A question or a permission dialog** can be answered in the pane, so a team slot that stops on one is not
+failed `blocked` while the viewer is attached. When it detaches with the dialog still open, the owner's
+policy is asked then.
 
 ## The input box is located by the cursor, and what still reads the screen
 
@@ -1609,6 +1723,11 @@ other visible change. A magmux without the op (no `resize` in `capabilities.verb
 connect and redial) answers `resize_unsupported`. Once the pin and `MIN_MAGMUX_VERSION` move to the
 magmux release that ships the verb, an older magmux is refused at launch and that path is defensive.
 
+**A session shown in a terminal pane follows that pane.** A session created with `visible` starts at
+the pane's size (`initialSize`) and is resized with it through `followPaneSize`, or
+`followTeamPaneSize` for a team slot. That path takes no view claim and is not used while Claude Code
+holds one ([`view-transport.md`](view-transport.md) § Visible panes).
+
 **Last caller wins, without locks.** The session keeps a `desiredSize` and an `appliedSize` (null =
 unknown, e.g. after `client_lost`/`client_timeout`). `resize()` records the desired size and awaits
 one per-pane drain loop that always sends the LATEST desired size, so a viewer dragging an edge
@@ -1918,6 +2037,10 @@ on its panes: without them a SIGKILLed MCP server would leave REPLs running and 
    SIGTERM from a module-load listener before any record was ended; `signal-owner.ts` now lets the
    pane registry claim the exit.
 
+The tmux or herdr panes opened for `visible` sessions are not panes of this file and are outside these
+layers: they are closed in the same `before`, after their mark was read back, and a viewer whose
+server died ends by itself ([`view-transport.md`](view-transport.md) § Visible panes).
+
 **Identity before every signal.** A bare pid is never signalled unless it is this process's own
 unreaped child (magmux and the watcher, through their `ChildProcess` handles, which Node refuses to
 signal once reaped). magmux is identified by `--id <paneId> --sock-dir` in its command line — the id
@@ -2048,7 +2171,8 @@ type and new fields may only be added.
   (terminal). AWAITING_DIALOG (a boot dialog waiting for the caller; the row's additive `dialog`
   and `dialogs_driven` fields) was added within v1 the same way: a reader that does not know it
   reads it as not finished.
-  `FailureReason` is a closed set of fifteen, produced by both owners. SHAPE_MISMATCH (a team slot
+  `FailureReason` is a closed set of sixteen, produced by both owners; `conversation_left` (the user left
+  the session's conversation in its pane) was added within v1. SHAPE_MISMATCH (a team slot
   whose answer missed `require_pattern`, reason `shape_mismatch`; a session never reaches it) was
   added within v1 with no version bump, as `resize` and `allowance` were: the installed mod
   declines any answer whose `contract_version !== 1` (see the `allowance` capability below), so a
@@ -2189,6 +2313,7 @@ verb is unknown would send every mod into the unsupported state for nothing. Eve
 | `pane/gate-binding.ts` | `checkGateBinding`: pane 0 declared, gated and bound by name to this session's id and transcript |
 | `pane/box-locate.ts` | `locateBox` / `inspectBox`: the input box from the cursor row, no width test |
 | `pane/settle-rule.ts` | the pure P/I/S/X/L decision, gate corroboration and its 32 s grace, `SECONDARY_QUIET_MS` |
+| `pane/user-pane.ts`, `pane/user-keys.ts` | the user in the pane: who has the box, what a verdict waits for; their keys on their way in |
 | `pane/transcript-follower.ts` | the turn-scoped reducer: witness, waking records, background balance, read coverage, answer start |
 | `pane/screen-model.ts`, `pane/screen-classifier.ts` | frames → screen with our `seq`; dialog text, boot screen names, working row, degraded answer |
 | `pane/pane-size.ts` | launch size, the resize clamp (magmux's limits), `RESIZE_QUIET_MS` |

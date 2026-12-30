@@ -143,6 +143,9 @@ export class MagmuxClient {
     sock.setEncoding("utf8");
     sock.on("data", (chunk: string) => this.onData(chunk));
     sock.on("error", () => {});
+    // Bun 1.3 emits no `close` when a request was written after magmux had gone and before that was
+    // read: only `end` comes
+    sock.on("end", () => sock.destroy());
     sock.on("close", () => this.onClose());
   }
 

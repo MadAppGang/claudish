@@ -8,8 +8,8 @@
  * and the output are injected (so the bytes can be compared in a test), nothing is written to
  * stderr. The pane's own colours are painted as they came; claudish's colours (the status row)
  * are read from `cliAnsi()` at every paint, never at module load, so a theme detected after
- * import still applies. A pane larger than this terminal is clipped; a smaller one leaves the
- * rest of the screen blank.
+ * import still applies. A pane larger than this terminal is clipped, to its top or its bottom rows
+ * as the caller asks; a smaller one leaves the rest of the screen blank.
  */
 
 import { cliAnsi } from "../theme/ansi.js";
@@ -42,6 +42,8 @@ const SGR_RESET = `${ESC}0m`;
 const REVERSE = `${ESC}7m`;
 const CLEAR = `${ESC}2J`;
 const ERASE_LINE = `${ESC}K`;
+/** What `AnsiPainter.end` writes, for a process that ends without reaching it. */
+export const TERMINAL_BACK = SGR_RESET + CURSOR_SHOW + ALT_OFF;
 
 export const STATUS_ROWS = 1;
 
@@ -128,6 +130,8 @@ export interface AnsiPainterOptions {
   write: (s: string) => void;
   /** read at every paint: the terminal can be resized under the painter */
   term: () => TermSize;
+  /** which rows of a pane taller than this terminal are shown; default the top ones */
+  anchor?: "top" | "bottom";
 }
 
 export class AnsiPainter {
@@ -144,6 +148,11 @@ export class AnsiPainter {
   /** Rows of this terminal the picture may use: the status row is never painted over. */
   private viewRows(t: TermSize): number {
     return Math.min(this.rows, Math.max(0, t.rows - STATUS_ROWS));
+  }
+
+  /** Rows of the pane above the first one shown. */
+  private hiddenAbove(t: TermSize): number {
+    return this.o.anchor === "bottom" ? this.rows - this.viewRows(t) : 0;
   }
 
   /** Whether the pane is larger than this terminal, so the picture is clipped. */
@@ -188,9 +197,10 @@ export class AnsiPainter {
 
   row(y: number, line: Line, cells: CellCols): void {
     const t = this.o.term();
-    if (y >= this.viewRows(t)) return;
+    const shownAt = y - this.hiddenAbove(t);
+    if (shownAt < 0 || shownAt >= this.viewRows(t)) return;
     const viewCols = Math.min(this.cols, t.cols);
-    let buf = at(y, 0);
+    let buf = at(shownAt, 0);
     let col = 0;
     for (const span of rowSpans(line, cells, this.cols)) {
       if (col >= viewCols) break;
@@ -212,11 +222,12 @@ export class AnsiPainter {
   private paintCursor(): void {
     const t = this.o.term();
     const c = this.lastCursor;
-    if (!c.vis || c.y >= this.viewRows(t) || c.x >= Math.min(this.cols, t.cols)) {
+    const y = c.y - this.hiddenAbove(t);
+    if (!c.vis || y < 0 || y >= this.viewRows(t) || c.x >= Math.min(this.cols, t.cols)) {
       this.push(CURSOR_HIDE);
       return;
     }
-    this.push(at(c.y, c.x) + CURSOR_SHOW);
+    this.push(at(y, c.x) + CURSOR_SHOW);
   }
 
   /** Paint a whole screen from the model: after this terminal was resized. */

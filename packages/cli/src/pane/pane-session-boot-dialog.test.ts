@@ -606,6 +606,22 @@ describe("pane session boot dialogs", () => {
     });
   });
 
+  test("keys typed for the box are dropped when claudish answers a safe dialog", async () => {
+    // a gate that names no dialog: only the screen shows it
+    const { s, boot, sends } = session((msg) =>
+      msg.type === "call" ? { ok: true, result: {} } : undefined
+    );
+    s.setPaneAttached(true);
+    expect(await s.humanInput(Buffer.from("2\r"))).toEqual({ accepted: true });
+    showStaticScreen(boot, loadScreen("dialog-autocompact"), { reason: "starting", dialog: null });
+    expect(s.snapshot().paneKeys).toBeNull();
+
+    await evalBoot(boot);
+
+    expect(sends().map((msg) => msg.keys)).toEqual([["enter"]]);
+    expect(s.snapshot()).toMatchObject({ state: "STARTING", paneKeys: "dropped" });
+  });
+
   test("keeps boot pending on the same frame after the safe Enter", async () => {
     const { s, boot, sends } = session();
     showStaticScreen(boot, loadScreen("dialog-autocompact"), selectGate);

@@ -50,6 +50,7 @@ export {
   type SendResult,
   startPaneSession,
 } from "./pane-session.js";
+export type { KeyAnswer } from "./user-keys.js";
 export {
   type ReplayPane,
   type ReplayPaneOptions,

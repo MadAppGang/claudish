@@ -1157,6 +1157,25 @@ binary that passes the version floor but lacks the op. `team` gains the same ver
 `cancel`, `resize`, `scroll`, `transcript`). Why the size is the viewer's and what resizing costs the screen heuristics:
 `pane-session.md`, "Terminal size".
 
+`visible: true` on `create_session`, and on `team` in the modes `run` and `run-and-judge`, also shows
+each session in a tmux or herdr pane beside the caller. The `create_session` answer, its
+`list_sessions` row and each slot row then carry `visible`: `{status: "opened", mux, pane_id,
+owner_pane_id, terminal_id?, record_path?}`, `{status: "closed", …}`, or `{status: "none", reason}` with
+a reason that starts with `NOT VISIBLE: `. The field is absent when nobody asked, and on rows read from
+disk. The pane is opened before the session's own (after the reservation and the records), so the
+session starts at its size; a start that fails closes it. Judge slots get none, and `mode: "judge"`
+refuses the parameter. A pane that cannot open never fails the call. See
+[`view-transport.md`](view-transport.md) § Visible panes.
+
+The user can type in that pane. Such a session then carries `human_inputs`, the number of prompts they
+sent there: 0 or more in its `list_sessions` row, in `get_output`, in a team's slot rows and
+`status.json` (`humanInputs`), and in `meta.json`; absent when no pane was asked for. A one-shot session
+does not finish while they have a draft or a panel open in it: the row is AWAITING_INPUT with `activity`
+`draft in the pane`, `panel open in the pane` or `interrupted in the pane`, `get_output` answers what
+was said so far, and `cancel_session` works. `/clear` or `/resume` typed there ends the session with
+reason `conversation_left`: COMPLETED with the answer until then, EMPTY without one. The rules are in
+[`pane-session.md`](pane-session.md) § The user in the pane.
+
 `scroll_session` (`session_id` and exactly one of `by`, a nonzero signed row count with negative
 toward older content, or `to:"end"`) scrolls the child's own transcript view and answers
 `{session_id, seq}`; `team(mode:"scroll", path, slot, run_id?, by | to)` answers

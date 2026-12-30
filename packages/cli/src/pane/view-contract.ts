@@ -53,6 +53,11 @@ export interface ViewDetail {
   subagents: SubagentRow[];
   /** null before the pane exists */
   magmux: ViewMagmux | null;
+  /**
+   * [additive] what happened to keys typed in the session's own pane: `held` until claudish has
+   * sent its prompt, `dropped` because a dialog opened over them; absent otherwise
+   */
+  pane_keys?: "held" | "dropped";
 }
 
 export interface ViewItemCommon extends ViewDetail {
