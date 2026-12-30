@@ -254,6 +254,61 @@ describe("text that is only white space", () => {
   });
 });
 
+describe("text the parser still holds behind a call that is cut", () => {
+  const HELD = [chunk({ content: "," }), chunk({ content: "{" })];
+  const OPEN = ["open0:tool_use", "delta0"];
+
+  test("in an unfinished turn it does not close the call", async () => {
+    for (const held of HELD) {
+      for (const drop of [false, true]) {
+        const r = await replay(CUT_CALL + held, { drop, ...NO_SCHEMAS });
+        expect(r.events).toEqual([...OPEN, RETRYABLE]);
+      }
+    }
+    const visible = await replay(TEXT + CUT_CALL + chunk({ content: "<" }), NO_SCHEMAS);
+    expect(visible.events).toEqual([...TEXT_BLOCK, "open1:tool_use", "delta1", ...CUT_OFF]);
+  });
+
+  test("a call before the cut one still runs", async () => {
+    const both = call(0, '{"command":"ls"}') + call(1, '{"command":"rm');
+    expect((await replay(both + HELD[0], NO_SCHEMAS)).events).toEqual([
+      ...OPEN,
+      "stop0",
+      "open1:tool_use",
+      "delta1",
+      "end:tool_use",
+      "message_stop",
+    ]);
+  });
+
+  for (const [reason, end] of [
+    ["length", "end:max_tokens"],
+    ["content_filter", "end:refusal"],
+  ] as const) {
+    test(`${reason}: it does not close the call`, async () => {
+      for (const held of HELD) {
+        const r = await replay(CUT_CALL + held + chunk({}, reason), NO_SCHEMAS);
+        expect(r.events).toEqual([...OPEN, end, "message_stop"]);
+      }
+    });
+
+    test(`${reason} behind a whole call: the call runs and the text goes out`, async () => {
+      const whole = call(0, '{"command":"ls"}');
+      const r = await replay(whole + HELD[0] + chunk({}, reason), NO_SCHEMAS);
+      const text = ["open1:text", "delta1", "stop1"];
+      expect(r.events).toEqual([...OPEN, "stop0", ...text, end, "message_stop"]);
+    });
+  }
+
+  test("in a turn the model finished it goes out as before", async () => {
+    for (const reason of ["stop", "tool_calls"]) {
+      const r = await replay(CUT_CALL + HELD[0] + chunk({}, reason), NO_SCHEMAS);
+      const text = ["open1:text", "delta1", "stop1"];
+      expect(r.events).toEqual([...OPEN, "stop0", ...text, "end:tool_use", "message_stop"]);
+    }
+  });
+});
+
 describe("a tool call the provider cut at its own limit", () => {
   for (const [reason, end] of [
     ["length", "end:max_tokens"],

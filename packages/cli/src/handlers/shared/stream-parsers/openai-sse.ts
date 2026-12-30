@@ -636,12 +636,28 @@ export function createStreamingResponseHandler(
                 );
               }
 
+              // At a limit of its own the provider stops wherever it is, inside a call
+              // too. Arguments that do not parse were cut. In a turn the model ended
+              // itself they are the model's mistake, and the client has to report it.
+              const providerCut =
+                state.finishReason === "length" || state.finishReason === "content_filter";
+              const cutCalls = Array.from(state.tools.values()).filter(
+                (t) => providerCut && !t.closed && !isJson(t.arguments)
+              );
+              const openCallIsCut =
+                writer.openRef?.kind === "tool_use" &&
+                (!finished || cutCalls.some((t) => t.ref === writer.openRef));
+
               // Held text that no call came of is the model's words, also in a turn
               // that broke. The text of a call is not, even when the call itself does
               // not run: then only the words around it go out. When the client has no
               // text yet, a broken turn that names a call sends none: asking again is
-              // better than an answer that begins with half a call.
-              if (finished || visibleText || !namesCall(state.accumulatedText, toolOf)) {
+              // better than an answer that begins with half a call. Behind a call that is
+              // cut it stays here: the text block for it would close that call.
+              if (
+                !openCallIsCut &&
+                (finished || visibleText || !namesCall(state.accumulatedText, toolOf))
+              ) {
                 sendHeld(written, finished && textToolCalls.length > 0);
               }
 
@@ -670,21 +686,9 @@ export function createStreamingResponseHandler(
                 }
               }
 
-              // At a limit of its own the provider stops wherever it is, inside a call
-              // too. Arguments that do not parse were cut. In a turn the model ended
-              // itself they are the model's mistake, and the client has to report it.
-              const providerCut =
-                state.finishReason === "length" || state.finishReason === "content_filter";
-              const cutCalls = Array.from(state.tools.values()).filter(
-                (t) => providerCut && !t.closed && !isJson(t.arguments)
-              );
-
               // Whatever is still open closes here, with two exceptions. Claude Code runs
               // a closed tool block, truncated JSON included, and drops an open one. And it
               // retries an error only while no block is finished.
-              const openCallIsCut = broken
-                ? writer.openRef?.kind === "tool_use"
-                : cutCalls.some((t) => t.ref !== null && t.ref === writer.openRef);
               if (broken !== "retryable-error" && !openCallIsCut) {
                 writer.closeCurrent();
               }
