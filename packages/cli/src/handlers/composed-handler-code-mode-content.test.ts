@@ -1,0 +1,258 @@
+// Code mode (`openai-codex`) builds the Responses `input` from Claude Code's own
+// messages, not from the converted ones. These tests send content the wire has
+// no type for (a `developer` message, an unknown block, an empty text block)
+// through `ComposedHandler` and read that `input`. They also check that such
+// content breaks neither the lookup of an earlier turn's record nor the resume
+// of a suspended script.
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { Hono } from "hono";
+import { CodexAPIFormat } from "../adapters/codex-api-format.js";
+import { getCodeModeStores, resetCodeModeStores } from "../code-mode/stores.js";
+import * as logger from "../logger.js";
+import { clearCodexModelsMemo } from "../providers/codex-models-discovery.js";
+import type { ProviderTransport } from "../providers/transport/types.js";
+import { ComposedHandler } from "./composed-handler.js";
+
+const readData = (path: string) =>
+  readFileSync(new URL(`../test-fixtures/${path}`, import.meta.url), "utf8");
+const MODELS = JSON.parse(readData("code-mode/codex-models-response.json"));
+/** Ends on an exec script that calls `exec_command` twice, then once more. */
+const EXEC_TURN = readData("sse-responses/codex-exec-turn1.sse");
+/** A text answer. */
+const ANSWER_TURN = readData("sse-responses/codex-exec-turn2.sse");
+const MODEL = "gpt-6.1-sol";
+const ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
+
+const realFetch = globalThis.fetch;
+const handlers: ComposedHandler[] = [];
+beforeEach(() => {
+  clearCodexModelsMemo();
+  resetCodeModeStores();
+});
+afterEach(async () => {
+  globalThis.fetch = realFetch;
+  clearCodexModelsMemo();
+  for (const handler of handlers.splice(0)) await handler.shutdown();
+  resetCodeModeStores();
+});
+
+type Message = { role: string; content: unknown };
+
+/** One conversation: each `send` is one request, answered by the next of `answers`. */
+function conversation(answers: string[]) {
+  const sent: any[] = [];
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/codex/models")) return Response.json(MODELS);
+    if (url !== ENDPOINT) throw new Error("unexpected request");
+    const answer = answers[sent.length];
+    sent.push(JSON.parse(String(init?.body)));
+    if (answer === undefined) throw new Error("no answer left for this request");
+    return new Response(answer, { headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+  const token = `tok_${crypto.randomUUID().replaceAll("-", "").slice(0, 22)}`;
+  const transport = {
+    name: "openai-codex",
+    displayName: "Codex",
+    streamFormat: "openai-responses-sse",
+    getEndpoint: () => ENDPOINT,
+    getHeaders: async (_request: unknown, binding: any) => ({ ...(binding?.auth?.headers ?? {}) }),
+    refreshAuth: async () => ({
+      auth: {
+        arm: "oauth",
+        endpoint: ENDPOINT,
+        headers: { Authorization: `Bearer ${token}`, "chatgpt-account-id": "account-content" },
+      },
+    }),
+  } as unknown as ProviderTransport;
+  const handler = new ComposedHandler(transport, `openai-codex@${MODEL}`, MODEL, 0, {
+    adapter: new CodexAPIFormat(MODEL),
+    codeMode: "on",
+  });
+  handlers.push(handler);
+  const session = crypto.randomUUID();
+
+  const send = async (messages: Message[]) => {
+    const app = new Hono();
+    app.post("/", (c) =>
+      handler.handle(c, {
+        model: MODEL,
+        stream: true,
+        max_tokens: 1000,
+        system: "BASE-SYSTEM",
+        tools: [
+          {
+            name: "exec_command",
+            description: "Runs a command.",
+            input_schema: { type: "object", properties: { cmd: { type: "string" } } },
+          },
+        ],
+        metadata: { user_id: JSON.stringify({ session_id: session }) },
+        messages: structuredClone(messages),
+      })
+    );
+    const logged = spyOn(logger, "log");
+    try {
+      const response = await app.request("/", { method: "POST" });
+      const reply = assistantMessage(await response.text());
+      return { reply, lines: logged.mock.calls.map((call) => String(call[0])) };
+    } finally {
+      logged.mockRestore();
+    }
+  };
+  return { sent, send };
+}
+
+/** The assistant message Claude Code keeps from one SSE answer. */
+function assistantMessage(sse: string): { role: "assistant"; content: any[] } {
+  const blocks: any[] = [];
+  const json: string[] = [];
+  for (const line of sse.split("\n")) {
+    if (!line.startsWith("data: {")) continue;
+    const event = JSON.parse(line.slice(6));
+    if (event.type === "error") throw new Error("the answer is an error event");
+    if (event.type === "content_block_start") {
+      blocks[event.index] = structuredClone(event.content_block);
+      json[event.index] = "";
+    } else if (event.type === "content_block_delta") {
+      if (event.delta.type === "text_delta") blocks[event.index].text += event.delta.text;
+      if (event.delta.type === "input_json_delta") json[event.index] += event.delta.partial_json;
+    }
+  }
+  blocks.forEach((block, i) => {
+    if (block?.type === "tool_use") block.input = JSON.parse(json[i] || "{}");
+  });
+  return { role: "assistant", content: blocks.filter(Boolean) };
+}
+
+const toolUses = (message: { content: any[] }) =>
+  message.content.filter((block) => block.type === "tool_use");
+const resultsFor = (message: { content: any[] }) =>
+  toolUses(message).map((use, i) => ({
+    type: "tool_result",
+    tool_use_id: use.id,
+    content: `RESULT-${use.id.slice(-1)}-${i}`,
+  }));
+
+/** The input items that hold `marker`. */
+const itemsWith = (input: any[], marker: string) =>
+  input.filter((item) => JSON.stringify(item).includes(marker));
+const notSentLines = (lines: string[]) => lines.filter((line) => line.includes("not sent:"));
+
+const FIRST_USER: Message = {
+  role: "user",
+  content: [
+    { type: "text", text: "USER-TEXT-MARK" },
+    { type: "something_new", text: "NEW-BLOCK-MARK" },
+    { type: "opaque_new", data: "OPAQUE-PAYLOAD-MARK" },
+    { type: "text", text: "" },
+  ],
+};
+const DEVELOPER: Message = { role: "developer", content: "DEVELOPER-ROLE-MARK" };
+
+/** The user text of FIRST_USER and DEVELOPER is in `input`, and no part is empty. */
+function expectUserContent(input: any[]) {
+  const text = JSON.stringify(input);
+  const at = ["USER-TEXT-MARK", "NEW-BLOCK-MARK", "DEVELOPER-ROLE-MARK"].map((m) =>
+    text.indexOf(m)
+  );
+  expect({ missing: at.includes(-1), at }).toEqual({
+    missing: false,
+    at: [...at].sort((a, b) => a - b),
+  });
+  for (const marker of ["NEW-BLOCK-MARK", "DEVELOPER-ROLE-MARK"]) {
+    expect(itemsWith(input, marker).map((item) => item.role)).toEqual(["user"]);
+  }
+  expect(text).not.toContain('"text":""');
+  expect(text).not.toContain("OPAQUE-PAYLOAD-MARK");
+}
+
+describe("code mode: content the wire has no type for", () => {
+  test("a developer message, an unknown block and an empty text block in one request", async () => {
+    const { sent, send } = conversation([ANSWER_TURN]);
+    const { lines } = await send([FIRST_USER, DEVELOPER]);
+    expect(sent).toHaveLength(1);
+    // The exec tool shows that this body is a code-mode one.
+    expect(JSON.stringify(sent[0])).toContain('"name":"exec"');
+    expectUserContent(sent[0].input);
+    expect(notSentLines(lines)).toHaveLength(1);
+    expect(notSentLines(lines)[0]).toContain("opaque_new x1");
+    expect(lines.filter((line) => line.includes("OPAQUE-PAYLOAD-MARK"))).toEqual([]);
+  }, 20_000);
+
+  test("the next request finds the record of the turn that answered such content", async () => {
+    const { sent, send } = conversation([ANSWER_TURN, ANSWER_TURN]);
+    const opening = [FIRST_USER, DEVELOPER];
+    const { reply } = await send(opening);
+    const lookup = spyOn(getCodeModeStores().turns, "get");
+    try {
+      await send([...opening, reply, { role: "user", content: "NEXT-TURN" }]);
+      const found = lookup.mock.results.map((result) => (result.value as any)?.items?.length ?? 0);
+      expect(found).toEqual([1]);
+    } finally {
+      lookup.mockRestore();
+    }
+    expect(sent).toHaveLength(2);
+    // The record's items are replayed after exactly what the first request sent.
+    expect(sent[1].input.slice(0, sent[0].input.length)).toEqual(sent[0].input);
+    expectUserContent(sent[1].input);
+    expect(JSON.stringify(sent[1].input)).toContain("NEXT-TURN");
+  }, 20_000);
+
+  test("a suspended script resumes with a developer message after its results", async () => {
+    const { sent, send } = conversation([EXEC_TURN, ANSWER_TURN]);
+    const messages: Message[] = [FIRST_USER, DEVELOPER];
+    const first = (await send(messages)).reply;
+    expect(toolUses(first)).toHaveLength(2);
+
+    messages.push(
+      first,
+      {
+        role: "user",
+        content: [
+          ...resultsFor(first),
+          { type: "something_new", text: "BESIDE-RESULTS-MARK" },
+          { type: "text", text: "" },
+        ],
+      },
+      { role: "developer", content: "AFTER-RESULTS-MARK" }
+    );
+    const second = (await send(messages)).reply;
+    // The script ran on to its third call with no upstream request.
+    expect(toolUses(second)).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+
+    messages.push(second, { role: "user", content: resultsFor(second) });
+    await send(messages);
+    expect(sent).toHaveLength(2);
+    const { input } = sent[1];
+    const outputs = input.filter((item: any) => item.type === "custom_tool_call_output");
+    expect(outputs).toHaveLength(1);
+    expect(JSON.stringify(outputs[0])).toContain("Script completed");
+    expectUserContent(input);
+    expect(itemsWith(input, "BESIDE-RESULTS-MARK")).toHaveLength(1);
+    expect(itemsWith(input, "AFTER-RESULTS-MARK")).toHaveLength(1);
+  }, 20_000);
+
+  test("thinking is counted only in a message that has no turn record", async () => {
+    const { send } = conversation([ANSWER_TURN, ANSWER_TURN]);
+    const thinking = { type: "thinking", thinking: "THINKING-MARK", signature: "sig" };
+    const opening: Message[] = [
+      { role: "user", content: "ask" },
+      { role: "assistant", content: [thinking, { type: "text", text: "from another process" }] },
+      { role: "user", content: "ask again" },
+    ];
+    const first = await send(opening);
+    const second = await send([
+      ...opening,
+      { role: "assistant", content: [thinking, ...first.reply.content] },
+      { role: "user", content: "and again" },
+    ]);
+    for (const { lines } of [first, second]) {
+      expect(notSentLines(lines)).toHaveLength(1);
+      expect(notSentLines(lines)[0]).toContain("thinking x1");
+      expect(lines.filter((line) => line.includes("THINKING-MARK"))).toEqual([]);
+    }
+  }, 20_000);
+});

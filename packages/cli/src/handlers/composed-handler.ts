@@ -187,11 +187,16 @@ import {
 } from "./shared/connection-error.js";
 import { sniffDevinStreamHead } from "./shared/devin-stream-head-sniffer.js";
 import {
+  notSentLine,
+  sendableContent,
+  thinkingNotCarried,
+} from "./shared/format/claude-content.js";
+import {
   identityHeadFor,
   keepsClaudeIdentity,
   scrubHarnessIdentity,
 } from "./shared/format/identity-filter.js";
-import { inlineSystemAsUserText } from "./shared/format/inline-system.js";
+import { inlineSystemAsUserText, unplacedSystemBlocks } from "./shared/format/inline-system.js";
 import { removeProviderRefusedText } from "./shared/format/provider-refused-text.js";
 import { aliasToolsForProvider } from "./shared/format/tool-name-alias.js";
 import { toolReferencesAsText } from "./shared/format/tool-reference-text.js";
@@ -1734,8 +1739,15 @@ export class ComposedHandler implements ModelHandler {
     // converters convert only `user` and `assistant` messages: without this the
     // text never reaches the model. Each one becomes a text block in the user
     // message beside it, at its own position (see `inline-system.ts` for why
-    // not the system prompt). After 2a, so the text is already scrubbed.
-    const withInlineSystem = inlineSystemAsUserText(claudeRequest.messages);
+    // not the system prompt). After 2a, so the text is already scrubbed. A
+    // message of any other role goes the same way, blocks and all, unless the
+    // wire takes Claude's own message shape. `notSent` collects, for this
+    // request alone, the types of the blocks no message carries.
+    const contentPolicy = adapter.claudeContentPolicy();
+    const notSent = unplacedSystemBlocks(claudeRequest.messages);
+    const withInlineSystem = inlineSystemAsUserText(claudeRequest.messages, {
+      everyRole: contentPolicy.unknown === "text",
+    });
     if (withInlineSystem !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: withInlineSystem };
     }
@@ -1768,6 +1780,18 @@ export class ComposedHandler implements ModelHandler {
     if (withToolReferences !== claudeRequest.messages) {
       claudeRequest = { ...claudeRequest, messages: withToolReferences };
     }
+
+    // 2e. Leave only content this wire can carry: empty text is removed, an
+    // unknown block becomes its text, an image the wire cannot express becomes
+    // a note (`claude-content.ts`). On `claudeRequest`, because code mode (5r,
+    // 5d) builds its input from it and never reads the converted messages.
+    // After 2c, so another role's blocks follow the same rules, and after 2d,
+    // so a `tool_reference` is already a sentence.
+    const sendable = sendableContent(claudeRequest.messages, contentPolicy);
+    if (sendable.messages !== claudeRequest.messages) {
+      claudeRequest = { ...claudeRequest, messages: sendable.messages };
+    }
+    notSent.push(...sendable.removed);
 
     // 3. Convert messages and tools. No identity filter here: step 2a already
     // scrubbed `claudeRequest` (or `keepIdentity` left it alone), so a second
@@ -2347,6 +2371,7 @@ export class ComposedHandler implements ModelHandler {
     let codeModePrePayload: any;
     let codeModeContext: CodeModePayloadContext | undefined;
     let codeModeTurn: PreparedCodeMode["turn"];
+    let codeModeThinkingNotSent: number | undefined;
     if (this.provider.name === "openai-codex") {
       const prepared = await prepareCodeModeRequest({
         providerName: this.provider.name,
@@ -2367,12 +2392,24 @@ export class ComposedHandler implements ModelHandler {
         codeModePrePayload = prepared.prePayload;
         codeModeContext = prepared.context;
         codeModeTurn = prepared.turn;
+        codeModeThinkingNotSent = prepared.thinkingNotSent;
         wireHeaders = [...wireHeaders, ...prepared.request.headers];
         // 5a'. --model-params again, only for a code-mode payload: the user's
         // explicit fields still win over what 5d wrote (idempotent deep merge).
         if (this.options.modelParams) deepMergeParams(requestPayload, this.options.modelParams);
       }
     }
+
+    // 5e. One line for what this request does not send, types and counts only.
+    // After 5d: a code-mode turn record replays reasoning that the converted
+    // messages do not carry, so code mode counts its own thinking blocks.
+    const thinkingNotSent =
+      codeModeThinkingNotSent ?? thinkingNotCarried(claudeRequest.messages, contentPolicy);
+    const notSentText = notSentLine([
+      ...notSent,
+      ...Array<string>(thinkingNotSent).fill("thinking"),
+    ]);
+    if (notSentText) log(`[ComposedHandler] ${notSentText}`);
 
     // (Raw providerRequest hooks ran at step 3b, before buildPayload — see the
     // note there for why they cannot run at this point.)

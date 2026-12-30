@@ -21,6 +21,10 @@ import { OllamaAPIFormat } from "../adapters/ollama-api-format.js";
 import { OpenAIAPIFormat } from "../adapters/openai-api-format.js";
 import { OpenRouterAPIFormat } from "../adapters/openrouter-api-format.js";
 import * as logger from "../logger.js";
+import {
+  AntigravityConversations,
+  buildAntigravityEnvelope,
+} from "../providers/antigravity-envelope.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
 import { ComposedHandler } from "./composed-handler.js";
 
@@ -249,6 +253,24 @@ function outOfOrderRequest(model: string) {
   };
 }
 
+/** One call and one result with `content`, the last message of the request. */
+function oneResultRequest(model: string, content: unknown) {
+  return {
+    model,
+    max_tokens: 64,
+    system: "BASE-SYSTEM",
+    tools: [{ name: "Probe", description: "Probes.", input_schema: { type: "object" } }],
+    messages: [
+      { role: "user", content: "probe" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "toolu_R", name: "Probe", input: { x: 1 } }],
+      },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_R", content }] },
+    ],
+  };
+}
+
 function makeContext(): Context {
   return {
     req: { header: () => ({}) },
@@ -259,9 +281,10 @@ function makeContext(): Context {
   } as unknown as Context;
 }
 
-function transportNamed(name: string): ProviderTransport {
+function transportNamed(name: string, transformPayload?: (payload: any) => any): ProviderTransport {
   return {
     name,
+    ...(transformPayload && { transformPayload }),
     displayName: name,
     streamFormat: "openai-sse",
     getEndpoint: () => WIRE_URL,
@@ -269,12 +292,20 @@ function transportNamed(name: string): ProviderTransport {
   } as unknown as ProviderTransport;
 }
 
+/** What `wire` needs to know about a route. */
+interface Route {
+  provider: string;
+  model: string;
+  adapter?: () => BaseAPIFormat;
+  transformPayload?: (payload: any) => any;
+}
+
 /**
- * Sends one request and returns the parsed body sent to the wire endpoint. A
- * non-vision route first calls the vision proxy; only the call to the
- * transport's endpoint is the wire body.
+ * Sends one request and returns the parsed body sent to the wire endpoint and
+ * the log lines written on the way. A non-vision route first calls the vision
+ * proxy; only the call to the transport's endpoint is the wire body.
  */
-async function wireBody(format: Format, request: unknown): Promise<any> {
+async function wire(format: Route, request: unknown): Promise<{ body: any; lines: string[] }> {
   const sent: { url: string; body: string }[] = [];
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     sent.push({ url: String(url), body: String(init?.body ?? "") });
@@ -285,16 +316,58 @@ async function wireBody(format: Format, request: unknown): Promise<any> {
   }) as unknown as typeof fetch;
   const adapter = format.adapter?.();
   const handler = new ComposedHandler(
-    transportNamed(format.provider),
+    transportNamed(format.provider, format.transformPayload),
     format.model,
     format.model,
     8080,
     adapter ? { adapter } : {}
   );
-  await handler.handle(makeContext(), request);
-  const wire = sent.filter((s) => s.url === WIRE_URL);
-  expect(wire.length).toBeGreaterThan(0);
-  return JSON.parse(wire[0].body);
+  const logged = spyOn(logger, "log");
+  try {
+    await handler.handle(makeContext(), request);
+    const bodies = sent.filter((s) => s.url === WIRE_URL);
+    expect(bodies.length).toBeGreaterThan(0);
+    return {
+      body: JSON.parse(bodies[0].body),
+      lines: logged.mock.calls.map((call) => String(call[0])),
+    };
+  } finally {
+    logged.mockRestore();
+  }
+}
+
+const wireBody = async (format: Route, request: unknown) => (await wire(format, request)).body;
+
+/** The one line a request writes about content that no wire field carries. */
+const notSentLines = (lines: string[]) => lines.filter((line) => line.includes("not sent:"));
+
+/** How many blocks of `type` that line reports; 0 when it names none. */
+function notSentCount(lines: string[], type: string): number {
+  const counts = notSentLines(lines).flatMap((line) =>
+    [...line.matchAll(/([\w-]+) x(\d+)/g)].filter((m) => m[1] === type).map((m) => Number(m[2]))
+  );
+  return counts.reduce((sum, count) => sum + count, 0);
+}
+
+/**
+ * Every empty text part or empty message content in `body`. A tool result is
+ * skipped: it stays, empty or not, because its call needs an answer.
+ */
+function emptyTexts(node: any, path = "body"): string[] {
+  if (Array.isArray(node)) return node.flatMap((item, i) => emptyTexts(item, `${path}[${i}]`));
+  if (!node || typeof node !== "object") return [];
+  const isToolResult =
+    node.type === "tool_result" ||
+    node.type === "function_call_output" ||
+    node.role === "tool" ||
+    node.role === "tool_result" ||
+    node.functionResponse !== undefined;
+  if (isToolResult) return [];
+  return Object.entries(node).flatMap(([key, value]) => {
+    const isContent = key === "text" || key === "content" || key === "parts";
+    const isEmpty = value === "" || (Array.isArray(value) && value.length === 0);
+    return isContent && isEmpty ? [`${path}.${key}`] : emptyTexts(value, `${path}.${key}`);
+  });
 }
 
 /** One tool call as the wire carries it, with the result the wire binds to it. */
@@ -423,14 +496,8 @@ const textPairs: PairReader = (body) => {
   return out;
 };
 
-/** What a format does with a role or block type it was never written for. */
-type UnknownOutcome = "on-wire" | "dropped-silently" | "dropped-with-log";
-
-interface Format {
+interface Format extends Route {
   label: string;
-  provider: string;
-  model: string;
-  adapter?: () => BaseAPIFormat;
   /** The conversation part of the body: where the order is checked. */
   conversation: (body: any) => unknown;
   pairs: PairReader;
@@ -444,13 +511,11 @@ interface Format {
   outOfOrder: true | string;
   /** Whether the error flag of an `is_error` tool result is on the wire. */
   carriesErrorFlag: boolean;
-  /** Whether the empty text block reaches the wire as an empty text part. */
-  sendsEmptyText: boolean;
-  unknown: {
-    developerRole: UnknownOutcome;
-    userBlock: UnknownOutcome;
-    assistantBlock: UnknownOutcome;
-  };
+  /**
+   * The wire takes Claude's own message shape, so a role or a block type that
+   * claudish does not know is sent as it came. Every other wire is converted.
+   */
+  claudeShaped?: true;
 }
 
 const CALL_A: Pair = { name: "Read", args: { file_path: "/a" }, result: M.RESULT_A };
@@ -459,13 +524,6 @@ const BY_ID = { toolu_A: CALL_A, toolu_B: CALL_B };
 // The calls are in `contents[1]`, the second turn.
 const BY_GEMINI_TURN = { "1:0": CALL_A, "1:1": CALL_B };
 const BY_POSITION = { "0": CALL_A, "1": CALL_B };
-
-// Every Chat Completions converter shares `convertMessagesToOpenAI`.
-const CHAT_UNKNOWN = {
-  developerRole: "dropped-silently",
-  userBlock: "dropped-silently",
-  assistantBlock: "dropped-silently",
-} as const;
 
 const chat = (
   label: string,
@@ -483,8 +541,6 @@ const chat = (
   limits: {},
   outOfOrder: true,
   carriesErrorFlag: false,
-  sendsEmptyText: false,
-  unknown: CHAT_UNKNOWN,
 });
 
 /** Limits of the handler, before any adapter runs. */
@@ -534,8 +590,6 @@ const FORMATS: Format[] = [
     outOfOrder:
       "REPORTED: a [Tool Result] text carries no call id or name, so results pair with calls by order",
     carriesErrorFlag: false,
-    sendsEmptyText: false,
-    unknown: CHAT_UNKNOWN,
   },
   {
     label: "Gemini (GeminiAPIFormat)",
@@ -553,12 +607,6 @@ const FORMATS: Format[] = [
     },
     outOfOrder: true,
     carriesErrorFlag: false,
-    sendsEmptyText: true,
-    unknown: {
-      developerRole: "dropped-silently",
-      userBlock: "dropped-silently",
-      assistantBlock: "dropped-silently",
-    },
   },
   {
     label: "Responses (CodexAPIFormat)",
@@ -574,8 +622,6 @@ const FORMATS: Format[] = [
     },
     outOfOrder: true,
     carriesErrorFlag: false,
-    sendsEmptyText: false,
-    unknown: CHAT_UNKNOWN,
   },
   {
     label: "Anthropic-shaped (AnthropicAPIFormat)",
@@ -588,8 +634,7 @@ const FORMATS: Format[] = [
     limits: {},
     outOfOrder: true,
     carriesErrorFlag: true,
-    sendsEmptyText: true,
-    unknown: { developerRole: "on-wire", userBlock: "on-wire", assistantBlock: "on-wire" },
+    claudeShaped: true,
   },
   {
     label: "Devin (DevinAPIFormat)",
@@ -609,8 +654,6 @@ const FORMATS: Format[] = [
     standIns: ["[image omitted: this model does not accept image input]"],
     outOfOrder: true,
     carriesErrorFlag: false,
-    sendsEmptyText: false,
-    unknown: CHAT_UNKNOWN,
   },
   {
     label: "Ollama Cloud (OllamaAPIFormat)",
@@ -631,14 +674,24 @@ const FORMATS: Format[] = [
     outOfOrder:
       "REPORTED: a [Tool Result] text carries no call id or name, so results pair with calls by order",
     carriesErrorFlag: false,
-    sendsEmptyText: false,
-    unknown: {
-      developerRole: "dropped-silently",
-      userBlock: "dropped-silently",
-      assistantBlock: "dropped-silently",
-    },
   },
 ];
+
+/** The text of the only tool result on a converted wire; undefined when the field is missing. */
+function onlyResultText(format: Format, body: any): string | undefined {
+  if (format.pairs === geminiPairs) {
+    const response = body.contents.flatMap((c: any) => c.parts).find((p: any) => p.functionResponse)
+      .functionResponse.response;
+    return Object.values(response)[0] as string | undefined;
+  }
+  const pairs = Object.values(format.pairs(body));
+  expect(pairs).toHaveLength(1);
+  return pairs[0].result;
+}
+
+/** The only tool_result block of a body in Claude's own message shape. */
+const claudeResultOf = (body: any) =>
+  body.messages.flatMap((m: any) => m.content).find((b: any) => b?.type === "tool_result");
 
 function expectInOrder(haystack: string, markers: string[]) {
   let at = -1;
@@ -723,10 +776,20 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
         expect(JSON.stringify(format.pairs(body))).toContain(M.RESULT_B);
       });
 
-      test(`the empty text block ${format.sendsEmptyText ? "reaches" : "does not reach"} the wire`, async () => {
-        const body = await wireBody(format, fullRequest(format.model));
-        // An empty text part, or a message whose whole content is empty.
-        expect(/"(text|content)":""/.test(JSON.stringify(body))).toBe(format.sendsEmptyText);
+      test("no empty text block and no empty message reaches the wire", async () => {
+        const baseline = await wireBody(format, fullRequest(format.model));
+        expect(emptyTexts(baseline)).toEqual([]);
+        // A message left with nothing is not sent at all.
+        const body = await wireBody(
+          format,
+          fullRequest(format.model, [
+            { role: "user", content: "" },
+            { role: "user", content: [{ type: "text", text: "" }] },
+            { role: "assistant", content: [{ type: "text", text: "" }] },
+          ])
+        );
+        expect(emptyTexts(body)).toEqual([]);
+        expectInOrder(JSON.stringify(format.conversation(body)), [M.INLINE_MID, M.USER_LAST]);
       });
 
       test("a task notification after a tool result follows that result (captured shape)", async () => {
@@ -739,47 +802,302 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
         expect(pairs[0].result).toContain("TASK-READ-RESULT");
       });
 
-      test("an unknown role and an unknown block type: on the wire, or dropped with or without a log", async () => {
-        const logged = spyOn(logger, "log");
-        try {
-          const body = await wireBody(
-            format,
-            fullRequest(format.model, [
-              { role: "developer", content: "DEVELOPER-ROLE-MARK" },
-              {
-                role: "user",
-                content: [
-                  { type: "something_new", text: "NEW-USER-BLOCK-MARK" },
-                  { type: "text", text: "TEXT-AFTER-NEW-USER-BLOCK" },
-                ],
-              },
-              {
-                role: "assistant",
-                content: [
-                  { type: "something_new", text: "NEW-ASSISTANT-BLOCK-MARK" },
-                  { type: "text", text: "TEXT-AFTER-NEW-ASSISTANT-BLOCK" },
-                ],
-              },
-            ])
-          );
-          const text = JSON.stringify(body);
-          const lines = logged.mock.calls.map((call) => String(call[0]));
-          const outcome = (marker: string, name: string): UnknownOutcome => {
-            if (text.includes(marker)) return "on-wire";
-            return lines.some((l) => l.includes(name)) ? "dropped-with-log" : "dropped-silently";
-          };
-          // The known text beside each unknown piece always arrives.
-          expect(text).toContain("TEXT-AFTER-NEW-USER-BLOCK");
-          expect(text).toContain("TEXT-AFTER-NEW-ASSISTANT-BLOCK");
-          expect({
-            developerRole: outcome("DEVELOPER-ROLE-MARK", "developer"),
-            userBlock: outcome("NEW-USER-BLOCK-MARK", "something_new"),
-            assistantBlock: outcome("NEW-ASSISTANT-BLOCK-MARK", "something_new"),
-          }).toEqual(format.unknown);
-        } finally {
-          logged.mockRestore();
+      test("an unknown role and an unknown block with text reach the wire at their position", async () => {
+        const developer = { role: "developer", content: "DEVELOPER-ROLE-MARK" };
+        const userBlock = { type: "something_new", text: "NEW-USER-BLOCK-MARK" };
+        const assistantBlock = { type: "something_new", text: "NEW-ASSISTANT-BLOCK-MARK" };
+        const { body } = await wire(
+          format,
+          fullRequest(format.model, [
+            developer,
+            {
+              role: "user",
+              content: [userBlock, { type: "text", text: "TEXT-AFTER-NEW-USER-BLOCK" }],
+            },
+            {
+              role: "assistant",
+              content: [assistantBlock, { type: "text", text: "TEXT-AFTER-NEW-ASSISTANT-BLOCK" }],
+            },
+          ])
+        );
+        const conversation = JSON.stringify(format.conversation(body));
+        expectInOrder(conversation, [
+          M.INLINE_MID,
+          "DEVELOPER-ROLE-MARK",
+          "NEW-USER-BLOCK-MARK",
+          "TEXT-AFTER-NEW-USER-BLOCK",
+          "NEW-ASSISTANT-BLOCK-MARK",
+          "TEXT-AFTER-NEW-ASSISTANT-BLOCK",
+          M.USER_LAST,
+        ]);
+        if (format.claudeShaped) {
+          expect(body.messages).toContainEqual(developer);
+          const blocks = body.messages.flatMap((m: any) => m.content);
+          expect(blocks).toContainEqual(userBlock);
+          expect(blocks).toContainEqual(assistantBlock);
+        } else {
+          expect(conversation).not.toContain('"developer"');
+          expect(conversation).not.toContain("something_new");
+          // Only Claude Code's own system messages are reminders.
+          expect(conversation).not.toContain("<system-reminder>\\nDEVELOPER-ROLE-MARK");
         }
       });
+
+      test("a role other than system keeps its text, unknown block and image", async () => {
+        const roleImage = "Uk9MRS1JTUFHRQ==";
+        const message = {
+          role: "developer",
+          content: [
+            { type: "text", text: "ROLE-TEXT-MARK" },
+            { type: "something_new", text: "ROLE-NEW-BLOCK-MARK" },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: roleImage } },
+          ],
+        };
+        const body = await wireBody(format, fullRequest(format.model, [message]));
+        if (format.claudeShaped) expect(body.messages).toContainEqual(message);
+        const markers = ["ROLE-TEXT-MARK", "ROLE-NEW-BLOCK-MARK"];
+        if (format.limits.IMAGE === undefined) markers.push(roleImage);
+        expectInOrder(JSON.stringify(format.conversation(body)), [...markers, M.USER_LAST]);
+      });
+
+      test("a role message inside an open tool round leaves the round whole", async () => {
+        const request = outOfOrderRequest(format.model);
+        const result = (id: string, content: string) => ({
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content }],
+        });
+        const developer = { role: "developer", content: "ROLE-IN-ROUND-MARK" };
+        request.messages = [
+          ...request.messages.slice(0, 2),
+          result("toolu_A", "CONTENT-OF-A"),
+          developer,
+          result("toolu_B", "CONTENT-OF-B"),
+        ] as typeof request.messages;
+        const body = await wireBody(format, request);
+        const pairs = Object.values(format.pairs(body));
+        expect(pairs.map((p) => p.args)).toEqual([{ file_path: "/a" }, { file_path: "/b" }]);
+        expect(pairs[0].result).toContain("CONTENT-OF-A");
+        expect(pairs[1].result).toContain("CONTENT-OF-B");
+        if (format.claudeShaped) {
+          expect(body.messages).toContainEqual(developer);
+        } else {
+          expectInOrder(JSON.stringify(format.conversation(body)), [
+            "CONTENT-OF-A",
+            "CONTENT-OF-B",
+            "ROLE-IN-ROUND-MARK",
+          ]);
+        }
+      });
+
+      test("an unknown block with no text is removed and counted, and its content is in no log line", async () => {
+        const opaque = { type: "opaque_new", data: "OPAQUE-PAYLOAD-MARK" };
+        const { body, lines } = await wire(
+          format,
+          fullRequest(format.model, [
+            { role: "user", content: [opaque] },
+            { role: "assistant", content: [opaque] },
+          ])
+        );
+        expect(lines.filter((line) => line.includes("OPAQUE-PAYLOAD-MARK"))).toEqual([]);
+        if (format.claudeShaped) {
+          expect(body.messages.flatMap((m: any) => m.content)).toContainEqual(opaque);
+          expect(notSentCount(lines, "opaque_new")).toBe(0);
+          return;
+        }
+        expect(JSON.stringify(body)).not.toContain("OPAQUE-PAYLOAD-MARK");
+        expect(emptyTexts(body)).toEqual([]);
+        expect(notSentLines(lines)).toHaveLength(1);
+        expect(notSentCount(lines, "opaque_new")).toBe(2);
+      });
+
+      test("a block of an inline system message that cannot be placed is counted", async () => {
+        const { lines } = await wire(format, fullRequest(format.model));
+        expect(notSentLines(lines)).toHaveLength(1);
+        expect(notSentCount(lines, "tool_addition")).toBe(1);
+        expect(lines.filter((line) => line.includes(M.TOOL_ADDITION))).toEqual([]);
+      });
+
+      test("thinking that the wire does not carry is counted", async () => {
+        // One thinking block beside text and calls (in `fullRequest`), one
+        // alone in its message, one beside an empty text block only.
+        const { body, lines } = await wire(
+          format,
+          fullRequest(format.model, [
+            { role: "assistant", content: [{ type: "thinking", thinking: "THINK-ALONE-MARK" }] },
+            { role: "user", content: "BETWEEN-THINKING" },
+            {
+              role: "assistant",
+              content: [
+                { type: "thinking", thinking: "THINK-EMPTY-MARK" },
+                { type: "text", text: "" },
+              ],
+            },
+          ])
+        );
+        const text = JSON.stringify(body);
+        const markers = [M.THINKING, "THINK-ALONE-MARK", "THINK-EMPTY-MARK"];
+        const missing = markers.filter((marker) => !text.includes(marker));
+        // Chat Completions carries thinking only beside text or a call.
+        const expected = format.claudeShaped ? 0 : format.limits.THINKING === undefined ? 2 : 3;
+        expect(missing).toHaveLength(expected);
+        expect(notSentCount(lines, "thinking")).toBe(expected);
+        for (const marker of markers) {
+          expect(lines.filter((line) => line.includes(marker))).toEqual([]);
+        }
+      });
+
+      test("a tool result keeps an unknown block's text, and says so when all its content was lost", async () => {
+        const opaque = { type: "opaque_new", data: "OPAQUE-PAYLOAD-MARK" };
+        const readable = { type: "something_new", text: "NEW-RESULT-BLOCK-MARK" };
+        const kept = await wireBody(format, oneResultRequest(format.model, [readable]));
+        const lost = await wireBody(format, oneResultRequest(format.model, [opaque]));
+        if (format.claudeShaped) {
+          expect(claudeResultOf(kept).content).toEqual([readable]);
+          expect(claudeResultOf(lost).content).toEqual([opaque]);
+          return;
+        }
+        expect(onlyResultText(format, kept)).toContain("NEW-RESULT-BLOCK-MARK");
+        expect(onlyResultText(format, kept)).not.toContain("something_new");
+        const note = onlyResultText(format, lost);
+        expect(note).toBeString();
+        expect(note?.trim()).not.toBe("");
+        expect(note).not.toBe("OK");
+        expect(note).not.toContain("OPAQUE-PAYLOAD-MARK");
+      });
+
+      for (const [label, content] of [
+        ["undefined", undefined],
+        ["an empty array", []],
+        ["an empty string", ""],
+      ] as const) {
+        test(`a tool result whose content is ${label} stays and answers its call`, async () => {
+          const body = await wireBody(format, oneResultRequest(format.model, content));
+          if (format.claudeShaped) {
+            const result = claudeResultOf(body);
+            expect(result.tool_use_id).toBe("toolu_R");
+            // The Messages API takes a result with no content field.
+            if (content !== "") expect(result).not.toHaveProperty("content");
+          } else {
+            // Gemini answers a result that has no content item with "OK".
+            const isGemini = format.pairs === geminiPairs;
+            expect(onlyResultText(format, body)).toBe(isGemini && content !== "" ? "OK" : "");
+          }
+        });
+      }
     });
   }
+});
+
+/** A Gemini route and an `ag@` route, whose body goes out in the Antigravity envelope. */
+const GEMINI: Route = {
+  provider: "gemini",
+  model: "gemini-4-carbon",
+  adapter: () => new GeminiAPIFormat("gemini-4-carbon"),
+};
+const antigravity = (): Route => {
+  const conversations = new AntigravityConversations();
+  return {
+    provider: "antigravity",
+    model: "gemini-4-carbon",
+    adapter: () =>
+      new GeminiAPIFormat("gemini-4-carbon", undefined, {
+        thinkingFromModelName: true,
+        serverCallIds: true,
+      }),
+    transformPayload: (inner) =>
+      buildAntigravityEnvelope({
+        inner,
+        model: "gemini-4-carbon",
+        projectId: "project-test",
+        conversation: conversations.of(inner, "session-test"),
+        sessionId: "1",
+        now: Date.UTC(2026, 0, 2, 3, 4, 5),
+        environment: { os: "mac", shell: "zsh", workspace: "/work", appDataDir: "/data" },
+      }),
+  };
+};
+
+const URL_IMAGE_NOTE = "[image omitted: this connection takes no image by URL]";
+
+describe("an image by URL on a Gemini wire", () => {
+  for (const [label, route, contentsOf] of [
+    ["Gemini", () => GEMINI, (body: any) => body.contents],
+    ["ag@", antigravity, (body: any) => body.request.contents],
+  ] as const) {
+    const image = { type: "image", source: { type: "url", url: "https://images.test/URL-MARK" } };
+
+    test(`${label}: a top-level image becomes a note`, async () => {
+      const { body, lines } = await wire(route(), {
+        model: "gemini-4-carbon",
+        max_tokens: 64,
+        messages: [{ role: "user", content: [{ type: "text", text: "see" }, image] }],
+      });
+      const contents = JSON.stringify(contentsOf(body));
+      expect(contents).toContain(URL_IMAGE_NOTE);
+      expect(contents).not.toContain("inlineData");
+      expect(contents).not.toContain("URL-MARK");
+      expect(lines.filter((line) => line.includes("URL-MARK"))).toEqual([]);
+    });
+
+    test(`${label}: an image in a tool result becomes a note in that result`, async () => {
+      const { body, lines } = await wire(route(), oneResultRequest("gemini-4-carbon", [image]));
+      const contents = contentsOf(body);
+      const outputs = contents
+        .flatMap((c: any) => c.parts)
+        .filter((p: any) => p.functionResponse)
+        .map((p: any) => JSON.stringify(p.functionResponse.response));
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]).toContain(URL_IMAGE_NOTE);
+      expect(JSON.stringify(contents)).not.toContain("inlineData");
+      expect(JSON.stringify(contents)).not.toContain("URL-MARK");
+      expect(lines.filter((line) => line.includes("URL-MARK"))).toEqual([]);
+    });
+  }
+});
+
+describe("ag@: unknown and empty content in the final envelope", () => {
+  const opaque = { type: "opaque_new", data: "OPAQUE-PAYLOAD-MARK" };
+
+  test("role text and block text are user text, and no empty part is sent", async () => {
+    const { body, lines } = await wire(
+      antigravity(),
+      fullRequest("gemini-4-carbon", [
+        { role: "developer", content: "DEVELOPER-ROLE-MARK" },
+        {
+          role: "user",
+          content: [{ type: "something_new", text: "NEW-USER-BLOCK-MARK" }, opaque],
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "something_new", text: "NEW-ASSISTANT-BLOCK-MARK" },
+            { type: "text", text: "" },
+          ],
+        },
+      ])
+    );
+    const contents = body.request.contents;
+    const partsOf = (role: string) =>
+      JSON.stringify(contents.filter((c: any) => c.role === role).flatMap((c: any) => c.parts));
+    expectInOrder(partsOf("user"), ["DEVELOPER-ROLE-MARK", "NEW-USER-BLOCK-MARK", M.USER_LAST]);
+    expect(partsOf("model")).toContain("NEW-ASSISTANT-BLOCK-MARK");
+    expect(emptyTexts(contents)).toEqual([]);
+    expect(JSON.stringify(contents)).not.toContain("OPAQUE-PAYLOAD-MARK");
+    expect(notSentLines(lines)).toHaveLength(1);
+    expect(notSentCount(lines, "thinking")).toBe(1);
+    expect(notSentCount(lines, "opaque_new")).toBe(1);
+  });
+
+  test("a tool result whose whole content was lost holds a note under output", async () => {
+    const { body } = await wire(antigravity(), oneResultRequest("gemini-4-carbon", [opaque]));
+    const entry = body.request.contents.find((c: any) =>
+      c.parts.some((p: any) => p.functionResponse)
+    );
+    expect(entry.role).toBe("model");
+    const output = entry.parts[0].functionResponse.response.output;
+    expect(output).toBeString();
+    expect(output.trim()).not.toBe("");
+    expect(output).not.toBe("OK");
+    expect(output).not.toContain("OPAQUE-PAYLOAD-MARK");
+  });
 });

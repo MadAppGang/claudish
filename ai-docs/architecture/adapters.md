@@ -307,7 +307,8 @@ and a tool call through the handler: it fails when the handler does not pass `re
 `filterIdentity` only, so its tool descriptions and reminders are not scrubbed. An inline system message's
 `tool_addition` blocks (tool definitions added mid-session) carry no text, so step 2c below
 does not move them, and it removes the message that carried them, so a raw `providerRequest`
-hook no longer sees them (hook stage A still does).
+hook no longer sees them (hook stage A still does). The `not sent:` log line (step 2e below)
+counts them.
 
 **Inline system messages (step 2c, `format/inline-system.ts`).** Claude Code sends
 `role: "system"` messages INSIDE `messages`: the skill list, the agent list and MCP server
@@ -327,6 +328,14 @@ it goes depends ONLY on the messages before it:
 - otherwise, after a user message, it is appended to that message;
 - otherwise it becomes a user message of its own, which the user's next turn then joins (some
   wire formats require user and assistant turns to alternate).
+
+**Every other role, too.** On a wire that is converted, a message of any role other than `user` and
+`assistant` (`developer`) takes the same way, by the same placement rules. It goes in whole: text,
+images, documents and unknown blocks, which step 2e then treats like those of any user message.
+It gets no `<system-reminder>` tags, because it is not Claude Code's own notice. On an
+Anthropic-shaped wire (`unknown: "keep"` in the policy table below) only `system` moves, and the
+provider answers for any other role. Of a `system` message only the text moves, on every wire;
+its other blocks are counted in the log line.
 
 Text Claude Code did not wrap gets `<system-reminder>` tags. Step 2c runs after step 2a, so the
 text is already scrubbed. Two rules here were each learned from a review round, and both must
@@ -409,6 +418,66 @@ name, a long name on the OpenAI and the Gemini converter, a name collision, a to
 Ollama Cloud). Without step 2d its Gemini cases read `"OK"` and its Chat Completions case the item's
 JSON, and the Gemini and Anthropic-shaped rows of the wire-fidelity test fail.
 
+**Content the wire has no type for (step 2e, `format/claude-content.ts`).** Every converter handles
+a closed list of block types. What was outside it vanished with no log line (an unknown block in a
+message), was sent as JSON (in a Chat Completions tool result, base64 included) or became `"OK"`
+(in a Gemini tool result). Step 2e applies one rule to it, before conversion:
+
+- Empty text is removed on every wire, the Anthropic-shaped ones included, and so is a message
+  left with nothing. Two user messages can then stand side by side; they are not joined.
+- An unknown block becomes its readable text (its `text`, or the text in its `content`). One with no
+  text is removed and counted. It is never written as JSON.
+- An image the wire cannot express becomes a note: `[image omitted: this connection takes no image
+  by URL]`, at the top level and inside a tool result. Gemini's `inlineData` holds bytes only, and
+  claudish does not download a URL from a prompt.
+- A tool result is never removed, because its call needs an answer. When all its content was lost it
+  reads `[tool result omitted: its content has no readable text]`. One that was empty from the start
+  (`undefined`, `[]`, or only empty text) stays empty: no `content` field on an Anthropic-shaped wire,
+  `"OK"` from the Gemini converter, `""` elsewhere. A string `""` is sent as it is on every wire.
+
+What a wire can carry is a constant answer of its converter, `claudeContentPolicy()` on
+`BaseAPIFormat`. The base answers for Chat Completions. A new converter that overrides
+`convertMessages` must override it too.
+
+| Wire | Unknown role and block | Image | Earlier thinking |
+|---|---|---|---|
+| Anthropic-shaped | kept as they came | any source | sent |
+| Chat Completions (the default) | text | any source | only beside text or a tool call |
+| Gemini, `ag@` | text | base64 only | not carried |
+| Responses | text | any source | not carried |
+| Devin | text | any source here; the vision check writes its note | not carried |
+| Ollama Cloud | text | not handled by this step; the converter skips it | not carried |
+| `mlx` (the local adapter's simple mode) | text | not handled by this step; the converter skips it | not carried |
+
+`LocalModelAdapter` answers the `mlx` row itself, because it writes plain strings for `mlx` only. For
+every other local provider it gives the default answer.
+
+*Why on the Claude request.* Code mode builds its Responses `input` from `claudeRequest.messages` and
+never reads the converted messages, so a rule in the converters would not reach it. It also keeps
+code mode's own bookkeeping sound: a turn record is found by a hash of the user message before it,
+and a suspended script by the results in the last message. The request that stores and the request
+that looks up both pass 2c and 2e first, so both see the same text. `turnAnchorFor` leaves empty
+text blocks out for the same reason: the stream that stores a record can have opened one, and the
+next request's history has none.
+
+*Order.* 2a and 2a' (scrubs) and 2b (tool aliases) come first and do not depend on this step. 2c runs
+before 2e, so another role's blocks get the same rules. 2d runs before 2e, so a `tool_reference` is
+already a sentence and not an unknown block. Conversion follows (3), then the vision check, which
+replaces the images a converter carried when the model takes none. `--model-params` (5a) works on the
+built payload and is not affected. Code mode reads the result at 5r (resume) and 5d (input).
+
+*The log line (step 5e).* One line per request, types and counts only, never content or a URL:
+`[ComposedHandler] not sent: thinking x2, something_new x1`. It holds the blocks 2c could not place,
+those 2e removed, and the thinking the wire does not carry. Notes are not counted; the model reads
+them. It is written after 5d because a code-mode turn record replays reasoning: code mode counts a
+thinking block only in a message with no record (`input-builder.ts`). A request that 5r answers from
+a script writes no line, because nothing is sent. The counts belong to the request and never to the
+adapter: one adapter serves overlapping requests.
+
+Tests: `composed-handler-wire-fidelity.test.ts` (every wire, and the final `ag@` envelope) and
+`composed-handler-code-mode-content.test.ts` (one code-mode request, a turn record found again, a
+script that resumes, the thinking count).
+
 **One test over every wire format (`composed-handler-wire-fidelity.test.ts`).** One request with
 every piece Claude Code sends, each with its own marker, goes through the handler once per
 format the code builds (Chat Completions through `DefaultAPIFormat`, `OpenAIAPIFormat`,
@@ -416,9 +485,8 @@ format the code builds (Chat Completions through `DefaultAPIFormat`, `OpenAIAPIF
 simple mode; Gemini; Responses; Anthropic-shaped; Devin; Ollama Cloud). Each format's row lists
 the pieces it cannot carry, with the reason; a marker missing without a reason fails, and so does
 a listed limit that stops being true, so a converter change that starts carrying a piece updates
-the row on purpose. The rows also pin, per format, what an unknown role (`developer`) and an
-unknown block type do: on the Anthropic-shaped wire they pass through (the provider answers);
-every other converter skips them with no log line. That is recorded, not decided.
+the row on purpose. The tests also check, per format, what an unknown role (`developer`), an unknown
+block type and empty text do (steps 2c and 2e above).
 
 Gemini pairs a model turn's function calls with the function responses of the ONE user turn
 after it. Claude Code splits a parallel round's results across two user messages when a
@@ -437,7 +505,8 @@ follow. The text-only wires (Ollama Cloud, the local adapter's `mlx` mode) write
 test, not fixed.
 
 Pinned as limits in the test, not decided here: `cache_control` on the system prompt is gone
-on every wire (step 1, above); a `tool_addition` block reaches no wire (step 2c moves only text);
+on every wire (step 1, above); a `tool_addition` block reaches no wire (step 2c moves only the text
+of a system message; the log line counts it);
 Gemini drops a tool result's `document` items with no log; Ollama Cloud skips a top-level
 image with no note and sends no tool definitions; the error flag of an `is_error` result exists
 only on the Anthropic-shaped wire.

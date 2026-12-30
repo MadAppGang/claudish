@@ -8,8 +8,15 @@
  * - No tool schema support
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import type { StreamFormat } from "../providers/transport/types.js";
 import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
+
+/** A tool result's content as text; an empty array is no content, not the text "[]". */
+function resultTextOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  return Array.isArray(content) && content.length === 0 ? "" : JSON.stringify(content);
+}
 
 export class OllamaAPIFormat extends BaseAPIFormat {
   processTextContent(textContent: string, _accumulatedText: string): AdapterResult {
@@ -26,6 +33,11 @@ export class OllamaAPIFormat extends BaseAPIFormat {
 
   getName(): string {
     return "OllamaAPIFormat";
+  }
+
+  /** Messages are plain strings, with no place for earlier reasoning. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    return { ...super.claudeContentPolicy(), thinking: "not-carried" };
   }
 
   /**
@@ -53,7 +65,8 @@ export class OllamaAPIFormat extends BaseAPIFormat {
       }
     }
 
-    return messages;
+    // An assistant message that held only thinking has nothing for this wire.
+    return messages.filter((m) => m.role !== "assistant" || m.content !== "");
   }
 
   /**
@@ -100,9 +113,7 @@ export class OllamaAPIFormat extends BaseAPIFormat {
         if (block.type === "text") {
           textParts.push(block.text);
         } else if (block.type === "tool_result") {
-          const resultContent =
-            typeof block.content === "string" ? block.content : JSON.stringify(block.content);
-          textParts.push(`[Tool Result]: ${resultContent}`);
+          textParts.push(`[Tool Result]: ${resultTextOf(block.content)}`);
         }
         // Skip images — OllamaCloud doesn't support vision
       }

@@ -6,6 +6,7 @@
  * Used by: MiniMax, Kimi, Kimi Coding, Z.AI
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import type { StreamFormat } from "../providers/transport/types.js";
 import { type AdapterResult, BaseAPIFormat } from "./base-api-format.js";
 import { lookupModelMaxOutputTokens } from "./model-catalog.js";
@@ -87,6 +88,11 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
     return "AnthropicAPIFormat";
   }
 
+  /** Claude's own message shape: the provider answers for what it does not know. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    return { unknown: "keep", image: "any", thinking: "sent" };
+  }
+
   /**
    * Pass through Claude messages, stripping Claude-internal content types
    * that non-Anthropic providers don't support (e.g. tool_reference from
@@ -106,11 +112,10 @@ export class AnthropicAPIFormat extends BaseAPIFormat {
         // Strip tool_reference from tool_result content arrays
         if (block.type === "tool_result" && Array.isArray(block.content)) {
           const filtered = block.content.filter((c: any) => c.type !== "tool_reference");
-          // Keep at least a minimal text block so tool_result content is never empty
-          return {
-            ...block,
-            content: filtered.length > 0 ? filtered : [{ type: "text", text: "" }],
-          };
+          if (filtered.length > 0) return { ...block, content: filtered };
+          // `content` is optional, and an empty text block is refused.
+          const { content: _content, ...withoutContent } = block;
+          return withoutContent;
         }
         return block;
       })

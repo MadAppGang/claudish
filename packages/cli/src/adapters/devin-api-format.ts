@@ -38,6 +38,7 @@
  *   unverified — revisit only when it is measured live.
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import type { DevinMessage, DevinRequest, DevinTool } from "../providers/devin/devin-request.js";
 import { applyDevinToolDescriptions } from "../providers/devin/tool-descriptions.js";
 import type { StreamFormat } from "../providers/transport/types.js";
@@ -137,6 +138,11 @@ export class DevinAPIFormat extends BaseAPIFormat {
 
   override getStreamFormat(): StreamFormat {
     return "connect-proto";
+  }
+
+  /** Devin messages have no field for earlier reasoning. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    return { ...super.claudeContentPolicy(), thinking: "not-carried" };
   }
 
   /**

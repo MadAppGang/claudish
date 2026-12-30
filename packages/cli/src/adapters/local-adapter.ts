@@ -11,6 +11,7 @@
  * - MLX simple format for message conversion
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import { mapToolChoiceToOpenAI } from "../handlers/shared/format/openai-tools.js";
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
@@ -60,6 +61,12 @@ export class LocalModelAdapter extends BaseAPIFormat {
   }
 
   // ─── Message conversion with system prompt guidance ─────────────────
+
+  /** The simple format `mlx` gets is plain strings, with no place for earlier reasoning. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    const policy = super.claudeContentPolicy();
+    return this.providerName === "mlx" ? { ...policy, thinking: "not-carried" } : policy;
+  }
 
   override convertMessages(claudeRequest: any, filterIdentityFn?: (s: string) => string): any[] {
     const useSimpleFormat = this.providerName === "mlx";

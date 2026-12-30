@@ -56,7 +56,8 @@ function recordKey(sessionKey: string, anchor: string): string {
 /**
  * The anchor of an assistant message: its first tool_use id, else
  * `sha256(sessionKey ‖ sha256(canonical previous message) ‖ text blocks
- * trimmed and joined with "\n")`. `previousMessage` is the user message the
+ * trimmed and joined with "\n")`. Empty text blocks do not count: a request's
+ * history has none, but the stream that stored the record may have. `previousMessage` is the user message the
  * assistant message answered — the last conversation message of the request
  * that produced it, which precedes it in every later history's conversation
  * messages. Never a system message: Claude Code sends the same one as blocks
@@ -77,7 +78,8 @@ export function turnAnchorFor(
       ? [message.content.trim()]
       : blocks
           .filter((b) => b.type === "text" && typeof b.text === "string")
-          .map((b) => (b.text as string).trim());
+          .map((b) => (b.text as string).trim())
+          .filter((text) => text !== "");
   const previous = previousMessage
     ? sha256Hex(canonicalJson(withoutCacheMarkers(previousMessage)))
     : "";

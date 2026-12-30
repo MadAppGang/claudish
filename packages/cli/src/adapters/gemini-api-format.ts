@@ -13,6 +13,7 @@
  * Used with GeminiProviderTransport (direct API) and AntigravityProviderTransport (OAuth).
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import { mapToolChoiceToGemini } from "../handlers/shared/format/openai-tools.js";
 import {
   convertToolsToGemini,
@@ -91,6 +92,11 @@ export class GeminiAPIFormat extends BaseAPIFormat {
   private callIdOf = new WeakMap<object, string>();
 
   // ─── Message Conversion (Claude → Gemini parts) ─────────────────
+
+  /** `inlineData` holds bytes only; reasoning continues from the thoughtSignature. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    return { unknown: "text", image: "base64", thinking: "not-carried" };
+  }
 
   override convertMessages(claudeRequest: any, _filterIdentityFn?: (s: string) => string): any[] {
     const messages: any[] = [];

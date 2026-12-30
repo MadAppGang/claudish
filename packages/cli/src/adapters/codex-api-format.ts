@@ -11,6 +11,7 @@
  * This format handles Codex models only. All other OpenAI models use OpenAIAPIFormat.
  */
 
+import type { ClaudeContentPolicy } from "../handlers/shared/format/claude-content.js";
 import { mapToolChoiceToResponsesAPI } from "../handlers/shared/format/openai-tools.js";
 import { log } from "../logger.js";
 import type { StreamFormat } from "../providers/transport/types.js";
@@ -76,6 +77,11 @@ export class CodexAPIFormat extends BaseAPIFormat {
 
   override getStreamFormat(): StreamFormat {
     return "openai-responses-sse";
+  }
+
+  /** Responses replays the encrypted reasoning items it cached, not thinking text. */
+  override claudeContentPolicy(): ClaudeContentPolicy {
+    return { ...super.claudeContentPolicy(), thinking: "not-carried" };
   }
 
   override buildPayload(claudeRequest: any, messages: any[], tools: any[]): any {

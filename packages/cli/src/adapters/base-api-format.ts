@@ -8,6 +8,10 @@
  * - Others: Future model-specific behaviors
  */
 
+import {
+  CHAT_CONTENT_POLICY,
+  type ClaudeContentPolicy,
+} from "../handlers/shared/format/claude-content.js";
 import type { ModelPricing } from "../handlers/shared/remote-provider-types.js";
 import { getModelPricing } from "../handlers/shared/remote-provider-types.js";
 import { log } from "../logger.js";
@@ -1008,6 +1012,15 @@ export abstract class BaseAPIFormat implements APIFormat, ModelDialect {
   // ─── ComposedHandler integration (Phase 1c) ───────────────────────
   // These methods have sensible defaults so existing implementations continue
   // to work unchanged. Override in specific classes as needed.
+
+  /**
+   * What this wire does with the parts of a Claude message. A constant of the
+   * wire, never of one request. Default: Chat Completions, the default of
+   * {@link convertMessages}; a converter with its own overrides both.
+   */
+  claudeContentPolicy(): ClaudeContentPolicy {
+    return CHAT_CONTENT_POLICY;
+  }
 
   /**
    * Convert Claude-format messages to the target API format.

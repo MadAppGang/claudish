@@ -41,6 +41,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { thinkingBlocksIn } from "../handlers/shared/format/claude-content.js";
 import { log } from "../logger.js";
 import { DEFAULT_EXEC_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME } from "./exec-tool.js";
 import { type BatchResultEntry, batchHash, completionKey } from "./hashes.js";
@@ -80,6 +81,11 @@ export interface BuildCodeModeInputOptions {
   defaultMaxOutputTokens?: number;
   /** Today's exec-tool identifiers; a transliterated call to a tool absent from it uses `tools["name"]`. */
   toolNames?: ToolNameTable;
+  /**
+   * Told how many thinking blocks one assistant message holds that no turn
+   * record replays; Responses takes no thinking text back.
+   */
+  onThinkingNotSent?: (count: number) => void;
 }
 
 /** A classic round awaiting its transliterated output. */
@@ -178,7 +184,8 @@ class InputBuilder {
     private readonly stores: CodeModeStores,
     private readonly keys: CodeModeKeys,
     private readonly defaultMaxOutputTokens: number,
-    private readonly toolNames?: ToolNameTable
+    private readonly toolNames?: ToolNameTable,
+    private readonly onThinkingNotSent?: (count: number) => void
   ) {
     this.index();
   }
@@ -257,6 +264,8 @@ class InputBuilder {
     const message = this.messages[i];
     const anchor = turnAnchorFor(this.keys.sessionKey, message, this.messages[i - 1]);
     const record = this.stores.turns.get(this.keys.sessionKey, anchor);
+    const thinking = thinkingBlocksIn(message.content);
+    if (!record && thinking > 0) this.onThinkingNotSent?.(thinking);
     if (record) {
       for (const item of record.items) this.push(item);
     } else if (typeof message.content === "string") {
@@ -600,7 +609,8 @@ export function buildCodeModeInput(
     stores,
     keys,
     options.defaultMaxOutputTokens ?? DEFAULT_EXEC_MAX_OUTPUT_TOKENS,
-    options.toolNames
+    options.toolNames,
+    options.onThinkingNotSent
   );
   return builder.build();
 }

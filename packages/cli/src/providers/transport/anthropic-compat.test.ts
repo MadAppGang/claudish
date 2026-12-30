@@ -123,8 +123,11 @@ describe("AnthropicAPIFormat — tool_reference stripping", () => {
     const messages = adapter.convertMessages(request);
     const toolResult = messages[1].content[0];
     expect(toolResult.type).toBe("tool_result");
-    // tool_reference blocks stripped, replaced with minimal text placeholder
-    expect(toolResult.content).toEqual([{ type: "text", text: "" }]);
+    expect(toolResult.tool_use_id).toBe("ts_0");
+    // The references are gone, and no empty text block stands in their place.
+    const content = JSON.stringify(toolResult.content ?? null);
+    expect(content).not.toContain("tool_reference");
+    expect(content).not.toContain('"text":""');
   });
 
   it("preserves non-tool_reference content inside tool_result", () => {

@@ -232,6 +232,8 @@ export interface PreparedCodeMode {
   prePayload?: any;
   /** What the payload was built from; the lite → classic fallback rebuilds from it. */
   context?: CodeModePayloadContext;
+  /** Thinking blocks of the history that `request` does not carry. */
+  thinkingNotSent?: number;
   /** What the turn's exec calls run with (`createCodeModeTurnHooks`). */
   turn?: {
     accountKey: string;
@@ -338,11 +340,18 @@ async function prepare(input: PrepareCodeModeInput): Promise<PreparedCodeMode> {
       DEFAULT_EXEC_MAX_OUTPUT_TOKENS
     );
     const rendered = renderExecTool(tools, {}, { defaultMaxOutputTokens });
+    let thinkingNotSent = 0;
     const codeModeInput = buildCodeModeInput(
       Array.isArray(claudeRequest.messages) ? claudeRequest.messages : [],
       stores,
       { accountKey, sessionKey },
-      { defaultMaxOutputTokens, toolNames: rendered.names }
+      {
+        defaultMaxOutputTokens,
+        toolNames: rendered.names,
+        onThinkingNotSent: (count) => {
+          thinkingNotSent += count;
+        },
+      }
     );
     const prePayload = structuredClone(payload);
     const context: CodeModePayloadContext = {
@@ -358,6 +367,7 @@ async function prepare(input: PrepareCodeModeInput): Promise<PreparedCodeMode> {
       request,
       prePayload,
       context,
+      thinkingNotSent,
       turn: {
         accountKey,
         sessionKey,
