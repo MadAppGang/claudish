@@ -1032,7 +1032,16 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 
 **What Claude Code does with the block decides the ending.** Measured on 2.1.358: a tool block that got its `content_block_stop` RUNS, truncated JSON included, whatever follows it: `end_turn`, `max_tokens` (97 requests in a loop) or an SSE `error` after a complete block. A block that never got its stop is dropped, and a complete call beside it runs once. (On 2.1.217 and in September 2026 an SSE `error` was enough; see [`../reports/truncated-toolcall-live-verification.md`](../reports/truncated-toolcall-live-verification.md).)
 
-**The fix:** the leg sends no `content_block_stop` for a call that never reached `output_item.done` (`closeAll` in `responses-leg.ts`); the sink keeps it as an incomplete block. This also covers `response.incomplete` (`max_output_tokens`): the label stays `max_tokens` and the cut call no longer runs.
+**The fix:** the leg sends no `content_block_stop` for a call that never reached `output_item.done` (`closeAll` in `responses-leg.ts`), nor for one whose `output_item.done` says `"status": "incomplete"`; the sink keeps it as an incomplete block. At `max_output_tokens` OpenAI sends that item, truncated arguments and all, before `response.incomplete` (capture `gpt-5.6-sol-responses-truncated-max-output.sse`). The label stays `max_tokens` and the cut call no longer runs. A code-mode `exec` item with that status is not run either. A held `parallel` wrapper is judged by its arguments whatever its status says: cut JSON does not parse and is degenerate, whole JSON is expanded.
+
+**A provider that cuts a call at its own limit**, on the other wires. A call is cut when its arguments do not parse as JSON:
+
+| wire | rule |
+|---|---|
+| Chat (`openai-sse.ts`) | under `finish_reason` `length` or `content_filter` the call is left open, or never sent when it was buffered. Under `tool_calls` and `stop` it is closed: there the model wrote bad JSON itself and needs the client's validation error |
+| Anthropic (`anthropic-sse.ts`) | the provider closes the block before it says why the turn ended, so that one stop is held until the next event (a ping decides nothing). `max_tokens`, `model_context_window_exceeded` and `refusal` drop it; every other event sends it first, unchanged. If the stream breaks first, the block stays open. Empty arguments are a valid call and are never held |
+| Devin (`devin-connect.ts`) | the stream names no limit, so the last call is judged alone: left open when its arguments do not parse, with `tool_use` when an earlier call is complete, else `max_tokens` |
+| Gemini (`gemini-sse.ts`) | nothing to do: `functionCall.args` arrives as one object |
 
 **How a broken Responses turn ends** (`endBroken` in `responses-turn.ts`, by the shared `broken-ending.ts`). Broken means: an error event, a dropped socket, or a body that ends with no terminal event (`response.completed`, `.done`, `.incomplete`, `.failed`, `error`, or `[DONE]`, which custom endpoints may send alone). A socket that drops AFTER a terminal event is a finished turn.
 

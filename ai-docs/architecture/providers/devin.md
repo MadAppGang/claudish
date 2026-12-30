@@ -243,7 +243,7 @@ read. No retry, no supervisor hooks, no status-line token file, no stats.
 
 **The answer is decoded, never printed as protobuf** (same reason as the model list):
 - Unreachable: `network` / `get_chat_message_network_error`, or `get_chat_message_timeout` when the
-  bound fired. A stream that fails with no error frame (the read broke), or that ends without the clean end-of-stream frame (a dropped socket: the parser closes such a turn as `end_turn`, `onEndOfStream` never fires), is the same failure: a truncated turn is never printed as an answer.
+  bound fired. A stream that fails with no error frame (the read broke), or that ends without the clean end-of-stream frame (a dropped socket: the parser closes such a turn as `end_turn`, `tool_use` after a complete call or `max_tokens` after a cut one; `onEndOfStream` never fires), is the same failure: a truncated turn is never printed as an answer.
 - Non-2xx: exit 0 with the body text, capped at 512 KiB and redacted: the vendor's error is evidence.
 - 2xx: errors ride the 200, so `sniffDevinStreamHead` reads the head. An error frame is exit 0 with
   `streamError: {code, retryable}` (the `classifyDevinStreamError` verdict) and body

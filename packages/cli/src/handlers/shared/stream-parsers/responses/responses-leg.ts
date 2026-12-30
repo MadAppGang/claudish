@@ -593,6 +593,8 @@ class ResponsesLeg {
     }
     const held = this.heldExec;
     if (held && (item.call_id === held.callId || item.id === held.itemId)) {
+      // The provider cut this input at its own limit: the script stays unfinished.
+      if (item.status === "incomplete") return true;
       const itemInput = typeof item.input === "string" ? item.input : undefined;
       held.final = held.doneInput ?? itemInput ?? held.acc;
       this.startDrain("exec call");
@@ -772,6 +774,9 @@ class ResponsesLeg {
     if (!fnCall || !this.openToolBlocks.has(fnCall)) return undefined;
     const final = fnCall.doneArgs ?? itemArgs ?? fnCall.arguments;
     this.emitUnforwardedArguments(fnCall, final, fnCall.doneArgs !== undefined ? "done" : "item");
+    // An incomplete item was cut inside its arguments: it stays open, like a call that
+    // never got its item.done (see closeAll).
+    if (item.status === "incomplete") return undefined;
     this.sink.markToolArgsComplete(fnCall.index);
     this.sink.stopToolBlock(fnCall.index);
     this.openToolBlocks.delete(fnCall);

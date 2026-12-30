@@ -4,6 +4,7 @@ import {
   CONTENT_PREFIX,
   midStreamError,
 } from "../../../test-fixtures/devin/stream-replay.test-helper.js";
+import { bytes, envelope, msg } from "../../../providers/devin/proto-codec.js";
 import { createDevinConnectStream } from "./devin-connect.js";
 
 async function sseEvents(response: Response) {
@@ -59,5 +60,40 @@ describe("Devin Connect stream errors", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]!.data.error.type).toBe("api_error");
     expect(errors[0]!.data.error.message).toContain("captured Devin stream disconnected");
+  });
+});
+
+describe("a Devin tool call whose arguments stop short", () => {
+  // Devin names no output limit in its stream, so the arguments are the only evidence.
+  const call = (id: string, args: string) =>
+    msg(
+      envelope(bytes(6, msg(bytes(1, id), bytes(2, "Bash")))),
+      ...(args ? [envelope(bytes(6, bytes(3, args)))] : [])
+    );
+  const CUT = call("cut", '{"command":"rm -rf /tmp/x');
+  const END = envelope(new TextEncoder().encode("{}"), 2);
+  const summary = async (body: Uint8Array<ArrayBuffer>) => {
+    const events = await sseEvents(new Response(body));
+    return {
+      stopped: events.filter((e) => e.event === "content_block_stop").map((e) => e.data.index),
+      end: events.find((e) => e.event === "message_delta")?.data.delta.stop_reason,
+    };
+  };
+
+  test("the call is never closed, with and without an end frame", async () => {
+    for (const body of [msg(CUT, END), CUT]) {
+      expect(await summary(body)).toEqual({ stopped: [], end: "max_tokens" });
+    }
+  });
+
+  test("a complete call before it still runs", async () => {
+    expect(await summary(msg(call("ok", '{"command":"ls"}'), CUT, END))).toEqual({
+      stopped: [0],
+      end: "tool_use",
+    });
+  });
+
+  test("a call without arguments is complete", async () => {
+    expect(await summary(msg(call("ok", ""), END))).toEqual({ stopped: [0], end: "tool_use" });
   });
 });

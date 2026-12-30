@@ -54,6 +54,12 @@ describe("a tool block that never closed", () => {
     }
   });
 
+  test("alone under max_tokens leaves an answer without a call", async () => {
+    const m = await collectSseMessage(sse(...tool(0, '{"a":', false), ...end("max_tokens")), "m");
+    expect(m.content.filter((block) => block.type === "tool_use")).toEqual([]);
+    expect(m.stop_reason).toBe("max_tokens");
+  });
+
   test("alone under tool_use leaves nothing: an api_error", async () => {
     const r = await sseResponseToJson(sse(...tool(0, "{", false), ...end("tool_use")), "m");
     expect(r.status).toBe(500);

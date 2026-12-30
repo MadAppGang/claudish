@@ -223,6 +223,15 @@ export function validateToolArguments(
   };
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Create initial streaming state
  */
@@ -651,15 +660,27 @@ export function createStreamingResponseHandler(
                 }
               }
 
-              // Whatever is still open closes here, with two exceptions in a broken
-              // turn. Claude Code runs a closed tool block, truncated JSON included,
-              // and drops an open one. And it retries an error only while no block is
-              // finished.
-              if (
-                !broken ||
-                (broken !== "retryable-error" && writer.openRef?.kind !== "tool_use")
-              ) {
+              // At a limit of its own the provider stops wherever it is, inside a call
+              // too. Arguments that do not parse were cut. In a turn the model ended
+              // itself they are the model's mistake, and the client has to report it.
+              const providerCut =
+                state.finishReason === "length" || state.finishReason === "content_filter";
+              const cutCalls = Array.from(state.tools.values()).filter(
+                (t) => providerCut && !t.closed && !isJson(t.arguments)
+              );
+
+              // Whatever is still open closes here, with two exceptions. Claude Code runs
+              // a closed tool block, truncated JSON included, and drops an open one. And it
+              // retries an error only while no block is finished.
+              const openCallIsCut = broken
+                ? writer.openRef?.kind === "tool_use"
+                : cutCalls.some((t) => t.ref !== null && t.ref === writer.openRef);
+              if (broken !== "retryable-error" && !openCallIsCut) {
                 writer.closeCurrent();
+              }
+              for (const t of cutCalls) {
+                log(`[Streaming] Tool call ${t.name} was cut by ${state.finishReason}; not run`);
+                t.closed = true;
               }
               // It shows a terminal error only after a finished block. The writer would
               // close an open tool block first, so this one goes out without it.
@@ -679,7 +700,8 @@ export function createStreamingResponseHandler(
               // We must send these buffered tools here so Claude Code can execute them.
               //
               // SKIPPED ENTIRELY in a turn that did not finish: the arguments may be cut.
-              for (const t of finished ? Array.from(state.tools.values()) : []) {
+              // And behind a cut call that stays open: opening a block would close it.
+              for (const t of finished && !openCallIsCut ? Array.from(state.tools.values()) : []) {
                 if (!t.closed && t.buffered && !t.started) {
                   if (toolSchemas && toolSchemas.length > 0) {
                     const validation = validateToolArguments(

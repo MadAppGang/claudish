@@ -155,7 +155,7 @@ downstream Claude message) — the same mechanism that retries a degenerate leg
   `custom_tool_call_input.done` ?? `output_item.done.item.input` ?? the accumulated deltas. The leg
   keeps reading until `response.completed` / `.incomplete` / end of body, at most
   `EXEC_DRAIN_MS = 10_000` (R1: the terminal event arrives milliseconds after the exec item), so the
-  outcome carries its usage. An exec cut by `response.incomplete` is never run: the model gets
+  outcome carries its usage. An exec cut by `response.incomplete`, also one whose `output_item.done` says `"status": "incomplete"`, is never run: the model gets
   `Script failed … exec input was truncated by max_output_tokens` and can send a shorter script.
   An exec cut by a dropped socket (or a body that ends inside it) ends the message with an SSE
   `error`, as a cut classic tool block does: the script never ran and nothing reached Claude Code,

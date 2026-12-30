@@ -34,6 +34,7 @@ const json = (index: number, value: string) =>
 const stop = (index: number) => frame({ type: "content_block_stop", index });
 const messageDelta = (stop_reason: string) =>
   frame({ type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 9 } });
+const MESSAGE_STOP = frame({ type: "message_stop" });
 const errorEvent = (error: unknown) => frame({ type: "error", error });
 
 const CUT_CALL = '{"command":"rm -rf /tmp/x';
@@ -160,6 +161,61 @@ for (const filterThinking of [false, true]) {
         expect(r.failures).toEqual([]);
       });
     }
+
+    test("a call cut at the output limit stays open although the provider stops it", async () => {
+      const cut = [START, openTool(0), json(0, CUT_CALL), stop(0)];
+      const alone = await run([...cut, messageDelta("max_tokens"), MESSAGE_STOP]);
+      expect(alone.events).toEqual([
+        "message_start",
+        "open0:tool_use",
+        "delta0",
+        ...TAIL("max_tokens"),
+      ]);
+      expect(alone.failures).toEqual([]);
+      // A ping between the two decides nothing.
+      const pinged = await run([
+        ...cut,
+        frame({ type: "ping" }),
+        messageDelta("max_tokens"),
+        MESSAGE_STOP,
+      ]);
+      expect(pinged.events).toEqual(alone.events);
+      // The provider breaks before it says why the turn ended.
+      const dropped = await run(cut, "drop");
+      expect(dropped.events).not.toContain("stop0");
+      expect(dropped.events.at(-1)).toMatch(/^error:api_error:/);
+    });
+
+    test("bad JSON in a turn that did not hit a limit is closed, in the provider's order", async () => {
+      const frames = [START, openTool(0), json(0, CUT_CALL), stop(0)];
+      const last = await run([...frames, messageDelta("tool_use"), MESSAGE_STOP]);
+      expect(last.raw).toEndWith(
+        [...frames.slice(1), messageDelta("tool_use"), MESSAGE_STOP].join("")
+      );
+      const more = await run([
+        ...frames,
+        openText(1),
+        text(1, "ok"),
+        stop(1),
+        messageDelta("max_tokens"),
+        MESSAGE_STOP,
+      ]);
+      expect(more.events.slice(1, 5)).toEqual(["open0:tool_use", "delta0", "stop0", "open1:text"]);
+    });
+
+    test("at the output limit a call whose arguments parse, or that has none, is closed", async () => {
+      for (const args of [[json(0, WHOLE_CALL)], []]) {
+        const r = await run([
+          START,
+          openTool(0),
+          ...args,
+          stop(0),
+          messageDelta("max_tokens"),
+          MESSAGE_STOP,
+        ]);
+        expect(r.events).toContain("stop0");
+      }
+    });
 
     test("a complete call beside an unfinished one: tool_use, the unfinished stays open", async () => {
       const r = await run(

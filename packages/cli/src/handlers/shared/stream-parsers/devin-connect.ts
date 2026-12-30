@@ -36,9 +36,10 @@
  *   undefined` is rejected by Claude Code. The raw value is also family-specific
  *   and undocumented (2 on GLM, 4 on Claude, both meaning ordinary completion),
  *   so mapping it to a table would be exactly the hardcoded per-model data this
- *   project forbids. Rule: any tool_use block emitted → `tool_use`, else
- *   `end_turn`. The raw value is logged alongside the served uid so a future
- *   capture can justify something better.
+ *   project forbids. Rule: any complete tool_use block → `tool_use`, else
+ *   `max_tokens` when a call was cut inside its arguments, else `end_turn`. The
+ *   raw value is logged alongside the served uid so a future capture can justify
+ *   something better.
  * - **Field 28 values are float32 LITTLE-endian** at `28 → 2 → 4 → 2`, selected
  *   by the STRING key at `28 → 2 → 5`. Field 28 is repeated (two groups, order
  *   unspecified) so selection is by key, never by index; an absent value means
@@ -136,6 +137,15 @@ interface StreamingToolCall {
   closed: boolean;
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createDevinConnectStream(
   _c: Context,
   response: Response,
@@ -168,7 +178,8 @@ export function createDevinConnectStream(
       let sawUsage = false;
       let rawStopReason: number | null = null;
       let servedModel = "";
-      let toolBlocksEmitted = 0;
+      /** A tool block that was closed, so the client runs it. */
+      let toolCallClosed = false;
       let current: StreamingToolCall | null = null;
       let lastActivity = Date.now();
 
@@ -230,6 +241,7 @@ export function createDevinConnectStream(
 
         send("content_block_stop", { type: "content_block_stop", index: call.blockIndex });
         call.closed = true;
+        toolCallClosed = true;
       };
 
       /**
@@ -260,7 +272,15 @@ export function createDevinConnectStream(
           return;
         }
 
-        closeCurrentTool();
+        // The stream names no output limit, so arguments that do not parse at its end
+        // are the only sign of a cut call. Claude Code runs a closed tool block,
+        // truncated JSON included, and drops an open one.
+        const toolCallCut = current !== null && current.args !== "" && !isJson(current.args);
+        if (toolCallCut) {
+          log(`[DevinConnect] tool call ${current?.name} was cut inside its arguments; not run`);
+        } else {
+          closeCurrentTool();
+        }
         closeThinking();
         closeText();
 
@@ -296,7 +316,7 @@ export function createDevinConnectStream(
             type: "message_delta",
             delta: {
               // Derived, not mapped — see the module header.
-              stop_reason: toolBlocksEmitted > 0 ? "tool_use" : "end_turn",
+              stop_reason: toolCallClosed ? "tool_use" : toolCallCut ? "max_tokens" : "end_turn",
               stop_sequence: null,
             },
             // input_tokens rides the delta so the client learns the real context
@@ -380,7 +400,6 @@ export function createDevinConnectStream(
             decoder: new TextDecoder(),
             closed: false,
           };
-          toolBlocksEmitted++;
           opts.onToolCallObserved?.(restored);
           send("content_block_start", {
             type: "content_block_start",

@@ -288,6 +288,23 @@ describe("a tool call that was cut off stays unclosed", () => {
     expect(stopReasons(events)).toEqual(["max_tokens"]);
     expect(turn.failures).toEqual([]);
   });
+
+  test("an item that is done but incomplete: the call stays open, a complete one beside it runs", async () => {
+    const cutDone = frame({
+      type: "response.output_item.done",
+      item: { ...call("cut"), arguments: '{"command":"rm -rf /tmp/x', status: "incomplete" },
+    });
+    const incomplete = frame({
+      type: "response.incomplete",
+      response: { incomplete_details: { reason: "max_output_tokens" } },
+    });
+    const whole = toolStart("ok") + toolDone("ok", '{"command":"ls"}');
+    const turn = startTurn(new Response(CREATED + whole + CUT + cutDone + incomplete));
+    const events = await finishTurn(turn);
+    expect(openBlocks(events)).toEqual([1]);
+    expect(stopReasons(events)).toEqual(["max_tokens"]);
+    expect(turn.failures).toEqual([]);
+  });
 });
 
 describe("a finished response is not a failure", () => {

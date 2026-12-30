@@ -37,6 +37,9 @@ interface AnthropicPassthroughOpts {
   onApiError?: (code: string, message: string) => void;
 }
 
+/** Stop reasons that end a turn wherever it is, inside a tool call too. */
+const CUT_STOP_REASONS = new Set(["max_tokens", "model_context_window_exceeded", "refusal"]);
+
 function isWholeDataLine(line: string): boolean {
   const payload = sseDataPayload(line);
   if (payload === null) return false;
@@ -115,6 +118,13 @@ export function createAnthropicPassthroughStream(
   let blockFinished = false;
   /** Upstream closed a tool block, so its arguments are whole. */
   let completeToolCall = false;
+  /** Argument JSON of the open tool blocks, by emitted index. */
+  const toolArguments = new Map<number, string>();
+  /**
+   * The stop of a tool block whose arguments do not parse, held until the next event
+   * tells whether the provider cut the call at its output limit.
+   */
+  let heldToolStop: { data: any; frame: string } | null = null;
   /** The client got text the user can see. */
   let visibleText = false;
   /** A data line went out whose blank separator has not. */
@@ -158,6 +168,12 @@ export function createAnthropicPassthroughStream(
         break;
       case "content_block_delta":
         if (data.delta?.type === "text_delta" && data.delta.text) visibleText = true;
+        if (emittedIndex !== null && data.delta?.type === "input_json_delta") {
+          toolArguments.set(
+            emittedIndex,
+            (toolArguments.get(emittedIndex) ?? "") + (data.delta.partial_json ?? "")
+          );
+        }
         break;
       case "content_block_stop":
         if (emittedIndex !== null) {
@@ -186,6 +202,39 @@ export function createAnthropicPassthroughStream(
     controller.enqueue(encoder.encode(`${line}\n`));
     insideFrame = true;
     noteLifecycle(data, typeof data?.index === "number" ? data.index : null);
+  };
+
+  /**
+   * Whether this frame is the stop of a tool block with arguments that do not parse.
+   * No arguments at all are a valid call with an empty input.
+   */
+  const stopsUnparsedCall = (data: any): boolean => {
+    if (data.type !== "content_block_stop" || openBlocks.get(data.index) !== "tool_use") {
+      return false;
+    }
+    try {
+      JSON.parse(toolArguments.get(data.index) || "{}");
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  /**
+   * Settle a held stop before the next event goes out. A turn that ends at a limit cut
+   * the call: Claude Code runs a closed tool block, truncated JSON included, and drops
+   * an open one, so the stop is dropped. Before any other event it goes out as it came.
+   */
+  const settleHeldStop = (controller: any, next: any): void => {
+    if (!heldToolStop || isClosed || next?.type === "ping") return;
+    const { data, frame } = heldToolStop;
+    heldToolStop = null;
+    if (next?.type === "message_delta" && CUT_STOP_REASONS.has(next.delta?.stop_reason)) {
+      log(`[AnthropicSSE] Tool call at index ${data.index} was cut at a limit; not closed`);
+      return;
+    }
+    controller.enqueue(encoder.encode(frame));
+    noteLifecycle(data, data.index);
   };
 
   /** Finish a frame upstream left without its blank separator, so the next one is its own. */
@@ -390,6 +439,7 @@ export function createAnthropicPassthroughStream(
              * which is what `endBrokenStream` later closes.
              */
             const emitIndexed = (controller: any, data: any, line: string): void => {
+              settleHeldStop(controller, data);
               if (typeof data.index !== "number") {
                 enqueueData(controller, data, line);
                 return;
@@ -413,9 +463,17 @@ export function createAnthropicPassthroughStream(
 
               const remapped = remappedBlocks.get(data.index);
               if (data.type === "content_block_stop") remappedBlocks.delete(data.index);
-              if (remapped !== undefined) {
-                const modified = { ...data, index: remapped };
-                enqueueData(controller, modified, `data: ${JSON.stringify(modified)}`);
+              const emitted = remapped === undefined ? data : { ...data, index: remapped };
+              if (stopsUnparsedCall(emitted)) {
+                const header = pendingEventLine === null ? "" : `${pendingEventLine}\n`;
+                heldToolStop = {
+                  data: emitted,
+                  frame: `${header}data: ${JSON.stringify(emitted)}\n\n`,
+                };
+                pendingEventLine = null;
+                suppressedFrame = true;
+              } else if (remapped !== undefined) {
+                enqueueData(controller, emitted, `data: ${JSON.stringify(emitted)}`);
               } else if (data.index > highestSeenIndex) {
                 log(
                   `[AnthropicSSE] Dropping orphan ${data.type} at index ${data.index} (no open block — model=${opts.modelName})`

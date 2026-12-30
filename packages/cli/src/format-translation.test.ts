@@ -2683,15 +2683,16 @@ describe("Regression: Responses turn truncated by max_output_tokens", () => {
     expect(partialJson.endsWith('"new_string":"  const {')).toBe(true);
     expect(() => JSON.parse(partialJson)).toThrow(); // unparseable — hence max_tokens
 
-    // Blocks stay well-formed even though the turn was cut.
-    const starts = events
-      .filter((e) => e.data?.type === "content_block_start")
-      .map((e) => e.data.index);
+    // Every block but the cut call is closed: the client runs a closed tool block,
+    // truncated JSON included, and drops an open one.
+    const starts = events.filter((e) => e.data?.type === "content_block_start");
     const stops = events
       .filter((e) => e.data?.type === "content_block_stop")
       .map((e) => e.data.index);
-    expect(starts).toEqual(starts.map((_, i) => i));
-    expect([...stops].sort((a, b) => a - b)).toEqual(starts);
+    expect(starts.map((e) => e.data.index)).toEqual(starts.map((_, i) => i));
+    expect([...stops].sort((a, b) => a - b)).toEqual(
+      starts.filter((e) => e.data.content_block.type !== "tool_use").map((e) => e.data.index)
+    );
   });
 
   test("a complete turn still reports tool_use (no false max_tokens)", async () => {

@@ -207,3 +207,51 @@ describe("an error the provider puts inside a chat stream", () => {
     ]);
   });
 });
+
+describe("a tool call the provider cut at its own limit", () => {
+  for (const [reason, end] of [
+    ["length", "end:max_tokens"],
+    ["content_filter", "end:refusal"],
+  ] as const) {
+    const cutOff = [end, "message_stop"];
+
+    test(`${reason} inside a call: the call is never closed`, async () => {
+      const cut = TEXT + CUT_CALL + chunk({}, reason);
+      expect((await replay(cut)).events).toEqual([...TEXT_BLOCK, ...cutOff]);
+      expect((await replay(cut, NO_SCHEMAS)).events).toEqual([
+        ...TEXT_BLOCK,
+        "open1:tool_use",
+        "delta1",
+        ...cutOff,
+      ]);
+    });
+
+    test(`${reason} after a call whose arguments parse: that call is closed`, async () => {
+      const whole = call(0, '{"command":"ls"}');
+      for (const options of [{}, NO_SCHEMAS]) {
+        expect((await replay(whole + chunk({}, reason), options)).events).toEqual([
+          "open0:tool_use",
+          "delta0",
+          "stop0",
+          ...cutOff,
+        ]);
+        const r = await replay(whole + call(1, '{"command":"rm') + chunk({}, reason), options);
+        expect(r.events.filter((e) => e.startsWith("stop"))).toEqual(["stop0"]);
+        expect(r.events.slice(-2)).toEqual(cutOff);
+      }
+    });
+  }
+
+  test("bad JSON in a turn the model finished is still closed: the client reports it", async () => {
+    for (const reason of ["tool_calls", "stop"]) {
+      const r = await replay(CUT_CALL + chunk({}, reason), NO_SCHEMAS);
+      expect(r.events).toEqual([
+        "open0:tool_use",
+        "delta0",
+        "stop0",
+        "end:tool_use",
+        "message_stop",
+      ]);
+    }
+  });
+});

@@ -222,6 +222,27 @@ describe("T4 code-mode relay through the public Responses handler", () => {
     20000
   );
 
+  test("an exec item the provider marks incomplete is never run", async () => {
+    // codex-exec-turn1.sse with only the item status and the terminal event changed.
+    const cut = execFrames.map((f) => {
+      const e = data(f) as Record<string, any>;
+      if (e.type === "response.output_item.done" && e.item.type === "custom_tool_call")
+        return `data: ${JSON.stringify({ ...e, item: { ...e.item, status: "incomplete" } })}`;
+      if (e.type !== "response.completed") return f;
+      const response = {
+        ...e.response,
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+      };
+      return `data: ${JSON.stringify({ ...e, type: "response.incomplete", response })}`;
+    });
+    const events = await stream(upstream(wire(cut)), await hooks());
+    expect(toolUses(events)).toEqual([]);
+    expect(
+      events.some((e) => e.type === "message_delta" && e.delta?.stop_reason === "tool_use")
+    ).toBe(false);
+  }, 20000);
+
   test("REQ-23 TEST-27 refuses a tool_use finish over a cut-off classic block beside a blocking exec", async () => {
     // Derived event sequence: untouched added+delta frames for the first classic
     // call in gpt-5.6-sol-responses-toolsonly-turn1.sse, followed by untouched
