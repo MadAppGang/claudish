@@ -77,6 +77,7 @@ import type { QuotaAdapter } from "../auth/quota/adapter.js";
 import { resolveQuotaAdapter } from "../auth/quota/registry.js";
 import { PLAN_POLL_INTERVAL_MS } from "../auth/quota/types.js";
 import { accountKeyFromBinding } from "../code-mode/ids.js";
+import { codeModeMayRun } from "../code-mode/may-run.js";
 import { type CodeModeSetting, DEFAULT_CODE_MODE_SETTING } from "../code-mode/policy.js";
 import { createCodeModeTurnHooks } from "../code-mode/relay.js";
 import {
@@ -139,8 +140,8 @@ import {
 import { redactForClient } from "../redact.js";
 import {
   type OpenAIImageBlock,
-  type VisionProxyAuthHeaders,
   describeImages,
+  imageDescriberOf,
 } from "../services/vision-proxy.js";
 import { type SessionEventRegistry, extractSessionId } from "../session-events/index.js";
 import { applyProInjection, isUltracodeMainTurn } from "../session-events/pro-injection.js";
@@ -391,13 +392,6 @@ const ATTACHMENT_TYPES = new Set(["file", "document", "image", "image_url"]);
 /** A `JSON.stringify` replacer for a log line: an attachment is its type, never its data or URL. */
 function attachmentTypeOnly(_key: string, value: any): unknown {
   return ATTACHMENT_TYPES.has(value?.type) ? { type: value.type } : value;
-}
-
-function extractAuthHeaders(c: Context): VisionProxyAuthHeaders {
-  const headers = c.req.header();
-  const auth: VisionProxyAuthHeaders = {};
-  if (headers["x-api-key"]) auth["x-api-key"] = headers["x-api-key"];
-  return auth;
 }
 
 export interface ComposedHandlerOptions {
@@ -1897,38 +1891,43 @@ export class ComposedHandler implements ModelHandler {
 
       if (imageBlocks.length + nestedImageCount > 0) {
         log(
-          `[ComposedHandler] Non-vision model received ${imageBlocks.length + nestedImageCount} image(s), calling vision proxy`
+          `[ComposedHandler] Non-vision model received ${imageBlocks.length + nestedImageCount} image(s)`
         );
         // Only attempt vision proxy for OpenAI-format image_url blocks (proxy expects that format).
         // Anthropic-format image/document blocks are stripped directly.
         const openAIImageBlocks = imageBlocks.filter((b) => (b.block as any).type === "image_url");
-        let descriptions: string[] | null = null;
 
         if (openAIImageBlocks.length > 0) {
-          const auth = extractAuthHeaders(c);
-          descriptions = await describeImages(
+          // A code-mode payload is rebuilt from Claude Code's own request (step
+          // 5d), so a description written here would be paid for and never sent.
+          const unused = codeModeMayRun({
+            providerName: this.provider.name,
+            setting: this.options.codeMode,
+            claudeRequest,
+            model: this.options.connection?.externalModelId ?? this.bareModelName,
+          });
+          if (unused) {
+            log(
+              "[ComposedHandler] No image description requested: code mode is on or not yet known for this request"
+            );
+          }
+          const descriptions = await describeImages(
             openAIImageBlocks.map((b) => b.block),
-            auth
+            unused ? undefined : imageDescriberOf(c),
+            (cost) => this.tokenTracker.addSideCost(cost)
           );
-        }
-
-        if (descriptions !== null && openAIImageBlocks.length > 0) {
-          // Replace image_url blocks with [Image Description: ...] text blocks
+          // Replace each described image_url block with an [Image Description: ...] text block
           for (let i = 0; i < openAIImageBlocks.length; i++) {
+            if (descriptions[i] === null) continue;
             const { msgIdx, partIdx } = openAIImageBlocks[i];
             messages[msgIdx].content[partIdx] = {
               type: "text",
               text: `[Image Description: ${descriptions[i]}]`,
             };
           }
-          log(`[ComposedHandler] Vision proxy described ${descriptions.length} image(s)`);
-          // Strip any remaining Anthropic-format image/document blocks
-          replaceUnsupportedParts(messages, ["image", "document"]);
-        } else {
-          // Vision proxy failed or not applicable — strip all unsupported image/document blocks
-          log("[ComposedHandler] Stripping image/document blocks (vision not supported)");
-          replaceUnsupportedParts(messages, ["image_url", "image", "document"]);
         }
+        // Whatever was not described becomes the omission note.
+        replaceUnsupportedParts(messages, ["image_url", "image", "document"]);
       }
     }
 

@@ -266,16 +266,13 @@ export function wantsAnthropicApiBilling(
  *
  * On a classifier-only passthrough launch (no native mapping), only when Claude
  * Code holds a login of its own ({@link hasClaudeCodeLogin}, presence only, no
- * secret read). A key left in the child signs more than the classifier call: the
- * vision proxy forwards the inbound `x-api-key` to Anthropic for image
- * descriptions, and a launch with role mappings and no default model passes an
+ * secret read). A key left in the child signs more than the classifier call: an
+ * image description for a non-vision main model is signed with the inbound
+ * `x-api-key`, and a launch with role mappings and no default model passes an
  * unmapped Claude name through on the inbound credential. With the key hidden
- * and a login present, the classifier and a passed-through Claude name bill the
- * subscription instead. The vision proxy does not: it reads only `x-api-key`
- * (`extractAuthHeaders` in handlers/composed-handler.ts, services/vision-proxy.ts),
- * never the login bearer, so it has no key and the images sent to a non-vision
- * main model are stripped. The startup notice says so
- * ({@link hiddenAnthropicKeyNotice}). With no login the key may be the user's
+ * and a login present, the classifier, a passed-through Claude name and the image
+ * descriptions (`handlers/image-describer.ts`, on a launch {@link childAuthControl}
+ * calls controlled) bill the subscription instead. With no login the key may be the user's
  * ONLY Anthropic credential, and hiding it would strand the classifier request
  * at the login gate `hasResolvableAnthropicAuth` exists to avoid, so it stays.
  *
@@ -300,14 +297,11 @@ export function shouldHideIncidentalAnthropicKey(
 /**
  * The startup notice for a real ANTHROPIC_API_KEY hidden from the child
  * ({@link shouldHideIncidentalAnthropicKey}). `nativeMapping` is true on a
- * launch with a native Claude role mapping. On a classifier-only launch the
- * notice also says image descriptions are off: the vision proxy signs only with
- * the inbound `x-api-key`, which the child no longer sends.
+ * launch with a native Claude role mapping.
  */
 export function hiddenAnthropicKeyNotice(config: ClaudishConfig, nativeMapping: boolean): string {
   return (
     `[claudish]   ANTHROPIC_API_KEY found but hidden so it can't override ${nativeMapping ? "that subscription" : "your Claude Code subscription"} · ` +
-    (nativeMapping ? "" : "image descriptions for a non-vision main model are off · ") +
     (config.claudeSubscriptionPin
       ? "use anthropic@<id> to bill the Claude API instead"
       : "use --anthropic-api-billing (or anthropicApiBilling: true) to bill the API instead")

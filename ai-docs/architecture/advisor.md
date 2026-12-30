@@ -470,6 +470,11 @@ parameter. The advisor applies the native passthrough's forwarding RULE here, no
 `NativeHandler` instance: that handler's fetch has no abort signal and records no stats, and its
 no-auth fallback hands out `ANTHROPIC_AUTH_TOKEN`.
 
+The same function sends claudish's image descriptions (role `vision`, `handlers/image-describer.ts`),
+so it stays the only one that sends the login. Those calls ask for their own output cap, log as
+`[VisionProxy]`, carry `request_role: "vision"` and keep a spend total apart from the advisor's
+([adapters.md](adapters.md) § Image descriptions).
+
 **These are claudish-composed requests signed with the Claude Code login, not Claude Code's own
 requests** (unlike `team` native slots, which are Claude Code's requests passed through). The
 owner can judge them against Anthropic's terms for subscription use with that stated plainly.
@@ -494,7 +499,8 @@ Per main request, the decorator reads the Claude facts once, before any member r
 inbound bearer and `x-api-key` on that request's signing lease. The login arm needs ALL of: an
 inbound `Bearer` that is not a claudish placeholder; a value that is not this process's
 `ANTHROPIC_AUTH_TOKEN`; and `childAuth.controlled`. The value is held in `ClaudeLogin` (`:1762`),
-whose `String()`, `toJSON()` and inspect print `[redacted]`; only `runClaudeAdvisorCall` reads it.
+whose `String()`, `toJSON()` and inspect print `[redacted]`; only `runClaudeAdvisorCall` reads it
+(`fingerprint()` gives its SHA-256, kept in memory to tell one login from another).
 
 The credential for one advisor call is chosen by presence and provenance, never by failure
 (`resolveClaudeAdvisorAuth`, `:1937`), and resolved at most once per call and only when a Claude

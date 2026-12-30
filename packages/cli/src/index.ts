@@ -1410,6 +1410,10 @@ async function runCli() {
       for (const line of preparedLaunch.banner) process.stderr.write(`${line}\n`);
     }
     const launchSigning = preparedLaunch.signing;
+    // One decision for the advisor and the proxy: whether the bearer Claude Code
+    // will send is provably its own login.
+    const { childAuthControl } = await import("./claude-runner.js");
+    const childAuth = childAuthControl(cliConfig, process.env);
 
     // === /model lineup: the listed providers' models ===
     // Started now and awaited right before the proxy starts, so its fetches
@@ -1441,6 +1445,7 @@ async function runCli() {
         evaluateAdvisorStartup(cliConfig, resolveAdvisorToolEnv(cliConfig), process.env, {
           ...(launchSigning ? { launchSigning } : {}),
           advisorKeyLookup: advisorKeyLookupAllowed(cliConfig),
+          childAuth,
         })
       );
       if (decision?.kind === "refuse") {
@@ -1608,6 +1613,7 @@ async function runCli() {
           ...(claudeRowsAsPicked(cliConfig) ? { claudeRowsAsPicked: true } : {}),
           apiBillingOptIn: wantsAnthropicApiBilling(cliConfig),
           advisorKeyLookup: advisorKeyLookupAllowed(cliConfig),
+          childAuth,
           summarizeTools: cliConfig.summarizeTools,
           quiet: cliConfig.quiet,
           isInteractive: cliConfig.interactive,

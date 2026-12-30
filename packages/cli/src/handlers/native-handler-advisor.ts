@@ -33,6 +33,7 @@
  *   with `is_error: true`, and raise one warning per call via `logStderr`.
  */
 
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import type { Context } from "hono";
 import { credentials } from "../auth/credentials/authority.js";
@@ -71,6 +72,7 @@ import {
 } from "./advisor-route-plan.js";
 import { extractProviderMessage, extractUpstreamStatus } from "./shared/anthropic-error.js";
 import { addSigningSecrets, credentialValuesFromRequest } from "./shared/call-context.js";
+import { hasPlanLimitWording, hasQuotaExhaustionWording } from "./shared/quota-exhaustion.js";
 import { calculateCost } from "./shared/remote-provider-types.js";
 
 const ADVISOR_SERVER_TOOL_TYPE = "advisor_20260301";
@@ -1618,7 +1620,8 @@ const ADVISOR_MAX_OUTPUT_TOKENS = 2048;
  * when `origin` is `upstream`, `reason` and `stubPath` only when it is not.
  */
 export interface AdvisorModelOutcome {
-  role: "panel" | "collector";
+  /** `vision` is claudish's image description call, which is not an advisor call. */
+  role: "panel" | "collector" | "vision";
   /** The model spec as the user named it. */
   requestedModel: string;
   /** The route the request was sent on; null when the request could not be built. */
@@ -1762,6 +1765,10 @@ function describeFetchError(err: unknown, timeoutMs?: number): string {
 // (test-fixtures/advisor/replay-results-*.json: A0, the prompt alone, is
 // refused on every tier; A is accepted on opus, sonnet, haiku and fable).
 //
+// The image description of a session whose main model takes no image input
+// (`image-describer.ts`, role `vision`) is sent by the same function under the
+// same rule: identity block, then its prompt.
+//
 // The bearer reaches exactly one function, `runClaudeAdvisorCall`, which takes
 // no URL. It is held in `ClaudeLogin`, which prints as `[redacted]`, and its
 // value is registered on the main request's signing lease the moment it is
@@ -1782,6 +1789,14 @@ export class ClaudeLogin {
   /** The `authorization` header value, verbatim (`Bearer …`). */
   headerValue(): string {
     return this.#value;
+  }
+
+  /**
+   * A SHA-256 of the value: tells one login from another, so a refused login is
+   * not asked again and a refreshed one is. Kept in memory only, never logged.
+   */
+  fingerprint(): string {
+    return createHash("sha256").update(this.#value).digest("hex");
   }
 
   toString(): string {
@@ -2048,10 +2063,34 @@ export interface ClaudeAdvisorOutcome extends AdvisorModelOutcome {
   stopReason?: string;
   /** True for the 429 "Error" shape refusal (`isClaudeShapeRefusal`). */
   shapeRefusal?: boolean;
+  /** On a failed image description only; never on an advisor call. */
+  failureClass?: ClaudeFailureClass;
+}
+
+/**
+ * What the full text of a failed image description says, for its caller. `reason`
+ * is cut for display, so wording that comes late in the text is not in it.
+ * `balance`: the account's balance is empty; `plan-limit`: an allowance that
+ * refills is spent; `not-json`: a 2xx answer with a body that is not JSON.
+ */
+export type ClaudeFailureClass = "balance" | "plan-limit" | "not-json";
+
+function spentClassOf(errorText: string): ClaudeFailureClass | undefined {
+  if (!hasQuotaExhaustionWording(errorText)) return undefined;
+  return hasPlanLimitWording(errorText) ? "plan-limit" : "balance";
+}
+
+/** The user turn of an image description: the image alone, its prompt being the system text. */
+export interface ClaudeImageTurn {
+  role: "user";
+  content: Array<{
+    type: "image";
+    source: { type: "base64"; media_type: string; data: string };
+  }>;
 }
 
 export interface ClaudeAdvisorCallParams {
-  role: "panel" | "collector";
+  role: "panel" | "collector" | "vision";
   /** The spec as the user named it. */
   spec: string;
   /** The resolved Anthropic model id. */
@@ -2059,12 +2098,19 @@ export interface ClaudeAdvisorCallParams {
   auth: ClaudeAdvisorAuth;
   /** The advisor or collector prompt. */
   system: string;
-  turns: AdvisorTurn[];
+  turns: Array<AdvisorTurn | ClaudeImageTurn>;
   timeoutMs: number;
+  /** Output tokens to ask for; default `ADVISOR_MAX_OUTPUT_TOKENS`. */
+  maxOutputTokens?: number;
   /** Test seam; defaults to the global fetch at call time. */
   fetchImpl?: typeof fetch;
   /** Test seam for the provenance warning; defaults to `warnAdvisor`. */
   warn?: (message: string) => void;
+}
+
+/** The log tag of a call: an image description is not an advisor's. */
+function callTag(role: ClaudeAdvisorCallParams["role"]): string {
+  return role === "vision" ? "VisionProxy" : "advisor";
 }
 
 /** The record route of every Claude advisor call: the fixed Anthropic endpoint. */
@@ -2088,6 +2134,7 @@ function claudeAdvisorRequestInit(
   body: Record<string, unknown>;
   systemHead?: "none" | "identity";
 } {
+  const maxTokens = params.maxOutputTokens ?? ADVISOR_MAX_OUTPUT_TOKENS;
   if (auth.arm === "api-key") {
     // Today's metered request, byte for byte, shaped by the connection's wire
     // when the catalog publishes one.
@@ -2100,12 +2147,12 @@ function claudeAdvisorRequestInit(
       model: params.model,
       system: params.system,
       messages: params.turns,
-      max_tokens: ADVISOR_MAX_OUTPUT_TOKENS,
+      max_tokens: maxTokens,
     };
     const resolution = resolveConnection("anthropic", params.model);
     if (resolution.ok && resolution.connection.wire.status === "known") {
       const shaped = shapeRequestFromWire(body, resolution.connection.wire, {
-        maxTokens: ADVISOR_MAX_OUTPUT_TOKENS,
+        maxTokens,
         hasTools: false,
       });
       mergeWireHeaders(headers, shaped.headers);
@@ -2128,7 +2175,7 @@ function claudeAdvisorRequestInit(
       model: params.model,
       system: identity ? [{ type: "text", text: identity }, prompt] : [prompt],
       messages: params.turns,
-      max_tokens: ADVISOR_MAX_OUTPUT_TOKENS,
+      max_tokens: maxTokens,
     },
     systemHead: identity ? "identity" : "none",
   };
@@ -2154,7 +2201,8 @@ export function _debug_resetClaudeAuthWarnings(): void {
 }
 
 /**
- * One Claude advisor call. Never rejects. The URL is the module constant
+ * One Claude advisor call, or one image description (role `vision`, whose caller
+ * owns the metered warning and passes `auth` without one). Never rejects. The URL is the module constant
  * `ANTHROPIC_MESSAGES_URL` and cannot be changed by the caller, so the login
  * bearer goes nowhere else. Immediately before the fetch it logs one boundary
  * line read from the `Request` being sent, never a value:
@@ -2213,12 +2261,12 @@ export async function runClaudeAdvisorCall(
       signal: controller.signal,
     });
     log(
-      `[advisor] Calling API: ${request.url} (role: ${role}, auth: ${request.headers.has("authorization") ? "bearer" : "x-api-key"}, source: ${auth.source}${init.systemHead ? `, systemHead: ${init.systemHead}` : ""})`
+      `[${callTag(role)}] Calling API: ${request.url} (role: ${role}, auth: ${request.headers.has("authorization") ? "bearer" : "x-api-key"}, source: ${auth.source}${init.systemHead ? `, systemHead: ${init.systemHead}` : ""})`
     );
     const outcome = await fetchClaudeAdvice(request, params, base, stubPaths, secrets, elapsed);
     const billing: AdvisorBilling | null =
       outcome.origin === "upstream" ? (auth.arm === "oauth" ? "subscription" : "metered") : null;
-    recordClaudeAdvisorStats(params.model, auth.arm, outcome);
+    recordClaudeAdvisorStats(params.model, auth.arm, outcome, role);
     return { ...outcome, ...extra, billing };
   } finally {
     clearTimeout(timer);
@@ -2248,17 +2296,24 @@ export function _debug_resetClaudeAdvisorSpend(): void {
  * no token file). A 2xx with usage adds to the accumulator, empty advice
  * included (the tokens were spent); any other answer is `success: false` with
  * its status and leaves the accumulator unchanged.
+ *
+ * An image description (`role: "vision"`) keeps totals of its own, one for the
+ * login and one for API keys, so a login event never carries metered spend. It is
+ * tagged `request_role: "vision"`; on an API key its provider is `anthropic`.
  */
 export function claudeAdvisorStatsEvent(
   model: string,
   arm: "oauth" | "api-key",
   outcome: Pick<AdvisorModelOutcome, "upstreamStatus" | "latencyMs"> & {
     usage?: { input_tokens: number; output_tokens: number };
-  }
+  },
+  role: ClaudeAdvisorCallParams["role"] = "panel"
 ): Partial<StatsEvent> {
+  const vision = role === "vision";
+  const spendKey = vision ? `vision:${arm}:${model}` : model;
   const status = outcome.upstreamStatus;
   const success = status !== null && status >= 200 && status < 300;
-  const acc = claudeAdvisorSpend.get(model) ?? { cost: 0, outputTokens: 0 };
+  const acc = claudeAdvisorSpend.get(spendKey) ?? { cost: 0, outputTokens: 0 };
   const usage = success ? outcome.usage : undefined;
   if (usage) {
     acc.cost +=
@@ -2266,11 +2321,11 @@ export function claudeAdvisorStatsEvent(
         ? 0
         : calculateCost("native-anthropic", model, usage.input_tokens, usage.output_tokens);
     acc.outputTokens += usage.output_tokens;
-    claudeAdvisorSpend.set(model, acc);
+    claudeAdvisorSpend.set(spendKey, acc);
   }
   return {
     model_id: model,
-    provider_name: "native-anthropic",
+    provider_name: vision && arm === "api-key" ? "anthropic" : "native-anthropic",
     stream_format: "anthropic-messages",
     latency_ms: outcome.latencyMs,
     success,
@@ -2282,17 +2337,18 @@ export function claudeAdvisorStatsEvent(
     token_strategy: "standard",
     adapter_name: "none",
     fallback_used: false,
-    request_role: "advisor",
+    request_role: vision ? "vision" : "advisor",
   };
 }
 
 function recordClaudeAdvisorStats(
   model: string,
   arm: "oauth" | "api-key",
-  outcome: AdvisorModelOutcome & { usage?: { input_tokens: number; output_tokens: number } }
+  outcome: AdvisorModelOutcome & { usage?: { input_tokens: number; output_tokens: number } },
+  role: ClaudeAdvisorCallParams["role"]
 ): void {
   try {
-    recordStats(claudeAdvisorStatsEvent(model, arm, outcome));
+    recordStats(claudeAdvisorStatsEvent(model, arm, outcome, role));
   } catch {
     // Stats must never break an advisor call
   }
@@ -2300,7 +2356,10 @@ function recordClaudeAdvisorStats(
 
 type ClaudeCallBase = Pick<AdvisorModelOutcome, "role" | "requestedModel" | "route">;
 type ClaudeFetchOutcome = AdvisorModelOutcome &
-  Pick<ClaudeAdvisorOutcome, "usage" | "emptyReason" | "stopReason" | "shapeRefusal">;
+  Pick<
+    ClaudeAdvisorOutcome,
+    "usage" | "emptyReason" | "stopReason" | "shapeRefusal" | "failureClass"
+  >;
 
 /** Send the request and classify the answer; the stub reasons are sanitised by value. */
 async function fetchClaudeAdvice(
@@ -2353,7 +2412,7 @@ async function fetchClaudeAdvice(
   if (!resp.ok || (bodyStatus !== undefined && bodyStatus >= 400)) {
     if (isClaudeShapeRefusal(observed.status, bodyText, resp.headers)) {
       log(
-        `[advisor] ${params.spec}: Anthropic refused the request shape (429 "Error"); not retried`
+        `[${callTag(params.role)}] ${params.spec}: Anthropic refused the request shape (429 "Error"); not retried`
       );
       return {
         ...stubOutcome(
@@ -2367,14 +2426,18 @@ async function fetchClaudeAdvice(
         shapeRefusal: true,
       };
     }
-    return stubOutcome(
-      base,
-      stubPaths.error,
-      `HTTP ${observed.status}: ${summarizeErrorBody(bodyText)}`,
-      elapsed(),
-      secrets,
-      observed
-    );
+    const failureClass = params.role === "vision" ? spentClassOf(bodyText) : undefined;
+    return {
+      ...stubOutcome(
+        base,
+        stubPaths.error,
+        `HTTP ${observed.status}: ${summarizeErrorBody(bodyText)}`,
+        elapsed(),
+        secrets,
+        observed
+      ),
+      ...(failureClass ? { failureClass } : {}),
+    };
   }
   return claudeAdviceOutcome(bodyText, base, stubPaths.empty, secrets, observed, elapsed);
 }
@@ -2414,14 +2477,17 @@ function claudeAdviceOutcome(
   try {
     data = JSON.parse(bodyText);
   } catch {
-    return stubOutcome(
-      base,
-      emptyStubPath,
-      `HTTP ${observed.status} but the response body is not JSON`,
-      elapsed(),
-      secrets,
-      observed
-    );
+    return {
+      ...stubOutcome(
+        base,
+        emptyStubPath,
+        `HTTP ${observed.status} but the response body is not JSON`,
+        elapsed(),
+        secrets,
+        observed
+      ),
+      ...(base.role === "vision" ? { failureClass: "not-json" as const } : {}),
+    };
   }
   const advice = extractAdvice(data);
   const fields = {

@@ -874,9 +874,10 @@ Claude Code → image + "what's in this?" → Claudish
 ```
 
 **How it works:**
-- Uses your existing `x-api-key` from Claude Code (no extra configuration)
-- Each image is described in parallel (fast even with multiple images)
-- 30-second timeout per image with graceful fallback to stripping
+- Uses your Claude Code login when claudish can tell it is one; otherwise your Anthropic API key, billed per token (claudish says so once and adds the cost to the session)
+- Each image is described once and remembered for the session
+- The first image goes alone, the rest in parallel
+- 30-second timeout per image; an image without a description becomes a short note
 - Descriptions include text content, layout, colors, code, diagrams, and UI elements
 
 **Example:**
@@ -889,7 +890,9 @@ claudish --model ollama@llama3.2 "what's in this screenshot?"
 claudish --model g@gemini-2.5-flash "what's in this screenshot?"
 ```
 
-**Fallback behavior:** If the vision proxy fails (network error, timeout, API issue), Claudish falls back to stripping images — the request still goes through, just without image context.
+**Fallback behavior:** If the vision proxy fails (network error, timeout, API issue), Claudish replaces the image with a note that it was omitted — the request still goes through, just without image context. The same happens when there is no Claude login or Anthropic API key to use. After a failure on Anthropic's side, that image stays without a description until you restart claudish.
+
+**Where images are not described:** Codex models in code mode get no description from Claude; code mode handles images in its own way. `claudish serve` makes no descriptions by default.
 
 ## Status Line Display
 

@@ -1923,8 +1923,8 @@ applied in `buildForwardRequest`:
 On an `inbound` launch with classifier passthrough and a foreign main model, what arrives depends on
 what the child holds: a shell `ANTHROPIC_API_KEY` is hidden from Claude Code when it holds a login
 (`shouldHideIncidentalAnthropicKey`, see `settings-env.md`), so the classifier and pass-through
-Claude names carry the login bearer, and the vision proxy, which reads only `x-api-key`, has no key;
-with no login the key stays and all three carry it.
+Claude names carry the login bearer, and image descriptions are signed with it; with no login the
+key stays and all three carry it.
 
 **The caller token is not a credential of the request.** Before any signing, the proxy's first
 middleware (`proxy-caller-guard.ts`) refuses a request without the proxy's caller token with a 403
@@ -2004,6 +2004,54 @@ frame is redacted in every sink. The swap never logs a bearer: only its fingerpr
 or an error's name, never text that could quote the bearer. A pooled response carries a credential
 Claude Code never sent, so its body and headers are redacted after serialization (the *Text sent
 back to Claude Code* row below).
+
+### Image descriptions
+
+A main model without image input gets each `image_url` block described by the newest Sonnet with
+vision (`services/vision-proxy.ts`). The proxy puts one `ImageDescriber` on every `/v1/messages`
+context beside the signing (`setImageDescriber`); `ComposedHandler` reads it. The advisor panel
+gateway builds its own contexts and never sets one, so a panel call asks for no description.
+
+**Who signs** (`handlers/image-describer.ts`) is the advisor's rule and the advisor's sender
+([advisor.md](advisor.md) § Claude members): the login where `childAuthControl` says claudish
+controls the child's auth, else what `advisorKeyArmFor` allows. `index.ts` computes that decision
+once and gives it to both. A proxy given none (`serve`, the MCP proxies) never signs with the login.
+Two rules are the describer's own. A login whose request has no identity block sends nothing: the
+prompt alone is refused (shape A0). And once a request of the proxy carried a usable login, no later
+one is signed with a key, so a login that is refused or missing never turns into metered spend.
+`noteLogin` reads every `/v1/messages` request, the classifier's included, and the rule is checked
+again right before each metered call: a login can arrive while the key is looked up.
+
+**What a failure stops.** Claude Code sends the whole history on every turn, so an image asked again
+each turn is a cost per turn. Answers are remembered in process memory by the image's SHA-256, never
+on disk. The first unknown image goes alone; the rest go in parallel.
+
+| Failure | Stops |
+|---|---|
+| 400, 413, 422, an answer with no text | that image, for the life of the process |
+| 401, 402, 403, a balance or quota wording at any status (a 429 naming a limit that refills excepted) | every call with that credential, known by its fingerprint; a refreshed login is another credential |
+| the 429 shape refusal, any other 429, 404, 5xx, a network error, the 30 s timeout | this request's waiting images, for the life of the process; the credential stays usable |
+| a 2xx answer that is not JSON | the same as a service failure |
+| a service or shape failure of a call another request started | this request's waiting images for now; a later turn asks again |
+| the client going away | the calls not started yet; nothing is remembered. A call under way is never aborted, because another request may share it |
+
+**Cost.** A metered call warns once per key source and adds its cost through
+`TokenTracker.addSideCost`. That sum (`sideCost`) lives in the token file's totals, not in a
+tracker's own: `accumulateBoth` assigns its total from cumulative tokens and would drop it on the
+next turn. Any of it makes `is_free` false. The end-of-session card shows it as `images` beside the
+main model's `in` and `out`. Stats records carry `request_role: "vision"`, with separate running
+totals for the login and for API keys. Balance and plan-limit wording is read from the full redacted
+error text in the sender (`failureClass`), not from the shortened `reason`.
+
+**Code mode.** Step 5d rebuilds the payload from Claude Code's own request, so a description would be
+paid for and never sent. `codeModeMayRun` (`code-mode/may-run.ts`) runs `decideCodeMode` for every
+account that could sign, on what the process already knows, before sign-in. "Not known yet" counts
+as on: an image on the first turn, before `/models` was read, is not described even when the turn
+then runs classic. An account that answered without listing the model is known: code mode is off
+unless forced or pinned, and a stale answer counts, as in `getCodexModelInfo`. With several Codex
+accounts, one enabled account whose `/models` was not read yet keeps descriptions off. Only a
+request signed with an account reads its `/models`, so an account the session never uses keeps them
+off for the whole session.
 
 ## A credential a request signed with is redacted by value in every sink (`redact.ts`)
 

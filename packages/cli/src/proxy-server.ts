@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type Context, Hono } from "hono";
 import { isEffortLevel } from "./adapters/base-api-format.js";
 import { credentials } from "./auth/credentials/authority.js";
+import type { ChildAuthControl } from "./child-auth-types.js";
 import {
   type ClassifierConfig,
   NO_CLASSIFIER_MODEL_MESSAGE,
@@ -31,6 +32,7 @@ import type { ComposedHandlerOptions } from "./handlers/composed-handler.js";
 import { FallbackHandler } from "./handlers/fallback-handler.js";
 import type { FallbackCandidate } from "./handlers/fallback-handler.js";
 import { ROUTED_HANDLER_KEY_PREFIX, createHandlerSet } from "./handlers/handler-set.js";
+import { createImageDescribers } from "./handlers/image-describer.js";
 import { loadAdvisorSwapConfig } from "./handlers/native-handler-advisor.js";
 import { NativeHandler } from "./handlers/native-handler.js";
 import { wrapAnthropicError } from "./handlers/shared/anthropic-error.js";
@@ -116,6 +118,7 @@ import { createProxyCallerGuard } from "./proxy-caller-guard.js";
 import { closeAllEpisodes } from "./recovery/coordinator.js";
 import { acquireSigningLease, redactExactValues, redactForClient } from "./redact.js";
 import { warmPricingCache } from "./services/pricing-cache.js";
+import { setImageDescriber } from "./services/vision-proxy.js";
 import { resolveTokenFilePath } from "./session/token-file.js";
 import { resolveUpstreamUrl } from "./test-upstream.js";
 import type { ProxyServer } from "./types.js";
@@ -289,6 +292,12 @@ export interface ProxyServerOptions {
    * an `inbound` request. Default true.
    */
   advisorKeyLookup?: boolean;
+  /**
+   * This launch's `childAuthControl(config, env)`: whether the bearer Claude Code
+   * sends is provably its own login, and so may sign an image description. Absent
+   * ⇒ the login never signs one.
+   */
+  childAuth?: ChildAuthControl;
   /**
    * Run hooks on this proxy's `/v1/messages` traffic. Default true. `--probe`
    * passes false: hooks never see probe traffic. Monitor mode and the
@@ -488,6 +497,12 @@ export async function createProxyServer(
       contextWindow: mainModel ? claudeApiContextWindow(mainModel) : 0,
     });
   }
+
+  // Who describes a request's images when its model cannot see them.
+  const imageDescribers = createImageDescribers({
+    ...(options.childAuth ? { childAuth: options.childAuth } : {}),
+    keyLookup: options.advisorKeyLookup !== false,
+  });
 
   // Define handlers for different roles. Who signs each native request is set
   // on its context (`setNativeSigning`); the handler holds no key.
@@ -1495,6 +1510,7 @@ export async function createProxyServer(
       const raw = await c.req.text();
       const body = JSON.parse(raw);
       recordInboundBody(c, raw, body);
+      imageDescribers.noteLogin(c);
       // Request-metadata trace (debug log only — the [RequestMeta] prefix is
       // NOT structural-log-worthy, so it never reaches the always-on redacted
       // log). Captures the three fields claudish otherwise never reads, to
@@ -1557,6 +1573,7 @@ export async function createProxyServer(
       );
       const signing = resolved.signing ?? defaultRequestSigning(body.model);
       setNativeSigning(c, signing);
+      setImageDescriber(c, imageDescribers.describerFor(c, body.system, signing));
       if (options.nativeAccountPool) setNativePoolScope(c, options.nativeAccountPool);
       const handler = withAdvisor(withRequestHooks(resolvedHandler), signing, advisorPresence);
       if (resolved.nativeModel) body.model = resolved.nativeModel;

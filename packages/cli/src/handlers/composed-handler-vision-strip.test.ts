@@ -14,7 +14,9 @@ import type { DiskCacheV3, SlimModelEntry } from "../providers/all-models-cache.
 import { _resetCatalogClient, _setCatalogEntriesForTest } from "../providers/catalog-client.js";
 import type { ResolvedConnection } from "../providers/connection-resolver.js";
 import type { ProviderTransport } from "../providers/transport/types.js";
+import { _debug_resetImageMemory, setImageDescriber } from "../services/vision-proxy.js";
 import { ComposedHandler } from "./composed-handler.js";
+import { createImageDescribers } from "./image-describer.js";
 
 function crc32(bytes: Uint8Array): number {
   let crc = ~0;
@@ -185,7 +187,7 @@ async function captureRequest(
     expect(lookupModelAcceptsImages(modelId, cachePath)).toBe(acceptsImages);
     _setCatalogEntriesForTest(sonnet ? [sonnet] : null);
 
-    // A valid PNG always reaches fetch in describeImages. Fail that call locally;
+    // With a describer and a catalog a valid PNG reaches fetch in describeImages. Fail that call locally;
     // never delegate any URL to the original fetch.
     globalThis.fetch = Object.assign(
       async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -212,9 +214,18 @@ async function captureRequest(
       catalogCachePath: cachePath,
       connection,
     });
+    const { describerFor } = createImageDescribers({
+      keyLookup: true,
+      anthropicKey: async () => "sk-ant-api03-fake-vision-strip",
+      warn: () => {},
+    });
     const app = new Hono();
-    app.post("/", (context) =>
-      handler!.handle(context, {
+    app.post("/", (context) => {
+      setImageDescriber(
+        context,
+        describerFor(context, undefined, { kind: "inbound", fallbackKey: async () => undefined })
+      );
+      return handler!.handle(context, {
         model: "test-request-model",
         max_tokens: 64,
         stream: false,
@@ -230,8 +241,8 @@ async function captureRequest(
           },
         ],
         messages: structuredClone(messages),
-      })
-    );
+      });
+    });
     const response = await app.request("/", { method: "POST" });
     await response.text();
     expect(upstreamBodies, "The real ComposedHandler must reach the upstream fetch").toHaveLength(
@@ -240,6 +251,7 @@ async function captureRequest(
     return { body: upstreamBodies[0]!, visionCalls };
   } finally {
     globalThis.fetch = originalFetch;
+    _debug_resetImageMemory();
     _resetCatalogClient();
     try {
       await handler?.shutdown();
@@ -290,7 +302,7 @@ function partsOfType(value: unknown, type: string): CapturedPart[] {
 interface VisionCapture {
   /** The model of every request `describeImages` sent, in order. */
   models: string[];
-  descriptions: string[] | null;
+  descriptions: (string | null)[];
   /** The child's debug log. */
   log: string;
 }
@@ -305,6 +317,7 @@ async function captureVision(entries: SlimModelEntry[] | null): Promise<VisionCa
   const script = `
     const { writeAllModelsCache } = ${importOf("../providers/all-models-cache.ts")};
     const { describeImages } = ${importOf("../services/vision-proxy.ts")};
+    const { createImageDescribers } = ${importOf("./image-describer.ts")};
     const logger = ${importOf("../logger.ts")};
     const entries = JSON.parse(process.env.CATALOG_ENTRIES);
     if (entries) writeAllModelsCache({
@@ -316,17 +329,23 @@ async function captureVision(entries: SlimModelEntry[] | null): Promise<VisionCa
       plans: []
     }, process.env.CATALOG_CACHE_PATH);
     const models = [];
-    globalThis.fetch = async (_input, init) => {
-      models.push(JSON.parse(String(init?.body)).model);
+    globalThis.fetch = async (input, init) => {
+      models.push((await new Request(input, init).json()).model);
       return new Response(JSON.stringify({ content: [{ type: "text", text: "description" }] }), {
         headers: { "content-type": "application/json" }
       });
     };
     logger.initLogger(true, "debug", true);
+    const { describerFor } = createImageDescribers({
+      keyLookup: true,
+      anthropicKey: async () => "sk-ant-api03-fake-vision-model",
+      warn: () => {}
+    });
+    const describer = describerFor({ req: { header: () => undefined } }, undefined, { kind: "inbound" });
     const descriptions = await describeImages([{
       type: "image_url",
       image_url: { url: "data:image/png;base64," + process.env.PNG }
-    }], {});
+    }], describer);
     console.log(JSON.stringify({ models, descriptions, logPath: logger.getLogFilePath() }));
     process.exit(0);
   `;
@@ -357,7 +376,7 @@ async function captureVision(entries: SlimModelEntry[] | null): Promise<VisionCa
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const { models, descriptions, logPath } = JSON.parse(stdout) as {
       models: string[];
-      descriptions: string[] | null;
+      descriptions: (string | null)[];
       logPath: string;
     };
     return { models, descriptions, log: readFileSync(logPath, "utf8") };
@@ -427,7 +446,7 @@ describe("vision proxy model", () => {
     const { models, descriptions, log } = await captureVision(entries);
 
     expect(models).toEqual([]);
-    expect(descriptions).toBeNull();
+    expect(descriptions).toEqual([null]);
     expect(log).toContain("[VisionProxy] No Sonnet with vision in the cloud models catalog");
   });
 });
@@ -476,11 +495,12 @@ describe("ComposedHandler non-vision image omission", () => {
     );
   });
 
+  // The same image twice is one description call.
   test("(c) chat-completions: two top-level images retain two omission placeholders", async () => {
     const { body, visionCalls } = await captureRequest("chat-completions", [
       { role: "user", content: [image(), image()] },
     ]);
-    expect(visionCalls).toBe(2);
+    expect(visionCalls).toBe(1);
     expectNoEmptyContent(body);
     const user = body.messages.find((message) => message.role === "user")!;
     expect(
