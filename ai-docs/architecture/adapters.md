@@ -1141,7 +1141,7 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 | Devin (`devin-connect.ts`) | the stream names no limit, so the last call is judged alone: left open when its arguments do not parse, with `tool_use` when an earlier call is complete, else `max_tokens` |
 | Gemini (`gemini-sse.ts`) | nothing to do: `functionCall.args` arrives as one object |
 
-**How a broken Responses turn ends** (`endBroken` in `responses-turn.ts`, by the shared `broken-ending.ts`). Broken means: an error event, a dropped socket, or a body that ends with no terminal event (`response.completed`, `.done`, `.incomplete`, `.failed`, `error`, or `[DONE]`, which custom endpoints may send alone). A socket that drops AFTER a terminal event is a finished turn.
+**How a broken Responses turn ends** (`endBroken` in `responses-turn.ts`, by the shared `broken-ending.ts`). Broken means: an error event, a dropped socket, or a body that ends with no terminal event (`response.completed`, `.done`, `.incomplete`, `.failed`, `error`, or `[DONE]`, which custom endpoints may send alone). A socket that drops AFTER a terminal event is a finished turn. The terminal event is read after the raw `providerChunk` hooks, like every other field: a hook that removes one leaves a broken turn, and a hook that makes one finishes it.
 
 | what Claude Code holds | ending |
 |---|---|

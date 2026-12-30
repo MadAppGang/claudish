@@ -449,7 +449,6 @@ class ResponsesLeg {
     try {
       const event = JSON.parse(data);
       if (guard?.armed && isOutputBearingEvent(event?.type)) guard.disarm();
-      if (TERMINAL_EVENTS.has(event?.type)) this.sawTerminal = true;
       return await this.dispatch(event);
     } catch (parseError) {
       log(`[ResponsesSSE] Parse error: ${parseError}`);
@@ -508,6 +507,7 @@ class ResponsesLeg {
     // committed object, and every read below is of it. The Responses API has
     // no `delta` object of its own, so the event stands in for both.
     const event = this.ctx.raw ? this.ctx.raw.chunk(parsed, (e: ResponsesEvent) => e) : parsed;
+    if (TERMINAL_EVENTS.has(event?.type)) this.sawTerminal = true;
     if (getLogLevel() === "debug" && event.type) {
       log(`[ResponsesSSE] Event: ${event.type}`);
     }
