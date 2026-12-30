@@ -157,6 +157,29 @@ rerouted to the newest Sonnet in the cloud models catalog, on `api.anthropic.com
 - Only the classifier request is rerouted; every other request follows your normal role
   mapping.
 
+### Server-side classifier review (Claude Code 2.1.278+)
+
+Newer Claude Code versions do not send a separate classifier request by default. They ask
+the API to review the action inside the main-loop request instead: a `safeguards` field goes
+out, and `safeguard_results` come back. With passthrough on, that request goes to your
+foreign provider, which returns no verdict. Under `-p`, Claude Code then refuses every
+checked action ("auto mode could not check some actions Claude tried").
+
+So with classifier passthrough on, claudish launches Claude Code with
+[`CLAUDE_CODE_AUTO_MODE_SERVER=0`](https://code.claude.com/docs/en/permission-modes#server-side-classifier-review).
+Claude Code then sends its own classifier request again, and passthrough reroutes it. A value
+you have already exported is left as it is. `--monitor` sessions are not changed, because
+their main loop already reaches Anthropic.
+
+> **Version limit:** this was measured working on Claude Code 2.1.278 through 2.1.322, and
+> on 2.1.354 (`-p` and interactive). On 2.1.326 through 2.1.332 it was seen not to work:
+> those sessions had no local classifier, so `CLAUDE_CODE_AUTO_MODE_SERVER=0` did not bring
+> the separate classifier request back. Auto mode instead reported "Claude Code no longer
+> has a check of its own to use instead" and asked for approval, or refused under `-p`.
+> Whether a session has a local classifier may depend on the account and not only on the
+> version, so classifier passthrough can still fail on a current Claude Code. Other
+> versions are untested.
+
 > **Consent model:** Claude Code's classifier treats a command you *explicitly name* in your
 > prompt (e.g. literally asking it to run `curl … | bash`) as informed consent and allows it.
 > Visible blocks are for dangerous actions the agent formulates on its own, or for
