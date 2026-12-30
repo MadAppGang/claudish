@@ -540,6 +540,16 @@ export function classifyHttpError(status: number, body: string, latencyMs: numbe
       errorMessage: extractErrorMessage(body) || "Cannot reach provider",
     };
   }
+  // claudish's own request deadline: the provider was reached and sent no answer. An
+  // upstream's own 504 has another type and stays a server error.
+  if (status === 504 && extractErrorType(body) === "timeout_error") {
+    return {
+      state: "timeout",
+      latencyMs,
+      httpStatus: status,
+      errorMessage: extractErrorMessage(body) || "The provider sent no answer",
+    };
+  }
   // A remapped terminal error carries the real upstream code — classify (and
   // display) by THAT, not the proxy's 400 wrapper.
   const upstream = status === 400 ? extractUpstreamStatus(body) : undefined;

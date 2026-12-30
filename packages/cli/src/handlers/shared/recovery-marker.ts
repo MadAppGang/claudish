@@ -226,3 +226,32 @@ export function isStreamFailureResponse(
 ): boolean {
   return hasStreamFailureMarker(response?.headers);
 }
+
+/**
+ * The marker for "the host was reached, and sent no answer before claudish's own
+ * request deadline".
+ *
+ * It rides beside the connection-fault marker, whose rule it needs: the time the
+ * client allows is already used, so the routing chain must not advance, and the next
+ * hop could be a metered one. It adds that `FallbackHandler` returns the answer
+ * VERBATIM: folded behind an earlier 503, it would become a 503 Claude Code re-sends.
+ */
+export const REQUEST_DEADLINE_HEADER = "x-claudish-request-deadline";
+
+/** The headers of that answer. `x-should-retry: false` makes the 504 final for Claude Code. */
+export function requestDeadlineHeaders(): Record<string, string> {
+  return {
+    ...connectionFaultHeaders(),
+    [REQUEST_DEADLINE_HEADER]: RECOVERY_MARKER_VALUE,
+    "x-should-retry": "false",
+  };
+}
+
+/** Does this header bag carry the request-deadline marker? */
+export function hasRequestDeadlineMarker(headers: Headers | undefined | null): boolean {
+  try {
+    return headers?.get(REQUEST_DEADLINE_HEADER) === RECOVERY_MARKER_VALUE;
+  } catch {
+    return false;
+  }
+}

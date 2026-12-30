@@ -79,6 +79,14 @@ if (process.env.CLAUDISH_W2_TEST_CHILD !== import.meta.path) {
       reason: "stream-failure",
     },
     {
+      name: "request deadline",
+      status: 504,
+      headers: { "x-claudish-connection-error": "1", "x-claudish-request-deadline": "1" },
+      provider: "kimi-coding",
+      action: "stop",
+      reason: "request-deadline",
+    },
+    {
       name: "recovery hold",
       status: 503,
       headers: { "x-claudish-recovery": "1" },

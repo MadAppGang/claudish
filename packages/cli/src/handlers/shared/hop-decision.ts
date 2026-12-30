@@ -7,8 +7,8 @@
  * second copy of the rule is how preflight once reported "drop or replace" for a model
  * whose later hop served (model-failures-2026-10-21.md, D6).
  *
- * The order is the runtime's, and it is the whole point. claudish's own recovery hold
- * and stream-failure marker stop the chain before anything else; a credential verdict
+ * The order is the runtime's, and it is the whole point. claudish's own recovery hold,
+ * stream-failure and request-deadline markers stop the chain before anything else; a credential verdict
  * holds unless it is a terminal one (a rejected key, on any hop); a rejected credential
  * answered without the verdict advances; then `isRetryableError`, whose FIRST statement
  * refuses claudish's connection verdict, so a network fault never walks a subscription
@@ -22,6 +22,7 @@ import { authVerdict, isCredentialRejection } from "./auth-failure.js";
 import { hasQuotaExhaustionWording } from "./quota-exhaustion.js";
 import {
   hasRecoveryMarker,
+  hasRequestDeadlineMarker,
   hasStreamFailureMarker,
   isClaudishConnectionVerdict,
 } from "./recovery-marker.js";
@@ -43,6 +44,8 @@ export type HopFailureReason =
   | "recovery-hold"
   /** A stream that failed after a 200 (`x-claudish-stream-failure`): stop, verbatim. */
   | "stream-failure"
+  /** No answer before the request deadline (`x-claudish-request-deadline`): stop, verbatim. */
+  | "request-deadline"
   /** A transient credential verdict, or one on a connection fault: stop, verbatim. */
   | "credential-hold"
   /** A terminal credential verdict, or a credential rejection in the body, on any hop: advance. */
@@ -80,6 +83,7 @@ export function decideHopFailure(input: HopFailureInput): HopFailureDecision {
 
   if (hasRecoveryMarker(headers)) return { action: "stop", reason: "recovery-hold" };
   if (hasStreamFailureMarker(headers)) return { action: "stop", reason: "stream-failure" };
+  if (hasRequestDeadlineMarker(headers)) return { action: "stop", reason: "request-deadline" };
 
   const connectionFault = isClaudishConnectionVerdict(headers);
   const verdict = authVerdict(headers);

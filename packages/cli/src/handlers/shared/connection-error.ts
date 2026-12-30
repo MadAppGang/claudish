@@ -128,6 +128,36 @@ export function markOwnTimeout<T>(error: T): T {
   return error;
 }
 
+/** The own-property holding how long a call waited when the request deadline ended it. */
+const REQUEST_DEADLINE_MS = "claudishRequestDeadlineMs";
+
+/**
+ * Tag the abort of the request deadline (`deadlineClamp`) with the time it waited.
+ *
+ * It is an own timeout like the others, so it classifies the same way and never
+ * advances a routing chain. The extra fact lets the answer say "no answer within N
+ * seconds" where the host was reached, instead of blaming the network.
+ */
+export function markRequestDeadline<T extends object>(error: T, waitedMs: number): T {
+  try {
+    Object.defineProperty(error, REQUEST_DEADLINE_MS, { value: waitedMs, enumerable: false });
+  } catch {
+    /* frozen: reported as an ordinary own timeout */
+  }
+  return markOwnTimeout(error);
+}
+
+/** How long the call waited, when the request deadline ended it; undefined for any other error. */
+export function requestDeadlineWaitedMs(error: unknown): number | undefined {
+  let e = error as (Record<string, unknown> & { cause?: unknown }) | null | undefined;
+  for (let depth = 0; e && typeof e === "object" && depth < 8; depth++) {
+    const waited = e[REQUEST_DEADLINE_MS];
+    if (typeof waited === "number") return waited;
+    e = e.cause as typeof e;
+  }
+  return undefined;
+}
+
 /** Was this error raised by one of OUR timeouts? See `markOwnTimeout`. */
 function isOwnTimeout(error: unknown): boolean {
   return Boolean((error as Record<string, unknown> | null | undefined)?.[OWN_TIMEOUT_FLAG]);
@@ -223,6 +253,66 @@ export function buildConnectionErrorMessage(
       return `Cannot reach ${host} for ${displayName}. This is a network problem on your machine — check your internet connection, VPN, or DNS resolver (e.g. Tailscale MagicDNS) — not ${displayName}.`;
     case "unreachable":
       return `Cannot reach ${displayName} at ${endpoint}. Check your network connection.`;
+  }
+}
+
+/**
+ * The message for a provider that was reached and sent no answer before the request
+ * deadline.
+ *
+ * The deadline follows `API_TIMEOUT_MS` only up to a ceiling, so raising it is
+ * advised only while it can help. The wording stays clear of the quota phrases a
+ * routing chain reads (see `buildRecoveryHoldMessage`).
+ */
+export function buildNoAnswerMessage(
+  displayName: string,
+  waitedMs: number,
+  deadline: { limitMs: number; maxMs: number; apiTimeoutMs?: string }
+): string {
+  const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
+  const waited = `${displayName} sent no answer within ${seconds(waitedMs)}.`;
+  const longest = seconds(deadline.maxMs);
+  if (deadline.limitMs >= deadline.maxMs) {
+    return `${waited} claudish waits at most ${longest} for one request; API_TIMEOUT_MS can only shorten that.`;
+  }
+  return (
+    `${waited} claudish waits at most ${seconds(deadline.limitMs)} for one request with ` +
+    `API_TIMEOUT_MS=${deadline.apiTimeoutMs ?? "unset"}. Raise API_TIMEOUT_MS to wait longer, up to ${longest}.`
+  );
+}
+
+/**
+ * Does the endpoint's host accept a TCP connection right now?
+ *
+ * One connect, closed at once, nothing sent. A request that hit the deadline does not
+ * say whether it was still connecting or already waiting for the answer; this does.
+ */
+export async function hostAcceptsConnection(endpoint: string, timeoutMs = 2_000): Promise<boolean> {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  const connected = Bun.connect({
+    hostname: url.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(url.port) || (url.protocol === "http:" ? 80 : 443),
+    socket: { data() {}, error() {} },
+  }).then(
+    (socket) => {
+      socket.end();
+      return true;
+    },
+    () => false
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  try {
+    return await Promise.race([connected, gaveUp]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

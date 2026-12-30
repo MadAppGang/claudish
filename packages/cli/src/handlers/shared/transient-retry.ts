@@ -34,6 +34,7 @@ import {
   buildConnectionErrorMessage,
   classifyConnectionError,
   markOwnTimeout,
+  markRequestDeadline,
 } from "./connection-error.js";
 
 export { EPISODE_GRACE_MS } from "../../recovery/coordinator.js";
@@ -237,10 +238,13 @@ export function deadlineClamp(deadlineAt: number): DeadlineClamp {
   if (!(remaining > 0)) return { disarm: () => {} };
   const ac = new AbortController();
   const timer = clock.setTimeout(
-    // `markOwnTimeout` is what lets this be classified at all — the discriminator
-    // is the signal's ORIGIN, never the name, so a transport's own inference
-    // ceiling keeps its pre-recovery route out.
-    () => ac.abort(markOwnTimeout(new DOMException("request deadline", "TimeoutError"))),
+    // The mark is what lets this be classified at all: the discriminator is the
+    // signal's ORIGIN, never the name, so a transport's own inference ceiling keeps
+    // its pre-recovery route out. It also carries the wait, for the answer to name.
+    () =>
+      ac.abort(
+        markRequestDeadline(new DOMException("request deadline", "TimeoutError"), remaining)
+      ),
     remaining
   );
   return {

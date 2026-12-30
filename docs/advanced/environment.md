@@ -163,6 +163,8 @@ Claude Code aborts its own request at `API_TIMEOUT_MS` (360 000 ms by default), 
 
 The deadline is the ceiling on the **whole** attempt, including the first one: a connect that never completes is abandoned when the budget runs out rather than waiting out the operating system's own connect timeout (75 s on macOS), which on a shortened `API_TIMEOUT_MS` would answer you after the client had already given up.
 
+A provider that accepts the request and sends nothing until the deadline is reported as "sent no answer within N s", not as a network problem. Raising `API_TIMEOUT_MS` lengthens that wait only up to 270 s.
+
 **Where the `[Recovery]` lines go.** A recovery episode reports itself on **stderr** — opened, each attempt, each wait and how it ended — with no `--debug` anywhere, because a request can be held for minutes and a hold nobody can see is worse than a fast failure. In an interactive session they are routed to the session log instead of the terminal, so they cannot corrupt Claude Code's display; `~/.claudish/logs/` keeps them either way.
 
 ### `CLAUDISH_RECOVERY_UI`

@@ -126,7 +126,11 @@ import {
   noteTargetReachable,
   uiLeaseValid,
 } from "../recovery/coordinator.js";
-import { resolveRecoveryEnabled, resolveTier1DeadlineMs } from "../recovery/settings.js";
+import {
+  DEFAULT_TIER1_DEADLINE_MS,
+  resolveRecoveryEnabled,
+  resolveTier1DeadlineMs,
+} from "../recovery/settings.js";
 import { redactForClient } from "../redact.js";
 import {
   type OpenAIImageBlock,
@@ -175,8 +179,11 @@ import { sseResponseToJson } from "./shared/collect-sse-message.js";
 import type { ConnectionErrorKind } from "./shared/connection-error.js";
 import {
   buildConnectionErrorMessage,
+  buildNoAnswerMessage,
   buildRecoveryHoldMessage,
   classifyConnectionError,
+  hostAcceptsConnection,
+  requestDeadlineWaitedMs,
 } from "./shared/connection-error.js";
 import { sniffDevinStreamHead } from "./shared/devin-stream-head-sniffer.js";
 import {
@@ -190,7 +197,11 @@ import { aliasToolsForProvider } from "./shared/format/tool-name-alias.js";
 import { toolReferencesAsText } from "./shared/format/tool-reference-text.js";
 import { hasActionableLink, hasModelUnsupportedWording } from "./shared/model-unsupported.js";
 import { hasPlanLimitWording, isQuotaExhaustionError } from "./shared/quota-exhaustion.js";
-import { connectionFaultHeaders, recoveryHoldHeaders } from "./shared/recovery-marker.js";
+import {
+  connectionFaultHeaders,
+  recoveryHoldHeaders,
+  requestDeadlineHeaders,
+} from "./shared/recovery-marker.js";
 import {
   CREDENTIAL_DECIDED_PROVIDERS,
   type RequestBilling,
@@ -457,6 +468,9 @@ export interface ComposedHandlerOptions {
    */
   requestRole?: "advisor";
 }
+
+/** Longer than any operating system waits for a TCP connect (about 130 s on Linux). */
+const LONGEST_CONNECT_MS = 135_000;
 
 /** Target models whose ignored Claude Code `/fast` was already reported on stderr. */
 const fastIgnoredNoticed = new Set<string>();
@@ -896,6 +910,10 @@ export class ComposedHandler implements ModelHandler {
    * chain, Claude Code renders it inline instead of behind "API error ·
    * Retrying", and `probe-live`'s classifier keys off the TYPE (status-agnostic)
    * to report "network error".
+   *
+   * One case is not a network fault: the host was reached and sent nothing before the
+   * request deadline (`noAnswerAfterMs`, from `noAnswerWaitMs`). It answers 504
+   * `timeout_error` naming the wait, final for Claude Code, and holds the chain too.
    */
   private respondConnectionError(
     c: Context,
@@ -920,13 +938,22 @@ export class ComposedHandler implements ModelHandler {
       authType?: "api-key" | "oauth" | "none";
       /** Where the failure happened, for the debug log only. */
       site?: string;
+      /** Set when the host was reached and stayed silent this long, up to the deadline. */
+      noAnswerAfterMs?: number;
     }
   ): Response {
-    const msg = buildConnectionErrorMessage(
-      conn.kind,
-      this.provider.displayName,
-      this.shownEndpoint(endpoint)
-    );
+    const msg =
+      ctx.noAnswerAfterMs === undefined
+        ? buildConnectionErrorMessage(
+            conn.kind,
+            this.provider.displayName,
+            this.shownEndpoint(endpoint)
+          )
+        : buildNoAnswerMessage(this.provider.displayName, ctx.noAnswerAfterMs, {
+            limitMs: resolveTier1DeadlineMs(),
+            maxMs: DEFAULT_TIER1_DEADLINE_MS,
+            apiTimeoutMs: process.env.API_TIMEOUT_MS,
+          });
     log(
       `[${this.provider.displayName}] ${msg} (code=${conn.code}${ctx.site ? `, site=${ctx.site}` : ""})`
     );
@@ -985,11 +1012,29 @@ export class ComposedHandler implements ModelHandler {
     // its status-agnostic quota-wording match, and a host whose NAME contained
     // "quota" advanced the chain onto a metered provider mid-outage. See
     // `recovery-marker.ts`.
+    if (ctx.noAnswerAfterMs !== undefined) {
+      return c.json(wrapAnthropicError(504, msg, "timeout_error"), 504, requestDeadlineHeaders());
+    }
     return c.json(
       wrapAnthropicError(400, msg, "connection_error"),
       400 as any,
       connectionFaultHeaders()
     );
+  }
+
+  /**
+   * How long the provider stayed silent, when the request deadline ended the call and
+   * the host was reached; undefined for every other failure.
+   *
+   * A wait longer than any operating system's connect timeout (75 s on macOS, about
+   * 130 s on Linux) had connected, or the connect itself would have failed first. A
+   * shorter one may still have been connecting, so one TCP connect decides.
+   */
+  private async noAnswerWaitMs(error: unknown, endpoint: string): Promise<number | undefined> {
+    const waitedMs = requestDeadlineWaitedMs(error);
+    if (waitedMs === undefined) return undefined;
+    if (waitedMs >= LONGEST_CONNECT_MS) return waitedMs;
+    return (await hostAcceptsConnection(endpoint)) ? waitedMs : undefined;
   }
 
   /**
@@ -1229,6 +1274,16 @@ export class ComposedHandler implements ModelHandler {
       recovery: RecoveryTally;
     }
   ): Promise<{ kind: "value"; value: T } | { kind: "respond"; response: Response }> {
+    const noAnswerAfterMs = await this.noAnswerWaitMs(first, endpoint);
+    if (noAnswerAfterMs !== undefined) {
+      return {
+        kind: "respond",
+        response: this.respondConnectionError(c, first, conn, endpoint, {
+          ...ctx,
+          noAnswerAfterMs,
+        }),
+      };
+    }
     const skip = this.shouldSkipTier1(c, ctx.deadlineAt);
     if (skip) {
       log(
@@ -3849,6 +3904,7 @@ export class ComposedHandler implements ModelHandler {
             fallbackMeta,
             recovery: recoveryTally,
             site: "response-dispatch",
+            noAnswerAfterMs: await this.noAnswerWaitMs(err, activeEndpoint),
           });
         if (isAccountsError(err)) {
           const answered = this.answerAuthFailure(c, err, "rethrow");

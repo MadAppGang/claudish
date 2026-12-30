@@ -161,6 +161,12 @@ export class FallbackHandler implements ModelHandler {
           case "stream-failure":
             return response;
 
+          // THE REQUEST DEADLINE ended this hop: no time is left for another one, and
+          // folded into `formatCombinedError` behind an earlier 503 the answer would
+          // turn into a 503 that Claude Code sends again.
+          case "request-deadline":
+            return response;
+
           // A CREDENTIAL VERDICT leaves this handler untouched too, for the
           // recovery hold's second reason: folded into `formatCombinedError`, a
           // transient 503 behind an earlier candidate's 404 became a terminal 400,

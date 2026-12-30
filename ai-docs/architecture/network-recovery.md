@@ -72,9 +72,10 @@ and by `deadlineAt` specifically, **not** by `PER_ATTEMPT_CONNECT_CAP_MS`:
   event reclassified as "the host is unreachable". At the default settings the ceiling is 270 s,
   and it shortens only as the user's own knob does. A provider that streams while the model thinks
   never approaches it. One that stays silent for the whole think does: Antigravity without
-  `includeThoughts` sent no byte for 270 s on a long review, and the request was answered as an
-  unreachable host (`providers/antigravity.md` § `includeThoughts`). The repair for such a provider
-  is to make it stream its thoughts, never to raise this ceiling;
+  `includeThoughts` sent no byte for 270 s on a long review (`providers/antigravity.md`
+  § `includeThoughts`). Such a request is answered as a silent provider, not as an unreachable
+  host (next section). The repair for such a provider is to make it stream its thoughts, never to
+  raise this ceiling;
 - firing AT the deadline is what makes it safe: there is by construction no budget left when the
   abort is classified, so `shouldSkipTier1`'s `no-budget` gate fires and the request answers. **This
   ceiling can never cause a re-issue.** An earlier firing time would not have that property.
@@ -82,6 +83,27 @@ and by `deadlineAt` specifically, **not** by `PER_ATTEMPT_CONNECT_CAP_MS`:
 Bun's 255 s stops binding because `c.env.timeout(c.req.raw, 0)` **works** — measured, a request
 given `0` survived **6×** its `idleTimeout` where the un-disarmed control died at 1.6×. That call is
 made inside the `catch`, never on a healthy request.
+
+### Silent is not unreachable: the 504
+
+The ceiling fires for two different faults: the connect never completed, or the host took the
+request and sent nothing. They get different answers:
+
+- `deadlineClamp` marks its abort with the time waited (`markRequestDeadline`). The error still
+  classifies as a connection fault, so every other reader, the Responses leg issuer included, is
+  unchanged. `markOwnTimeout`'s other users (the ladder's attempt cap, health probes) carry no wait.
+- `noAnswerWaitMs` (`composed-handler.ts`) then asks whether the host was reached. A wait of 135 s
+  or more is longer than any operating system's connect timeout, so it had connected. A shorter one
+  is settled by one TCP connect, closed at once, at most 2 s (`hostAcceptsConnection`). That connect
+  goes direct even when `HTTPS_PROXY` is set; if it fails there, the network wording is kept.
+- Reached: **504 `timeout_error`** with `x-should-retry: false`, `x-claudish-connection-error: 1`
+  and `x-claudish-request-deadline: 1`. Claude Code sends the request once and shows the message.
+  Not reached: the 400 `connection_error`.
+- The routing chain stops (`decideHopFailure`, reason `request-deadline`) and returns the answer
+  verbatim, also behind an earlier failed hop. Folded into the combined error behind a 503 it would
+  become a 503, which Claude Code sends again.
+- The message advises raising `API_TIMEOUT_MS` only while that helps. The deadline is
+  `min(API_TIMEOUT_MS, 300 s) − 30 s`, so at the default it is already at its 270 s maximum.
 
 ### Claude Code's retry budget is a COUNT, not a duration
 
@@ -239,6 +261,7 @@ is the only honest discriminator, and it reads the address, not the error.
 | recovered inside tier 1 | the upstream's own | — | the caller carries on as if the first attempt had worked |
 | exhausted, **a lease is valid** | **503** `overloaded_error` | `x-should-retry: true`, `x-claudish-recovery: 1` | the reason is legible on the banner, so the retry may be handed back |
 | exhausted, **no lease** | **400** `connection_error` inside claudish, **424** to Claude Code | `x-claudish-connection-error: 1` | nothing can display the reason, so it must ride an answer Claude Code shows after one request; `client-status.ts` gives it the 424 at the outer edge (`adapters.md`) |
+| the request deadline ended a call whose host was reached | **504** `timeout_error` | `x-should-retry: false`, `x-claudish-connection-error: 1`, `x-claudish-request-deadline: 1` | the network works and the client's time is used; sending the request again would wait as long again |
 | client disconnected (Esc in Claude Code) | 499 (unread) | — | the socket is already gone |
 | unclassifiable throw on any attempt | rethrown unchanged | — | recovery must not widen what "transient" means |
 
@@ -703,7 +726,7 @@ here rather than quietly corrected, because both halves were read as true by rev
    | refused port: status / body | **400**, 174 bytes, identical text | **400**, 174 bytes |
    | refused port: elapsed | 12 ms | 7 ms |
    | refused port: headers | **+ `x-claudish-connection-error: 1`** | — |
-   | hung upstream, `API_TIMEOUT_MS=45000` | **400 at 15.0 s** (the derived floor) | **no answer; the client gave up at 60.0 s** |
+   | hung upstream, `API_TIMEOUT_MS=45000` | **504 at 15.0 s** (the derived floor; 400 when this was measured) | **no answer; the client gave up at 60.0 s** |
 
    The extra header stays on purpose: `isRetryableError` reads it *above* the quota-wording match,
    and that hazard — a connection error whose message happens to contain "quota" advancing the
