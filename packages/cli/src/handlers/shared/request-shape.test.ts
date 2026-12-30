@@ -8,6 +8,7 @@ import {
 } from "./anthropic-error.js";
 import {
   CONTEXT_OVERFLOW_PHRASE,
+  isBelowMinimumError,
   isContextOverflowError,
   isRequestShapeError,
 } from "./request-shape.js";
@@ -110,6 +111,59 @@ describe("context-overflow classification (item 8)", () => {
   test("N: a 413 overflow now gets the size hint instead of 'Unexpected HTTP 413'", () => {
     expect(getRecoveryHint(413, payloadTooLarge, "OpenAI")).toContain("Input too large");
     expect(getRecoveryHint(413, bigFile413, "OpenAI")).toBe("Unexpected HTTP 413 from OpenAI.");
+  });
+});
+
+const belowMinimum = `{"error":{"message":"Invalid 'max_output_tokens': integer below minimum value. Expected a value >= 16, but got 1 instead.","type":"invalid_request_error","param":"max_output_tokens","code":"integer_below_min_value"}}`;
+const belowMinimumNoCode = `{"error":{"message":"Invalid 'max_output_tokens': integer below minimum value. Expected a value >= 16, but got 1 instead."}}`;
+/** The value is refused; the context length is only mentioned. */
+const belowMinimumNamesContext = `{"error":{"message":"Invalid 'max_output_tokens': integer below minimum value. This model's maximum context length is 128000 tokens.","param":"max_output_tokens","code":"integer_below_min_value"}}`;
+/** The input fills the window, so no room for output is left. */
+const overflowNamesMinimum = `{"error":{"message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 128400 tokens, which leaves 'max_output_tokens' below minimum value.","code":"context_length_exceeded"}}`;
+const overflowNamesMinimumNoCode = `{"error":{"message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 128400 tokens, which leaves 'max_output_tokens' below minimum value."}}`;
+
+describe("a value below the provider's minimum", () => {
+  test("is recognized by its code and by its wording", () => {
+    expect(isBelowMinimumError(belowMinimum)).toBe(true);
+    expect(isBelowMinimumError(belowMinimumNoCode)).toBe(true);
+    expect(isBelowMinimumError(belowMinimumNamesContext)).toBe(true);
+  });
+
+  test("is not read into an overflow, an unrelated error or an empty body", () => {
+    for (const body of [
+      contextOverflow,
+      overflowNamesMinimum,
+      overflowNamesMinimumNoCode,
+      unknownParameter,
+      unrelated400,
+      "",
+    ]) {
+      expect(isBelowMinimumError(body)).toBe(false);
+    }
+  });
+
+  test.each([
+    ["the provider's body", belowMinimum],
+    ["the body without its code", belowMinimumNoCode],
+    ["a body that also mentions the context length", belowMinimumNamesContext],
+  ])("%s: the hint names the refused value and gives no size advice", (_name, body) => {
+    const hint = getRecoveryHint(400, body, "OpenAI");
+    expect(hint).toContain("refused the value");
+    expect(hint).not.toMatch(/too large|too long|reduce|compact|shorten|larger-context/i);
+  });
+
+  test("is never a context overflow, so the client is not told the prompt is too long", () => {
+    expect(isContextOverflowError(400, belowMinimum)).toBe(false);
+    expect(isContextOverflowError(413, belowMinimum)).toBe(false);
+    expect(isContextOverflowError(400, belowMinimumNamesContext)).toBe(false);
+    expect(isTerminalError(400, belowMinimumNamesContext, false)).toBe(false);
+  });
+
+  test("a real overflow that also names a minimum keeps the size hint", () => {
+    for (const body of [overflowNamesMinimum, overflowNamesMinimumNoCode]) {
+      expect(isContextOverflowError(400, body)).toBe(true);
+      expect(getRecoveryHint(400, body, "OpenAI")).toContain("Input too large");
+    }
   });
 });
 

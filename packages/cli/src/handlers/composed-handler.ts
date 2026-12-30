@@ -215,6 +215,7 @@ import {
 import { firstInWindow } from "./shared/repeat-window.js";
 import {
   CONTEXT_OVERFLOW_PHRASE,
+  isBelowMinimumError,
   isContextOverflowError,
   isRequestShapeError,
 } from "./shared/request-shape.js";
@@ -5016,6 +5017,11 @@ export function getRecoveryHint(
   if (status === 400) {
     if (lower.includes("unsupported content type") || lower.includes("unsupported_content_type")) {
       return "Model doesn't support this content format. Try a different model.";
+    }
+    // The parameter is fine and its value is not. Read before the size test for
+    // the same reason as below: `max_output_tokens` contains "token".
+    if (isBelowMinimumError(errorText)) {
+      return "The provider refused the value it names: it is below the minimum allowed (see the message below).";
     }
     // Read the provider's own attribution BEFORE guessing from prose. The size
     // test below is a substring match on "token", and OpenAI's parameter NAMES

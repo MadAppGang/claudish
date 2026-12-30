@@ -52,6 +52,55 @@ export function isRequestShapeError(errorBody: string): boolean {
  */
 export const CONTEXT_OVERFLOW_PHRASE = "prompt is too long";
 
+/** The provider's own structured code for an input that exceeds the window. */
+function hasOverflowCode(lower: string): boolean {
+  return (
+    lower.includes("context_length_exceeded") ||
+    lower.includes("string_above_max_length") ||
+    lower.includes("request_too_large") ||
+    lower.includes("context_window_exceeded") ||
+    lower.includes("prompt_too_long")
+  );
+}
+
+/**
+ * Overflow prose, for gateways that drop the code. Each phrase names the INPUT
+ * and a LIMIT together; none of them can be produced by an output-length or
+ * parameter complaint.
+ */
+function hasOverflowPhrase(lower: string): boolean {
+  return (
+    lower.includes("maximum context length is") ||
+    lower.includes("reduce the length of the messages") ||
+    lower.includes("input is too long") ||
+    lower.includes(CONTEXT_OVERFLOW_PHRASE)
+  );
+}
+
+/**
+ * Did the provider refuse a VALUE because it is below the minimum it accepts?
+ *
+ * OpenAI's Responses API answers a small output limit with
+ *
+ *   400 {"error":{"message":"Invalid 'max_output_tokens': integer below minimum
+ *                 value. Expected a value >= 16, but got 1 instead.",
+ *                 "param":"max_output_tokens","code":"integer_below_min_value"}}
+ *
+ * The parameter's name contains "token", so without this the size test in
+ * `getRecoveryHint` reads the refusal as an oversized prompt.
+ *
+ * An overflow can mention a minimum too: a full window leaves no room for
+ * output. The structured code decides first, in either direction; with no code,
+ * overflow wording wins.
+ */
+export function isBelowMinimumError(errorBody: string): boolean {
+  if (!errorBody) return false;
+  const lower = errorBody.toLowerCase();
+  if (hasOverflowCode(lower)) return false;
+  if (lower.includes("integer_below_min_value")) return true;
+  return lower.includes("below minimum value") && !hasOverflowPhrase(lower);
+}
+
 /**
  * Did this error say the INPUT was too big for the model's context window?
  *
@@ -76,31 +125,16 @@ export function isContextOverflowError(status: number, errorBody: string): boole
   if (!errorBody) return false;
   // A parameter rejection is never a size problem, whatever words it uses.
   if (isRequestShapeError(errorBody)) return false;
+  // Nor is a value below a minimum, although its body can name tokens.
+  if (isBelowMinimumError(errorBody)) return false;
 
   const lower = errorBody.toLowerCase();
 
   // 1. The provider's own structured attribution.
-  if (
-    lower.includes("context_length_exceeded") ||
-    lower.includes("string_above_max_length") ||
-    lower.includes("request_too_large") ||
-    lower.includes("context_window_exceeded") ||
-    lower.includes("prompt_too_long")
-  ) {
-    return true;
-  }
+  if (hasOverflowCode(lower)) return true;
 
-  // 2. Prose, for gateways that drop the code. Each phrase names the INPUT and a
-  //    LIMIT together; none of them can be produced by an output-length or
-  //    parameter complaint.
-  if (
-    lower.includes("maximum context length is") ||
-    lower.includes("reduce the length of the messages") ||
-    lower.includes("input is too long") ||
-    lower.includes(CONTEXT_OVERFLOW_PHRASE)
-  ) {
-    return true;
-  }
+  // 2. Prose, for gateways that drop the code.
+  if (hasOverflowPhrase(lower)) return true;
 
   // 3. HTTP 413 is "Payload Too Large" by definition. Gated on the body naming
   //    the input at all, so a 413 about an uploaded file is not relabelled as a
