@@ -114,6 +114,26 @@ async function runLoggerChild(body: string) {
   }
 }
 
+describe("debug log permissions", () => {
+  // The log holds upstream response text, which other local users must not read.
+  test("only the owner can read the file, whichever way it was created", async () => {
+    const printMode = "console.log((statSync(getLogFilePath()).mode & 0o777).toString(8));";
+    const run = await runLoggerChild(`
+      process.umask(0o022);
+      initWriteThroughDebugLog("debug");
+      ${printMode}
+      rmSync(getLogFilePath());
+      log("this line creates the file again");
+      ${printMode}
+      rmSync(getLogFilePath());
+      initLogger(true, "debug", true);
+      ${printMode}
+      process.exit(0);
+    `);
+    expect(run).toMatchObject({ exitCode: 0, stderr: "", stdout: "600\n600\n600\n" });
+  });
+});
+
 describe("write-through debug log", () => {
   test("holds every line when the process exits right after the last one", async () => {
     const run = await runLoggerChild(`

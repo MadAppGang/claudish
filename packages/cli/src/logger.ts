@@ -21,6 +21,7 @@ let flushTimer: NodeJS.Timeout | null = null;
 const FLUSH_INTERVAL_MS = 100; // Flush every 100ms
 const MAX_BUFFER_SIZE = 50; // Flush if buffer exceeds 50 messages
 let writeThrough = false; // When true, each debug line is on disk before log() returns
+const DEBUG_LOG_MODE = 0o600; // Owner only: the debug log holds upstream response text
 
 // Tier 1: Always-on structural logging state
 let alwaysOnLogPath: string | null = null;
@@ -37,7 +38,7 @@ function flushLogBuffer(): void {
 
   if (writeThrough) {
     try {
-      appendFileSync(logFilePath, toWrite);
+      appendFileSync(logFilePath, toWrite, { mode: DEBUG_LOG_MODE });
     } catch (err) {
       // Every later line would fail the same way, so the log ends here: with one
       // warning, or with none while a screen owns stderr.
@@ -268,7 +269,8 @@ function openDebugLog(level: "debug" | "info" | "minimal"): void {
   const path = join(logsDir, `claudish_${logFileStamp()}.log`);
   writeFileSync(
     path,
-    `Claudish Debug Log - ${new Date().toISOString()}\nLog Level: ${level}\n${"=".repeat(80)}\n\n`
+    `Claudish Debug Log - ${new Date().toISOString()}\nLog Level: ${level}\n${"=".repeat(80)}\n\n`,
+    { mode: DEBUG_LOG_MODE }
   );
   logFilePath = path;
 }
