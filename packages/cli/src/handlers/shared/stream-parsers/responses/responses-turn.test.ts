@@ -452,3 +452,72 @@ test("REQ-15 TEST-17 drains degenerate usage and reports earlier billing before 
     output_tokens: 32065,
   });
 });
+
+describe("the final leg's cached count reaches onTokenUpdate", () => {
+  /** A real capture whose terminal event reports `usage` instead of its own counts. */
+  function withUsage(name: string, usage: Record<string, unknown>): Response {
+    const events = decode(wire(name));
+    const terminal = events.find((e) => e.response?.usage);
+    if (!terminal) throw new Error(`No usage in ${name}`);
+    terminal.response.usage = usage;
+    return new Response(encode(events));
+  }
+
+  test("a single leg passes its cached tokens as the detail", async () => {
+    const updates: unknown[][] = [];
+    await run(
+      withUsage("codex-zero-delta-multicall.sse", {
+        input_tokens: 101_000,
+        input_tokens_details: { cached_tokens: 100_000 },
+        output_tokens: 500,
+      }),
+      { onTokenUpdate: (input, output, detail) => updates.push([input, output, detail]) }
+    ).text();
+
+    expect(updates).toEqual([[101_000, 500, { cacheReadTokens: 100_000, cacheCreationTokens: 0 }]]);
+  });
+
+  test("a retried leg and the final leg each report their own cached tokens, once", async () => {
+    const extra: unknown[][] = [];
+    const updates: unknown[][] = [];
+    await run(
+      withUsage("codex-parallel-degenerate-stall.sse", {
+        input_tokens: 100_000,
+        input_tokens_details: { cached_tokens: 90_000 },
+        output_tokens: 200,
+      }),
+      {
+        retry: {
+          stallClock: fakeClock(),
+          issueLeg: async () => ({
+            kind: "ok",
+            response: withUsage("codex-zero-delta-multicall.sse", {
+              input_tokens: 101_000,
+              input_tokens_details: { cached_tokens: 100_000 },
+              output_tokens: 500,
+            }),
+            headersAt: 0,
+          }),
+        },
+        onExtraBilledInput: (input, detail) => extra.push([input, detail]),
+        onTokenUpdate: (input, output, detail) => updates.push([input, output, detail]),
+      }
+    ).text();
+
+    expect(extra).toEqual([[100_000, { cacheReadTokens: 90_000, cacheCreationTokens: 0 }]]);
+    expect(updates).toEqual([[101_000, 700, { cacheReadTokens: 100_000, cacheCreationTokens: 0 }]]);
+  });
+
+  test("usage with no cached field reports no cached tokens", async () => {
+    const updates: Array<{ input: number; cached: number }> = [];
+    await run(
+      withUsage("codex-zero-delta-multicall.sse", { input_tokens: 101_000, output_tokens: 500 }),
+      {
+        onTokenUpdate: (input, _output, detail) =>
+          updates.push({ input, cached: detail?.cacheReadTokens ?? 0 }),
+      }
+    ).text();
+
+    expect(updates).toEqual([{ input: 101_000, cached: 0 }]);
+  });
+});

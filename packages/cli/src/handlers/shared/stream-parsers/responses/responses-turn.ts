@@ -186,9 +186,10 @@ export interface ResponsesTurnOptions
   onApiError?: (code: string, message: string) => void;
   /**
    * Fires the request's stats record; called at most once per turn, LAST, with
-   * the final leg's input (the context figure) and the output of every leg.
+   * the final leg's input (the context figure), the output of every leg, and
+   * the final leg's cached counts.
    */
-  onTokenUpdate?: (input: number, output: number) => void;
+  onTokenUpdate?: (input: number, output: number, detail?: UsageCacheDetail) => void;
   /** Absent ⇒ one leg per turn, exactly as before retries existed. */
   retry?: ResponsesRetryOptions;
   /**
@@ -324,8 +325,9 @@ class ResponsesTurn {
    * Report the turn's usage, once, in this order:
    *  1. `onExtraBilledInput` with the input of EARLIER legs that reported usage;
    *  2. `onTurnSummary`, then `onTurnBilled` (every leg's billed usage);
-   *  3. `onTokenUpdate(final leg's input, every leg's output)`, which fires the
-   *     request's one stats record — so that record already holds 1 and 2.
+   *  3. `onTokenUpdate(final leg's input, every leg's output, final leg's cached
+   *     counts)`, which fires the request's one stats record — so that record
+   *     already holds 1 and 2.
    * After a client disconnect nothing fires unless a leg had reported usage:
    * what was billed is billed, but a turn cut off before any usage arrived has
    * no figure worth recording.
@@ -358,7 +360,11 @@ class ResponsesTurn {
       output: this.totalOutputTokens,
       finalInput: this.lastUsage?.inputTokens ?? 0,
     });
-    this.opts.onTokenUpdate?.(this.lastUsage?.inputTokens ?? 0, this.totalOutputTokens);
+    this.opts.onTokenUpdate?.(
+      this.lastUsage?.inputTokens ?? 0,
+      this.totalOutputTokens,
+      this.lastUsage?.cacheDetail
+    );
   }
 
   async run(firstResponse: Response): Promise<void> {

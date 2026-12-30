@@ -1393,10 +1393,10 @@ The previous leg's reader is cancelled (awaited) first, so two upstream streams 
 end, in this order: `onExtraBilledInput` (input of EARLIER legs that reported usage) →
 `TokenTracker.addBilledInputTokens` (cost and billed input only, never the context figures, same
 cache clamp as `update()`); `onTurnSummary`; then `onTokenUpdate(final leg's input, every leg's
-output)`, which fires the request's ONE stats record, so it already contains both. Each earlier leg
-was a separate request the provider billed in full; under `delta-aware` the last leg is still
-charged only its growth, which is that strategy's model of the conversation, not of a retry. On the
-default stall scope (subscription) this is $0. StatsEvent `leg_retries` (absent when 0) is pushed in
+output, final leg's cached count)`, which fires the request's ONE stats record, so it already
+contains both. Each earlier leg was a separate request the provider billed in full; under
+`delta-aware` the last leg is still charged only its growth, which is that strategy's model of the
+conversation, not of a retry. On the default stall scope (subscription) this is $0. StatsEvent `leg_retries` (absent when 0) is pushed in
 `eventToLogRecord` as `llm.leg_retries`.
 
 ### The stall guard (`stall-guard.ts`)

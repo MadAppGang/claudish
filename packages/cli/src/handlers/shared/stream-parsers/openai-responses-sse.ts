@@ -91,9 +91,9 @@ export function createResponsesStreamHandler(
     modelName: string;
     /**
      * Fires the request's stats record, LAST at turn end: the final leg's input
-     * (the context figure) and every leg's output.
+     * (the context figure), every leg's output, and the final leg's cached counts.
      */
-    onTokenUpdate?: (input: number, output: number) => void;
+    onTokenUpdate?: (input: number, output: number, detail?: UsageCacheDetail) => void;
     /**
      * Retry a degenerate leg inside the same downstream message (see
      * responses/responses-turn.ts). Absent ⇒ one leg per turn, exactly as before.
