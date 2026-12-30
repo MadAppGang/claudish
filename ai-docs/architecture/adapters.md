@@ -1054,7 +1054,7 @@ models-index subagent `acd91c47262e06a7a`, `gpt-5.6-sol` via `openai-codex`, 202
 
 **Why the finished block.** Measured on 2.1.358: Claude Code sends the request again for an SSE error that arrives before any finished content block, whatever its type. After one, an empty text block included, `invalid_request_error` gives one request and the message on screen. The message is `<code>: <provider's message>`, or the `Context limit reached` text with its `/clear` advice for an overflow. Until this rule the parser wrote `[API Error: <code> <message>]` as assistant text ending `end_turn`: the error read as the model's answer, and stayed in the conversation as one.
 
-Each of them calls `onApiError`, so stats and the usage ledger record a failure. A code-mode exec cut mid-input always ends with the SSE error: it was never a block and never ran.
+Each of them calls `onApiError`, so stats and the usage ledger record a failure. A code-mode exec cut mid-input follows the same table. It was never a block and never ran, so only the text before it counts: visible text ends `max_tokens`, nothing visible ends with the SSE error.
 
 ## Codex tool calls: zero-delta arguments, the `parallel` wrapper, retry within the turn
 

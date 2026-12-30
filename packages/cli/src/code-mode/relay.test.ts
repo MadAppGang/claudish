@@ -196,7 +196,7 @@ describe("T4 code-mode relay through the public Responses handler", () => {
   }, 20000);
 
   test.each(["body end", "socket error"])(
-    "REQ-22 TEST-26 emits SSE error when %s cuts the real exec input",
+    "REQ-22 TEST-26 keeps the text as a cut-off answer when %s cuts the real exec input",
     async (how) => {
       // Derived solely by cutting codex-exec-turn1.sse after real input deltas.
       const bytes = new TextEncoder().encode(midExec);
@@ -213,14 +213,26 @@ describe("T4 code-mode relay through the public Responses handler", () => {
               },
             });
       const events = await stream(upstream(body), await hooks());
-      expect(events.some((e) => e.type === "error")).toBe(true);
+      // The capture says a sentence before its exec call.
+      expect(events.some((e) => e.delta?.type === "text_delta" && e.delta.text)).toBe(true);
+      expect(events.some((e) => e.type === "error")).toBe(false);
       expect(toolUses(events)).toEqual([]);
-      expect(
-        events.some((e) => e.type === "message_delta" && e.delta?.stop_reason === "tool_use")
-      ).toBe(false);
+      expect(events.find((e) => e.type === "message_delta")?.delta?.stop_reason).toBe("max_tokens");
     },
     20000
   );
+
+  test("a cut exec with no visible text before it is an SSE error, which Claude Code retries", async () => {
+    const silent = wire(
+      execFrames
+        .slice(0, execStart + 4)
+        .filter((f) => !/output_text|content_part|"type":"message"/.test(f))
+    );
+    const events = await stream(upstream(silent), await hooks());
+    expect(events.find((e) => e.type === "error")?.error?.type).toBe("api_error");
+    expect(toolUses(events)).toEqual([]);
+    expect(events.some((e) => e.type === "message_delta")).toBe(false);
+  }, 20000);
 
   test("an exec item the provider marks incomplete is never run", async () => {
     // codex-exec-turn1.sse with only the item status and the terminal event changed.

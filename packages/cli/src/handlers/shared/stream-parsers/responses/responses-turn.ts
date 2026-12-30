@@ -694,15 +694,9 @@ class ResponsesTurn {
 
   private async finishBroken(outcome: BrokenOutcome): Promise<void> {
     const failure = failureOf(outcome, this.positionRetries + 1, this.opts);
-    if (outcome.kind === "stream-error" && outcome.openExec && !this.sink.hasToolUse) {
-      // Code mode: the exec call never became a block and never ran, so the
-      // message holds no trace of it. Claude Code's own retry asks for it again.
-      this.opts.onApiError?.(failure.code, failure.detail);
-      this.sink.endWithError(failure.message);
-      this.reportUsage();
-      return;
-    }
-    // Code mode: the calls that did complete stand, so their history does too.
+    // Code mode: a cut exec call never became a block and never ran, so the message
+    // holds no trace of it and ends like any other. The calls that did complete stand,
+    // so their history does too.
     if (this.sink.hasCompletedToolBlock) this.recordTurn([]);
     await this.endBroken(failure);
   }

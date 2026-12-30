@@ -157,9 +157,10 @@ downstream Claude message) — the same mechanism that retries a degenerate leg
   `EXEC_DRAIN_MS = 10_000` (R1: the terminal event arrives milliseconds after the exec item), so the
   outcome carries its usage. An exec cut by `response.incomplete`, also one whose `output_item.done` says `"status": "incomplete"`, is never run: the model gets
   `Script failed … exec input was truncated by max_output_tokens` and can send a shorter script.
-  An exec cut by a dropped socket (or a body that ends inside it) ends the message with an SSE
-  `error`, as a cut classic tool block does: the script never ran and nothing reached Claude Code,
-  so its retry is safe, where `end_turn` would stop the agent.
+  An exec cut by a dropped socket (or a body that ends inside it) never ran, and Claude Code never
+saw it. The message ends by the shared rule in [`adapters.md`](adapters.md): `max_tokens` after
+visible text, because an interactive session stops on an error that follows finished text and loses
+the text; an SSE `error`, which Claude Code retries, when nothing is visible.
 - The hooks (`code-mode/relay.ts`) create the record, pin the session and run the script:
   - **blocked** on N nested calls → N whole `tool_use` blocks `toolu_cx_<hex>_<seq>` (Claude Code's
     tool names; `onToolCallObserved` once per nested block, never for `exec`; a `toolCall` hook
