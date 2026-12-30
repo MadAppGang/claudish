@@ -122,7 +122,7 @@ if (scenario === "E12-refused") {
 const networkFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (scenario === "R1-code-mode" && url.pathname.endsWith("/codex/models")) return Promise.resolve(Response.json(JSON.parse(readFileSync(join(src, "test-fixtures/code-mode/codex-models-response.json"), "utf8"))));
+  if (url.pathname.endsWith("/codex/models")) return Promise.resolve(Response.json(JSON.parse(readFileSync(join(src, "test-fixtures/code-mode/codex-models-response.json"), "utf8"))));
   if (url.hostname !== "127.0.0.1") throw new Error("Test forbids non-loopback network: " + url.origin);
   return networkFetch(input, init);
 };

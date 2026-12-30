@@ -249,7 +249,12 @@ describe("OpenAICodexTransport request auth", () => {
     expect(result.status).toBe(400);
     expect(result.body?.error?.upstream_status).toBe(401);
     expect(result.body?.error?.message).toContain("claudish login codex");
+    // The account's own model list is read beside the request, with the same bearer.
     expect(calls).toEqual([
+      {
+        url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4101\/backend-api\/codex\/models\?/),
+        authorization: "Bearer subscription-access",
+      },
       {
         url: "http://127.0.0.1:4101/backend-api/codex/responses",
         authorization: "Bearer subscription-access",

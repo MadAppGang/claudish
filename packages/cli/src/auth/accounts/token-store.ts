@@ -52,6 +52,7 @@ import {
   deleteKeychainItem,
   isKeychainSupported,
   readKeychainItem,
+  readKeychainItemAsync,
   writeKeychainItem,
 } from "../../providers/keychain.js";
 import { accountsFaultArmed, testUpstreamActive } from "../../test-upstream.js";
@@ -159,6 +160,11 @@ export interface TokenStore {
   readonly kind: AccountStoreKind;
   /** Throws on failure; `null` ONLY for a confirmed absence. */
   read(ref: AccountRef, opts?: ReadOptions): Promise<StoredTokenRecord | null>;
+  /**
+   * {@link read} without blocking the event loop, for a caller with a deadline of its
+   * own. Absent where `read` itself waits on nothing slow.
+   */
+  readNonBlocking?(ref: AccountRef, opts?: ReadOptions): Promise<StoredTokenRecord | null>;
   write(ref: AccountRef, record: StoredTokenRecord): Promise<void>;
   delete(ref: AccountRef): Promise<void>;
   /** For `usage` — never contains material. */
@@ -187,6 +193,17 @@ export function sameDurableRecord(a: StoredTokenRecord, b: StoredTokenRecord): b
     isDeepStrictEqual(a.harness ?? null, b.harness ?? null) &&
     isDeepStrictEqual(a.journal ?? null, b.journal ?? null)
   );
+}
+
+/** `store`, reading through {@link TokenStore.readNonBlocking} where it has one. */
+export function nonBlockingReads(store: TokenStore): TokenStore {
+  return {
+    kind: store.kind,
+    read: (ref, opts) => store.readNonBlocking?.(ref, opts) ?? store.read(ref, opts),
+    write: (ref, record) => store.write(ref, record),
+    delete: (ref) => store.delete(ref),
+    describe: () => store.describe(),
+  };
 }
 
 /** `sha256(refreshToken).slice(0,16)`. An identity, never reversible to the token. */
@@ -379,13 +396,30 @@ export class KeychainTokenStore implements TokenStore {
   }
 
   async read(ref: AccountRef, opts: ReadOptions = {}): Promise<StoredTokenRecord | null> {
+    return this.readWith(readKeychainItem, ref, opts);
+  }
+
+  async readNonBlocking(
+    ref: AccountRef,
+    opts: ReadOptions = {}
+  ): Promise<StoredTokenRecord | null> {
+    return this.readWith(readKeychainItemAsync, ref, opts);
+  }
+
+  private async readWith(
+    readItem: typeof readKeychainItem | typeof readKeychainItemAsync,
+    ref: AccountRef,
+    opts: ReadOptions
+  ): Promise<StoredTokenRecord | null> {
     if (this.disabled()) return this.fallback.read(ref, opts);
     faultStoreRead(this.kind, this.env);
     let raw: string | null;
     try {
-      raw = readKeychainItem(KEYCHAIN_ACCOUNTS_SERVICE, keychainAccountName(ref.provider, ref.id), {
-        ...(opts.uncached ? { uncached: true } : {}),
-      });
+      raw = await readItem(
+        KEYCHAIN_ACCOUNTS_SERVICE,
+        keychainAccountName(ref.provider, ref.id),
+        opts.uncached ? { uncached: true } : {}
+      );
     } catch (err) {
       // A locked keychain, a denied ACL, a killed `security` — all FAILURES.
       throw new TokenStoreReadError(this.kind, err instanceof Error ? err.message : String(err));

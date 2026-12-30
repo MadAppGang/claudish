@@ -83,8 +83,9 @@ import {
   type AccessTokenResult,
   type GetAccessTokenOptions,
   TokenManager,
+  type TokenManagerOptions,
 } from "./token-manager.js";
-import { type TokenStore, storeFor } from "./token-store.js";
+import { type TokenStore, nonBlockingReads, storeFor } from "./token-store.js";
 import {
   type AccountBlocker,
   type AccountLeaseFailure,
@@ -580,6 +581,85 @@ export class AccountPool {
     if (!this.ownedByClaudish(ref, true)) return null;
     const token = await this.managerFor(record).getAccessToken(ref);
     return this.ownedByClaudish(ref, true) ? token.accessToken : null;
+  }
+
+  /**
+   * The token of the account the next request would lease, for a read of that
+   * account's own data before any request. Codex only: a Claude row may be held by
+   * Claude Code, and this checks no owner. Null when no account can serve.
+   *
+   * It chooses as {@link acquire} does (the heal, the selection, the next account
+   * after a failed login, the same account after a store-only move) and selects
+   * nothing: no active account, no lease failure. An expired token is refreshed as a
+   * request would refresh it, and an exchange sent is stamped as the account's re-auth
+   * attempt, so the next request does not repeat a retry that just failed. A connection
+   * failure is thrown.
+   *
+   * The opt-in `ebr` and `lookahead` strategies rank by the request's thread and size,
+   * which no launch has, so under them the request can lease another account.
+   *
+   * The stores are read without blocking the event loop. Once `expired` answers true,
+   * no further account is read; what is already in progress ends and is saved.
+   */
+  async peekSelectedToken(expired: () => boolean = () => false): Promise<{
+    account: AccountRef;
+    accessToken: string;
+    accountId?: string;
+  } | null> {
+    if (this.provider !== "openai-codex") return null;
+    const context = this.createSelectionContext();
+    await this.healReauthMarks(context, undefined, { expired });
+    const passes = this.accounts().length + 1;
+    let storeMovesLeft = passes;
+    for (let pass = 0; pass < passes && !expired(); pass++) {
+      const { selection } = this.evaluate({}, context);
+      if (selection.kind === "none") return null;
+      const { ref } = selection.candidate;
+      const token = await this.peekToken(ref, context);
+      if (token === STORE_MOVED) {
+        if (storeMovesLeft-- > 0) pass--;
+      } else if (token) {
+        const { accountId } = token.record;
+        return {
+          account: ref,
+          accessToken: token.accessToken,
+          ...(accountId ? { accountId } : {}),
+        };
+      }
+    }
+    return null;
+  }
+
+  /** One read for {@link peekSelectedToken}; a failure is recorded in `context` alone. */
+  private async peekToken(
+    ref: AccountRef,
+    context: AccountSelectionContext
+  ): Promise<AccessTokenResult | typeof STORE_MOVED | null> {
+    const row = () => this.accounts().find((a) => a.id === ref.id);
+    const record = row();
+    let blocker: AccountBlocker | null = null;
+    if (record?.enabled) {
+      try {
+        const token = await this.peekManagerFor(record).getAccessToken(ref);
+        const current = row();
+        if (current?.enabled && current.store === record.store) return token;
+      } catch (err) {
+        if (classifyConnectionError(err)) throw err;
+        blocker = leaseFailureBlocker(ref, err);
+        if (!blocker) throw err;
+      }
+      if (isStoreOnlyMove(record, row())) return STORE_MOVED;
+    }
+    context.failed.set(
+      ref.id,
+      blocker ?? {
+        kind: "unavailable",
+        ref,
+        reason: "account changed while its token was read",
+        upstreamStatus: 503,
+      }
+    );
+    return null;
   }
 
   /** The one row Claude Code holds in `item`; none when several say so. */
@@ -1282,21 +1362,31 @@ export class AccountPool {
    * Token material is read only for MARKED accounts claudish holds, so an unmarked
    * pool reads exactly what it read before. Never throws (see `healNeedsReauth`), apart
    * from an unreadable account list, which the lease loop would raise anyway.
+   *
+   * With `peek`, for {@link peekSelectedToken}: non-blocking reads, and none once
+   * `expired` answers true.
    */
-  private async healReauthMarks(context: AccountSelectionContext, pin?: AccountRef): Promise<void> {
+  private async healReauthMarks(
+    context: AccountSelectionContext,
+    pin?: AccountRef,
+    peek?: { expired: () => boolean }
+  ): Promise<void> {
+    const managerFor = (record: AccountRecord) =>
+      peek ? this.peekManagerFor(record) : this.managerFor(record);
     for (const record of this.accounts()) {
+      if (peek?.expired()) return;
       const ref = this.refOf(record);
       if (!record.enabled || (pin && !sameAccount(pin, ref))) continue;
       if (!this.state.stateFor(ref).state.needsReauth) continue;
       if (!this.ownedByClaudish(ref, false)) continue;
-      let healed = await this.managerFor(record).healNeedsReauth(ref);
+      let healed = await managerFor(record).healNeedsReauth(ref);
       if (!healed) {
         // The old store may have read empty because the row was just rebound
         // to another store (the legacy file move, MTL-372): the material is in
         // the new store, so ask it too.
         const current = this.accounts().find((a) => a.id === record.id);
         if (current && isStoreOnlyMove(record, current)) {
-          healed = await this.managerFor(current).healNeedsReauth(this.refOf(current));
+          healed = await managerFor(current).healNeedsReauth(this.refOf(current));
         }
       }
       if (healed) {
@@ -1447,11 +1537,32 @@ export class AccountPool {
   }
 
   private managerFor(record: AccountRecord): TokenManager {
-    const key = `${record.id}:${record.store}:${vendorAccountKey(record)}`;
+    return this.cachedManager("request", record, () => ({ store: this.storeFactory(record) }));
+  }
+
+  /**
+   * The manager {@link peekSelectedToken} reads through: non-blocking store reads, and
+   * a re-auth stamp for each exchange sent. It shares the request manager's single
+   * flight, so a request beside a peek repeats neither its read nor its exchange.
+   */
+  private peekManagerFor(record: AccountRecord): TokenManager {
+    return this.cachedManager("peek", record, () => ({
+      store: nonBlockingReads(this.storeFactory(record)),
+      singleFlightWith: this.managerFor(record),
+      beforeSend: async (ref) => this.lastReauthAttempt.begin(ref.id, this.now()).commit(),
+    }));
+  }
+
+  private cachedManager(
+    use: "request" | "peek",
+    record: AccountRecord,
+    own: () => Pick<TokenManagerOptions, "store" | "singleFlightWith" | "beforeSend">
+  ): TokenManager {
+    const key = `${use}:${record.id}:${record.store}:${vendorAccountKey(record)}`;
     const existing = this.managers.get(key);
     if (existing) return existing;
     const manager = new TokenManager({
-      store: this.storeFactory(record),
+      ...own(),
       exchange: exchangeFor(this.provider),
       lockPathFor: () => accountRefreshLockPath(record, this.env),
       validateAccount: (_ref, phase) => this.validateLeasedRow(record, phase),

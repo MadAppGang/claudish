@@ -350,8 +350,11 @@ export interface ProviderTransport {
   /**
    * Dynamic context window discovered at runtime (e.g., from local model API).
    * ComposedHandler calls this after refreshAuth to update TokenTracker.
+   * 0 is no opinion: the window shown stays. Undefined is for a transport whose window
+   * depends on the account: none is known for the one that signed last, so a window
+   * shown for an earlier account gives way to the model adapter's.
    */
-  getContextWindow?(): number;
+  getContextWindow?(): number | undefined;
 
   /**
    * Active model name after fallback (e.g., capacity exhaustion triggered a model switch).

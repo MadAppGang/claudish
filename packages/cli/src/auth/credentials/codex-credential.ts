@@ -216,6 +216,31 @@ export class CodexPoolHalf implements CredentialProvider {
 }
 
 /**
+ * The login of the account the next request would sign with, to read that account's
+ * `/models` before any request; undefined when no account is configured or usable.
+ *
+ * Not `getRequestAuth`: this never answers with OPENAI_CODEX_API_KEY, records no
+ * billing evidence, selects no account and does not start the legacy file move. May
+ * throw (an unreadable account list, a token host that cannot be reached). Once
+ * `expired` answers true, no further account is read.
+ */
+export async function codexReadOnlyAuth(expired?: () => boolean): Promise<RequestAuth | undefined> {
+  const registry = getAccountRegistry();
+  if (!registry.hasConfiguredAccounts("openai-codex")) return undefined;
+  if (registry.isSynthesizedLegacyOnly()) {
+    return new CodexOAuthHalf().getRequestAuth({ model: "", requireOAuth: true });
+  }
+  const selected = await getAccountPool("openai-codex").peekSelectedToken(expired);
+  if (!selected) return undefined;
+  return {
+    arm: "oauth",
+    account: selected.account,
+    headers: buildOAuthHeaders(selected.accessToken, selected.accountId),
+    endpoint: resolveUpstreamUrl(CODEX_RESPONSES_ENDPOINT),
+  };
+}
+
+/**
  * Build the full Codex credential: OAuth primary + OPENAI_CODEX_API_KEY fallback.
  */
 export function makeCodexCredential(): CompositeCredentialProvider {

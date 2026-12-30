@@ -741,6 +741,17 @@ export class ComposedHandler implements ModelHandler {
     return this.modelAdapter?.getContextWindow() ?? this.getAdapter().getContextWindow();
   }
 
+  /**
+   * The provider's own window, for the account that signed last. 0 is no opinion;
+   * undefined means none is known for that account, so the model's value is back.
+   */
+  private applyProviderWindow(): void {
+    if (!this.provider.getContextWindow) return;
+    const window = this.provider.getContextWindow();
+    if (window === undefined) this.tokenTracker.setContextWindow(this.getModelContextWindow());
+    else if (window > 0) this.tokenTracker.setContextWindow(window);
+  }
+
   /** Model vision support — model adapter wins over provider adapter */
   private getModelSupportsVision(): boolean {
     // A catalog connection asks the catalog's data about the MODEL (not a
@@ -2378,12 +2389,7 @@ export class ComposedHandler implements ModelHandler {
     // resolved from the catalog, so every OpenRouter-routed model wrote
     // `"context_window": "unknown"` and lost its context field in the status
     // line. 0 must be a no-op, not a reset.
-    if (this.provider.getContextWindow) {
-      const providerWindow = this.provider.getContextWindow();
-      if (providerWindow > 0) {
-        this.tokenTracker.setContextWindow(providerWindow);
-      }
-    }
+    this.applyProviderWindow();
 
     // 5f. Claude Code's `/fast` (deferred at 5w). Claude Code keeps `fastMode`
     // in the user's settings, so it arrives on every request of every later
@@ -3104,6 +3110,7 @@ export class ComposedHandler implements ModelHandler {
               );
               state.replacementBinding = { auth: signed };
               binding = state.replacementBinding;
+              this.applyProviderWindow();
               state.requireOAuth ||= signed.arm === "oauth";
               // The rotation re-signs this hop: its entry names the new arm.
               if (hop) this.markHopSigned(hop, binding);

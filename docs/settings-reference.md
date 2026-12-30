@@ -212,6 +212,7 @@ No OpenRouter hop is added on the bundled list unless you set one up: `--default
 | `CLAUDE_CODE_SUBAGENT_MODEL` | Claude Code subagent model var | `CLAUDISH_MODEL_SUBAGENT` (lower priority) |
 | `ANTHROPIC_API_KEY` | Placeholder to suppress Claude Code API key dialog | (placeholder set by Claudish) |
 | `ANTHROPIC_AUTH_TOKEN` | Placeholder to suppress Claude Code login screen | (placeholder set by Claudish) |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` + `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | Set both, in tokens, to make Claude Code use a larger (or smaller) context window than claudish found for the model; with only one set, the smaller value wins | the window claudish found |
 | `CLAUDE_PATH` | Custom path to Claude Code binary | `~/.claude/local/claude`, then global `PATH` |
 
 **Priority for model selection (highest to lowest)**:

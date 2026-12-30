@@ -426,11 +426,14 @@ export function setKeychainTestDeps(next: Partial<KeychainDeps> | null): void {
 
 let listMemo: { at: number; value: KeychainEnumeration } | null = null;
 const valueMemo = new Map<string, { at: number; value: string | null }>();
+/** Counts invalidations, so an asynchronous read knows that one ran meanwhile. */
+let memoEpoch = 0;
 
 /** Drop every memo. Call after ANY mutation, and after swapping the deps seam. */
 export function invalidateKeychainCache(): void {
   listMemo = null;
   valueMemo.clear();
+  memoEpoch++;
 }
 
 function now(): number {
@@ -616,7 +619,10 @@ export function readKeychainItem(
   return value;
 }
 
-/** Async twin of {@link readKeychainItem}. */
+/**
+ * Async twin of {@link readKeychainItem}. A write can run while `security` answers:
+ * the value read is then older than the write, and is returned but not memoized.
+ */
 export async function readKeychainItemAsync(
   service: string,
   account: string,
@@ -629,8 +635,9 @@ export async function readKeychainItemAsync(
     const cached = valueMemo.get(key);
     if (cached && at - cached.at < MEMO_TTL_MS) return cached.value;
   }
+  const epoch = memoEpoch;
   const value = interpretRead(account, await deps.runAsync(findArgs(account, service)));
-  if (!opts.uncached) valueMemo.set(key, { at, value });
+  if (!opts.uncached && epoch === memoEpoch) valueMemo.set(key, { at, value });
   return value;
 }
 

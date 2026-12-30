@@ -14,7 +14,9 @@
  * Request-scoped rather than cached on `this` because ONE transport instance
  * serves concurrent turns: a field written before an `await` is read back by
  * whichever request wrote it last, so under `serve` two conversations could sign
- * with each other's credentials and bill each other's accounts.
+ * with each other's credentials and bill each other's accounts. The one field that
+ * outlives a sign, `windowAccountKey`, is for display: it names whose context window
+ * the status line shows, and never signs, bills or routes.
  *
  * When OAuth is unavailable the authority FALLS THROUGH to that api-key half, which
  * returns an artifact of its own — an endpoint-less one, so getEndpoint()/getHeaders()
@@ -38,14 +40,20 @@ import { getAccountRegistry } from "../../auth/accounts/registry.js";
 import { credentials } from "../../auth/credentials/authority.js";
 import { recordSignedArm } from "../../auth/credentials/billing-probe.js";
 import type { RequestAuth } from "../../auth/credentials/types.js";
+import { accountKeyFromBinding } from "../../code-mode/ids.js";
 import { accountsFaultArmed } from "../../test-upstream.js";
+import { memoisedCodexModelInfo, prefetchCodexModels } from "../codex-models-discovery.js";
+import { codexWireSlug } from "../codex-wire-slug.js";
 import { conversationKey } from "./conversation-key.js";
 import { OpenAIProviderTransport } from "./openai.js";
 import type { AuthBinding, ForceRefreshContext, SignRequestContext } from "./types.js";
 
 export class OpenAICodexTransport extends OpenAIProviderTransport {
+  /** Display only: the account that signed the last request; undefined for an API key. */
+  private windowAccountKey: string | undefined;
+
   /**
-   * Resolve this request's credential and RETURN it. Nothing is stored on
+   * Resolve this request's credential and RETURN it. No credential is stored on
    * `this`.
    *
    * NO try/catch, deliberately. The old `catch { this.cachedAuth = null }` meant
@@ -102,7 +110,15 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
     // Truthiness once labelled every metered request SUB and accrued $0.
     // Only the accepted artifact's arm is billing evidence; absent means metered.
     recordSignedArm("openai-codex", auth.arm === "oauth" ? "subscription" : "metered");
+    // Only a request carries a selection context; a usage read signs without one.
+    if (ctx.selectionContext) this.noteWindowAccount(auth);
     return auth;
+  }
+
+  /** Remember whose window to show, and have that account's list read, not awaited. */
+  private noteWindowAccount(auth: RequestAuth): void {
+    this.windowAccountKey = accountKeyFromBinding({ auth });
+    if (this.windowAccountKey) prefetchCodexModels({ auth }, this.windowAccountKey);
   }
 
   /**
@@ -244,17 +260,19 @@ export class OpenAICodexTransport extends OpenAIProviderTransport {
   }
 
   /**
-   * The ChatGPT Codex OAuth backend enforces a SMALLER context window than the
-   * model's headline spec (e.g. gpt-5.6-sol: ~372K on codex vs 1.05M on the
-   * OpenAI API), and OpenAI keeps shrinking it. Return the codex-specific window
-   * from the slim catalog's per-provider (`openai-codex`) aggregator entry — so
-   * the status line reflects the true ceiling instead of the 1.05M API spec.
-   * Falls back to the model's top-level window, or 0 (unknown) when the model
-   * isn't in the catalog — matching the pre-existing TokenTracker seed, so a
-   * catalog miss is a no-op. Flows through composed-handler's transport override.
-   * NOTE: display/telemetry only — it does not change the request sent upstream.
+   * The window of the account that signed last, from that account's own `/models`
+   * list: the ChatGPT backend gives an account a smaller window than the model has on
+   * the OpenAI API. An API key, an account whose list has not come yet and a model
+   * the list does not size have the cloud models catalog's window: the
+   * `openai-codex` connection's, else the model's own, else undefined, on which
+   * ComposedHandler drops an earlier account's window.
+   *
+   * Display and telemetry only: it does not change the request sent upstream.
    */
-  getContextWindow(): number {
-    return lookupModelForProvider(this.modelName, this.name) ?? 0;
+  getContextWindow(): number | undefined {
+    const published = this.windowAccountKey
+      ? memoisedCodexModelInfo(codexWireSlug(this.modelName), this.windowAccountKey)?.contextWindow
+      : undefined;
+    return published ?? (lookupModelForProvider(this.modelName, this.name) || undefined);
   }
 }

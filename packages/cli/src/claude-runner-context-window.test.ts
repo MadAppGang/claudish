@@ -17,6 +17,7 @@ import {
   readAccountModelsList,
 } from "./providers/dynamic-models-catalog.js";
 import { discoverContextWindow, invalidateModelDiscovery } from "./providers/model-discovery.js";
+import { installCodexAccounts, uninstallCodexAccounts } from "./test-helpers/codex-window.js";
 import type { ClaudishConfig } from "./types.js";
 
 const REDUCED_WINDOW_SPEC = "cx@gpt-5.6-sol";
@@ -25,6 +26,12 @@ const BELOW_AUTO_COMPACT_FLOOR_SPEC = "cx@small-context-model";
 
 let tmpDir: string;
 let mockCachePath: string;
+
+// With no Codex account, the `cx@` cases below measure the catalog's window.
+beforeEach(() => {
+  installCodexAccounts([]);
+});
+afterEach(uninstallCodexAccounts);
 
 beforeAll(() => {
   tmpDir = mkdtempSync(join(tmpdir(), "claudish-main-thread-window-test-"));

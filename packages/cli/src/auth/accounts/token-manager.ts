@@ -276,6 +276,11 @@ export interface TokenManagerOptions {
    * performed and would classify a perfectly good shared account as revoked.
    */
   secondaryStore?: TokenStore;
+  /**
+   * Another manager of the same accounts in this process: a call on either joins the
+   * read or refresh the other has in flight.
+   */
+  singleFlightWith?: TokenManager;
   env?: NodeJS.ProcessEnv;
   /** Seam: mint the per-persist write id (random by default). */
   newWriteId?: () => string;
@@ -413,10 +418,11 @@ export class TokenManager {
    * request is keyed by the token it names as rejected, so it can only ever
    * join a request that is replacing that same token.
    */
-  private readonly inFlight = new Map<string, Promise<AccessTokenResult>>();
+  private readonly inFlight: Map<string, Promise<AccessTokenResult>>;
 
   constructor(opts: TokenManagerOptions) {
     this.store = opts.store;
+    this.inFlight = opts.singleFlightWith?.inFlight ?? new Map();
     this.validateAccount = opts.validateAccount;
     this.secondary = opts.secondaryStore;
     this.exchange = opts.exchange;

@@ -22,6 +22,55 @@ from the served id (`muse-wonder-full` → `muse-wonder-full-1.0`); discovery ke
 canonical id misses the account's served window. A slim-catalog miss by wire id still tries
 the canonical model id, so canonical-keyed windows remain available.
 
+## The Codex account's window
+
+The ChatGPT backend gives an account a smaller window than the same model has on the OpenAI
+API. The cloud models catalog has no window on its `openai-codex` connections, so a lookup there
+answers the model's own (API) window, and Claude Code compacts too late. The account's
+`GET /codex/models` publishes the real one, in the field `CONTEXT_WINDOW_FIELD` names
+(`codex-models-discovery.ts`): the normal window, not the maximum published beside it. The memo
+is per account, so a window never comes from another account's list, and a row is matched by the
+exact wire id (`codexWireSlug`): a variant row (`<id>:tee`) sizes only itself.
+
+- **Launch** (`readCodexLaunchAccount`). For an `openai-codex` main-thread model,
+  `computeMainThreadContextWindow` reads the list of the account the pool would select, once for
+  all models of the launch. `AccountPool.peekSelectedToken` chooses as `acquire` does and
+  selects nothing: no active account, no lease failure. An exchange it really sends is stamped as
+  the account's re-auth attempt, so the next request does not repeat a retry that just failed.
+  Login and list together wait at most `LIVE_DISCOVERY_BOUND_MS`. Past it, or on any failure, the
+  catalog's window answers. The Keychain is read without blocking (`readNonBlocking`), or the
+  bound's timer could not fire while `security` waits. Past the bound no further account and no
+  list is asked; a list already asked still fills the memo, and an exchange in progress ends and
+  is saved.
+- **Status line** (`OpenAICodexTransport.getContextWindow`). Each sign of a request notes its
+  account and starts that account's list read without waiting for it. `ComposedHandler` takes
+  the window after the sign, and again when a turn moves to another account. With no window known
+  for that account, neither its own nor the catalog's, the transport answers undefined and the
+  model adapter's value is back; 0, from any other transport, keeps the window shown.
+- **API key.** The catalog's window stays, and no list is read.
+
+A fresh list (1 h) or a failed read less than 60 s old with the same bearer starts no request.
+Only a request's failure starts that 60 s wait: code mode and `#fast` need the same list, so after
+a failed launch read the first of them asks once itself (`forLaunch`). A failure
+marks no login and moves no request: the list decides only a number. The launch reads the
+selected account's stored login once, earlier than the first request would and into the same 3 s
+memo, and refreshes an expired token there; a request reads no login it did not read before.
+
+Limits: the first turn on an account whose list has not come yet shows the catalog's window.
+Claude Code keeps its launch window even when a later request moves to an account with another
+one. Two requests at the same time on two accounts can show each other's window in the status
+line. A login without a ChatGPT account id keeps the catalog's window, because its list cannot be
+tied to an account. A model replaced by `--model-params`, and a name the catalog maps to another
+model while a handler lives, are sized by the configured name. The opt-in `ebr` and `lookahead`
+strategies rank by the request's thread and size, which no launch has, so they can choose another
+account than the launch read. A Keychain write, needed only when the launch refreshes an expired
+token, still blocks, so a Keychain that answers the read and then hangs on the write can exceed
+the bound. `--probe` and the `/model` rows still print the catalog's window.
+
+A user who wants a larger window sets both `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`: `resolveContextWindowEnv` keeps a value the user set, and with
+only one set the other still holds the account's window, so the smaller wins.
+
 ## Context Tracking for Local Models
 
 Local model APIs (LM Studio, Ollama) report `prompt_tokens` as the **full conversation context** each request, not incremental tokens. The `writeTokenFile` function uses assignment (`=`) not accumulation (`+=`) for input tokens to handle this correctly.

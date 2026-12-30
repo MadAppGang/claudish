@@ -5,7 +5,8 @@
  * `GET https://chatgpt.com/backend-api/codex/models?client_version=<v>`
  * (the official client's own call, captured live in R1) returns, per model:
  * `tool_mode` (`code_mode_only`), `use_responses_lite`,
- * `default_reasoning_level`, `default_verbosity` and `truncation_policy`.
+ * `default_reasoning_level`, `default_verbosity`, `truncation_policy` and the
+ * context window (`CONTEXT_WINDOW_FIELD`).
  * claudish reads those as RULES from discovery; nothing here pins a model id,
  * a mode or a limit.
  *
@@ -13,7 +14,12 @@
  *  - memoised in this process only, keyed by `accountKey`
  *    (`code-mode/ids.ts`), 1 h TTL, single-flight per account;
  *  - never persisted;
- *  - stale-while-error: a failed refetch keeps the last good value (logged).
+ *  - stale-while-error: a failed refetch keeps the last good value (logged);
+ *  - a failed fetch is not repeated for FAILURE_RETRY_AFTER_MS with the same
+ *    bearer; a refreshed login is asked at once, and so is a request after a
+ *    launch's failed fetch (`forLaunch`);
+ *  - the bearer is on a signing lease for as long as the fetch runs, which is
+ *    longer than any caller waits;
  *  - a service tier carrying the credential that signed the fetch is dropped
  *    before the answer is memoised (`dropCredentialTiers`).
  *
@@ -27,13 +33,17 @@
  * no good live answer for the account, and it also supplies `client_version`.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { credentialValuesFromRequest } from "../handlers/shared/call-context.js";
 import { log } from "../logger.js";
-import { containsExactValue } from "../redact.js";
+import { acquireSigningLease, containsExactValue } from "../redact.js";
 import type { AuthBinding } from "./transport/types.js";
+
+/** The published field that sizes the context window: the normal window, not the maximum. */
+const CONTEXT_WINDOW_FIELD = "context_window";
 
 /** One model's dispatch flags, as `/models` publishes them. */
 export interface CodexModelInfo {
@@ -51,6 +61,8 @@ export interface CodexModelInfo {
   serviceTiers?: CodexServiceTier[];
   /** `default_service_tier`: the tier sent when the request names none. */
   defaultServiceTier?: string;
+  /** The context window the account has for this model, in tokens. */
+  contextWindow?: number;
 }
 
 /** One entry of a model's `service_tiers`. */
@@ -87,9 +99,9 @@ export const CODEX_DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
 /** How long a request with an empty memo waits for the fetch before going on. */
 export const CODEX_DISCOVERY_DEFAULT_WAIT_MS = 2_000;
 /**
- * After a failed fetch with no good answer to keep, the next fetch waits this
- * long, so an unreachable endpoint costs one attempt per minute rather than
- * one (and a 2 s wait) per request.
+ * After a failed fetch, the next fetch with the same bearer waits this long, so
+ * an unreachable endpoint costs one attempt per minute rather than one (and,
+ * with no good answer to keep, a 2 s wait) per request.
  */
 const FAILURE_RETRY_AFTER_MS = 60 * 1000;
 
@@ -99,9 +111,9 @@ interface MemoEntry {
   /** The last good live answer, and when it was fetched. */
   good?: { models: ModelTable; fetchedAt: number };
   /** The fetch in flight for this account (single-flight). */
-  inflight?: Promise<ModelTable | undefined>;
-  /** When the last fetch failed, while `good` was absent. */
-  failedAt?: number;
+  inflight?: { answer: Promise<ModelTable | undefined>; forLaunch: boolean };
+  /** The last fetch, when it failed: its time and a digest of the bearer it sent. */
+  failed?: { at: number; bearer: string };
 }
 
 /** Per-process memo, keyed by accountKey. Never written to disk. */
@@ -123,6 +135,11 @@ export interface CodexDiscoveryOptions {
    * decide entitlement, such as `serviceTiers`.
    */
   accountOnly?: boolean;
+  /**
+   * A launch asks, before any request. Its failure starts no wait: a request that
+   * needs the list then asks once itself, also one that joined the launch's fetch.
+   */
+  forLaunch?: boolean;
 }
 
 /** Drop every memoised answer (tests; a changed login keys a new entry anyway). */
@@ -188,6 +205,8 @@ function toModelInfo(raw: unknown): CodexModelInfo | undefined {
     });
   }
   if (typeof m.default_service_tier === "string") info.defaultServiceTier = m.default_service_tier;
+  const window = m[CONTEXT_WINDOW_FIELD];
+  if (Number.isSafeInteger(window) && (window as number) > 0) info.contextWindow = window as number;
   return info;
 }
 
@@ -289,6 +308,21 @@ async function fetchModelTable(
   }
 }
 
+/** Tells one login's bearer from the next without keeping it. */
+function bearerDigest(binding: AuthBinding): string {
+  const bearer = new Headers(binding.auth?.headers).get("authorization") ?? "";
+  return createHash("sha256").update(bearer).digest("hex");
+}
+
+/** Whether this bearer's last fetch failed less than FAILURE_RETRY_AFTER_MS ago. */
+function isBackingOff(entry: MemoEntry, binding: AuthBinding, now: () => number): boolean {
+  return (
+    entry.failed !== undefined &&
+    now() - entry.failed.at < FAILURE_RETRY_AFTER_MS &&
+    entry.failed.bearer === bearerDigest(binding)
+  );
+}
+
 /** Start (or join) the account's fetch; settles the memo entry when it ends. */
 function startFetch(
   entry: MemoEntry,
@@ -296,22 +330,39 @@ function startFetch(
   opts: CodexDiscoveryOptions,
   now: () => number
 ): Promise<ModelTable | undefined> {
-  if (entry.inflight) return entry.inflight;
+  if (entry.inflight) return entry.inflight.answer;
+  const forLaunch = opts.forLaunch === true;
+  const lease = acquireSigningLease();
+  lease.add(credentialValuesFromRequest(binding.auth?.headers, binding.auth?.endpoint));
   const p = fetchModelTable(binding, opts).then((table) => {
     if (table) {
       entry.good = { models: table, fetchedAt: now() };
-      entry.failedAt = undefined;
-    } else if (entry.good) {
-      log("[CodexDiscovery] refetch failed; keeping the last good answer");
+      entry.failed = undefined;
     } else {
-      entry.failedAt = now();
+      if (!forLaunch) entry.failed = { at: now(), bearer: bearerDigest(binding) };
+      if (entry.good) log("[CodexDiscovery] refetch failed; keeping the last good answer");
     }
     return table ?? entry.good?.models;
   });
-  entry.inflight = p.finally(() => {
+  const answer = p.finally(() => {
+    lease.release();
     entry.inflight = undefined;
   });
-  return entry.inflight;
+  entry.inflight = { answer, forLaunch };
+  return answer;
+}
+
+/** {@link startFetch}, and once more when the fetch joined was a launch's and failed. */
+async function startOwnFetch(
+  entry: MemoEntry,
+  binding: AuthBinding,
+  opts: CodexDiscoveryOptions,
+  now: () => number
+): Promise<ModelTable | undefined> {
+  const joinedLaunch = entry.inflight?.forLaunch === true && !opts.forLaunch;
+  const table = await startFetch(entry, binding, opts, now);
+  if (table || !joinedLaunch || isBackingOff(entry, binding, now)) return table;
+  return startFetch(entry, binding, opts, now);
 }
 
 /** `p`'s value, or `"timeout"` after `ms`; the timer never outlives the race. */
@@ -339,11 +390,9 @@ async function firstAnswer(
   opts: CodexDiscoveryOptions,
   now: () => number
 ): Promise<CodexModelInfo | undefined> {
-  const backingOff =
-    entry.failedAt !== undefined && now() - entry.failedAt < FAILURE_RETRY_AFTER_MS;
-  if (!backingOff || entry.inflight) {
+  if (entry.inflight || !isBackingOff(entry, binding, now)) {
     const waitMs = Math.max(0, opts.waitMs ?? CODEX_DISCOVERY_DEFAULT_WAIT_MS);
-    const result = await waitAtMost(startFetch(entry, binding, opts, now), waitMs);
+    const result = await waitAtMost(startOwnFetch(entry, binding, opts, now), waitMs);
     // A live answer is authoritative: a model it does not list is unknown,
     // never filled in from the CLI's cache.
     if (result !== "timeout" && result) return result.get(slug.toLowerCase());
@@ -363,9 +412,9 @@ function fromModelsCache(slug: string, codexHome: string | undefined): CodexMode
 
 /**
  * Start the account's `/models` fetch without waiting for it, so a later
- * tool-bearing request finds the memo warm. Meant for right after step 5b of an
- * `openai-codex` OAuth request (Claude Code's first request is usually
- * tool-less). Never throws.
+ * request finds the memo warm: the transport calls it at each sign of a request,
+ * for the account's context window, and code mode for its dispatch flags. A
+ * fresh answer or a recent failure starts nothing. Never throws.
  */
 export function prefetchCodexModels(
   binding: AuthBinding,
@@ -394,7 +443,7 @@ export function memoisedCodexModelInfo(
  *
  *  - fresh memo → answered from it;
  *  - stale memo → answered from it while one refetch runs (stale-while-error
- *    keeps it if that refetch fails);
+ *    keeps it if that refetch fails, and the next one waits as above);
  *  - empty memo → the fetch is started (or joined) and awaited at most
  *    `waitMs` (default 2 s); past that, `undefined` now and the memo fills
  *    for the next request.
@@ -417,7 +466,8 @@ export async function getCodexModelInfo(
     }
 
     if (entry.good) {
-      if (now() - entry.good.fetchedAt >= CODEX_DISCOVERY_TTL_MS) {
+      const stale = now() - entry.good.fetchedAt >= CODEX_DISCOVERY_TTL_MS;
+      if (stale && !isBackingOff(entry, binding, now)) {
         void startFetch(entry, binding, opts, now);
       }
       return entry.good.models.get(slug.toLowerCase());

@@ -96,6 +96,9 @@ import { flagsRemoveRead } from "./pane/pane-launch.js";
 import { type ProcessTable, pidMayBeAlive, readProcessTable } from "./pane/process-identity.js";
 import { killStillLiveMembers, waitForExit, watchDescendants } from "./process-tree.js";
 import { loadConfig } from "./profile-config.js";
+import { readCodexLaunchAccount } from "./providers/codex-launch-window.js";
+import { memoisedCodexModelInfo } from "./providers/codex-models-discovery.js";
+import { codexWireSlug } from "./providers/codex-wire-slug.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
 import { LIVE_DISCOVERY_BOUND_MS, discoverContextWindow } from "./providers/model-discovery.js";
 import { isUnpricedServer, modelSpecForDisplay, parseModelSpec } from "./providers/model-parser.js";
@@ -2300,10 +2303,14 @@ export const MAX_AUTO_COMPACT_WINDOW = 1_000_000;
  *
  * A provider with `unknownContextWindow` skips the first two steps: live
  * discovery answers, else that default.
+ *
+ * On `openai-codex` the window the signed-in account's own list publishes comes
+ * before all three. `codexAccount` reads that list and answers the account's key.
  */
 async function resolveLocalContextWindow(
   spec: string,
-  cachePath: string | undefined
+  cachePath: string | undefined,
+  codexAccount: () => Promise<string | undefined>
 ): Promise<{ modelId: string; window: number | null } | null> {
   const parsed = parseModelSpec(spec);
   let provider = parsed.provider;
@@ -2330,6 +2337,12 @@ async function resolveLocalContextWindow(
       modelId: parsed.model,
       window: capped(served ?? limit ?? definition.unknownContextWindow),
     };
+  }
+  if (provider === "openai-codex") {
+    const account = await codexAccount();
+    const published =
+      account && memoisedCodexModelInfo(codexWireSlug(wireId, cachePath), account)?.contextWindow;
+    if (published) return { modelId: parsed.model, window: published };
   }
   // A served list wins over the catalog: for subscription endpoints the real
   // window depends on the caller's tier (Kimi's k3 is 1M only on Allegretto+).
@@ -2368,6 +2381,9 @@ async function resolveLocalContextWindow(
  * 3. With no window in either, live discovery is awaited for at most
  *    {@link LIVE_DISCOVERY_BOUND_MS}; its window answers if it arrives in time.
  *
+ * On `openai-codex`, first the signed-in account's own list, read once for all the
+ * models of a launch and awaited for at most the same bound.
+ *
  * Returns 0 when no window is known, which `resolveContextWindowEnv` turns into
  * no variables, so Claude Code keeps its default 200K.
  */
@@ -2386,12 +2402,17 @@ export async function computeMainThreadContextWindow(
   // (`qwen3.8-max-preview`, say) are simply absent from it — and a miss here
   // used to mean a 1M-token model got compacted at Claude Code's hardcoded 200K.
   const unresolved: string[] = [];
+  let codexRead: Promise<string | undefined> | undefined;
+  const codexAccount = () => {
+    codexRead ??= readCodexLaunchAccount();
+    return codexRead;
+  };
   for (const spec of specs) {
     // A signal ends the launch before Claude Code starts, so nothing reads this result,
     // and each further lookup can wait out time the caller's teardown needs.
     if (signalShutdownExitCode() !== null) break;
     try {
-      const resolved = await resolveLocalContextWindow(spec, cachePath);
+      const resolved = await resolveLocalContextWindow(spec, cachePath, codexAccount);
       if (!resolved) continue;
       if (resolved.window !== null) min = Math.min(min, resolved.window);
       else unresolved.push(resolved.modelId);
@@ -3280,14 +3301,15 @@ export async function runClaudeWithProxy(
 
       // Drive Claude Code's NATIVE auto-compaction to fire before a backend whose
       // real context window is smaller than the model's advertised spec rejects
-      // the request. The ChatGPT Codex OAuth backend caps gpt-5.6-sol at ~372K vs
-      // its 1.05M API spec, so Claude Code (assuming the large window) never
-      // compacts and the session hard-sticks at overflow. CLAUDE_CODE_AUTO_COMPACT_WINDOW
+      // the request. A ChatGPT account has a smaller window than the model's API spec,
+      // so Claude Code (assuming the large window) never compacts and the session
+      // hard-sticks at overflow. CLAUDE_CODE_AUTO_COMPACT_WINDOW
       // is Claude Code's documented lever for exactly this ("the gateway enforces
       // a smaller context than the model's native window"); it clamps the value to
       // [100K, its understood window], so this can only make it compact EARLIER —
       // never overflow. Respect a user-set value; otherwise use the real
-      // per-provider window from the cloud catalog (never hardcoded).
+      // per-provider window, from the account's own list or the cloud catalog (never
+      // hardcoded).
       // A lineup launch computed it already, for its launch report.
       const realWindow = config.mainThreadWindow ?? (await computeMainThreadContextWindow(config));
       const contextEnv = resolveContextWindowEnv(realWindow, process.env);

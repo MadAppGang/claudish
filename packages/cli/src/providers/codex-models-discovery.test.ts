@@ -3,11 +3,14 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as logger from "../logger.js";
+import { redactSecrets } from "../redact.js";
 import {
   type CodexDiscoveryOptions,
   clearCodexModelsMemo,
   codexModelsUrl,
   getCodexModelInfo,
+  memoisedCodexModelInfo,
+  prefetchCodexModels,
 } from "./codex-models-discovery.js";
 import type { AuthBinding } from "./transport/types.js";
 
@@ -25,6 +28,7 @@ const captured: {
     truncation_policy?: { mode: string; limit: number };
     service_tiers?: Array<{ id: string; name: string; description?: string }>;
     default_service_tier?: string | null;
+    context_window?: number;
   }>;
 } = JSON.parse(capturedBytes);
 const sol = captured.models.find((model) => model.slug === "gpt-6.1-sol");
@@ -37,6 +41,7 @@ const expected = {
   defaultVerbosity: sol.default_verbosity,
   truncationPolicy: sol.truncation_policy,
   serviceTiers: sol.service_tiers?.map(({ id, name }) => ({ id, name })),
+  contextWindow: sol.context_window,
 };
 let home: string;
 const realFetch = globalThis.fetch;
@@ -97,6 +102,7 @@ describe("T5 Codex /models discovery", () => {
     expect(sol.truncation_policy).toEqual({ mode: "tokens", limit: 10000 });
     expect(sol.service_tiers?.map((tier) => tier.id)).toEqual(["priority"]);
     expect(sol.default_service_tier).toBeNull();
+    expect(sol.context_window).toBe(500000);
     expect(info).toEqual(expected);
   });
 
@@ -373,5 +379,157 @@ describe("T5 Codex /models discovery", () => {
       )
     ).toEqual(expected);
     expect(readdirSync(home)).toEqual([]);
+  });
+});
+
+describe("the account's context window", () => {
+  const MODEL = "gpt-window";
+  /** Let a fetch no caller awaits settle. */
+  const settle = () => Bun.sleep(0);
+  const listOf = (rows: Record<string, unknown>) =>
+    Response.json({
+      models: Object.entries(rows).map(([slug, context_window]) => ({ slug, context_window })),
+    });
+  const signedWith = (token: string): AuthBinding => ({
+    auth: {
+      arm: "oauth",
+      endpoint: "https://chatgpt.com/backend-api/codex/responses",
+      headers: { Authorization: `Bearer ${token}`, "chatgpt-account-id": "account-w" },
+    },
+  });
+  const windowOf = (slug: string, key = "key-w") =>
+    memoisedCodexModelInfo(slug, key)?.contextWindow;
+
+  test("each model has the window the recorded answer publishes, by its exact id", async () => {
+    const opts = options((async () => capturedResponse()) as unknown as typeof fetch);
+    await getCodexModelInfo("", binding(), "key-w", opts);
+    expect(windowOf("gpt-6.1-sol")).toBe(500000);
+    expect(windowOf("GPT-6-SOL")).toBe(272000);
+    expect(windowOf("gpt-6")).toBeUndefined();
+  });
+
+  test("a value that is not a positive whole number is no window", async () => {
+    const rows = { none: undefined, nil: null, zero: 0, negative: -1, text: "272000", part: 0.5 };
+    const opts = options((async () =>
+      listOf({ ...rows, good: 272000 })) as unknown as typeof fetch);
+    await getCodexModelInfo("", binding(), "key-w", opts);
+    expect(windowOf("good")).toBe(272000);
+    for (const slug of Object.keys(rows)) expect(windowOf(slug), slug).toBeUndefined();
+  });
+
+  test("a variant row changes only its own window", async () => {
+    const opts = options((async () =>
+      listOf({ [MODEL]: 400000, [`${MODEL}:tee`]: 1000 })) as unknown as typeof fetch);
+    await getCodexModelInfo("", binding(), "key-w", opts);
+    expect(windowOf(MODEL)).toBe(400000);
+    expect(windowOf(`${MODEL}:tee`)).toBe(1000);
+  });
+
+  test("two accounts keep their own window", async () => {
+    const opts = options((async (_url, init) =>
+      listOf({
+        [MODEL]: new Headers(init?.headers).get("chatgpt-account-id") === "a" ? 500000 : 272000,
+      })) as typeof fetch);
+    await getCodexModelInfo("", binding("a"), "key-a", opts);
+    await getCodexModelInfo("", binding("b"), "key-b", opts);
+    expect([windowOf(MODEL, "key-a"), windowOf(MODEL, "key-b")]).toEqual([500000, 272000]);
+  });
+
+  test("an hour later the list is read again; a failed read waits 60 s", async () => {
+    let now = 1_000;
+    let reads = 0;
+    const answers = [{ [MODEL]: 272000 }, undefined, { [MODEL]: 500000, "gpt-new": 300000 }];
+    const opts = options(
+      (async () => {
+        const rows = answers[reads++];
+        if (!rows) throw new TypeError("list unavailable");
+        return listOf(rows);
+      }) as unknown as typeof fetch,
+      { now: () => now }
+    );
+    const seen: unknown[] = [];
+    for (const ms of [0, 60_000, 3_600_000, 30_000, 31_000]) {
+      now += ms;
+      prefetchCodexModels(signedWith("t"), "key-w", opts);
+      await settle();
+      seen.push([reads, windowOf(MODEL), windowOf("gpt-new")]);
+    }
+    expect(seen).toEqual([
+      [1, 272000, undefined],
+      [1, 272000, undefined],
+      [2, 272000, undefined],
+      [2, 272000, undefined],
+      [3, 500000, 300000],
+    ]);
+  });
+
+  test("a rejected token does not hold back the refreshed one of the same account", async () => {
+    const tokens: string[] = [];
+    const opts = options((async (_url, init) => {
+      const token = new Headers(init?.headers).get("authorization") as string;
+      tokens.push(token);
+      return token.endsWith("old")
+        ? new Response(null, { status: 401 })
+        : listOf({ [MODEL]: 9000 });
+    }) as typeof fetch);
+    for (const token of ["old", "old", "new"]) {
+      prefetchCodexModels(signedWith(token), "key-w", opts);
+      await settle();
+    }
+    expect(tokens).toEqual(["Bearer old", "Bearer new"]);
+    expect(windowOf(MODEL)).toBe(9000);
+  });
+
+  test("the token stays redacted until the read ends, after every caller has returned", async () => {
+    let now = 1_000;
+    const token = `tok_${crypto.randomUUID().replaceAll("-", "").slice(0, 22)}`;
+    const answers: Array<ReturnType<typeof deferred<Response>>> = [];
+    const opts = options(
+      (() => {
+        const answer = deferred<Response>();
+        answers.push(answer);
+        return answer.promise;
+      }) as unknown as typeof fetch,
+      { now: () => now, waitMs: 0 }
+    );
+    const shown = () => redactSecrets(`x ${token} y`).includes(token);
+    expect(shown()).toBe(true);
+    // The first read, then the refetch of an old list.
+    for (const at of [0, 1]) {
+      await getCodexModelInfo(MODEL, signedWith(token), "key-w", opts);
+      expect(answers).toHaveLength(at + 1);
+      expect(shown()).toBe(false);
+      answers[at]?.resolve(listOf({ [MODEL]: 9000 }));
+      await settle();
+      expect(shown()).toBe(true);
+      now += 3_600_001;
+    }
+  });
+
+  test("a request that joins a launch read which fails asks once itself", async () => {
+    const first = deferred<Response>();
+    let reads = 0;
+    const opts = options((() => {
+      reads++;
+      return reads === 1 ? first.promise : Promise.resolve(listOf({ [MODEL]: 9000 }));
+    }) as unknown as typeof fetch);
+    const launch = getCodexModelInfo("", signedWith("t"), "key-w", { ...opts, forLaunch: true });
+    const joined = [1, 2].map(() => getCodexModelInfo(MODEL, signedWith("t"), "key-w", opts));
+    expect(reads).toBe(1);
+    first.resolve(new Response(null, { status: 503 }));
+    expect(await launch).toBeUndefined();
+    expect((await Promise.all(joined)).map((info) => info?.contextWindow)).toEqual([9000, 9000]);
+    expect(reads).toBe(2);
+  });
+
+  test("the request's own failure after a launch read starts the 60 s wait", async () => {
+    let reads = 0;
+    const opts = options((async () => {
+      reads++;
+      return new Response(null, { status: 503 });
+    }) as unknown as typeof fetch);
+    await getCodexModelInfo("", signedWith("t"), "key-w", { ...opts, forLaunch: true });
+    for (const _ of [1, 2]) await getCodexModelInfo(MODEL, signedWith("t"), "key-w", opts);
+    expect(reads).toBe(2);
   });
 });
