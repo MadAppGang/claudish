@@ -13,7 +13,7 @@
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { type Server, type Socket, createServer } from "node:net";
 import type { ViewHolder } from "../../pane/contract.js";
-import type { ViewItem } from "../../pane/view-contract.js";
+import { ViewError, type ViewItem } from "../../pane/view-contract.js";
 import { endpointNameOf, endpointPathOf, endpointsDirOf } from "../endpoints.js";
 
 type Json = Record<string, unknown>;
@@ -146,6 +146,14 @@ export class FakeViewEndpoint {
     const ok = (result: unknown): void => this.send(sock, { id, ok: true, result });
     const fail = (code: string): void =>
       this.send(sock, { id, ok: false, error: { code, message: code } });
+    /** What `answer` gives, or the code of the `ViewError` it throws. */
+    const answered = async (answer: () => unknown): Promise<void> => {
+      try {
+        ok(await answer());
+      } catch (e) {
+        fail(e instanceof ViewError ? e.code : "invalid_args");
+      }
+    };
     switch (m.op) {
       case "hello":
         ok({
@@ -169,8 +177,7 @@ export class FakeViewEndpoint {
         this.event(sock, { event: "snapshot", items: [this.item] });
         return;
       case "pane.attach":
-        if (this.o.ownsPane)
-          void Promise.resolve(this.answerAttach(`token-${++this.attaches}`)).then(ok);
+        if (this.o.ownsPane) void answered(() => this.answerAttach(`token-${++this.attaches}`));
         else fail("forbidden");
         return;
       case "pane.size":
@@ -183,7 +190,7 @@ export class FakeViewEndpoint {
           return;
         }
         const data = String((m.args as Json).data);
-        void Promise.resolve(this.answerInput(data)).then(ok);
+        void answered(() => this.answerInput(data));
         return;
       }
       default:

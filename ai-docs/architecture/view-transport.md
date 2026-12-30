@@ -323,6 +323,14 @@ headless."}` in the answer and in the rows. `opened` turns `closed` when the pan
 once a second while a pane is open), and `none` when no viewer attached within 15 s; that pane is
 closed first. A pane the user closed stays `closed`, also when its viewer never attached.
 
+**Only a whole answer says a pane is gone.** `closed` revokes the pane's token for good, so a living
+pane taken for a gone one could never type again. A tmux client ended at the 5 s limit exits 0 with
+empty output, and Bun's `execFile` then reports no error: only the child's `killed` tells. That, an
+empty list and a list cut inside a line all count as no answer, and the pane is asked for again a second
+later. So is a pane whose viewer did not attach in time while the multiplexer does not answer its close:
+it stays until it can be asked for, and a viewer that attaches meanwhile keeps it. A viewer start that
+tmux did not confirm in time may still run, so the attach tells, as in herdr.
+
 **The caller** comes from the MCP server's own environment: `TMUX` with `TMUX_PANE`, unless
 `TERM_PROGRAM` is `herdr`; else `herdrPaneEnv`. Herdr.app (`HC_TERMINAL_ID`) has no pane claudish can
 split, and the reason says so.
@@ -373,6 +381,11 @@ attaches the viewer's next connection once. The answer can be lost with its conn
 viewer still holds the spent token: the server takes the token spent last again, from the connection
 that spent it or while no connection is attached, and no older one. The viewer waits 25 s for the
 answer. A connection attaches to one session.
+
+A refused attach on a living connection is made again every 200 ms for 3 s, always with the token the
+viewer holds. Keys refused because their connection is not attached start the same, and go in once after
+it: the server took none of them. When the attach stays refused they are dropped, the row says
+`keys not sent: this pane lost its session`, and the next key tries again.
 
 **Attached, and gone.** The session is told while its pane's viewer is attached
 (`PaneSession.setPaneAttached`), since other rules hold then ([`pane-session.md`](pane-session.md)
@@ -435,15 +448,15 @@ server then answers `starting`, and the viewer offers the same bytes again every
 **Known limit: a long text loses its Enter while Claude Code starts.** For some seconds after its box
 appears Claude Code is still busy and reads a text and the Enter behind it together, although they are two
 writes; from 64 bytes on that Enter becomes a new line. The text stays in the box, and one more Enter sends
-it. Measured on 2.1.358, load 140 to 350, 93 bytes and Enter 20 ms later:
+it. Measured on 2.1.358, load 100 to 350, 93 bytes and Enter 20 ms later:
 
 | typed | Enter lost |
 |---|---|
 | while the session starts (held, then sent) | 20 of 25 |
 | 0 to 2.5 s after the box was ready | 15 of 16 |
-| 5 s after | 6 of 10 (3 more: the box empty, no prompt counted within 12 s) |
+| 5 s after | 32 of 43 |
 | 8 s after | 1 of 4 |
-| 10 s after | 0 of 5 |
+| 10 s after | 0 of 41 |
 | plain Claude Code, no claudish: at the first box | 4 of 4 |
 | plain Claude Code, 5 s later | 1 of 3 |
 | 31 bytes while the session starts, with and without a first prompt | 0 of 25 |
@@ -461,6 +474,7 @@ What the status row says:
 | more than 64 KiB held, or claudish answers the boot dialog itself | refused, `busy` | `keys not sent: too many are waiting` |
 | magmux did not confirm the write | refused, `lost` | `keys may be lost: Claude Code did not take them` |
 | no answer from the server | unknown | `keys may be lost: claudish did not answer` |
+| this connection is not attached, and the server refuses its token for 3 s | refused, `forbidden` | `keys not sent: this pane lost its session` |
 | the session ended | refused, `ended` | the verdict |
 
 The keys go over the pane's control socket as magmux's raw `input` op, from the server only: the

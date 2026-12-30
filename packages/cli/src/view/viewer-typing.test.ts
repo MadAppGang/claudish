@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { sessionItem } from "../herdr/test-helpers/view-items.js";
+import { ViewError } from "../pane/view-contract.js";
 import { MAX_INPUT_BYTES, PaneTyping } from "./pane-typing.js";
 import { capturedFrames } from "./test-data/captured-frames.js";
 import {
@@ -163,6 +164,7 @@ test(
 function typingTo(answer: () => { accepted: boolean; reason?: string } | "gone") {
   const s = { offers: 0, taken: "" };
   const typing = new PaneTyping({
+    regain: () => Promise.reject(new ViewError("forbidden", "not attached")),
     send: async (data) => {
       s.offers++;
       const a = answer();
@@ -268,6 +270,65 @@ test(
     await until(() => r.typed().length > 0, "the keys");
     expect(r.typed().map(String)).toEqual(["back"]);
     for (const s of ["first-token", "token-1"]) expect(r.text()).not.toContain(s);
+  },
+  T
+);
+
+test(
+  "a refused attach is made again, and what was typed meanwhile goes in once",
+  async () => {
+    const r = await rig();
+    const next = r.ep.answerAttach;
+    let refusals = 0;
+    // the server still counts the connection that was lost
+    r.ep.answerAttach = (token) => {
+      if (++refusals <= 3) throw new ViewError("forbidden", "not now");
+      r.ep.answerAttach = next;
+      r.ep.answerInput = () => ({ accepted: true });
+      return { token };
+    };
+    r.ep.answerInput = () => {
+      throw new ViewError("forbidden", "not attached");
+    };
+    r.ep.drop();
+    await until(() => r.attaches().length === 2, "the second attach", 10_000);
+    r.clear();
+    r.press("back");
+    await until(() => r.attaches().length === 5, "the attach that is taken");
+    await until(() => r.typed().length === 2, "the keys again");
+    r.press("!");
+    await until(() => r.typed().length === 3, "the next key");
+    expect(r.typed().map(String)).toEqual(["back", "back", "!"]);
+    expect(new Set(r.attaches().slice(1))).toEqual(new Set(["token-1"]));
+    expect(r.text()).not.toContain("this pane lost its session");
+  },
+  T
+);
+
+test(
+  "a pane whose keys are refused on a living connection attaches again, and gives up when refused",
+  async () => {
+    const r = await rig();
+    let refused = false;
+    r.ep.answerInput = () => {
+      if (refused) return { accepted: true };
+      refused = true;
+      throw new ViewError("forbidden", "not attached");
+    };
+    r.press("a");
+    await until(() => r.typed().length === 2, "the key again");
+    expect(r.attaches()).toEqual(["first-token", "token-1"]);
+    expect(r.text()).not.toContain("this pane lost its session");
+    const no = () => {
+      throw new ViewError("forbidden", "never");
+    };
+    r.ep.answerInput = no;
+    r.ep.answerAttach = no;
+    r.press("b");
+    await until(() => r.text().includes("this pane lost its session"), "the note", 10_000);
+    const { length } = r.attaches();
+    await Bun.sleep(600);
+    expect(r.attaches().length).toBe(length);
   },
   T
 );

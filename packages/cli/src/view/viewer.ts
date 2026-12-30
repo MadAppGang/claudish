@@ -55,6 +55,9 @@ const VIEW_RETRY_MS = 500;
 const INPUT_ANSWER_MS = 25_000;
 /** The keys of a pane depend on this one answer, so a busy server gets longer than for a row. */
 const ATTACH_ANSWER_MS = 25_000;
+/** A refused attach is made again for this long: the server may still count the lost connection. */
+const REGAIN_MS = 3_000;
+const REGAIN_RETRY_MS = 200;
 
 /**
  * What this viewer tells the terminal it runs in, beyond painting. A plain terminal is told
@@ -218,6 +221,8 @@ export class Viewer {
   private typing: PaneTyping | null = null;
   /** what attaches the next connection of a session's own pane */
   private paneToken = "";
+  /** the attach that is being made again */
+  private regaining: Promise<void> | null = null;
   private readonly stops: Array<() => void> = [];
   private settle: ((o: ViewerOutcome) => void) | null = null;
 
@@ -385,8 +390,31 @@ export class Viewer {
     this.paneToken = r.token ?? "";
   }
 
+  /** Attaches the connection again; whoever asks while that runs gets the same answer. */
+  private regain(): Promise<void> {
+    this.regaining ??= this.attachAgain().finally(() => {
+      this.regaining = null;
+    });
+    return this.regaining;
+  }
+
+  private async attachAgain(): Promise<void> {
+    const end = Date.now() + REGAIN_MS;
+    for (;;) {
+      if (!this.client || this.ending) throw new ViewError("server_gone", "the viewer is ending");
+      try {
+        await this.attachTo(this.client);
+        return;
+      } catch (e) {
+        if (!(e instanceof ViewError) || e.code !== "forbidden" || Date.now() >= end) throw e;
+        await Bun.sleep(REGAIN_RETRY_MS);
+      }
+    }
+  }
+
   private startTyping(): void {
     this.typing = new PaneTyping({
+      regain: () => this.regain(),
       send: (data) =>
         this.client?.request("input.bytes", { data }, INPUT_ANSWER_MS) ??
         Promise.reject(new ViewError("server_gone", "the connection is closed")),
@@ -601,7 +629,7 @@ export class Viewer {
     // down never reaches this one
     if (this.client) await this.joinReplay(this.client).catch(() => {});
     if (this.client && this.typing)
-      await this.attachTo(this.client).then(
+      await this.regain().then(
         () => this.typing?.attached(null),
         (e) => this.typing?.attached(e)
       );
