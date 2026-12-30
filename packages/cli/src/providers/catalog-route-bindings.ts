@@ -1,3 +1,6 @@
+import { isCustomEndpointKeyEnvVar } from "./endpoint-key-env.js";
+import { getRuntimeProviders } from "./runtime-providers.js";
+
 export interface CatalogRouteBinding {
   routeId: string;
   routeProfileId: string;
@@ -24,6 +27,14 @@ export interface CatalogRouteBinding {
  * serves. The reads still see both tables
  * ({@link catalogRouteForProvider}, {@link catalogReadProvidersForRoute}), so each
  * of them answers exactly as before the split.
+ *
+ * A name in either table is a claudish provider's name OR a catalog name, and a
+ * user's `customEndpoints` entry can be spelled like both. A user endpoint has no
+ * catalog route, whatever its name ({@link isUserEndpoint}). So a question about a
+ * PROVIDER goes through {@link catalogRouteForProvider},
+ * {@link catalogRouteMatchesProvider} or {@link routingProvidersForRoute}, which
+ * apply that rule. Read a table directly only for a fixed builtin name or for a
+ * catalog name, never for a provider name that may come from the config.
  */
 export const CATALOG_ROUTE_BINDINGS: Readonly<Record<string, CatalogRouteBinding>> = {
   "native-anthropic": { routeId: "anthropic", routeProfileId: "claude-code-subscription" },
@@ -118,14 +129,37 @@ export const LOOKUP_ONLY_ROUTE_BINDINGS: Readonly<Record<string, CatalogRouteBin
 };
 
 /**
- * The route a name is bound to, in either table.
+ * Whether `provider` is an endpoint the user wrote in `customEndpoints`.
  *
- * Every catalog read asks through this (`catalogRouteMatchesProvider`,
- * `externalIdFor`, the availability filter, the picker), so a lookup-only name
- * answers exactly as it did when it sat in the routing table.
+ * Read from the registered definition: a user entry's key variable is always the
+ * synthesized `CUSTOM_<NAME>_KEY`, and a bundled endpoint's is its vendor's own.
+ * Asked on every call, so an entry that replaces a bundled endpoint of the same
+ * name in a running process changes the answer at once.
+ */
+export function isUserEndpoint(provider: string): boolean {
+  const definition = getRuntimeProviders().get(provider);
+  return definition !== undefined && isCustomEndpointKeyEnvVar(definition.apiKeyEnvVar);
+}
+
+/**
+ * The route a provider is bound to, in either table, or undefined.
+ *
+ * Undefined for a user endpoint, even one named `together`: the user's entry
+ * replaces the bundled endpoint, and the route belongs to the bundled one. With a
+ * route, the catalog would supply the public host's URL and wire id while the
+ * request is signed with the key of the user's own endpoint.
+ *
+ * Every catalog read about a provider asks through this
+ * (`catalogRouteMatchesProvider`, `resolveConnection`, `externalIdFor`, the
+ * availability filter), so a lookup-only name answers exactly as it did when it
+ * sat in the routing table.
  */
 export function catalogRouteForProvider(provider: string): CatalogRouteBinding | undefined {
-  return CATALOG_ROUTE_BINDINGS[provider] ?? LOOKUP_ONLY_ROUTE_BINDINGS[provider];
+  return isUserEndpoint(provider) ? undefined : boundRoute(provider);
+}
+
+function boundRoute(name: string): CatalogRouteBinding | undefined {
+  return CATALOG_ROUTE_BINDINGS[name] ?? LOOKUP_ONLY_ROUTE_BINDINGS[name];
 }
 
 function namesBoundTo(
@@ -157,10 +191,11 @@ function namesBoundTo(
  * carrying their credential was never gathered. Deciding WHICH of them serves is
  * the credential filter's job. A bundled catalog row (`together`, `fireworks`)
  * that has not registered in this process has no definition and so no tier, and
- * the gatherer drops it one layer down.
+ * the gatherer drops it one layer down. A user endpoint that took such a name is
+ * left out here: it has no catalog route.
  */
 export function routingProvidersForRoute(route: CatalogRouteBinding | undefined): string[] {
-  return namesBoundTo(CATALOG_ROUTE_BINDINGS, route);
+  return namesBoundTo(CATALOG_ROUTE_BINDINGS, route).filter((name) => !isUserEndpoint(name));
 }
 
 /**
@@ -170,7 +205,8 @@ export function routingProvidersForRoute(route: CatalogRouteBinding | undefined)
  * Routing names come first, so the first answer is a provider whenever one is
  * bound: `kimi` before `moonshotai`, `opencode-zen` before `zen`. `anthropic` is
  * the only name on `anthropic/direct-api`. The probe map (`probe-catalog.ts`)
- * keys a route's probe pick under every name this returns.
+ * keys a route's probe pick under every name this returns, and writes that map to
+ * disk, so the answer must not depend on this process's user endpoints.
  */
 export function catalogReadProvidersForRoute(route: CatalogRouteBinding | undefined): string[] {
   return [
@@ -195,7 +231,28 @@ export function catalogRouteMatchesProvider(
   route: CatalogRouteBinding | undefined,
   provider: string
 ): boolean {
-  const binding = catalogRouteForProvider(provider);
+  return sameRoute(route, catalogRouteForProvider(provider));
+}
+
+/**
+ * Whether `slug`, a name in the CATALOG's own namespace, is bound to `route`.
+ *
+ * For the catalog client only, whose argument is a vendor or aggregator slug and
+ * not a provider: the picker reads Kimi's list as `moonshotai`, and a user
+ * endpoint of that name must not empty it. A caller that starts from a provider
+ * uses {@link catalogRouteMatchesProvider}.
+ */
+export function catalogRouteMatchesSlug(
+  route: CatalogRouteBinding | undefined,
+  slug: string
+): boolean {
+  return sameRoute(route, boundRoute(slug));
+}
+
+function sameRoute(
+  route: CatalogRouteBinding | undefined,
+  binding: CatalogRouteBinding | undefined
+): boolean {
   return (
     route !== undefined &&
     binding !== undefined &&

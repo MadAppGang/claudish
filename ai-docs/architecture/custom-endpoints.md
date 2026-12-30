@@ -168,3 +168,40 @@ as a catalog connection. With no block the documented defaults apply: the transp
 
 Bundled vendors with a catalog route (`together`, `fireworks`) are built from the catalog wire
 first; the other bundled rows take the declared defaults.
+
+## A user endpoint has no catalog route
+
+A `customEndpoints` entry has no catalog route, whatever its name. Its route in the catalog never
+supplies a URL, wire id, price, candidates or ownership. The request goes to the URL in the entry, with the
+entry's key, and the model name is sent as the user typed it.
+
+The name alone cannot decide this. A user entry named `together` or `fireworks` replaces the
+bundled endpoint of that name, and `moonshotai` is a catalog name that no provider owns. All three
+are in the binding tables of `catalog-route-bindings.ts`. Read by name, the entry took the public
+host's URL and wire id from the catalog, and the request was signed with the key of the user's own
+endpoint. The models list went to the public host the same way.
+
+`isUserEndpoint` in that file reads the registered definition. `catalogRouteForProvider`,
+`catalogRouteMatchesProvider` and `routingProvidersForRoute` apply it, so every reader that asks
+about a provider gets the rule. It is read on each call.
+
+This covers a process that starts with the entry in its config. A running process keeps the request
+handlers it built before the entry was added, so they still call the bundled endpoint's host. A
+handler that is being built during the change can pair the bundled endpoint's key with the user's
+URL. Restart claudish after you add, change or remove such an entry.
+
+Some reads keep the plain tables, because their argument is not a provider from the config:
+
+- `catalogRouteMatchesSlug`: the catalog client reads by catalog slug. The picker lists Kimi's
+  models under `moonshotai`, and a user endpoint of that name must not empty that list. The picker
+  asks for no catalog rows for a user endpoint.
+- `catalogReadProvidersForRoute` and `providerForCatalogRoute`: the probe map they build is written
+  to disk and shared by every process. `getProbeModel` applies the rule when the map is read.
+- `nativeProviderForVendor` and the Claude price readers: they take builtin providers only.
+
+The account key of the bundled endpoint does not sign for the user's host either. The user entry's
+key variable is `CUSTOM_<NAME>_KEY`, with no alias. An entry that names `${TOGETHER_API_KEY}` in its
+own `apiKey` uses that key, because the user asked for it.
+
+`user-endpoint-route.test.ts` checks this for every bound name a user entry can take, derived from
+the tables, with a local server as the user's host and every other host refused.
