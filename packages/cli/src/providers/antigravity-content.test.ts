@@ -166,11 +166,44 @@ describe("a repeated entry keeps its time", () => {
 describe("a tool result", () => {
   const header = `Created At: ${T}\nCompleted At: ${T}\n`;
 
-  test("a command's output is kept whole: no exit code is read from it", () => {
+  test("a good command's output is kept whole: no exit code is read from it", () => {
     expect(agyToolResult("run_command", "logs\nnote1.txt", {}, T)).toBe(`${header}logs\nnote1.txt`);
     expect(agyToolResult("run_command", "Exit code 7\nkeep this output", {}, T)).toBe(
       `${header}Exit code 7\nkeep this output`
     );
+  });
+
+  test("a failed command that exited with a code is the recorded text", () => {
+    expect(
+      agyToolResult(
+        "run_command",
+        "[Tool error] Exit code 1\nls: missing-file-xyz: No such file or directory",
+        {},
+        T
+      )
+    ).toBe(
+      `${header}Command exited with code 1.\n\nCommand output:\nls: missing-file-xyz: No such file or directory`
+    );
+  });
+
+  test("a failed command that exited with a code and wrote nothing", () => {
+    for (const text of ["[Tool error] Exit code 2", "[Tool error] Exit code 2\n"]) {
+      expect(agyToolResult("run_command", text, {}, T)).toBe(
+        `${header}Command exited with code 2.\n\nCommand output:`
+      );
+    }
+  });
+
+  test("any other failure keeps its text", () => {
+    for (const text of [
+      "[Tool error] Command timed out after 2m",
+      "[Tool error] Exit code 1 is what the user asked for",
+      "[Tool error] boom\nExit code 1",
+    ]) {
+      expect(agyToolResult("run_command", text, {}, T)).toBe(`${header}${text}`);
+    }
+    const read = "[Tool error] Exit code 1\nx";
+    expect(agyToolResult("read_file", read, {}, T)).toBe(`${header}${read}`);
   });
 
   test("a whole file names its lines and its length", () => {

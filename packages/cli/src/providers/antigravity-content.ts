@@ -13,6 +13,8 @@
  * carries one time on every request that repeats it.
  */
 
+import { FAILED_PREFIX } from "../handlers/shared/format/tool-pairs.js";
+
 /** A time as Go's RFC 3339 writes local time: `2026-11-17T00:05:02+11:00`. */
 export function agyLocalTime(date: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
@@ -74,11 +76,26 @@ function readFileBody(text: string, args: Record<string, unknown> | null): strin
   return `Showing lines 1-${last} of ${last}\n${body}`;
 }
 
+/** The first line Claude Code writes on a failed command that ran, after the failure prefix. */
+const EXIT_CODE = /^Exit code (\d+)(?:\n|$)/;
+
+/**
+ * The exit code is read from a failed result only. In a good result a first
+ * line `Exit code 7` is the command's own output.
+ */
+function runCommandBody(text: string): string {
+  if (!text.startsWith(FAILED_PREFIX)) return text;
+  const result = text.slice(FAILED_PREFIX.length);
+  const exit = EXIT_CODE.exec(result);
+  if (!exit) return text;
+  const output = result.slice(exit[0].length);
+  return `Command exited with code ${exit[1]}.\n\nCommand output:${output && `\n${output}`}`;
+}
+
 /** `args` is null when the call behind the result is not in the history. */
 const RESULT_BODY: Record<string, (text: string, args: Record<string, unknown> | null) => string> =
   {
-    // The exit code is not known here: a first line `Exit code 7` can be the command's own output.
-    run_command: (text) => text,
+    run_command: runCommandBody,
     read_file: readFileBody,
     write_file: (text) =>
       text.startsWith("File created successfully at:") ? "Created file." : text,

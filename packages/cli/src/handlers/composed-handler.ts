@@ -199,6 +199,7 @@ import {
 import { inlineSystemAsUserText, unplacedSystemBlocks } from "./shared/format/inline-system.js";
 import { removeProviderRefusedText } from "./shared/format/provider-refused-text.js";
 import { aliasToolsForProvider } from "./shared/format/tool-name-alias.js";
+import { toolRoundsForConverter } from "./shared/format/tool-pairs.js";
 import { toolReferencesAsText } from "./shared/format/tool-reference-text.js";
 import { hasActionableLink, hasModelUnsupportedWording } from "./shared/model-unsupported.js";
 import { hasPlanLimitWording, isQuotaExhaustionError } from "./shared/quota-exhaustion.js";
@@ -1789,10 +1790,23 @@ export class ComposedHandler implements ModelHandler {
     }
     notSent.push(...sendable.removed);
 
+    // 2f. Say in a failed tool result's text that it failed: only Claude's own
+    // message shape has `is_error` (`tool-pairs.ts`). After 2e, so a note that
+    // stands for lost content is marked too. Given to the converter alone, never
+    // assigned to `claudeRequest`: code mode (5r, 5d) states a failure itself,
+    // and it recognizes a result by how its text starts.
+    const messagesToConvert =
+      contentPolicy.unknown === "keep"
+        ? claudeRequest.messages
+        : toolRoundsForConverter(claudeRequest.messages);
+
     // 3. Convert messages and tools. No identity filter here: step 2a already
     // scrubbed `claudeRequest` (or `keepIdentity` left it alone), so a second
     // pass would only risk re-adding a header to the cleaned prompt.
-    let messages = adapter.convertMessages(claudeRequest, undefined);
+    let messages = adapter.convertMessages(
+      { ...claudeRequest, messages: messagesToConvert },
+      undefined
+    );
     let tools = adapter.convertTools(claudeRequest, this.options.summarizeTools);
 
     // Per-API tool-count cap (e.g. OpenAI Chat Completions hard-caps `tools` at

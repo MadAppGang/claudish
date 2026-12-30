@@ -42,6 +42,7 @@
 
 import { createHash } from "node:crypto";
 import { thinkingBlocksIn } from "../handlers/shared/format/claude-content.js";
+import { failedResultText } from "../handlers/shared/format/tool-pairs.js";
 import { log } from "../logger.js";
 import { DEFAULT_EXEC_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME } from "./exec-tool.js";
 import { type BatchResultEntry, batchHash, completionKey } from "./hashes.js";
@@ -421,7 +422,10 @@ class InputBuilder {
         `[CodeMode] tool result ${block.tool_use_id} answers no earlier call; rendered as user text`
       );
     }
-    parts.push({ type: "input_text", text: `[Tool Result]: ${toolResultText(block)}` });
+    // No call to reject here, so the text itself says that the result failed.
+    const text = toolResultText(block);
+    const said = block.is_error === true ? failedResultText(text) : text;
+    parts.push({ type: "input_text", text: `[Tool Result]: ${said}` });
     for (const image of toolResultImages(block)) {
       const url = imageUrlOf(image);
       if (url) parts.push({ type: "input_image", image_url: url });

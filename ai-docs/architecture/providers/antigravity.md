@@ -817,9 +817,17 @@ What a tool result cannot copy, because Claude Code's result does not hold it:
 - `edit_file` (`Made 1 replacement in <path> starting at line 2 (+1/-1 lines).`) and an overwrite
   by `write_file` keep Claude Code's sentence under the header. `Created file.` is written for a
   new file.
-- `run_command` (`Command exited with code 1.` + `Command output:`): Claude Code's result does
-  not carry the exit code apart from the text, and a first line `Exit code 7` can be the
-  command's own output. The output is kept whole under the header.
+- `run_command` (`Command exited with code 1.`, an empty line, `Command output:`, then the output):
+  a failed result (`is_error`) whose first line is Claude Code's own `Exit code N` gets this wording,
+  with N and the rest of the text. The two signs are needed together: in a good result a first line
+  `Exit code 7` is the command's own output, so a good result is kept whole under the header, with no
+  exit code stated. The form for a command that wrote nothing was not recorded; it is sent as the
+  same lines with nothing after `Command output:`.
+- Every other failed result (a refused command, a missing file, any other tool) opens with
+  `[Tool error] `, under the header where there is one; with no text it reads
+  `[Tool error] The call failed and returned no text.` This wording is claudish's own
+  (`adapters.md`, step 2f): no such call was recorded, so how `agy` words one is not known. Entry,
+  role, `id` and `response.output` are those of a good result.
 
 A time is kept per entry in the conversation (`AntigravityConversation.times`), because every
 request repeats the whole history and a repeated entry must carry the time it carried first. A new

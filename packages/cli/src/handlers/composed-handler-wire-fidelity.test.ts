@@ -254,7 +254,8 @@ function outOfOrderRequest(model: string) {
 }
 
 /** One call and one result with `content`, the last message of the request. */
-function oneResultRequest(model: string, content: unknown) {
+function oneResultRequest(model: string, content: unknown, failed = false) {
+  const flag = failed ? { is_error: true } : {};
   return {
     model,
     max_tokens: 64,
@@ -266,7 +267,10 @@ function oneResultRequest(model: string, content: unknown) {
         role: "assistant",
         content: [{ type: "tool_use", id: "toolu_R", name: "Probe", input: { x: 1 } }],
       },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_R", content }] },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_R", content, ...flag }],
+      },
     ],
   };
 }
@@ -693,6 +697,11 @@ function onlyResultText(format: Format, body: any): string | undefined {
 const claudeResultOf = (body: any) =>
   body.messages.flatMap((m: any) => m.content).find((b: any) => b?.type === "tool_result");
 
+/** What a converted wire puts before the text of a failed tool result. */
+const FAILED = "[Tool error] ";
+const FAILED_NO_TEXT = `${FAILED}The call failed and returned no text.`;
+const text = (value: string) => ({ type: "text", text: value });
+
 function expectInOrder(haystack: string, markers: string[]) {
   let at = -1;
   for (const marker of markers) {
@@ -770,10 +779,71 @@ describe("every piece Claude Code sends reaches the wire, or a stated limit says
         expect(JSON.stringify(body)).not.toContain("cache_control");
       });
 
-      test(`the is_error flag is ${format.carriesErrorFlag ? "kept" : "not on this wire; the result text is"}`, async () => {
+      test(`the is_error flag is ${format.carriesErrorFlag ? "kept" : "not on this wire; the result text says so"}`, async () => {
         const body = await wireBody(format, fullRequest(format.model));
-        expect(JSON.stringify(body).includes('"is_error":true')).toBe(format.carriesErrorFlag);
-        expect(JSON.stringify(format.pairs(body))).toContain(M.RESULT_B);
+        const text = JSON.stringify(body);
+        expect(text.includes('"is_error":true')).toBe(format.carriesErrorFlag);
+        // One of the two results failed; only that one is marked.
+        expect(text.split(FAILED).length - 1).toBe(format.carriesErrorFlag ? 0 : 1);
+        const marked = format.carriesErrorFlag ? M.RESULT_B : `${FAILED}${M.RESULT_B}`;
+        expect(JSON.stringify(format.pairs(body))).toContain(marked);
+      });
+
+      for (const [label, content, expected] of [
+        ["text", "boom", `${FAILED}boom`],
+        ["two text blocks", [text("boom"), text("bang")], `${FAILED}boom\nbang`],
+        ["undefined content", undefined, FAILED_NO_TEXT],
+        ["an empty array", [], FAILED_NO_TEXT],
+        ["an empty string", "", FAILED_NO_TEXT],
+        ["blank text only", [text(" \n")], FAILED_NO_TEXT],
+        [
+          "content that was lost",
+          [{ type: "opaque_new", data: "OPAQUE-PAYLOAD-MARK" }],
+          `${FAILED}[tool result omitted: its content has no readable text]`,
+        ],
+      ] as const) {
+        test(`a failed result with ${label} ${format.claudeShaped ? "keeps its flag and gets no prefix" : "says that it failed"}`, async () => {
+          const body = await wireBody(format, oneResultRequest(format.model, content, true));
+          if (format.claudeShaped) {
+            const good = claudeResultOf(
+              await wireBody(format, oneResultRequest(format.model, content))
+            );
+            expect(claudeResultOf(body)).toEqual({ ...good, is_error: true });
+            expect(JSON.stringify(body)).not.toContain(FAILED.trim());
+            return;
+          }
+          const result = onlyResultText(format, body);
+          // The text-block join is the converter's own; Ollama writes an array as JSON.
+          if (label === "two text blocks") {
+            expect(result).toContain(`${FAILED}boom`);
+            expect(result).toContain("bang");
+            expect(result?.split(FAILED)).toHaveLength(2);
+          } else if (result?.startsWith("[{")) {
+            expect(JSON.parse(result)).toEqual([text(expected)]);
+          } else {
+            expect(result).toBe(expected);
+          }
+        });
+      }
+
+      test("a failed result with only an image sends the image as a good result does", async () => {
+        const image = {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data: IMAGE_DATA },
+        };
+        const failed = await wireBody(format, oneResultRequest(format.model, [image], true));
+        const good = await wireBody(format, oneResultRequest(format.model, [image]));
+        const imagesIn = (body: any) => JSON.stringify(body).split(IMAGE_DATA).length;
+        expect(imagesIn(failed)).toBe(imagesIn(good));
+        if (format.claudeShaped) {
+          expect(claudeResultOf(failed)).toEqual({ ...claudeResultOf(good), is_error: true });
+          return;
+        }
+        expect(onlyResultText(format, failed)).toContain(FAILED_NO_TEXT);
+        expect(JSON.stringify(good)).not.toContain(FAILED.trim());
+        for (const standIn of format.standIns ?? []) {
+          expect(JSON.stringify(failed)).toContain(standIn);
+        }
       });
 
       test("no empty text block and no empty message reaches the wire", async () => {
@@ -1100,4 +1170,87 @@ describe("ag@: unknown and empty content in the final envelope", () => {
     expect(output).not.toBe("OK");
     expect(output).not.toContain("OPAQUE-PAYLOAD-MARK");
   });
+});
+
+describe("ag@: a failed tool result in the final envelope", () => {
+  const SERVER_ID = "call_1607774118844346888";
+  /** A route whose converter read the call from a server response. */
+  const route = (): Route => {
+    const base = antigravity();
+    const adapter = base.adapter?.() as GeminiAPIFormat;
+    adapter.registerToolCall("toolu_R", "Probe", "signature", SERVER_ID);
+    return { ...base, adapter: () => adapter };
+  };
+  const contentsFor = async (content: unknown, failed: boolean) =>
+    (await wireBody(route(), oneResultRequest("gemini-4-carbon", content, failed))).request
+      .contents;
+  const image = {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: IMAGE_DATA },
+  };
+
+  for (const [label, content, output] of [
+    ["text", "boom", `${FAILED}boom`],
+    ["no content", [], FAILED_NO_TEXT],
+    ["only an image", [image], FAILED_NO_TEXT],
+  ] as const) {
+    test(`${label}: only the output text differs from a good result`, async () => {
+      const good = await contentsFor(content, false);
+      const failed = await contentsFor(content, true);
+      const entry = failed.find((c: any) => c.parts.some((p: any) => p.functionResponse));
+      expect(entry).toEqual({
+        role: "model",
+        parts: [{ functionResponse: { id: SERVER_ID, name: "Probe", response: { output } } }],
+      });
+      const response = (contents: any[]) =>
+        contents.flatMap((c) => c.parts).find((p) => p.functionResponse).functionResponse;
+      response(good).response.output = output;
+      expect(failed).toEqual(good);
+    });
+  }
+
+  /** The output of a `Bash` result, with the name its call was sent under. */
+  const shellResult = async (content: string, failed: boolean) => {
+    const request = oneResultRequest("gemini-4-carbon", content, failed);
+    const call = { type: "tool_use", id: "toolu_R", name: "Bash", input: { command: "false" } };
+    const body = await wireBody(antigravity(), {
+      ...request,
+      tools: [
+        {
+          name: "Bash",
+          description: "Runs a command.",
+          input_schema: { type: "object", properties: { command: { type: "string" } } },
+        },
+      ],
+      messages: [request.messages[0], { role: "assistant", content: [call] }, request.messages[2]],
+    });
+    const { name, response } = body.request.contents
+      .flatMap((c: any) => c.parts)
+      .find((p: any) => p.functionResponse).functionResponse;
+    expect(name).toBe("run_command");
+    const header = /^Created At: \S+\nCompleted At: \S+\n/;
+    expect(response.output).toMatch(header);
+    return response.output.replace(header, "");
+  };
+
+  for (const [label, content, failed, output] of [
+    [
+      "a command that exited with a code",
+      "Exit code 1\nboom\nbang",
+      true,
+      "Command exited with code 1.\n\nCommand output:\nboom\nbang",
+    ],
+    [
+      "a command that exited with a code and wrote nothing",
+      "Exit code 127",
+      true,
+      "Command exited with code 127.\n\nCommand output:",
+    ],
+    ["a command that did not run", "Permission denied.", true, `${FAILED}Permission denied.`],
+    ["a good command whose output names a code", "Exit code 7\nx", false, "Exit code 7\nx"],
+  ] as const) {
+    test(`the shell result of ${label}`, async () => {
+      expect(await shellResult(content, failed)).toBe(output);
+    });
+  }
 });

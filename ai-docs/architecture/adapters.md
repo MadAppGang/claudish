@@ -478,6 +478,36 @@ Tests: `composed-handler-wire-fidelity.test.ts` (every wire, and the final `ag@`
 `composed-handler-code-mode-content.test.ts` (one code-mode request, a turn record found again, a
 script that resumes, the thinking count).
 
+**Failed tool results (step 2f, `format/tool-pairs.ts`).** Only Claude's own message shape has a
+flag for a failed tool result (`is_error`). On every other wire the model got the text alone, so a
+failed call without words of failure read like a good one, and Gemini answered `"OK"` for a failed
+call with no text. Step 2f puts the failure into the text the converter reads:
+
+- `[Tool error] ` goes before the first text of the result, one time.
+- A failed result with no text (empty, blank, or only an image or a file) gets
+  `[Tool error] The call failed and returned no text.` An image or a file travels as it does for a
+  good result.
+- An Anthropic-shaped wire (`unknown: "keep"`) keeps the flag and gets no prefix.
+- On `ag@`, a failed `run_command` result that starts with Claude Code's `Exit code N` line leaves in
+  `agy`'s recorded wording, without the prefix (`providers/antigravity-content.ts`, which reads the
+  prefix as the sign of failure). Every other failed result keeps it.
+
+*Order.* After 2e, so the note that stands for lost content is marked too, and an image the wire
+cannot express is already a note. Conversion (3) follows, then the vision check, which works on the
+converted messages: an image it replaces leaves the prefix in place.
+
+*The result is only the argument of `convertMessages`, never `claudeRequest`.* Code mode reads
+`claudeRequest` at 5r and 5d and states a failure in its own way: a nested call rejects, and its
+text says `rejected` or `Error: `. It also recognizes the result Claude Code writes after a session
+ended by how that text starts (`isSessionEndedResult`, `code-mode/tool-results.ts`), and hashes the
+results to find a script's stored output. A prefix there would hide the first and change the second.
+Only code mode's result that answers no call had no sign of failure; `InputBuilder.orphan` adds the
+same prefix: `[Tool Result]: [Tool error] <text>`.
+
+Tests: `composed-handler-wire-fidelity.test.ts` (text, no text, an image only and lost content on
+every wire, and the final `ag@` envelope) and `composed-handler-code-mode-content.test.ts` (a result
+that answers no call, and a session-ended result that is still recognized).
+
 **One test over every wire format (`composed-handler-wire-fidelity.test.ts`).** One request with
 every piece Claude Code sends, each with its own marker, goes through the handler once per
 format the code builds (Chat Completions through `DefaultAPIFormat`, `OpenAIAPIFormat`,
@@ -509,7 +539,7 @@ on every wire (step 1, above); a `tool_addition` block reaches no wire (step 2c 
 of a system message; the log line counts it);
 Gemini drops a tool result's `document` items with no log; Ollama Cloud skips a top-level
 image with no note and sends no tool definitions; the error flag of an `is_error` result exists
-only on the Anthropic-shaped wire.
+only on the Anthropic-shaped wire (every other wire says it in the text, step 2f above).
 
 Tests: `identity-filter.test.ts` (the rules on a captured prompt, the reader rename and the names
 it keeps, idempotency, what is never touched, the inputs of both review rounds) and

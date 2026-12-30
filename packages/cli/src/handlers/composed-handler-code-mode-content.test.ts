@@ -256,3 +256,62 @@ describe("code mode: content the wire has no type for", () => {
     }
   }, 20_000);
 });
+
+describe("code mode: failed tool results", () => {
+  const orphan = (id: string, content: unknown, failed: boolean) => ({
+    type: "tool_result",
+    tool_use_id: id,
+    content,
+    ...(failed && { is_error: true }),
+  });
+
+  test("a failed result that answers no call says so, a good one does not", async () => {
+    const { sent, send } = conversation([ANSWER_TURN]);
+    await send([
+      {
+        role: "user",
+        content: [
+          orphan("toolu_gone_1", "boom", true),
+          orphan("toolu_gone_2", [], true),
+          orphan("toolu_gone_3", "fine", false),
+          { type: "text", text: "go on" },
+        ],
+      },
+    ]);
+    const texts = sent[0].input.flatMap((item: any) =>
+      item.role === "user" ? item.content.map((part: any) => part.text) : []
+    );
+    expect(texts).toEqual([
+      "[Tool Result]: [Tool error] boom",
+      "[Tool Result]: [Tool error] The call failed and returned no text.",
+      "[Tool Result]: fine",
+      "go on",
+    ]);
+  }, 20_000);
+
+  test("a result written because the session ended is still recognized", async () => {
+    const { sent, send } = conversation([EXEC_TURN, ANSWER_TURN]);
+    const opening: Message[] = [{ role: "user", content: "ask" }];
+    const { reply } = await send(opening);
+    // The process that ran the script is gone, and so is its record.
+    resetCodeModeStores();
+    const ended =
+      "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown.]";
+    await send([
+      ...opening,
+      reply,
+      {
+        role: "user",
+        content: toolUses(reply).map((use) => orphan(use.id, ended, true)),
+      },
+      { role: "assistant", content: [{ type: "text", text: "No response requested." }] },
+      { role: "user", content: "go on" },
+    ]);
+    const outputs = sent[1].input.filter((item: any) => item.type === "custom_tool_call_output");
+    expect(outputs).toHaveLength(1);
+    const output = JSON.stringify(outputs[0]);
+    expect(output).toContain("the session ended before these calls' results were recorded");
+    expect(output).toContain("rejected:");
+    expect(output).not.toContain("[Tool error]");
+  }, 20_000);
+});
