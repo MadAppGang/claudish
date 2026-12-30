@@ -842,6 +842,13 @@ Located in `handlers/shared/stream-parsers/`:
 
 ### What a turn is charged (`token-tracker.ts`)
 
+The price is the one the provider's own catalog connection publishes. Where it publishes none, it is
+the price of the plain OpenRouter gateway connection on the same catalog entry
+(`openRouterRates`, `services/pricing-cache.ts`), cached price included and always marked as an
+estimate. On generation `g-20261229215507409-5c8da712` the DeepSeek, Kimi, Z.ai and Fireworks
+connections publish none. With neither, `getModelPricing` guesses from a provider default or $1/$4.
+An endpoint the user declared always gets the guess, whatever its name (`isUserEndpoint`).
+
 When a chat stream ends without usage, `openai-sse.ts` reports the previous prompt count as the
 context figure and marks it `inputEstimated`. Nobody measured it, so `update` and `updateWithDelta`
 charge that turn for its output only and add nothing to the billed input. The session's cost is then

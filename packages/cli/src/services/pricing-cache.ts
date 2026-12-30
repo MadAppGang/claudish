@@ -1,27 +1,26 @@
 /**
- * Dynamic pricing cache service
+ * The price of a request, read from the cloud models catalog.
  *
- * Loads model pricing from the on-disk cache populated by prior sessions
- * and falls back to simple per-provider defaults when the cache is unavailable.
+ * `warmPricingCache()` registers `getDynamicPricingSync` with
+ * `getModelPricing()`, which asks it first and falls to its own marked estimate
+ * when this has no answer. Nothing here fetches from the network.
  *
- * Pricing data is considered an estimate (isEstimate: true). Fresh pricing
- * now flows through Firebase `ModelDoc.pricing` on a per-model basis —
- * there is no bulk pricing endpoint, so we no longer try to pre-populate
- * from the OpenRouter catalog.
+ * A request on any provider but `openrouter` is priced from the model's catalog
+ *   entry, found by alias, model id, or a mapped connection of that provider whose
+ *   wire id is the name:
+ *   1. the published rate of the provider's OWN mapped connection
+ *      (`connectionRequestRates`);
+ *   2. else the published rate of the OpenRouter gateway connection on the same
+ *      entry, marked an estimate: another seller's price for the same model;
+ *   3. else nothing.
+ *   An endpoint the user declared has no price here, whatever its name: nobody
+ *   publishes what that host charges.
+ * Entries are read through `getCatalogEntries()`, the disk catalog else the
+ *   bundled recommended list, so a launch with no catalog file still prices by
+ *   the catalog.
  *
- * Architecture:
- *   getModelPricing() → in-memory map → disk cache → provider defaults
- *   warmPricingCache() → background: disk cache (no network fetch)
- *
- * A non-OpenRouter provider's request (`anthropic`, `openai`, `kimi`, ...) is
- *   priced at its OWN catalog connection's published rate first: the entry is
- *   found by alias, model id, or a mapped connection of that provider whose wire
- *   id is the name, and the provider's mapped connection gives the rate
- *   (`connectionRequestRates`). Only when it publishes none is the model's
- *   OpenRouter row used, through the OpenRouter `externalId` on the same entry,
- *   and with neither the caller falls to a marked estimate. Entries are read
- *   through `getCatalogEntries()`, the disk catalog else the bundled recommended
- *   list, so a launch with no catalog file still prices by the catalog.
+ * A request on `openrouter` itself is priced only from `pricing-cache.json`, a
+ *   file older versions wrote and this one only reads.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -34,10 +33,13 @@ import {
 import { log } from "../logger.js";
 import type { SlimModelEntry } from "../providers/all-models-cache.js";
 import { getCatalogEntries } from "../providers/catalog-client.js";
-import { catalogRouteMatchesProvider } from "../providers/catalog-route-bindings.js";
+import {
+  catalogRouteMatchesProvider,
+  isUserEndpoint,
+} from "../providers/catalog-route-bindings.js";
 import { connectionRequestRates } from "../providers/connection-price.js";
 
-// In-memory pricing map: OpenRouter model ID → pricing
+// In-memory pricing map: OpenRouter model ID → pricing. Only `openrouter` reads it.
 const pricingMap = new Map<string, ModelPricing>();
 
 // Disk cache path and TTL
@@ -96,6 +98,34 @@ export function catalogEntryForRequest(provider: string, name: string): SlimMode
 }
 
 /**
+ * The rate the OpenRouter gateway publishes for the model of `entry`, for a
+ * request another provider serves: marked an estimate, because that provider's
+ * own bill may differ.
+ *
+ * One entry can hold several OpenRouter connections. The plain wire id comes
+ * before its variants (`<id>:<variant>`), which are priced for another service. A
+ * price of zero is skipped: that OpenRouter gives a model away does not make it
+ * free anywhere else.
+ */
+function openRouterRates(entry: SlimModelEntry): ModelPricing | undefined {
+  const rows = (entry.aggregators ?? []).filter(
+    (a) => a.routeStatus === "mapped" && catalogRouteMatchesProvider(a.route, "openrouter")
+  );
+  const isVariant = (wireId: string | undefined) => wireId?.includes(":") === true;
+  const plainFirst = [
+    ...rows.filter((a) => !isVariant(a.externalModelId)),
+    ...rows.filter((a) => isVariant(a.externalModelId)),
+  ];
+  for (const row of plainFirst) {
+    const rates = connectionRequestRates(row);
+    if (rates && rates.inputCostPer1M + rates.outputCostPer1M > 0) {
+      return { ...rates, isEstimate: true };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Synchronous lookup of dynamic pricing for a provider + model.
  * Returns undefined if no dynamic pricing is available (caller should fall back).
  *
@@ -104,8 +134,8 @@ export function catalogEntryForRequest(provider: string, name: string): SlimMode
  * fallback for variant strings.
  *
  * For all other providers: the provider's own mapped connection's published
- * rate first (for `anthropic`, `anthropic/direct-api`), then the model's
- * OpenRouter row, then undefined.
+ * rate first (for `anthropic`, `anthropic/direct-api`), then the rate of the
+ * model's OpenRouter connection (`openRouterRates`), then undefined.
  */
 export function getDynamicPricingSync(
   provider: string,
@@ -115,17 +145,12 @@ export function getDynamicPricingSync(
     return pricingMap.get(modelName) ?? prefixMatch(modelName);
   }
 
+  if (isUserEndpoint(provider)) return undefined;
   const entry = catalogEntryForRequest(provider, modelName);
   if (!entry) return undefined;
 
   const own = ownConnection(entry, provider, modelName);
-  const ownRates = own ? connectionRequestRates(own) : undefined;
-  if (ownRates) return ownRates;
-
-  const orAgg = entry.aggregators?.find((a) => catalogRouteMatchesProvider(a.route, "openrouter"));
-  if (!orAgg) return undefined;
-
-  return orAgg.externalModelId ? pricingMap.get(orAgg.externalModelId) : undefined;
+  return (own ? connectionRequestRates(own) : undefined) ?? openRouterRates(entry);
 }
 
 /**
