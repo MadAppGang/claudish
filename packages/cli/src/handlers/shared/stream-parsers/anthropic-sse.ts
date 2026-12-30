@@ -14,6 +14,7 @@ import type { BaseAPIFormat } from "../../../adapters/base-api-format.js";
 import { log } from "../../../logger.js";
 import { redactForClient } from "../../../redact.js";
 import type { UsageCacheDetail } from "../token-tracker.js";
+import { type StreamErrorType, brokenEnding, streamErrorType } from "./broken-ending.js";
 import { sseDataPayload } from "./sse-line.js";
 import { type UpstreamReaderSlot, cancelEndsUpstreamWork } from "./upstream-cancel.js";
 
@@ -28,6 +29,23 @@ interface AnthropicPassthroughOpts {
    * response seam, above every parser.
    */
   onToolCallObserved?: (name: string) => void;
+  /**
+   * The stream broke before the provider finished it: the error type, or
+   * `stream_cut` when it only stopped, and the message. Called before
+   * `onTokenUpdate`, which completes the turn's record.
+   */
+  onApiError?: (code: string, message: string) => void;
+}
+
+function isWholeDataLine(line: string): boolean {
+  const payload = sseDataPayload(line);
+  if (payload === null) return false;
+  try {
+    JSON.parse(payload);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -89,8 +107,20 @@ export function createAnthropicPassthroughStream(
   let sawMessageStart = false;
   /** Upstream already closed the message — never emit a second terminal pair. */
   let sawMessageStop = false;
-  /** EMITTED index (post thinking-block renumbering) of an open content block, else null. */
-  let openBlockIndex: number | null = null;
+  /** Open content blocks: EMITTED index (post thinking-block renumbering) to block type. */
+  const openBlocks = new Map<number, string>();
+  /** Highest emitted block index so far. */
+  let highestSeenIndex = -1;
+  /** A content block of any type was closed. */
+  let blockFinished = false;
+  /** Upstream closed a tool block, so its arguments are whole. */
+  let completeToolCall = false;
+  /** The client got text the user can see. */
+  let visibleText = false;
+  /** A data line went out whose blank separator has not. */
+  let insideFrame = false;
+  /** `endBrokenStream` has run. */
+  let ended = false;
 
   /**
    * Hand the turn's usage to the tracker. Anthropic's `input_tokens` counts only
@@ -123,10 +153,18 @@ export function createAnthropicPassthroughStream(
         sawMessageStop = true;
         break;
       case "content_block_start":
-        if (emittedIndex !== null) openBlockIndex = emittedIndex;
+        if (emittedIndex !== null) openBlocks.set(emittedIndex, String(data.content_block?.type));
+        if (data.content_block?.type === "text" && data.content_block.text) visibleText = true;
+        break;
+      case "content_block_delta":
+        if (data.delta?.type === "text_delta" && data.delta.text) visibleText = true;
         break;
       case "content_block_stop":
-        openBlockIndex = null;
+        if (emittedIndex !== null) {
+          if (openBlocks.get(emittedIndex) === "tool_use") completeToolCall = true;
+          openBlocks.delete(emittedIndex);
+        }
+        blockFinished = true;
         break;
       default:
         break;
@@ -146,65 +184,118 @@ export function createAnthropicPassthroughStream(
     if (isClosed) return;
     flushPendingEvent(controller);
     controller.enqueue(encoder.encode(`${line}\n`));
+    insideFrame = true;
     noteLifecycle(data, typeof data?.index === "number" ? data.index : null);
   };
 
+  /** Finish a frame upstream left without its blank separator, so the next one is its own. */
+  const endFrame = (controller: any): void => {
+    if (insideFrame) controller.enqueue(encoder.encode("\n"));
+    insideFrame = false;
+    pendingEventLine = null;
+  };
+
   /**
-   * Close a turn the upstream abandoned.
-   *
-   * Anthropic's contract is that a message ends with `message_delta` + `message_stop`.
-   * When the socket drops mid-answer the proxy used to just close the controller, so
-   * Claude Code received a stream that stopped without ever ending and sat on the turn
-   * forever. This emits the missing tail.
+   * End a turn upstream broke: with an error it sent inside the stream, or, when
+   * `error` is absent, by a dropped socket or a body that just stopped. The ending is
+   * chosen by `broken-ending.ts`. A stop reason upstream already sent is the turn's own
+   * ending: only `message_stop` is missing, and nothing failed.
    *
    * Everything is built with JSON.stringify rather than string interpolation: custom
    * endpoints allow arbitrary model names, and one quote or backslash in a hand-built
-   * literal produces JSON the client cannot parse — which would turn a recoverable
-   * truncation into a hard failure.
-   *
-   * `stopReason` is the value upstream actually reported, falling back to a DERIVED one
-   * rather than a hardcoded "end_turn": a turn that lost only its terminal frames may
-   * still have delivered a complete tool_use block, and reporting "end_turn" there makes
-   * the client discard the tool call.
+   * literal produces JSON the client cannot parse.
    */
-  const finalizeAbandonedStream = (controller: any): void => {
-    if (isClosed || sawMessageStop) return;
-    const send = (event: string, data: unknown): void => {
-      controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  const endBrokenStream = (controller: any, message: string, error?: unknown): void => {
+    if (isClosed || sawMessageStop || ended) return;
+    ended = true;
+    const send = (data: { type: string; [key: string]: unknown }): void => {
+      controller.enqueue(encoder.encode(`event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`));
     };
+    const sendError = (type: StreamErrorType): void =>
+      send({ type: "error", error: { type, message: redactForClient(message) } });
+
+    const errorType = error ? streamErrorType(error) : null;
+    let ending: string | null = null;
+    if (stopReason === null) {
+      ending = brokenEnding({ errorType, completeToolCall, visibleText });
+      log(
+        `[AnthropicSSE] Stream error (${errorType ?? "stream_cut"}), ending ${ending}: ${message}`
+      );
+      try {
+        opts.onApiError?.(errorType ?? "stream_cut", message);
+      } catch (e) {
+        log(`[AnthropicSSE] onApiError threw: ${e}`);
+      }
+    }
     try {
-      if (!sawMessageStart) {
-        send("message_start", {
-          type: "message_start",
-          message: {
-            id: `msg_${Date.now()}`,
-            type: "message",
-            role: "assistant",
-            content: [],
-            model: opts.modelName,
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+      endFrame(controller);
+      if (ending === "retryable-error") {
+        sendError(errorType ?? "api_error");
+        return;
+      }
+      for (const [index, kind] of openBlocks) {
+        // Claude Code runs a closed tool block and drops an open one.
+        if (kind.endsWith("tool_use")) continue;
+        send({ type: "content_block_stop", index });
+        blockFinished = true;
+      }
+      if (ending === "terminal-error") {
+        // Claude Code shows this error only after a finished block; before one it
+        // sends the same refused request again.
+        if (!blockFinished) {
+          if (!sawMessageStart) {
+            send({
+              type: "message_start",
+              message: {
+                id: `msg_${Date.now()}`,
+                type: "message",
+                role: "assistant",
+                content: [],
+                model: opts.modelName,
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+              },
+            });
+          }
+          const index = highestSeenIndex + 1;
+          send({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
+          send({ type: "content_block_stop", index });
+        }
+        sendError("invalid_request_error");
+        return;
+      }
+      if (ending !== null) {
+        send({
+          type: "message_delta",
+          delta: { stop_reason: ending, stop_sequence: null },
+          usage: {
+            ...(inputTokens > 0 ? { input_tokens: inputTokens } : {}),
+            output_tokens: outputTokens,
           },
         });
       }
-      if (openBlockIndex !== null) {
-        send("content_block_stop", { type: "content_block_stop", index: openBlockIndex });
-        openBlockIndex = null;
-      }
-      send("message_delta", {
-        type: "message_delta",
-        delta: { stop_reason: stopReason ?? "end_turn", stop_sequence: null },
-        usage: {
-          ...(inputTokens > 0 ? { input_tokens: inputTokens } : {}),
-          output_tokens: outputTokens,
-        },
-      });
-      send("message_stop", { type: "message_stop" });
+      send({ type: "message_stop" });
       sawMessageStop = true;
     } catch {
       // The controller may already be errored by whatever aborted the stream.
-      // Failing to emit the tail must not mask the original error.
+      // Failing to emit the ending must not mask the original error.
+    }
+  };
+
+  /** End on an error object upstream put inside the stream, and close. */
+  const endOnStreamError = (controller: any, error: any): void => {
+    const message = [error, error.message].find((m) => typeof m === "string" && m);
+    endBrokenStream(controller, message ?? JSON.stringify(error), error);
+    try {
+      reportUsage();
+    } finally {
+      isClosed = true;
+      if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+      }
+      controller.close();
     }
   };
 
@@ -262,9 +353,6 @@ export function createAnthropicPassthroughStream(
             /** A frame was just dropped — swallow its trailing blank separator too. */
             let suppressedFrame = false;
 
-            // Content block index tracking — detect out-of-range indices
-            // that would cause "Content block not found" on the client side.
-            let highestSeenIndex = -1;
             /**
              * Original → remapped index for blocks whose content_block_start
              * index jumped (e.g. z.ai 0 → 2). Every later frame of that block
@@ -299,7 +387,7 @@ export function createAnthropicPassthroughStream(
              *
              * Emitting through `enqueueData` with the REWRITTEN object matters:
              * it records lifecycle against the index the client actually saw,
-             * which is what `finalizeAbandonedStream` later closes.
+             * which is what `endBrokenStream` later closes.
              */
             const emitIndexed = (controller: any, data: any, line: string): void => {
               if (typeof data.index !== "number") {
@@ -339,13 +427,21 @@ export function createAnthropicPassthroughStream(
               }
             };
 
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              buffer += decoder.decode(value, { stream: true });
+            /** Why the body ended, when it was not a clean close. */
+            let readError: unknown;
+            let bodyEnded = false;
+            while (!bodyEnded) {
+              const { done, value } = await reader.read().catch((e: unknown) => {
+                readError = e;
+                return { done: true, value: undefined };
+              });
+              bodyEnded = done;
+              buffer += decoder.decode(value, { stream: !done });
               lastActivity = Date.now();
               const lines = buffer.split("\n");
               buffer = lines.pop() || "";
+              // The last line may have no line break; one that was cut inside is dropped.
+              if (done && isWholeDataLine(buffer)) lines.push(buffer);
 
               for (const line of lines) {
                 totalLines++;
@@ -363,24 +459,7 @@ export function createAnthropicPassthroughStream(
                     // HTTP 200 with {"error":{...}} embedded in the SSE payload.
                     // Detect and surface as a proper error event.
                     if (data.error) {
-                      const errMsg = data.error.message || JSON.stringify(data.error);
-                      log(`[AnthropicSSE] In-stream error detected: ${errMsg}`);
-                      if (!isClosed) {
-                        controller.enqueue(
-                          encoder.encode(
-                            `event: error\ndata: ${JSON.stringify({
-                              type: "error",
-                              error: { type: "api_error", message: redactForClient(errMsg) },
-                            })}\n\n`
-                          )
-                        );
-                        isClosed = true;
-                        if (pingInterval) {
-                          clearInterval(pingInterval);
-                          pingInterval = null;
-                        }
-                        controller.close();
-                      }
+                      if (!isClosed) endOnStreamError(controller, data.error);
                       return; // stop processing further lines
                     }
 
@@ -435,24 +514,7 @@ export function createAnthropicPassthroughStream(
 
                       // ── In-stream error detection (GitHub #106) ──
                       if (data.error) {
-                        const errMsg = data.error.message || JSON.stringify(data.error);
-                        log(`[AnthropicSSE] In-stream error detected: ${errMsg}`);
-                        if (!isClosed) {
-                          controller.enqueue(
-                            encoder.encode(
-                              `event: error\ndata: ${JSON.stringify({
-                                type: "error",
-                                error: { type: "api_error", message: redactForClient(errMsg) },
-                              })}\n\n`
-                            )
-                          );
-                          isClosed = true;
-                          if (pingInterval) {
-                            clearInterval(pingInterval);
-                            pingInterval = null;
-                          }
-                          controller.close();
-                        }
+                        if (!isClosed) endOnStreamError(controller, data.error);
                         return; // stop processing further lines
                       }
 
@@ -537,6 +599,7 @@ export function createAnthropicPassthroughStream(
                       suppressedFrame = false; // swallow the dropped frame's separator
                     } else if (!isClosed) {
                       controller.enqueue(encoder.encode(`${line}\n`));
+                      if (line.trim() === "") insideFrame = false;
                     }
                   }
                 }
@@ -586,6 +649,13 @@ export function createAnthropicPassthroughStream(
               return;
             }
 
+            endBrokenStream(
+              controller,
+              readError === undefined
+                ? "The provider closed the stream before it finished its answer."
+                : `The provider's stream broke before it finished its answer: ${readError}`
+            );
+            if (!isClosed) endFrame(controller);
             log(
               `[AnthropicSSE] Stream complete for ${opts.modelName}: ${totalLines} lines, ${textChunks} text chunks, ${toolUseBlocks} tool_use blocks, stop_reason=${stopReason}${filterThinking ? `, filtered ${thinkingBlocksSuppressed} thinking blocks` : ""}`
             );
@@ -606,12 +676,8 @@ export function createAnthropicPassthroughStream(
               return;
             }
             log(`[AnthropicSSE] Stream error: ${e}`);
-            // The upstream socket dropped mid-answer (Z.AI, MiniMax and Kimi all do
-            // this under load). Closing the controller here without a terminal event
-            // handed Claude Code a stream that stopped but never ended, and the turn
-            // hung. Emit the tail first, then close, and still report the tokens so
-            // the token file sees a completed turn rather than nothing.
-            finalizeAbandonedStream(controller);
+            // End the turn first, then close, and still report the tokens.
+            endBrokenStream(controller, `The provider's stream could not be read: ${e}`);
             try {
               reportUsage();
             } catch {}

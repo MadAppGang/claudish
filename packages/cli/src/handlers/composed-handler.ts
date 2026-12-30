@@ -4587,6 +4587,7 @@ export class ComposedHandler implements ModelHandler {
           // on this wire (qtoken@'s qwen / glm / deepseek models).
           adapter: (this.modelAdapter ?? adapter) as BaseAPIFormat,
           onToolCallObserved: observeToolCall,
+          onApiError,
         });
 
       case "gemini-sse": {

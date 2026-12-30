@@ -725,6 +725,62 @@ describe("buffer mode", () => {
 
 /* ───────────── fail open ───────────── */
 
+describe("a tool block the stream never closes", () => {
+  const unfinished = (index: number) => [
+    start(index, { type: "tool_use", id: `toolu_${index}`, name: "Write", input: {} }),
+    jsonDelta(index, '{"file_path":"/wr'),
+  ];
+  const ending = (reason: string) => [messageDelta(reason), messageStop()];
+
+  it("intercept: is forwarded unclosed, with no hook call, before the ending", async () => {
+    const { engine, journal } = engineWith([repairHook("Write", { file_path: "/fixed" })]);
+    const input = [
+      messageStart(),
+      ...textBlock(0, "ok"),
+      ...unfinished(1),
+      ...ending("max_tokens"),
+    ];
+    const out = await readAll(await applyResponseSeam(sse(input), await scopeOf(engine)));
+    expect(out).toBe(input.join(""));
+    expect(journal.some((e) => e.event === "toolCall")).toBe(false);
+  });
+
+  it("intercept: a complete call that began behind it still gets its hook", async () => {
+    const { engine } = engineWith([repairHook("Write", { file_path: "/fixed" })]);
+    const call = toolBlock(1, "Write", ['{"file_path":"/wrong"}']);
+    const input = [messageStart(), ...unfinished(0), ...call, ...ending("tool_use")];
+    const out = await readAll(await applyResponseSeam(sse(input), await scopeOf(engine)));
+    expect(out).toBe(
+      [
+        messageStart(),
+        ...unfinished(0),
+        call[0],
+        jsonDelta(1, '{"file_path":"/fixed"}'),
+        stop(1),
+        ...ending("tool_use"),
+      ].join("")
+    );
+  });
+
+  it("buffer: keeps its new index and stays unclosed when a rewrite inserts a block", async () => {
+    const { engine } = engineWith([
+      repairHook("Write", { file_path: "/fixed" }),
+      rewriteHook("rw", () => [act.prependText("hi")]),
+    ]);
+    const input = [messageStart(), ...unfinished(0), ...ending("max_tokens")];
+    const out = await readAll(await applyResponseSeam(sse(input), await scopeOf(engine)));
+    expect(blockStarts(out)).toEqual([
+      { index: 0, type: "text" },
+      { index: 1, type: "tool_use" },
+    ]);
+    expect(indicesOf(out, "content_block_stop")).toEqual([0]);
+    expect(out).toContain('{\\"file_path\\":\\"/wr');
+    expect(payloads(out).at(-1).type).toBe("message_stop");
+  });
+});
+
+/* ───────────── fail open ───────────── */
+
 describe("fail open", () => {
   it("a throw inside the transform forwards what it held, and the rest, unchanged", async () => {
     const throwing = {

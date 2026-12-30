@@ -351,7 +351,9 @@ blocked event loop for an 8 MB chunk of 40,000 deltas (what a raw replacement bu
 every split position of mixed LF and CRLF terminators. Pings are forwarded out of order with held events, and the seam emits its own once a
 second while it holds content with no upstream ping. More than 8 MiB held → flush unchanged, stop
 holding, journal `invalid: buffer_cap`. An upstream `event: error` while holding flushes, then
-forwards the error. A throw inside the seam flushes and passes the rest through. An upstream read
+forwards the error. A held tool block still open at `message_delta` was cut off by the provider: it goes out unclosed and
+unrepaired, and what arrived behind it is processed again, so a complete call there gets its hooks.
+A throw inside the seam flushes and passes the rest through. An upstream read
 error flushes and only then errors the stream: **`controller.error()` discards chunks already
 queued** (measured; the first test run lost the flushed events), so the error is deferred until the
 client has drained them.

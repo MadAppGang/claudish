@@ -178,6 +178,7 @@ describe("collectSseMessage tool arguments", () => {
           index: 0,
           delta: { type: "input_json_delta", partial_json: "}" },
         },
+        { type: "content_block_stop", index: 0 },
       ]),
       "test-model"
     );
@@ -200,6 +201,7 @@ describe("collectSseMessage tool arguments", () => {
           index: 0,
           delta: { type: "input_json_delta", partial_json: '{"file_path":' },
         },
+        { type: "content_block_stop", index: 0 },
       ]),
       "test-model"
     );
@@ -233,6 +235,7 @@ describe("collectSseMessage stop_reason derivation", () => {
           index: 0,
           content_block: { type: "tool_use", id: "tool_3", name: "Bash", input: {} },
         },
+        { type: "content_block_stop", index: 0 },
       ]),
       "test-model"
     );
@@ -241,7 +244,7 @@ describe("collectSseMessage stop_reason derivation", () => {
     expect(message.stop_reason).not.toBe("tool_reason");
   });
 
-  test("derives end_turn for a text-only turn with no message_delta", async () => {
+  test("derives max_tokens for a text-only turn cut before its message_delta", async () => {
     const message = await collectSseMessage(
       framesResponse([
         { type: "content_block_start", index: 0, content_block: { type: "text", text: "done" } },
@@ -249,8 +252,7 @@ describe("collectSseMessage stop_reason derivation", () => {
       "test-model"
     );
 
-    expect(message.stop_reason).toBe("end_turn");
-    expect(message.stop_reason).not.toBeNull();
+    expect(message.stop_reason).toBe("max_tokens");
   });
 });
 
@@ -319,7 +321,7 @@ test("collectSseMessage resolves with partial content when the stream stalls", a
   });
 
   expect(message.content).toEqual([{ type: "text", text: "partial" }]);
-  expect(message.stop_reason).toBe("end_turn");
+  expect(message.stop_reason).toBe("max_tokens");
 }, 500);
 
 describe("collectSseMessage degenerate input", () => {
@@ -333,11 +335,11 @@ describe("collectSseMessage degenerate input", () => {
     });
   });
 
-  test("resolves an immediately closed empty stream as an empty end_turn", async () => {
+  test("resolves an immediately closed empty stream as a failed turn", async () => {
     const message = await collectSseMessage(textResponse(""), "test-model");
 
     expect(message.content).toEqual([]);
-    expect(message.stop_reason).toBe("end_turn");
+    expect(message.streamError?.type).toBe("api_error");
   });
 
   test("ignores malformed and non-JSON data lines", async () => {
@@ -347,7 +349,7 @@ describe("collectSseMessage degenerate input", () => {
     );
 
     expect(message.content).toEqual([]);
-    expect(message.stop_reason).toBe("end_turn");
+    expect(message.streamError?.type).toBe("api_error");
   });
 
   test("ignores DONE markers and blank data lines", async () => {
@@ -357,7 +359,7 @@ describe("collectSseMessage degenerate input", () => {
     );
 
     expect(message.content).toEqual([]);
-    expect(message.stop_reason).toBe("end_turn");
+    expect(message.streamError?.type).toBe("api_error");
   });
 });
 

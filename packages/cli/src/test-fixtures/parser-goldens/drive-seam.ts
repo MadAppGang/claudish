@@ -25,6 +25,7 @@ import { HookRegistry } from "../../hooks/registry.js";
 import { type HookRequestScope, RequestHooks } from "../../hooks/request-stage.js";
 import { applyResponseSeam } from "../../hooks/response-seam.js";
 import {
+  type GoldenInput,
   type GoldenRepair,
   type ParserGolden,
   inputResponse,
@@ -87,6 +88,21 @@ export async function scopeWith(
   });
 }
 
+/**
+ * The provider's own ending. The recorded Anthropic inputs stop after the tool block,
+ * which is a broken stream; a replay completes it, and compares without the ending.
+ */
+const ANTHROPIC_ENDING = [
+  { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
+  { type: "message_stop" },
+]
+  .map((data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`)
+  .join("");
+
+function withAnthropicEnding(input: GoldenInput): GoldenInput {
+  return { ...input, chunks: [...input.chunks, ANTHROPIC_ENDING] };
+}
+
 export type ParserCaseInput = Omit<ParserGolden, "kind" | "output">;
 
 /** The parser's own output for a case: no repair plumbing exists any more. */
@@ -107,7 +123,9 @@ export function runParser(c: ParserCaseInput): Response {
     case "openai-responses-sse":
       return createResponsesStreamHandler(ctx, upstream, { modelName: c.modelName });
     case "anthropic-sse":
-      return createAnthropicPassthroughStream(ctx, upstream, { modelName: c.modelName });
+      return createAnthropicPassthroughStream(ctx, inputResponse(withAnthropicEnding(c.input)), {
+        modelName: c.modelName,
+      });
     case "gemini-sse":
       return createGeminiSseStream(ctx, upstream, { modelName: c.modelName });
     case "devin-connect":
@@ -121,5 +139,8 @@ export async function runParserCase(c: ParserCaseInput): Promise<string> {
   if (c.repair.kind !== "none") {
     out = await applyResponseSeam(out, await scopeWith(repairHook(c.repair), c.modelName));
   }
-  return normalizeWire(await out.text());
+  const wire = await out.text();
+  return normalizeWire(
+    wire.endsWith(ANTHROPIC_ENDING) ? wire.slice(0, -ANTHROPIC_ENDING.length) : wire
+  );
 }

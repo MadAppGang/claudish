@@ -554,7 +554,8 @@ measured on Claude Code 2.1.358:
 ## Stream Parsers
 Located in `handlers/shared/stream-parsers/`:
 - `openai-sse.ts` — OpenAI SSE → Claude SSE (used by most providers)
-- `anthropic-sse.ts` — Anthropic SSE passthrough (MiniMax, Kimi direct)
+- `anthropic-sse.ts` — Anthropic SSE passthrough (MiniMax, Kimi direct). A stream that broke
+  ends by the table in "How a broken stream ends" below
 - `gemini-sse.ts` — Gemini SSE → Claude SSE. Output tokens are `geminiOutputTokens`
   (`gemini-usage.ts`): `candidatesTokenCount` plus `thoughtsTokenCount`, because the record
   reports reasoning apart from the answer (recorded on Antigravity, 2026-11-15:
@@ -875,6 +876,35 @@ The second inversion is network recovery's tier-2 handoff, which earns the same 
 
 `latency_ms` for a retried turn includes the backoff waits by design: the honest figure is time-to-usable-response.
 
+## How a broken stream ends (`stream-parsers/broken-ending.ts`)
+
+A stream breaks when the provider puts an error inside it, the socket drops, or the body stops
+before the provider said how the turn finished. Claude Code reads only the ending, so the ending is
+chosen by what the client already holds. The first row that matches decides:
+
+| State | Ending |
+|---|---|
+| the provider's stop reason was already forwarded | `message_stop`; not a failure |
+| a terminal error (policy, invalid request, permission) and no complete tool call | an empty closed text block when no block is finished, then SSE `invalid_request_error` with the provider's message |
+| a complete tool call | `tool_use` |
+| visible text | the text is closed, `max_tokens` |
+| nothing visible (hidden or shown thinking is nothing) | SSE error: the provider's type through an allow-list, else `api_error` |
+
+Measured on Claude Code 2.1.358, in `-p` and interactive mode:
+
+- An error event after a finished text block stops an interactive session, and the text is lost as an
+  answer. After `max_tokens` the client keeps the text and continues by itself, at most 3 times.
+- An error event before any finished block is retried with backoff, whatever its type. A terminal
+  error therefore needs a finished block in front of it; an empty text block is enough.
+- A closed tool block is run, truncated JSON included. An open one is dropped under `tool_use` and
+  `max_tokens`, and a complete call beside it runs once. So a tool block the provider did not close is
+  **never** closed by claudish, and every open block is tracked by its own index.
+
+`authentication_error` is not on the allow-list: the type decides the status of the non-streamed
+answer, and a fault inside a stream must not become a 401. Every row but the first calls
+`onApiError` before `onTokenUpdate`, because the usage report completes the turn's record. The body's
+last line is read even without a line break; one that was cut inside is dropped.
+
 ## A stream that dies mid tool-call (`openai-responses-sse.ts`)
 
 `content_block_start` for a tool goes out the moment `response.output_item.added` arrives — before a single argument byte exists. From that point the block is committed and claudish cannot un-send it. So when the socket dies while `function_call_arguments.delta` is still streaming, the only lever left is **how the message ends**.
@@ -1046,9 +1076,13 @@ the streamed form of the same failure made Claude Code discard the message and r
 
 Now, when the folded stream carried an SSE `error`, every collected block is discarded and the
 answer is the Anthropic error body `{type:"error", error:{type, message}}` with the status the
-Messages API defines for that type (`invalid_request_error` 400, `api_error` 500,
-`overloaded_error` 529, any other 500) and the header `x-claudish-stream-failure: 1`. This is the
+Messages API defines for that type (`invalid_request_error` 400, `permission_error` 403,
+`rate_limit_error` 429, `api_error` 500, `overloaded_error` 529, any other 500) and the header `x-claudish-stream-failure: 1`. This is the
 error the event declares, not an upstream status claim, so `extractUpstreamStatus` does not apply.
+
+A tool block that never got its `content_block_stop` is left out: kept, it would become a valid call
+with input `{}`. A stream with neither a stop reason nor `message_stop` is `tool_use` when a complete
+call arrived, `max_tokens` when text did, and otherwise an `api_error`, never an empty `end_turn`.
 
 **Scope is every parser, deliberately.** openai-responses-sse, openai-sse, gemini-sse,
 ollama-jsonl, devin-connect and anthropic-sse all emit SSE `error` from their terminal failure path,

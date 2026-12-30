@@ -21,8 +21,9 @@
  * token accounting) applies unchanged.
  *
  * Deliberately tolerant: a malformed data line is skipped rather than thrown on,
- * and a stream that ends early still yields whatever content did arrive. A
- * partial answer beats a 500 for a client that cannot retry.
+ * and a stream that ends early still yields the text and the complete tool calls
+ * that did arrive, marked as cut off. A partial answer beats a 500 for a client that
+ * cannot retry, but a stream that yields nothing is an error, not an empty answer.
  */
 
 import { log } from "../../logger.js";
@@ -61,6 +62,8 @@ interface CollectedBlock {
   name?: string;
   /** tool_use input arrives as partial_json fragments; parsed at block stop. */
   partialJson?: string;
+  /** Its `content_block_stop` arrived. */
+  closed?: boolean;
   input?: unknown;
 }
 
@@ -94,6 +97,8 @@ export interface CollectedStreamError {
  */
 const STATUS_FOR_ERROR_TYPE: Record<string, number> = {
   invalid_request_error: 400,
+  permission_error: 403,
+  rate_limit_error: 429,
   api_error: 500,
   overloaded_error: 529,
 };
@@ -164,6 +169,7 @@ export async function collectSseMessage(
 
   const blocks = new Map<number, CollectedBlock>();
   let streamError: CollectedStreamError | undefined;
+  let sawMessageStop = false;
 
   /**
    * A delta may name a block no `content_block_start` announced.
@@ -183,7 +189,7 @@ export async function collectSseMessage(
     return block;
   };
 
-  if (!sse.body) return message;
+  if (!sse.body) return withoutAnswer(message);
 
   const reader = sse.body.getReader();
   const decoder = new TextDecoder();
@@ -225,6 +231,14 @@ export async function collectSseMessage(
           block.partialJson = (block.partialJson ?? "") + (d.partial_json ?? "");
         break;
       }
+      case "content_block_stop": {
+        const block = blocks.get(data.index);
+        if (block) block.closed = true;
+        break;
+      }
+      case "message_stop":
+        sawMessageStop = true;
+        break;
       case "message_delta": {
         if (data.delta?.stop_reason !== undefined) message.stop_reason = data.delta.stop_reason;
         if (data.delta?.stop_sequence !== undefined)
@@ -309,19 +323,39 @@ export async function collectSseMessage(
 
   // Emit blocks in index order; the map is keyed by the wire index.
   for (const index of Array.from(blocks.keys()).sort((a, b) => a - b)) {
-    message.content.push(finalizeBlock(blocks.get(index)!));
+    const block = blocks.get(index)!;
+    // A tool block nobody closed was cut off. The streaming client drops it; kept
+    // here it would become a valid call with empty input.
+    if (block.type === "tool_use" && !block.closed) {
+      log(`[CollectSSE] dropping unfinished tool_use ${block.name ?? "?"}`);
+      continue;
+    }
+    message.content.push(finalizeBlock(block));
   }
 
-  // A turn that produced content but never delivered a closing delta still has
-  // to name a stop_reason: Claude Code rejects `stop_reason: undefined`, and
-  // null is only valid mid-stream. Derive it the same way devin-connect does —
-  // any tool_use block means the model is handing back to the harness.
-  if (message.stop_reason === null) {
-    message.stop_reason = message.content.some((b) => b.type === "tool_use")
-      ? "tool_use"
-      : "end_turn";
+  const hasToolCall = message.content.some((b) => b.type === "tool_use");
+  const cutOff =
+    (message.stop_reason === null && !sawMessageStop) ||
+    (message.stop_reason === "tool_use" && !hasToolCall);
+  if (cutOff && !hasToolCall && !message.content.some((b) => b.type === "text" && b.text)) {
+    return withoutAnswer(message);
+  }
+  // Claude Code rejects `stop_reason: undefined`, and null is only valid mid-stream.
+  // Any tool_use block means the model is handing back to the harness.
+  if (cutOff || message.stop_reason === null) {
+    message.stop_reason = hasToolCall ? "tool_use" : cutOff ? "max_tokens" : "end_turn";
   }
 
+  return message;
+}
+
+/** The failure of a stream that ended with nothing the client could use. */
+function withoutAnswer(message: CollectedMessage): CollectedMessage {
+  message.content = [];
+  message.streamError = {
+    type: "api_error",
+    message: "The provider's stream ended before it gave an answer.",
+  };
   return message;
 }
 

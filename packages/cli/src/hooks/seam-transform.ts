@@ -12,7 +12,8 @@
  *   block's chain starts at that block's stop without waiting for an earlier
  *   one. Output keeps block order: what arrives behind an unfinished block is
  *   queued (`out`) and forwarded once every block ahead of it is finished. No
- *   block is inserted or dropped, so no index changes.
+ *   block is inserted or dropped, so no index changes. A block still open at
+ *   `message_delta` was cut off by the provider: it goes out unclosed, as it came.
  * - `buffer`: `message_start` and leading thinking blocks stream live. From the
  *   first `content_block_start` of any other type, every event except `ping` is
  *   held, in order, until `message_delta`. Then the `toolCall` hooks' repairs
@@ -385,6 +386,8 @@ class ClosedTransform {
   /* ───────────── intercept ───────────── */
 
   private intercept(ev: SseEvent, json: Json): void {
+    // What a released block held back can itself hold another one.
+    while (this.heldTool && json?.type === "message_delta") this.releaseUnfinished(this.heldTool);
     const held = this.heldTool;
     if (held) {
       if (json?.type === "content_block_stop" && json.index === held.index) {
@@ -420,6 +423,18 @@ class ClosedTransform {
       };
     }
     this.forward(ev);
+  }
+
+  /**
+   * The message is ending and this block was never closed: the model's call was cut
+   * off, so it goes out as it is, unclosed and with no hook run. What arrived behind it
+   * is processed as if it had just arrived, so a complete call there gets its hooks.
+   */
+  private releaseUnfinished(held: HeldTool): void {
+    this.heldTool = null;
+    this.heldBytes = 0;
+    for (const ev of held.deltas) this.forward(ev);
+    for (const ev of held.extras) this.intercept(ev, eventJson(ev) as Json);
   }
 
   /**

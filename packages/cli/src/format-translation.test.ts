@@ -608,8 +608,10 @@ describe("Regression: Anthropic SSE abandoned streams emit a terminal tail", () 
     const events = await parseClaudeSseStream(response);
     const messageDeltas = events.filter((event) => event.data?.type === "message_delta");
 
-    expect(messageDeltas).toHaveLength(2);
-    expect(messageDeltas.at(-1)?.data?.delta?.stop_reason).toBe("tool_use");
+    // Upstream's own message_delta is the only one; just message_stop was missing.
+    expect(messageDeltas).toHaveLength(1);
+    expect(messageDeltas[0]?.data?.delta?.stop_reason).toBe("tool_use");
+    expect(events.at(-1)?.data?.type).toBe("message_stop");
   });
 
   test("synthetic tail closes an open content block before message_stop", async () => {
@@ -620,6 +622,11 @@ describe("Regression: Anthropic SSE abandoned streams emit a terminal tail", () 
         type: "content_block_start",
         index: 3,
         content_block: { type: "text", text: "" },
+      }),
+      frame("content_block_delta", {
+        type: "content_block_delta",
+        index: 3,
+        delta: { type: "text_delta", text: "partial" },
       }),
     ]);
     const response = createAnthropicPassthroughStream(createMockContext(), fixture, {
@@ -640,7 +647,7 @@ describe("Regression: Anthropic SSE abandoned streams emit a terminal tail", () 
     expect(messageStopIndex).toBeGreaterThan(blockStopIndex);
   });
 
-  test("drop before message_start produces a complete parseable synthetic turn", async () => {
+  test("drop before message_start is an api_error, not an empty complete turn", async () => {
     const createAnthropicPassthroughStream = await getParser();
     const response = createAnthropicPassthroughStream(createMockContext(), responseThatDrops([]), {
       modelName: "test-model",
@@ -648,19 +655,23 @@ describe("Regression: Anthropic SSE abandoned streams emit a terminal tail", () 
 
     const events = await parseClaudeSseStream(response);
 
-    expect(events.find((event) => event.data?.type === "message_start")?.data?.message?.model).toBe(
-      "test-model"
-    );
-    expect(events.some((event) => event.data?.type === "message_delta")).toBe(true);
-    expect(events.some((event) => event.data?.type === "message_stop")).toBe(true);
+    expect(events.at(-1)?.data).toMatchObject({ type: "error", error: { type: "api_error" } });
+    expect(events.some((event) => event.data?.type === "message_stop")).toBe(false);
   });
 
   test("synthetic frames remain valid JSON when modelName contains a quote and backslash", async () => {
     const createAnthropicPassthroughStream = await getParser();
     const modelName = 'provider/model"quoted\\path';
-    const response = createAnthropicPassthroughStream(createMockContext(), responseThatDrops([]), {
-      modelName,
+    // A refusal before message_start: the empty block in front of the error needs one.
+    const refusal = frame("error", {
+      type: "error",
+      error: { type: "invalid_request_error", message: "refused" },
     });
+    const response = createAnthropicPassthroughStream(
+      createMockContext(),
+      responseThatDrops([refusal]),
+      { modelName }
+    );
 
     const output = await response.text();
     const dataLines = output
@@ -2300,7 +2311,7 @@ describe("Regression: Anthropic SSE in-stream error handling (#106)", () => {
     return mod.createAnthropicPassthroughStream;
   }
 
-  test("in-stream error payload emits proper error event instead of crashing (non-filtering path)", async () => {
+  test("in-stream error payload after text ends the turn as cut off (non-filtering path)", async () => {
     // REGRESSION: Z.AI returns HTTP 200 with {"error":{"code":"1305","message":"..."}} in-stream.
     // Before fix: raw error payload passed through, Claude Code crashes with "undefined is not an object"
     // because it expects a `type` field. Fixed in /dev:fix session dev-fix-20260417-224919-72cb371e
@@ -2308,8 +2319,10 @@ describe("Regression: Anthropic SSE in-stream error handling (#106)", () => {
     const fixture = fixtureToResponse(join(FIXTURES_DIR, "regression-zai-glm5-instream-error.sse"));
     const ctx = createMockContext();
 
+    const failures: string[] = [];
     const response = createAnthropicPassthroughStream(ctx, fixture, {
       modelName: "glm-5.1",
+      onApiError: (code, message) => failures.push(`${code}: ${message}`),
     });
 
     const events = await parseClaudeSseStream(response);
@@ -2318,15 +2331,14 @@ describe("Regression: Anthropic SSE in-stream error handling (#106)", () => {
     const text = extractText(events);
     expect(text).toContain("Hello");
 
-    // Should have an error event with proper structure
-    const errorEvent = events.find((e) => e.data?.type === "error");
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.data?.error?.type).toBe("api_error");
-    expect(errorEvent?.data?.error?.message).toContain("temporarily overloaded");
+    // An error event would make Claude Code stop and lose that text.
+    expect(events.some((e) => e.data?.type === "error" || e.data?.error)).toBe(false);
+    expect(extractStopReason(events)).toBe("max_tokens");
+    expect(events.at(-1)?.data?.type).toBe("message_stop");
 
-    // Should NOT have a message_stop (stream was terminated by error)
-    const msgStop = events.find((e) => e.data?.type === "message_stop");
-    expect(msgStop).toBeUndefined();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toStartWith("api_error: ");
+    expect(failures[0]).toContain("temporarily overloaded");
   });
 
   test("in-stream error payload handled in filtering path (adapter present)", async () => {
@@ -2334,6 +2346,7 @@ describe("Regression: Anthropic SSE in-stream error handling (#106)", () => {
     const createAnthropicPassthroughStream = await getParser();
     const { MiniMaxModelDialect } = await import("./adapters/minimax-model-dialect.js");
     const adapter = new MiniMaxModelDialect("minimax-m2.5");
+    const failures: string[] = [];
 
     const fixture = fixtureToResponse(join(FIXTURES_DIR, "regression-zai-glm5-instream-error.sse"));
     const ctx = createMockContext();
@@ -2341,14 +2354,15 @@ describe("Regression: Anthropic SSE in-stream error handling (#106)", () => {
     const response = createAnthropicPassthroughStream(ctx, fixture, {
       modelName: "minimax-m2.5",
       adapter,
+      onApiError: (_code, message) => failures.push(message),
     });
 
     const events = await parseClaudeSseStream(response);
 
-    // Should have an error event
-    const errorEvent = events.find((e) => e.data?.type === "error");
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.data?.error?.message).toContain("temporarily overloaded");
+    expect(extractStopReason(events)).toBe("max_tokens");
+    expect(events.at(-1)?.data?.type).toBe("message_stop");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("temporarily overloaded");
   });
 });
 

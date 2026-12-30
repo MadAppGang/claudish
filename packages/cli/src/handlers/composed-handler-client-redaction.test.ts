@@ -83,8 +83,8 @@ if (process.env[childKey] !== "1") {
   const typedData = errorLine.slice(0, 6) + JSON.stringify({ type: errorType, ...errorBody });
   const eventLine = source.split("\n")[0]!.split(":")[0] + ": " + errorType;
   const responsesHead = typedData + "\n\n";
-  const anthropicError =
-    source.slice(0, source.indexOf(errorLine)) + eventLine + "\n" + typedData + "\n\n";
+  // With no text before it: an error after text ends the turn as cut off instead.
+  const anthropicError = `${eventLine}\n${typedData}\n\n`;
 
   function hold() {
     const lease = acquireSigningLease();
