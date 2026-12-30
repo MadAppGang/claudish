@@ -94,10 +94,12 @@ const TOOL_GROUPS: Array<{ value: string | undefined; names: string[] }> = [
 let layout: TempLayout;
 let server: McpServer;
 
-function useStandardServer(): void {
+/** One server per test. `prepare` runs before it starts and returns its extra environment. */
+function useStandardServer(prepare: () => Record<string, string> = () => ({})): void {
   beforeEach(async () => {
     layout = makeTempLayout("bbsurface");
-    server = await McpServer.start({ env: serverEnv(layout), cwd: layout.cwd });
+    const extra = prepare();
+    server = await McpServer.start({ env: serverEnv(layout, extra), cwd: layout.cwd });
   }, MCP_START_HOOK_MS);
 
   afterEach(async () => {
@@ -111,6 +113,30 @@ function useStandardServer(): void {
       []
     );
   });
+}
+
+/** A Codex pool of two accounts that nothing has used, in the layout's config file. */
+function configureUnusedPool(): Record<string, string> {
+  const configDir = join(layout.home, ".claudish");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      version: "1.0.0",
+      defaultProfile: "default",
+      profiles: {},
+      subscriptionAccounts: {
+        "openai-codex": {
+          generation: 1,
+          accounts: [
+            { id: "aaaaaaaaaaaa", label: "work", store: "file", addedAt: "2026-10-20T00:00:00Z" },
+            { id: "bbbbbbbbbbbb", label: "home", store: "file", addedAt: "2026-10-20T00:00:00Z" },
+          ],
+        },
+      },
+    })
+  );
+  return { CLAUDISH_ACCOUNTS_DIR: join(layout.home, "accounts") };
 }
 
 function contractError(r: ToolResult, code: string): void {
@@ -282,31 +308,11 @@ describe("allowance_status contract", () => {
       contractError(await server.callTool("allowance_status", args), "invalid_args");
     });
   }
+});
+
+describe("allowance_status with a configured pool", () => {
+  useStandardServer(configureUnusedPool);
   test("14c configured unused pool returns a schema-valid no-evidence report", async () => {
-    await server.close();
-    const configDir = join(layout.home, ".claudish");
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(
-      join(configDir, "config.json"),
-      JSON.stringify({
-        version: "1.0.0",
-        defaultProfile: "default",
-        profiles: {},
-        subscriptionAccounts: {
-          "openai-codex": {
-            generation: 1,
-            accounts: [
-              { id: "aaaaaaaaaaaa", label: "work", store: "file", addedAt: "2026-10-20T00:00:00Z" },
-              { id: "bbbbbbbbbbbb", label: "home", store: "file", addedAt: "2026-10-20T00:00:00Z" },
-            ],
-          },
-        },
-      })
-    );
-    server = await McpServer.start({
-      env: serverEnv(layout, { CLAUDISH_ACCOUNTS_DIR: join(layout.home, "accounts") }),
-      cwd: layout.cwd,
-    });
     // F1: even a configured read-only tool must not create announcement memory.
     const memoryPath = join(layout.home, "accounts", "allowance-alerts.json");
     expect(existsSync(memoryPath)).toBe(false);
