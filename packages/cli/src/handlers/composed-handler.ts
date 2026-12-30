@@ -2749,16 +2749,21 @@ export class ComposedHandler implements ModelHandler {
     // derived deadline (measured: 75 s of macOS connect against a 30 s budget,
     // answered at 108 s), which makes the budget a suggestion. It is absolute,
     // it fires at `deadlineAt` and never earlier, and it is disarmed the
-    // instant the call settles — see `deadlineClamp`. It bounds the PRIMARY
-    // attempt and every pooled one. A non-pooled re-issue (parameter, auth,
-    // ladder, stream head) stays unclamped, as it was before the attempt
-    // helper: the ladder carries its own signal.
+    // instant the call settles (see `deadlineClamp`). It bounds the primary
+    // attempt and every re-send of it: after a refused parameter, a rejected
+    // login, a spent account or a retryable error at the stream head. A host that
+    // goes silent on the second call would otherwise hold the request with no end.
+    // Only the recovery ladder's attempts are left to the signal the ladder
+    // passes, except on a pooled account, where both apply.
+    //
+    // A re-send that starts AFTER the deadline has no ceiling: an abort at once
+    // would throw away a call that may answer in a second, and Claude Code still
+    // waits for the margin between this deadline and its own timeout.
     //
     // An internal call's deadline reaches every attempt twice: a pre-start
     // check, so a queue that admits it late never starts a fetch, and the
     // signal on the fetch and on the queue admission, which also governs the
     // body read after `clamp.disarm()`.
-    let primaryAttempt = true;
     const attempt = async (signal?: AbortSignal): Promise<Response> => {
       if (callSignal?.aborted) throw callAbortError();
       if (
@@ -2770,8 +2775,7 @@ export class ComposedHandler implements ModelHandler {
       const primed =
         primedHeaders && primedHeaders.binding === binding ? primedHeaders.headers : undefined;
       primedHeaders = undefined;
-      const clamped = primaryAttempt || pooledAccount() !== undefined;
-      primaryAttempt = false;
+      const clamped = signal === undefined || pooledAccount() !== undefined;
       activeEndpoint = this.provider.getEndpoint(this.targetModel, binding);
       activeHeaders = primed ?? (await raceCallAbort(fetchHeaders(binding), callSignal));
       activeHeaders["Content-Type"] = serialized.contentType;
@@ -3794,6 +3798,7 @@ export class ComposedHandler implements ModelHandler {
               returnHttpErrors: pooledAccount() !== undefined,
               // Ends the backoff wait when an internal call's deadline passes.
               signal: callSignal,
+              throwRequestDeadline: true,
             }
           );
           if (callAborted(c)) {
@@ -4317,6 +4322,8 @@ export class ComposedHandler implements ModelHandler {
       returnHttpErrors?: boolean;
       /** A turn's or an internal call's signal: an abort ends the backoff wait at once. */
       signal?: AbortSignal;
+      /** Nothing is sent yet: a re-issue the request deadline ended is the caller's to answer. */
+      throwRequestDeadline?: boolean;
     } = {}
   ): Promise<
     | { kind: "ok"; response: Response }
@@ -4390,7 +4397,11 @@ export class ComposedHandler implements ModelHandler {
         // A pooled re-issue hands its connection fault to the dispatch catch,
         // which answers it. Anything else unclassified must not escape as a
         // status-0 chain advance: it takes the 503 below, like a non-pooled one.
-        if (isAccountsError(error) || (opts.returnHttpErrors && classifyConnectionError(error)))
+        if (
+          isAccountsError(error) ||
+          (opts.returnHttpErrors && classifyConnectionError(error)) ||
+          (opts.throwRequestDeadline && requestDeadlineWaitedMs(error) !== undefined)
+        )
           throw error;
         log(`[${this.provider.displayName}] retry fetch failed: ${error}`);
         return {
@@ -4493,7 +4504,8 @@ export class ComposedHandler implements ModelHandler {
       try {
         next = await reissue();
       } catch (error) {
-        if (isAccountsError(error)) throw error;
+        // The dispatch catch names the provider that stayed silent.
+        if (isAccountsError(error) || requestDeadlineWaitedMs(error) !== undefined) throw error;
         log(`[${this.provider.displayName}] retry fetch failed: ${error}`);
         return {
           kind: "exhausted",

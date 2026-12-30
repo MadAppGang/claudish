@@ -79,6 +79,16 @@ and by `deadlineAt` specifically, **not** by `PER_ATTEMPT_CONNECT_CAP_MS`:
 - firing AT the deadline is what makes it safe: there is by construction no budget left when the
   abort is classified, so `shouldSkipTier1`'s `no-budget` gate fires and the request answers. **This
   ceiling can never cause a re-issue.** An earlier firing time would not have that property.
+- it covers every send of the request, not only the first: the re-send after a refused parameter,
+  after a rejected login and after a retryable error at the stream head (Responses and Devin) is
+  ended at the same `deadlineAt`. A host that goes silent on the second call is answered with the
+  504 below, like one that is silent on the first; both stream-head loops hand that error to the
+  dispatch catch instead of reporting the overload they were retrying. The ladder's attempts keep
+  their own signal, and a later leg of a Responses turn keeps its own `legDeadlineAt`;
+- a re-send that **starts after** the deadline has no ceiling. An abort at once would throw away a
+  call that may answer in a second, while Claude Code still waits for the 30 s margin. It needs a
+  first answer, a login refresh or a backoff that itself reached the deadline. A re-send that starts
+  shortly before the deadline gets only what is left.
 
 Bun's 255 s stops binding because `c.env.timeout(c.req.raw, 0)` **works** — measured, a request
 given `0` survived **6×** its `idleTimeout` where the un-disarmed control died at 1.6×. That call is

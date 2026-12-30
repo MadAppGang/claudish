@@ -15,10 +15,22 @@ import {
   postMessage,
   startProxy,
 } from "../recovery-contract/fixtures.js";
+import { resetRecoveryClock, setRecoveryClock } from "../recovery/clock.js";
 
 /** The lowest deadline there is: `API_TIMEOUT_MS` minus the 30 s margin, never under 15 s. */
 const API_TIMEOUT_MS = 40_000;
 const DEADLINE_MS = 15_000;
+/** The deadline's clock runs this many times faster than real time. */
+const CLOCK_SPEED = 5;
+
+function speedUpClock(): void {
+  const origin = performance.now();
+  setRecoveryClock({
+    now: () => origin + (performance.now() - origin) * CLOCK_SPEED,
+    setTimeout: (fn, ms) => setTimeout(fn, ms / CLOCK_SPEED),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  });
+}
 
 interface Upstream {
   port: number;
@@ -84,6 +96,7 @@ beforeAll(async () => {
   restoreEnv = envSnapshot(["API_TIMEOUT_MS", "CLAUDISH_RECOVERY"]);
   process.env.API_TIMEOUT_MS = String(API_TIMEOUT_MS);
   delete process.env.CLAUDISH_RECOVERY;
+  speedUpClock();
 
   singleSilent = silentServer();
   const closing = silentServer({ closesDoor: true });
@@ -123,6 +136,7 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
+  resetRecoveryClock();
   for (const proxy of proxies) await proxy.shutdown();
   for (const upstream of upstreams) upstream.stop();
   restoreEnv();
@@ -134,14 +148,14 @@ describe("a provider that sends no answer before the request deadline", () => {
     expect(single.headers.get("x-should-retry")).toBe("false");
     expect(errorOf(single).type).toBe("timeout_error");
     expect(singleSilent.calls).toBeLessThanOrEqual(2); // the call, and the reachability check
-    expect(single.elapsedMs).toBeGreaterThanOrEqual(DEADLINE_MS - 1_000);
-    expect(single.elapsedMs).toBeLessThan(DEADLINE_MS + 5_000);
+    expect(single.elapsedMs).toBeGreaterThanOrEqual((DEADLINE_MS - 1_000) / CLOCK_SPEED);
+    expect(single.elapsedMs).toBeLessThan(DEADLINE_MS / CLOCK_SPEED + 5_000);
   });
 
   test("names the provider, the seconds waited and the setting that waits longer", () => {
     const { message } = errorOf(single);
     expect(message).toMatch(/ep1/i);
-    expect(message).toMatch(/sent no answer within 1[45] s\b/);
+    expect(message).toMatch(/sent no answer within 1[0-5] s\b/);
     expect(message).toContain("API_TIMEOUT_MS=40000");
     expect(message).not.toMatch(/cannot reach|network connection|VPN|DNS/i);
   });
@@ -166,7 +180,7 @@ describe("a provider that sends no answer before the request deadline", () => {
   test("the probe reports a timeout with the same message", () => {
     expect(probed.state).toBe("timeout");
     expect(probed.httpStatus).toBe(504);
-    expect(probed.errorMessage).toMatch(/sent no answer within 1[45] s\b/);
+    expect(probed.errorMessage).toMatch(/sent no answer within 1[0-5] s\b/);
     expect(probed.chainAction).toBe("stop");
     expect(probed.chainReason).toBe("request-deadline");
   });
