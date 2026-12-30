@@ -37,7 +37,11 @@ export function accountKeyFromBinding(binding: AuthBinding | undefined): string 
       break;
     }
   }
-  if (!accountId) return undefined;
+  return accountId ? accountKeyForId(accountId) : undefined;
+}
+
+/** The account key of a ChatGPT account id (the `chatgpt-account-id` header's value). */
+export function accountKeyForId(accountId: string): string {
   return sha256Hex(`openai-codex\0${accountId}`);
 }
 

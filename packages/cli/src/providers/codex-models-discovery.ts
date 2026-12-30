@@ -376,6 +376,19 @@ export function prefetchCodexModels(
 }
 
 /**
+ * What `getCodexModelInfo` would answer from the account's memoised live answer,
+ * of any age as there, without starting or awaiting a fetch. `null` = the account
+ * answered and does not list the model; `undefined` = it has not answered yet.
+ */
+export function memoisedCodexModelInfo(
+  slug: string,
+  accountKey: string
+): CodexModelInfo | null | undefined {
+  const answer = memo.get(accountKey)?.good;
+  return answer && (answer.models.get(slug.toLowerCase()) ?? null);
+}
+
+/**
  * The `/models` entry for `slug` on the account `accountKey` names, fetched
  * with `binding` (this request's OAuth artifact).
  *
