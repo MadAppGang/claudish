@@ -9,7 +9,8 @@
  * Transport concerns:
  * - OAuth token management with 401 retry (via forceRefreshAuth)
  * - Dynamic endpoint per publisher (streamGenerateContent vs streamRawPredict)
- * - 30s request timeout
+ * - No time limit of its own: a fetch signal covers the body as well as the
+ *   headers, so a limit here would cut a long answer while it streams
  */
 
 import { credentials } from "../../auth/credentials/authority.js";
@@ -105,12 +106,6 @@ export class VertexProviderTransport implements ProviderTransport {
 
   async getHeaders(): Promise<Record<string, string>> {
     return { ...(this.cachedAuth?.headers ?? {}) };
-  }
-
-  getRequestInit(): Record<string, any> {
-    return {
-      signal: AbortSignal.timeout(30000), // 30s timeout for Vertex
-    };
   }
 
   /**

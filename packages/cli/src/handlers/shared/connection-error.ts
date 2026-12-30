@@ -61,17 +61,16 @@ const BUN_CONNECT_MESSAGE = /unable to connect\. is the computer able to access 
  *
  * ── WHY THE NAME ALONE IS NOT THE DISCRIMINATOR ─────────────────────────────
  *
- * `TimeoutError` is also what a TRANSPORT'S OWN request ceiling rejects with.
- * `vertex-oauth.ts` puts `AbortSignal.timeout(30000)` on the *inference* call
- * and `local.ts` a ten-minute one. Classifying by name alone turned "the model
- * took longer than its transport's ceiling" — a LATENCY event, ordinary for a
- * thinking model on a streaming endpoint — into `unreachable`: it entered the
- * retry ladder, took the tier-2 handoff, and with `CLAUDE_CODE_RETRY_WATCHDOG`
- * on it was re-POSTed ~300 times, each one running ONE MORE REAL BILLED
- * INFERENCE against a host that had answered the TCP connect and was already
- * generating. RISK-6 (`network-recovery.md` §7) was accepted for
- * `ECONNRESET`/`EPIPE` on a genuine network fault. It was never accepted for a
- * latency event, which is neither a network fault nor transient — and
+ * `TimeoutError` is also what a TRANSPORT'S OWN request ceiling rejects with:
+ * `local.ts` puts a ten-minute one on the *inference* call. Classifying by name
+ * alone turned "the model took longer than its transport's ceiling" — a LATENCY
+ * event, ordinary for a thinking model on a streaming endpoint — into
+ * `unreachable`: it entered the retry ladder, took the tier-2 handoff, and with
+ * `CLAUDE_CODE_RETRY_WATCHDOG` on it was re-POSTed ~300 times, each one running
+ * ONE MORE REAL BILLED INFERENCE against a host that had answered the TCP
+ * connect and was already generating. RISK-6 (`network-recovery.md` §7) was
+ * accepted for `ECONNRESET`/`EPIPE` on a genuine network fault. It was never
+ * accepted for a latency event, which is neither a network fault nor transient — and
  * `buildConnectionErrorMessage` then told the user to check their VPN and DNS
  * for a host that was mid-generation.
  *

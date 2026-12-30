@@ -336,7 +336,7 @@ describe("every ladder attempt gets a FRESH transport init", () => {
    * The defect this pins, in one sentence: `getRequestInit()` was called once,
    * before the primary fetch, and the same object was spread into every
    * re-issue — so a transport that returns a ONE-SHOT `AbortSignal.timeout`
-   * (`vertex-oauth.ts` returns a 30-second one) poisoned the whole ladder the
+   * (`local.ts` returns a ten-minute one) poisoned the whole ladder the
    * moment that signal fired. `AbortSignal.any([fired, live])` is ALREADY
    * ABORTED, so the attempt rejected before it opened a socket.
    *

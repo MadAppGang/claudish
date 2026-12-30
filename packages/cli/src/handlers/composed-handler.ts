@@ -2988,17 +2988,17 @@ export class ComposedHandler implements ModelHandler {
       //
       // `getRequestInit()` IS CALLED AGAIN, PER ATTEMPT, and that is not a
       // tidiness preference. A transport may return a ONE-SHOT signal from it —
-      // `vertex-oauth.ts` returns `AbortSignal.timeout(30000)`, `local.ts` a
-      // ten-minute one — and `mergeSignalIntoInit` composes it with the clamp
-      // via `AbortSignal.any`. Re-using the hoisted object meant that from 30 s
-      // after the FIRST call, every ladder attempt was handed an
-      // already-aborted signal and rejected instantly without touching the
-      // network: tier 1 silently dead past t+30 s, the request held for the
-      // full ~270 s deadline making ZERO real connect attempts, while the
-      // `[Recovery]` log and the pane both reported attempts that never left
-      // the process. A transport ceiling that must survive across attempts has
-      // to be RE-MINTED, never re-used. `doParamRetry` and `doAuthRetry` below
-      // already call it freshly per attempt; this is the same rule.
+      // `local.ts` returns a ten-minute `AbortSignal.timeout` — and
+      // `mergeSignalIntoInit` composes it with the clamp via `AbortSignal.any`.
+      // Re-using one object would mean that once its signal has fired, every
+      // ladder attempt is handed an already-aborted signal and rejects
+      // instantly without touching the network: tier 1 silently dead, the
+      // request held for the rest of the deadline making ZERO real connect
+      // attempts, while the `[Recovery]` log and the pane both report attempts
+      // that never left the process. A transport ceiling that must survive
+      // across attempts has to be RE-MINTED, never re-used. `doParamRetry` and
+      // `doAuthRetry` below already call it freshly per attempt; this is the
+      // same rule.
       //
       // The CURRENT artifact's endpoint and headers, read at call time like
       // `doFetch` reads them — never ones captured before a re-sign.

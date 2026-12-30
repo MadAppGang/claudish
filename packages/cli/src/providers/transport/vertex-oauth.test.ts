@@ -14,7 +14,8 @@
  *   - delegation targets the "vertex" catalog name
  *   - forceRefreshAuth() busts the manager cache (refreshToken called) AND
  *     re-delegates → getHeaders() returns the refreshed token
- *   - getEndpoint() / transformPayload() / getRequestInit() are unchanged
+ *   - getEndpoint() / transformPayload() are unchanged
+ *   - the transport puts no time limit of its own on a request
  *
  * Hermetic: a fake `vertex` credential registered on the REAL authority delegates
  * to `getRequestAuthMock` (the real one is re-registered in afterAll), and the
@@ -24,11 +25,22 @@
  * got a fake with no `register`.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { credentials } from "../../auth/credentials/authority.js";
 import type { CredentialProvider } from "../../auth/credentials/types.js";
 import type { VertexConfig } from "../../auth/vertex-auth.js";
 import { classifyConnectionError } from "../../handlers/shared/connection-error.js";
+import type { ProviderTransport } from "./types.js";
 
 const {
   buildVertexOAuthEndpoint: actualBuildVertexOAuthEndpoint,
@@ -226,17 +238,67 @@ describe("VertexProviderTransport — delegated auth", () => {
     });
   });
 
-  test("getEndpoint() / getRequestInit() unchanged; anthropic transformPayload unchanged", () => {
+  test("getEndpoint() unchanged; anthropic transformPayload unchanged", () => {
     const t = new VertexProviderTransport(config, parseVertexModel("anthropic/claude-3-5-sonnet"));
     expect(t.getEndpoint()).toBe(
       "https://vertex.example/anthropic/claude-3-5-sonnet:streamGenerateContent"
     );
-    const init = t.getRequestInit();
-    expect(init.signal).toBeDefined();
 
     const payload: any = { model: "claude-3-5-sonnet", messages: [] };
     const out = t.transformPayload(payload);
     expect(out.anthropic_version).toBe("vertex-2023-10-16");
     expect(out.model).toBeUndefined();
+  });
+});
+
+describe("VertexProviderTransport — no time limit on an answer", () => {
+  test("the transport defines no getRequestInit", () => {
+    const t = new VertexProviderTransport(config, parseVertexModel("gemini-2.5-flash"));
+    expect("getRequestInit" in t).toBe(false);
+  });
+
+  test("a body that outlives every AbortSignal.timeout is read to its end", async () => {
+    const limit = new AbortController();
+    const timeouts = spyOn(AbortSignal, "timeout").mockImplementation(() => limit.signal);
+    let sendRest = () => {};
+    const limitPassed = new Promise<void>((resolve) => {
+      sendRest = resolve;
+    });
+    const encoder = new TextEncoder();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              try {
+                for (let i = 0; i < 5; i++) {
+                  if (i === 1) await limitPassed;
+                  controller.enqueue(encoder.encode(`part${i} `));
+                }
+                controller.close();
+              } catch {
+                // The client stopped reading; its own assertion reports that.
+              }
+            },
+          })
+        ),
+    });
+    try {
+      const t: ProviderTransport = new VertexProviderTransport(
+        config,
+        parseVertexModel("gemini-2.5-flash")
+      );
+      const response = await fetch(server.url, { ...t.getRequestInit?.() });
+      limit.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      sendRest();
+      const body = await response.text().catch((e: Error) => `cut: ${e.name}`);
+      expect(body).toBe("part0 part1 part2 part3 part4 ");
+    } finally {
+      sendRest();
+      timeouts.mockRestore();
+      server.stop(true);
+    }
   });
 });

@@ -666,15 +666,16 @@ the user was never shown.
 
 1. **A LATENCY event is not a network fault.** `classifyConnectionError` mapped the NAME
    `TimeoutError` to `unreachable`. That name is also what `AbortSignal.timeout` on a transport's own
-   *inference* request rejects with — `vertex-oauth.ts` puts a 30 s ceiling on the model call itself.
-   A `vx@` turn whose time-to-first-byte exceeded 30 s (ordinary for a thinking model) was therefore
-   classified as "the host is unreachable", entered the ladder, took the tier-2 handoff, and was
-   re-POSTed ~300 times — **each one running one more real billed inference against a host that had
-   answered the TCP connect and was already generating.** The discriminator is now the SIGNAL'S
-   ORIGIN, not the name: our per-attempt clamp and our reachability probes carry a `markOwnTimeout`
-   own-property and classify; everything else keeps its pre-recovery route out, unclassified and
-   rethrown. The user-facing sentence was wrong too — it told the user to check VPN and DNS for a
-   host that was mid-generation.
+   *inference* request rejects with, and `vertex-oauth.ts` then put a 30 s ceiling on the model call
+   itself (removed since: the signal also cut any answer still streaming at 30 s; `local.ts` keeps a
+   ten-minute one). A `vx@` turn whose time-to-first-byte exceeded 30 s (ordinary for a thinking
+   model) was therefore classified as "the host is unreachable", entered the ladder, took the tier-2
+   handoff, and was re-POSTed ~300 times — **each one running one more real billed inference against a
+   host that had answered the TCP connect and was already generating.** The discriminator is now the
+   SIGNAL'S ORIGIN, not the name: our per-attempt clamp and our reachability probes carry a
+   `markOwnTimeout` own-property and classify; everything else keeps its pre-recovery route out,
+   unclassified and rethrown. The user-facing sentence was wrong too — it told the user to check VPN
+   and DNS for a host that was mid-generation.
 2. **The watchdog needs three gates, not one.** `CLAUDE_CODE_RETRY_WATCHDOG=1` was exported from the
    UI preference alone, so `-p`, `--no-recovery`, a pipe and a machine without magmux all expanded
    every UNRELATED 503 to ~300 client attempts while being structurally incapable of holding the
@@ -707,10 +708,10 @@ session is FAILED `api_error`. Pinned by `recovery/settings.test.ts`.
 primary fetch, and spread into every re-issue. A transport that returns a one-shot
 `AbortSignal.timeout` therefore poisoned the whole ladder the moment it fired:
 `AbortSignal.any([fired, live])` is ALREADY ABORTED, so every later attempt rejected without opening
-a socket. For `vx@` that made tier 1 silently dead past t+30 s — the request held the full deadline
-making **zero** real connect attempts while the log and the banner counted attempts that never left the
-process. `mergeSignalIntoInit` now also drops an `own` that is already aborted, as the belt behind
-that brace.
+a socket. For `vx@`, which had such a 30 s signal then, that made tier 1 silently dead past t+30 s —
+the request held the full deadline making **zero** real connect attempts while the log and the banner
+counted attempts that never left the process. `mergeSignalIntoInit` now also drops an `own` that is
+already aborted, as the belt behind that brace.
 
 **RISK-7 — a CI run holding a dead endpoint for the full deadline.** `--no-recovery` /
 `CLAUDISH_RECOVERY=0` withdraws the hold AND the launch: `shouldSkipTier1` answers
