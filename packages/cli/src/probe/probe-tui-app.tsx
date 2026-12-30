@@ -22,7 +22,6 @@ import {
 } from "../providers/probe-live.js";
 import { type DroppedOutcome, describeDropped } from "../providers/probe-runner.js";
 import type { RouteExplanation, RouteWarning, RuleScope } from "../providers/routing-rules.js";
-import { getThemeMode } from "../theme/theme-mode.js";
 import { useAnimationFrame } from "../tui/hooks/useAnimationFrame.js";
 import {
   A,
@@ -403,16 +402,6 @@ function stripAnsi(text: string): string {
 
 // ── Banner ─────────────────────────────────────────────────────────
 
-/**
- * "ish" wordmark green — a FUNCTION resolved at render time, not a const:
- * this module loads before theme detection completes, so a const would latch
- * the dark value forever. Bright spring green pops against a dark terminal
- * bg; on a light page it washes out, so light gets a deep emerald instead.
- */
-function ishGreen(): string {
-  return getThemeMode() === "light" ? "#047857" : "#00ff7f";
-}
-
 function Banner() {
   // Big "CLAUD" in orange block letters (6 rows, ~42 cols wide), with a smaller
   // "ish" in green half-block letters — matching the official claudish wordmark
@@ -453,7 +442,7 @@ function Banner() {
         <>
           <text>{ishPad}</text>
           <text>
-            <span fg={ishGreen()} attributes={A.bold}>
+            <span fg={C.wordmarkGreen} attributes={A.bold}>
               {ishLine}
             </span>
           </text>

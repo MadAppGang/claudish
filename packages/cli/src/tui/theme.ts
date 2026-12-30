@@ -51,6 +51,8 @@ export interface TuiPalette {
   blue: string;
   magenta: string;
   orange: string;
+  /** The "ish" of the claudish wordmark: spring green on dark, emerald on light. */
+  wordmarkGreen: string;
   white: string;
   black: string;
   ink: string;
@@ -170,6 +172,7 @@ const DARK: TuiPalette = {
   blue: "#0088ff",
   magenta: "#ff00ff",
   orange: "#ff8800",
+  wordmarkGreen: "#00ff7f",
   white: "#ffffff",
   black: "#000000",
 
@@ -284,6 +287,7 @@ const LIGHT: TuiPalette = {
   blue: "#1d4ed8",
   magenta: "#9333ea",
   orange: "#c2410c",
+  wordmarkGreen: "#047857",
   white: "#ffffff",
   black: "#000000",
 

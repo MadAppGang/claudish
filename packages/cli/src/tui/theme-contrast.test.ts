@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { resetThemeModeForTests, setThemeMode } from "../theme/theme-mode.js";
+import {
+  resetThemeModeForTests,
+  setTerminalBackgroundHex,
+  setThemeMode,
+} from "../theme/theme-mode.js";
 import { C, CONTRAST_REFERENCE, STAGE_BG, STAGE_FG, latencyBg, latencyFg } from "./theme.js";
 import type { TuiPalette } from "./theme.js";
 import { ramps, tokens } from "./viz/tokens.js";
@@ -89,6 +93,7 @@ describe("light TUI palette contrast", () => {
     "magenta",
     "orange",
     "tabInactiveFg",
+    "wordmarkGreen",
   ] as const satisfies ReadonlyArray<keyof TuiPalette>;
 
   for (const accent of pageTextAccents) {
@@ -463,6 +468,21 @@ describe("chip gates: fill, ink, role and construction", () => {
       expect(C.pillKeyBg).not.toBe(C.red);
       expect(C.pillKeyBg).not.toBe(C.orange);
     }
+  });
+});
+
+describe("wordmark green", () => {
+  it("is spring green on dark, emerald on light, and ignores the terminal's own background", () => {
+    setThemeMode("dark");
+    expect(C.wordmarkGreen).toBe("#00ff7f");
+
+    setThemeMode("light");
+    expect(C.wordmarkGreen).toBe("#047857");
+
+    setTerminalBackgroundHex("#f9f6da");
+    setThemeMode("light");
+    expect(C.bg).toBe("#f9f6da");
+    expect(C.wordmarkGreen).toBe("#047857");
   });
 });
 
