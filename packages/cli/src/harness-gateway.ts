@@ -22,7 +22,7 @@
  */
 
 import { HarnessGatewayConfigSchema } from "./config-schema.js";
-import type { ManagedPolicy } from "./mcp-session/inherited-settings.js";
+import type { ManagedPolicy } from "./managed-policy.js";
 import type { ClaudishProfileConfig } from "./profile-config.js";
 import { isLoopbackTarget } from "./test-upstream.js";
 

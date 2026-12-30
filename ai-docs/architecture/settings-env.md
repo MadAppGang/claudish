@@ -98,7 +98,7 @@ end-of-session card and the advisor notice name the route.
 host-managed, as above. The Claude subscription is never signed with an Anthropic API key, so a
 settings layer that would hand the child one REFUSES the launch before spawn, naming the file and
 never the value (`settingsCredentialFindings`, `claude-runner.ts`; `subscriptionSettingsCheck`,
-`launcher/claude-launch.ts`). It reads the layers `childAuthControl` reads (managed, the user
+`launcher/claude-launch.ts`). It reads the layers `childAuthControl` reads (every managed source, the user
 file, project, project-local, every `--settings` occurrence) and returns every finding of every
 layer: an earlier layer never hides a later one. Measured on Claude Code 2.1.325 with
 SessionStart-hook markers: the user file is ONE file. `CLAUDE_CONFIG_DIR` unset:
@@ -120,6 +120,14 @@ merges (a later one is forwarded and replaces the chained line in the child anyw
 disagreeing layers of one tier give no chained command. The advisor-model reader reads every
 tier, managed first; a disagreement inside one tier returns a value, so claudish adds no
 `--advisor` flag and the child decides.
+The managed tier is several layers, one per source `readManagedPolicy` (`managed-policy.ts`)
+finds: `remote-settings.json` in the child's config directory, the managed preference plist, the
+base `managed-settings.json` and the `managed-settings.d` drop-ins. Which of them Claude Code
+applies depends on the policy itself (the first present by default, all merged under
+`managedSourcesBehavior: "merge"`), so a credential in any of them is a finding that names that
+file, and one too large to read is `unreadable`. A `CLAUDE_CODE_OAUTH_TOKEN` that only some
+managed sources name is `unknown`. A `--settings` value is named as a file only when it exists or
+holds no quote or brace; mistyped inline JSON is named `--settings`, never printed.
 Inside the command-line tier both readers take the LATER `--settings` value, because that is
 the one Claude Code applies. Measured on Claude Code 2.1.325, 2026-11-16: two settings files,
 A (`{"env":{"PROBE":"A"}}` plus a SessionStart hook `echo "$PROBE" >> out.txt`) and B (the
@@ -159,7 +167,7 @@ offers that flag), and a `claude@<id>` tier, which sets `claudeSubscriptionPin` 
 ignored (a startup note says so) and a real `ANTHROPIC_API_KEY` is hidden from the child. It also
 runs in MCP `run_prompt`'s print child (`runPromptViaClaudeCode`), which for a `claude@<id>` spec
 gets `--claude-subscription-pin`, so an inherited opt-in cannot make it sign with a key. What
-claudish cannot read (an MDM profile, a file Claude Code adds later) is the same limit
+claudish cannot read (Windows registry policy, a source Claude Code adds later) is the same limit
 `childAuthControl` documents; a key-signed request from there that reaches the proxy is still
 refused.
 
@@ -199,8 +207,9 @@ script or the launcher's `process.env`. The child also gets:
   for the proxy-auth pair; `scrubInheritedHostRouting` removes exactly what the record names.
 - `forceLoginMethod: "console"` in claudish's `--settings` overlay. Under the host marker Claude
   Code ignores the login, so a session forced to the claude.ai login could not start: the launch
-  is refused before any key is read when the OS managed tier or a `--settings` value sets
-  `forceLoginMethod: "claudeai"`.
+  is refused before any key is read when the base `managed-settings.json` or a `--settings` value
+  sets `forceLoginMethod: "claudeai"`. The other managed sources are not asked for that setting
+  (`managedSettingsForcesClaudeAi`).
 - none of the fast-mode gates a parent claudish opened (`scrubInheritedFastModeGates` removes an
   inherited `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK` it set): the key's own organisation policy
   applies.
@@ -318,11 +327,9 @@ sets `ANTHROPIC_BASE_URL` replaces the gateway URL and leaves `ANTHROPIC_CUSTOM_
 Claude Code would then send the `X-Target-URL` line, and the caller token in it, to the address the
 settings name. So such a launch does not use the gateway: `runClaudeWithProxy` asks
 `settingsCredentialFindings` (`base-url`, and `unreadable` for a `--settings` value it cannot read).
-That reader knows only the base `managed-settings.json` of the managed tier, so the launch also reads
-the other managed sources with `readManagedPolicy` (`mcp-session/inherited-settings.ts`): the
-`managed-settings.d` drop-ins, the managed preference plists and `remote-settings.json`. There an
-empty base URL and a file too large to read count too (`managedBaseUrlFindings`). Only a launch with
-the gateway on that keeps the login reads them. On a finding the launch sets no `X-Target-URL` and
+That reader sees every managed source. The launch asks the same policy once more
+(`managedBaseUrlFindings`), because an empty managed base URL, which is no credential finding, may
+still replace the gateway URL. A file both name is reported once. On a finding the launch sets no `X-Target-URL` and
 no record. The startup line is then
 `harnessGateway is not used because <file> sets ANTHROPIC_BASE_URL`
 (`harnessGatewaySettingsConflict`). `ANTHROPIC_BASE_URL` stays the proxy URL, the one variable that

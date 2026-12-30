@@ -24,8 +24,14 @@ import {
 } from "./pane/child-env.js";
 
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { ensureClaudishDir } from "./claudish-dir.js";
 import { droppedByAutoloadNotice, takeLauncherDropped } from "./launch-env.js";
+
+// Before anything below writes there: a writer that comes first would create it with the
+// umask's mode.
+ensureClaudishDir(homedir());
 
 // Names left out because Bun loaded this directory's env files: by launch-guard.ts for
 // this process, or by the npm launcher before it started this one.

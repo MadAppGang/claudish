@@ -5,6 +5,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -16,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { isatty } from "node:tty";
 import { lookupModelForProvider } from "./adapters/model-catalog.js";
 import { claudeCodeConfigDir } from "./auth/claude-code-facts.js";
@@ -33,6 +34,19 @@ import {
 } from "./auth/claudish-placeholder.js";
 import type { ChildAuthControl, ChildAuthSource } from "./child-auth-types.js";
 import { classifierPassthroughEnabled } from "./classifier-passthrough.js";
+import {
+  type SettingsTier,
+  isExistingPath,
+  isInlineSettings,
+  localSettingsFiles,
+  mainCheckoutRoot,
+  mayNameFile,
+  readSettingsText,
+  settingsEnvText,
+  statPathKind,
+  withoutByteOrderMark,
+} from "./claude-settings-files.js";
+import { ensureClaudishDir } from "./claudish-dir.js";
 import { ENV } from "./config.js";
 import { applyProxyFastModeGates, scrubInheritedFastModeGates } from "./fast-mode-gates.js";
 import { CLAUDE_LOGIN_BEARER } from "./handlers/shared/anthropic-forward.js";
@@ -70,9 +84,16 @@ import type { ModelPickerSources } from "./launcher/model-lineup.js";
 // Aliased: runClaudeWithProxy declares its own local `log` (a quiet-aware
 // console printer), and an unaliased import would be shadowed inside it.
 import { log as debugLog, logStderr } from "./logger.js";
+import {
+  type ManagedPaths,
+  managedSettingsPath,
+  readManagedPolicy,
+  realManagedPaths,
+} from "./managed-policy.js";
 import { type ModelVarsScrub, recordModelVars, scrubInheritedModelVars } from "./model-vars-env.js";
 import { PANE_LAUNCH_VARS, isPaneChild } from "./pane/child-env.js";
 import { flagsRemoveRead } from "./pane/pane-launch.js";
+import { type ProcessTable, pidMayBeAlive, readProcessTable } from "./pane/process-identity.js";
 import { killStillLiveMembers, snapshotDescendants, waitForExit } from "./process-tree.js";
 import { loadConfig } from "./profile-config.js";
 import { contextWindowLimit } from "./providers/context-window-limit.js";
@@ -441,6 +462,7 @@ export function isProxyAuthMode(config: ClaudishConfig): boolean {
 // handlers that take a decision do not pull this launcher (and through it the
 // pane launcher and cli.ts) into every program that imports a handler.
 export type { ChildAuthControl, ChildAuthSource } from "./child-auth-types.js";
+export { localSettingsFiles, mainCheckoutRoot, managedSettingsPath, statPathKind };
 
 /** Injectable reads for {@link childAuthControl}; defaults read the real files. */
 export interface ChildAuthControlDeps {
@@ -449,6 +471,11 @@ export interface ChildAuthControlDeps {
   pathKind?: (path: string) => "dir" | "file" | undefined;
   cwd?: string;
   home?: string;
+  /**
+   * The managed policy sources; default {@link realManagedPaths}. Read by
+   * {@link readManagedPolicy} from the real file system, not through `readFile`.
+   */
+  managed?: Partial<ManagedPaths>;
   /**
    * The Claude Code login probes {@link shouldHideIncidentalAnthropicKey} uses.
    * Their `env` defaults to the child's (with `HOME` from `home` when given) and
@@ -477,16 +504,16 @@ export interface ChildAuthControlDeps {
  *      user's token, and hides an API key only per
  *      `shouldHideIncidentalAnthropicKey`;
  *   3. ANTHROPIC_CUSTOM_HEADERS carries no auth header;
- *   4. no Claude Code settings layer claudish can read — managed settings, the
- *      user file (`$CLAUDE_CONFIG_DIR/settings.json` when set, else
+ *   4. no Claude Code settings layer claudish can read — every managed source
+ *      ({@link readManagedPolicy}), the user file (`$CLAUDE_CONFIG_DIR/settings.json` when set, else
  *      `~/.claude/settings.json`), the project file, the project-local files (the main checkout's and the working directory's,
  *      {@link localSettingsFiles}), and every `--settings` value in either spelling —
  *      names an `apiKeyHelper` or sets an Anthropic credential in its `env`
  *      block, and no `--settings` value the child receives is unreadable.
  *
  * What it cannot see, and therefore does not claim: settings delivered by a
- * mechanism claudish does not read (an MDM profile, a file Claude Code adds
- * later). Mirrors the env builder without editing it: the two must change
+ * mechanism claudish does not read (Windows registry policy, a source Claude Code
+ * adds later). Mirrors the env builder without editing it: the two must change
  * together.
  */
 export function childAuthControl(
@@ -615,7 +642,7 @@ export function settingsArgsForcingClaudeAi(
   config: ClaudishConfig,
   deps: ChildAuthControlDeps = {}
 ): string[] {
-  const readFile = deps.readFile ?? ((path: string) => readFileSync(path, "utf-8"));
+  const readFile = deps.readFile ?? readSettingsText;
   const occurrences = settingsArgOccurrences(config.claudeArgs ?? []);
   const found: string[] = [];
   occurrences.forEach((occurrence, i) => {
@@ -634,9 +661,9 @@ function settingsFindingKinds(settings: Record<string, unknown>): SettingsFindin
       ? (settings.env as Record<string, unknown>)
       : {};
   const realValue = (name: "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY"): boolean => {
-    const value = env[name];
+    const value = settingsEnvText(env[name]);
     return (
-      typeof value === "string" &&
+      value !== undefined &&
       value.trim().length > 0 &&
       !isClaudishPlaceholderCredential(name, value)
     );
@@ -648,9 +675,7 @@ function settingsFindingKinds(settings: Record<string, unknown>): SettingsFindin
   }
   if (customHeadersSignWithKey(env.ANTHROPIC_CUSTOM_HEADERS)) kinds.push("custom-headers-auth");
   if (realValue("ANTHROPIC_AUTH_TOKEN")) kinds.push("auth-token");
-  if (typeof env.ANTHROPIC_BASE_URL === "string" && env.ANTHROPIC_BASE_URL.trim()) {
-    kinds.push("base-url");
-  }
+  if (settingsEnvText(env.ANTHROPIC_BASE_URL)?.trim()) kinds.push("base-url");
   return kinds;
 }
 
@@ -660,8 +685,9 @@ function settingsFindingKinds(settings: Record<string, unknown>): SettingsFindin
  * is not a Claude login bearer.
  */
 function customHeadersSignWithKey(value: unknown): boolean {
-  if (typeof value !== "string" || !value) return false;
-  for (const line of value.split(/\r?\n/)) {
+  const text = settingsEnvText(value);
+  if (!text) return false;
+  for (const line of text.split(/\r?\n/)) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
@@ -737,8 +763,9 @@ function discoverySettingsLayers(
 /** The auth header names (lowercase) an ANTHROPIC_CUSTOM_HEADERS value (one `Name: value` per line) sets. */
 function customHeaderAuthNames(value: unknown): Set<"authorization" | "x-api-key"> {
   const names = new Set<"authorization" | "x-api-key">();
-  if (typeof value !== "string" || !value) return names;
-  for (const line of value.split(/\r?\n/)) {
+  const text = settingsEnvText(value);
+  if (!text) return names;
+  for (const line of text.split(/\r?\n/)) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
@@ -766,9 +793,9 @@ function settingsAuthSource(settings: Record<string, unknown>): ChildAuthSource 
       ? (settings.env as Record<string, unknown>)
       : {};
   const realValue = (name: "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY"): boolean => {
-    const value = env[name];
+    const value = settingsEnvText(env[name]);
     return (
-      typeof value === "string" &&
+      value !== undefined &&
       value.trim().length > 0 &&
       !isClaudishPlaceholderCredential(name, value)
     );
@@ -786,6 +813,8 @@ function settingsAuthSource(settings: Record<string, unknown>): ChildAuthSource 
  * Every Claude Code settings layer claudish can read for this launch, parsed.
  * A missing, unreadable or malformed settings FILE is skipped (Claude Code does
  * not apply a file it cannot parse either). `where` is the path, or `--settings`.
+ * Each managed source is its own layer, in Claude Code's order, and one too large to
+ * read is returned with `settings: null`.
  *
  * `--settings` values follow the launcher exactly (`runClaudeWithProxy`), under
  * the launch's {@link SettingsArgScope}. Scope `"first"`:
@@ -826,7 +855,7 @@ function claudeSettingsLayers(
   deps: ChildAuthControlDeps,
   scope: SettingsArgScope
 ): SettingsLayer[] {
-  const readFile = deps.readFile ?? ((path: string) => readFileSync(path, "utf-8"));
+  const readFile = deps.readFile ?? readSettingsText;
   // Claude Code finds its home in `HOME` first, so a non-empty `env.HOME` wins
   // over `homedir()`; an injected home wins over both.
   const home = deps.home ?? (env.HOME ? env.HOME : homedir());
@@ -835,8 +864,22 @@ function claudeSettingsLayers(
   // inspected. Managed settings and every `--settings` value apply whatever it says.
   const enabled = enabledSettingSources(claudeArgs);
   const on = (source: SettingSource): boolean => enabled === null || enabled.has(source);
+  const policy = readManagedPolicy(deps.managed ?? realManagedPaths(), { ...env, HOME: home }, cwd);
+  // Which source Claude Code applies depends on the policy itself, so every one is a layer. One
+  // too large to read may set anything.
+  const layers: SettingsLayer[] = [
+    ...policy.objects.map(({ path, value }) => ({
+      where: path,
+      settings: value,
+      tier: "managed" as const,
+    })),
+    ...policy.oversize.map((path) => ({
+      where: path,
+      settings: null,
+      tier: "managed" as const,
+    })),
+  ];
   const files: Array<[string, SettingsTier]> = [
-    [managedSettingsPath(), "managed"],
     ...(on("user")
       ? [[userSettingsFile(env.CLAUDE_CONFIG_DIR, home, cwd), "user"] as [string, SettingsTier]]
       : []),
@@ -845,7 +888,6 @@ function claudeSettingsLayers(
       : []),
     ...(on("local") ? localSettingsFiles(cwd, readFile, deps.pathKind ?? statPathKind) : []),
   ];
-  const layers: SettingsLayer[] = [];
   for (const [file, tier] of files) {
     const settings = readSettingsSource(file, readFile);
     if (settings) layers.push({ where: file, settings, tier });
@@ -860,7 +902,7 @@ function claudeSettingsLayers(
     // Merge's own guard: a missing or empty value is neither merged nor read.
     if (!occurrence.value) return;
     const settings = readSettingsSource(occurrence.value, readFile);
-    const file = isInlineSettings(occurrence.value) ? {} : { file: occurrence.value };
+    const file = mayNameFile(occurrence.value) ? { file: occurrence.value } : {};
     if (isMerged(occurrence) && !settings) {
       layers.push({ where, settings, tier: "cli", droppedByMerge: true, ...file });
       return;
@@ -887,109 +929,6 @@ export function userSettingsFile(configDir: string | undefined, home: string, cw
   );
 }
 
-/**
- * The project-local settings files Claude Code loads for a launch from `cwd`,
- * measured on Claude Code 2.1.325: `.claude/settings.local.json` at the
- * repository's MAIN checkout (for a linked worktree, the checkout that owns the
- * common Git directory, never the worktree itself), plus the legacy file in the
- * working directory. Outside Git only the working directory's file. Project
- * settings (`settings.json`) load from the working directory alone.
- */
-export function localSettingsFiles(
-  cwd: string,
-  readFile: (path: string) => string,
-  pathKind: (path: string) => "dir" | "file" | undefined
-): Array<[string, SettingsTier]> {
-  const cwdFile = join(cwd, ".claude", "settings.local.json");
-  const root = mainCheckoutRoot(cwd, readFile, pathKind);
-  const rootFile = root === undefined ? undefined : join(root, ".claude", "settings.local.json");
-  const files = rootFile && rootFile !== cwdFile ? [rootFile, cwdFile] : [cwdFile];
-  return files.map((file) => [file, "local"]);
-}
-
-/**
- * The main checkout of the Git repository holding `cwd`, read from the files
- * alone (no `git` process): the first `.git` walking up from `cwd`. A `.git`
- * directory makes its parent the root. A `.git` file (`gitdir: <path>`, a
- * linked worktree) points at a Git directory whose `commondir` names the common
- * Git directory; the root is that directory's parent. A `.git` file with no
- * readable `commondir` keeps its own directory as the root, and so does one whose
- * `commondir` `pathKind` does not call a file: a named pipe is never read, since
- * a read with no writer blocks. No `.git` at all: undefined.
- */
-export function mainCheckoutRoot(
-  cwd: string,
-  readFile: (path: string) => string,
-  pathKind: (path: string) => "dir" | "file" | undefined
-): string | undefined {
-  let dir = resolve(cwd);
-  for (;;) {
-    const entry = join(dir, ".git");
-    const kind = pathKind(entry);
-    if (kind === "dir") return dir;
-    if (kind === "file") return linkedCheckoutRoot(dir, entry, readFile, pathKind);
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
-
-/**
- * The main checkout a `.git` FILE at `entry` (in `dir`) leads to through its Git
- * directory's `commondir`, else `dir` ({@link mainCheckoutRoot}).
- */
-function linkedCheckoutRoot(
-  dir: string,
-  entry: string,
-  readFile: (path: string) => string,
-  pathKind: (path: string) => "dir" | "file" | undefined
-): string {
-  const gitDir = gitDirOfFile(entry, readFile);
-  if (gitDir === undefined) return dir;
-  const commondir = join(gitDir, "commondir");
-  if (pathKind(commondir) !== "file") return dir;
-  let common: string;
-  try {
-    common = readFile(commondir).trim();
-  } catch {
-    return dir;
-  }
-  return common ? dirname(resolve(gitDir, common)) : dir;
-}
-
-/** The Git directory a `.git` file's `gitdir:` line names, resolved against the file's directory. */
-function gitDirOfFile(entry: string, readFile: (path: string) => string): string | undefined {
-  let text: string;
-  try {
-    text = readFile(entry);
-  } catch {
-    return undefined;
-  }
-  const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
-  return match ? resolve(dirname(entry), match[1]) : undefined;
-}
-
-/**
- * {@link ChildAuthControlDeps.pathKind} on the real file system. Only a regular
- * file is a "file": a named pipe, socket or device is undefined, as a missing
- * path is, since reading a pipe with no writer blocks.
- */
-export function statPathKind(path: string): "dir" | "file" | undefined {
-  try {
-    const stat = statSync(path);
-    if (stat.isDirectory()) return "dir";
-    return stat.isFile() ? "file" : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * A settings layer's place in Claude Code's precedence, highest first:
- * managed, then the command line (`--settings`), local, project, user.
- */
-type SettingsTier = "managed" | "cli" | "local" | "project" | "user";
-
 const SETTINGS_TIER_ORDER: readonly SettingsTier[] = ["managed", "cli", "local", "project", "user"];
 
 /** One settings layer the child may apply; `settings` is null when it could not be read. */
@@ -1001,7 +940,7 @@ interface SettingsLayer {
   droppedByMerge?: true;
   /** A readable `--settings` value the merge folds into claudish's file. */
   merged?: true;
-  /** A `--settings` value that names a file: its path. Absent for inline JSON, which may hold a secret. */
+  /** A `--settings` value that names a file: its path. Absent for any other value, which may hold a secret. */
   file?: string;
 }
 
@@ -1014,8 +953,9 @@ interface SettingsLayer {
  * - `cleared`: that tier gives an empty value, which replaces the launch
  *   environment's;
  * - `absent`: no layer names it; the launch environment's value stands;
- * - `unknown`: a layer at or above the deciding tier could not be read, or two
- *   layers of the deciding tier disagree.
+ * - `unknown`: a layer at or above the deciding tier could not be read, two
+ *   layers of the deciding tier disagree, or only some of the managed sources
+ *   name it (Claude Code may apply one that does not).
  *
  * Reads the same layers as `childAuthControl` (managed, user, project, local,
  * every `--settings`), with `--setting-sources` honoured. The launch is not
@@ -1031,27 +971,22 @@ export function settingsClaudeLoginToken(
 ): SettingsLoginToken {
   const layers = readableClaudeSettingsLayers(config, env, deps);
   for (const tier of SETTINGS_TIER_ORDER) {
-    let unreadable = false;
-    let nonEmpty = false;
-    let empty = false;
-    for (const layer of layers) {
-      if (layer.tier !== tier) continue;
-      if (layer.settings === null) {
-        unreadable = true;
-        continue;
-      }
-      const block = layer.settings.env;
-      if (!block || typeof block !== "object") continue;
-      const value = (block as Record<string, unknown>).CLAUDE_CODE_OAUTH_TOKEN;
-      if (typeof value !== "string") continue;
-      if (value.trim().length > 0) nonEmpty = true;
-      else empty = true;
-    }
-    if (unreadable || (nonEmpty && empty)) return "unknown";
-    if (nonEmpty) return "set";
-    if (empty) return "cleared";
+    const blocks = layers.filter((layer) => layer.tier === tier).map((layer) => layer.settings);
+    if (blocks.includes(null)) return "unknown";
+    const named = blocks.map(loginTokenIn).filter((value) => value !== undefined);
+    if (named.length === 0) continue;
+    const set = named.filter((value) => value.trim().length > 0).length;
+    const disagree = set > 0 && set < named.length;
+    if (disagree || (tier === "managed" && named.length < blocks.length)) return "unknown";
+    return set > 0 ? "set" : "cleared";
   }
   return "absent";
+}
+
+/** The `CLAUDE_CODE_OAUTH_TOKEN` text a settings object's `env` block names. */
+function loginTokenIn(settings: Record<string, unknown> | null): string | undefined {
+  const block = settings?.env as Record<string, unknown> | null | undefined;
+  return settingsEnvText(block?.CLAUDE_CODE_OAUTH_TOKEN);
 }
 
 /** A non-managed tier's rank in Claude Code's precedence, higher wins. */
@@ -1097,7 +1032,7 @@ export function modelPickerSources(
     if ("availableModels" in settings) availableModels.push(where);
     if (!("modelPicker" in settings)) return;
     if (layer.tier === "managed") {
-      managed = where;
+      managed ??= where; // the layers come in Claude Code's order, the first source first
       return;
     }
     const rank = NON_MANAGED_TIER_RANK[layer.tier] * 10_000 + index;
@@ -1128,7 +1063,7 @@ export function unreadableSettingsArgs(
   config: ClaudishConfig,
   deps: ChildAuthControlDeps = {}
 ): number[] {
-  const readFile = deps.readFile ?? ((path: string) => readFileSync(path, "utf-8"));
+  const readFile = deps.readFile ?? readSettingsText;
   return settingsArgOccurrences(config.claudeArgs ?? []).flatMap((occurrence, i) =>
     occurrence.value && readSettingsSource(occurrence.value, readFile) === null ? [i + 1] : []
   );
@@ -1170,9 +1105,15 @@ export function enabledSettingSources(args: readonly string[]): Set<SettingSourc
   return sources;
 }
 
-/** True for a `--settings` value given as inline JSON rather than a file path. */
-function isInlineSettings(source: string): boolean {
-  return source.trimStart().startsWith("{");
+/** `args` for the terminal and the log, each `--settings` value that is not a path left out. */
+function argsForDisplay(args: readonly string[]): string[] {
+  const shown = [...args];
+  for (const { index, value, spelling } of settingsArgOccurrences(args)) {
+    if (!value || isExistingPath(value)) continue;
+    if (spelling === "separate") shown[index + 1] = "<value not shown>";
+    else shown[index] = "--settings=<value not shown>";
+  }
+  return shown;
 }
 
 /**
@@ -1184,7 +1125,7 @@ function readSettingsSource(
   readFile: (path: string) => string
 ): Record<string, unknown> | null {
   try {
-    const raw = isInlineSettings(source) ? source : readFile(source);
+    const raw = isInlineSettings(source) ? source : withoutByteOrderMark(readFile(source));
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
@@ -1192,25 +1133,6 @@ function readSettingsSource(
   } catch {
     return null;
   }
-}
-
-/**
- * OS-specific path to Claude Code's *managed* settings file — the highest-precedence
- * tier, which "cannot be overridden by anything" (not even our --settings overlay).
- * https://code.claude.com/docs/en/settings
- */
-export function managedSettingsPath(): string {
-  if (isWindows()) {
-    return join(
-      process.env.PROGRAMDATA || "C:\\ProgramData",
-      "ClaudeCode",
-      "managed-settings.json"
-    );
-  }
-  if (process.platform === "darwin") {
-    return "/Library/Application Support/ClaudeCode/managed-settings.json";
-  }
-  return "/etc/claude-code/managed-settings.json";
 }
 
 /**
@@ -1222,6 +1144,7 @@ export function managedSettingsForcesClaudeAi(
   readFile: typeof readFileSync = readFileSync
 ): boolean {
   try {
+    // The base file only: the other managed sources are not asked for this setting.
     // A missing file throws ENOENT here, which the catch maps to "absent" — no separate
     // existsSync pre-check needed (and it would bypass the injected reader in tests).
     const raw = readFile(managedSettingsPath(), "utf-8");
@@ -1449,7 +1372,7 @@ const MAX_TOKEN_FILES_SCANNED = 4000;
  */
 export function initializeTokenFile(tokenFilePath: string): void {
   try {
-    mkdirSync(dirname(tokenFilePath), { recursive: true });
+    mkdirSync(dirname(tokenFilePath), { recursive: true, mode: 0o700 });
     writeFileSync(
       tokenFilePath,
       JSON.stringify({
@@ -1553,6 +1476,80 @@ export function cleanupStaleTokenFiles(
   return removed;
 }
 
+/** `settings-<pid>-<ms>.json`, and the older `settings-<ms>.json`. */
+const TEMP_SETTINGS_NAME = /^settings-(?:(\d+)-)?\d+\.json$/;
+
+/** How {@link cleanupStaleSettingsFiles} asks what still runs. Defaults to this machine. */
+export interface SettingsSweepDeps {
+  pidMayBeAlive?: (pid: number) => boolean;
+  processTable?: () => ProcessTable;
+}
+
+/**
+ * Remove the temp settings files of launches that ended without their cleanup (a SIGKILL, a
+ * crash). Such a file can hold the `env` secrets of the user's `--settings`.
+ *
+ * A file goes only when it is older than `maxAgeMs`, the launcher its name carries is gone,
+ * and no command line names it: a session can run longer than the cutoff, and Claude Code can
+ * outlive its launcher. With no process table (`ps` missing or refused) nothing is deleted.
+ * Every file that stays is made owner-only. A symlink is left alone.
+ *
+ * Never throws; returns the number of files removed.
+ */
+export function cleanupStaleSettingsFiles(
+  dir: string,
+  now: number = Date.now(),
+  maxAgeMs: number = STALE_TOKEN_FILE_MS,
+  deps: SettingsSweepDeps = {}
+): number {
+  const mayBeAlive = deps.pidMayBeAlive ?? pidMayBeAlive;
+  const candidates: string[] = [];
+  for (const [name, pid] of tempSettingsNames(dir)) {
+    const full = join(dir, name);
+    try {
+      const stat = lstatSync(full);
+      if (!stat.isFile()) continue;
+      if ((stat.mode & 0o077) !== 0) chmodSync(full, 0o600);
+      if (stat.mtimeMs >= now - maxAgeMs) continue;
+      if (pid === undefined || !mayBeAlive(Number(pid))) candidates.push(name);
+    } catch {
+      // Raced with another process, or not ours to change. Skip it.
+    }
+  }
+  if (candidates.length === 0) return 0;
+
+  let removed = 0;
+  try {
+    const table = (deps.processTable ?? readProcessTable)();
+    if (table === null) return 0;
+    for (const name of candidates) {
+      if (table.some((row) => row.command.includes(name))) continue;
+      rmSync(join(dir, name), { force: true });
+      removed++;
+    }
+  } catch (e) {
+    debugLog(`[claude-runner] Stale settings files not removed: ${e}`);
+  }
+  if (removed > 0) {
+    debugLog(`[claude-runner] Removed ${removed} stale settings file(s) from ${dir}`);
+  }
+  return removed;
+}
+
+/** The temp settings files in `dir`, each with the launcher pid its name carries, if any. */
+function tempSettingsNames(dir: string): Array<[name: string, pid: string | undefined]> {
+  try {
+    return readdirSync(dir)
+      .flatMap((name): Array<[string, string | undefined]> => {
+        const match = TEMP_SETTINGS_NAME.exec(name);
+        return match ? [[name, match[1]]] : [];
+      })
+      .slice(0, MAX_TOKEN_FILES_SCANNED);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * What Claude Code assumes a model's context window is when it has never heard of
  * the model — which is every model claudish proxies.
@@ -1591,7 +1588,7 @@ function parseSettingsArg(value: string): Record<string, unknown> {
   if (value.trimStart().startsWith("{")) {
     return JSON.parse(value) as Record<string, unknown>;
   }
-  return JSON.parse(readFileSync(value, "utf-8")) as Record<string, unknown>;
+  return JSON.parse(readSettingsText(value)) as Record<string, unknown>;
 }
 
 /**
@@ -1766,12 +1763,7 @@ export function createTempSettingsFile(
   const homeDir = process.env.HOME || process.env.USERPROFILE || tmpdir();
   const claudishDir = join(homeDir, ".claudish");
 
-  // Ensure .claudish directory exists
-  try {
-    mkdirSync(claudishDir, { recursive: true });
-  } catch {
-    // Directory may already exist
-  }
+  ensureClaudishDir(homeDir);
 
   // The pid keeps the name unique across processes started in the same millisecond
   // (madbench, team slots): with the timestamp alone they shared one file and each
@@ -1794,6 +1786,7 @@ export function createTempSettingsFile(
   // read, unique to this child, so it is left for the tracker to create: a blank
   // record would read as "answered with zero tokens".
   cleanupStaleTokenFiles(claudishDir);
+  cleanupStaleSettingsFiles(claudishDir);
   if (!assignedFile) initializeTokenFile(tokenFilePath);
 
   let statusCommand: string;
@@ -2175,7 +2168,12 @@ export function mergeUserSettingsIfPresent(
   } catch {
     // User settings unreadable or invalid JSON — claudish temp file keeps its own statusLine.
     if (!config.quiet) {
-      console.warn(`[claudish] Warning: could not merge user settings: ${userSettingsValue}`);
+      const what = isInlineSettings(userSettingsValue)
+        ? "the inline --settings value is not valid JSON"
+        : isExistingPath(userSettingsValue)
+          ? userSettingsValue
+          : "the --settings value could not be read as a file";
+      console.warn(`[claudish] Warning: could not merge user settings: ${what}`);
     }
   }
 
@@ -2218,7 +2216,7 @@ function mergeEverySettingsArg(
     if (!occurrence.value) return;
     const label = occurrences.length > 1 ? `--settings (occurrence ${i + 1})` : "--settings";
     // The parser the settings layers use, so the merge and the discoveries agree on what is readable.
-    const parsed = readSettingsSource(occurrence.value, (path) => readFileSync(path, "utf-8"));
+    const parsed = readSettingsSource(occurrence.value, readSettingsText);
     if (parsed === null) {
       if (!config.quiet)
         console.warn(`[claudish] Warning: could not merge user settings: ${label}`);
@@ -2912,10 +2910,8 @@ export async function runClaudeWithProxy(
   // A host-managed child is not asked: settings cannot replace its base URL.
   let gatewayConflict: string | null = null;
   if (harnessGateway.kind === "on" && shouldPreserveNativeAuth(config)) {
-    // Imported here: the module imports this one, and reading the policy can run plutil.
-    const { readManagedPolicy, realManagedPaths } = await import(
-      "./mcp-session/inherited-settings.js"
-    );
+    // The findings above hold every managed source too. This adds an empty base URL, and one
+    // file both name is reported once.
     const policy = readManagedPolicy(realManagedPaths(), process.env, process.cwd());
     gatewayConflict = harnessGatewaySettingsConflict([
       ...settingsCredentialFindings(config),
@@ -3352,7 +3348,7 @@ export async function runClaudeWithProxy(
     log(`\n[claudish] Model: ${modelDisplayName}\n`);
   } else {
     log(`\n[claudish] Model: ${modelDisplayName}`);
-    log(`[claudish] Arguments: ${claudeArgs.join(" ")}\n`);
+    log(`[claudish] Arguments: ${argsForDisplay(claudeArgs).join(" ")}\n`);
   }
 
   // Find Claude binary (supports CLAUDE_PATH, local installation, and global PATH)

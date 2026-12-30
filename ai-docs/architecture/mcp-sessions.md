@@ -413,7 +413,7 @@ What `createSession` does now (`mcp-session/inherited-settings.ts`, `session-man
   existing directory, or a value that is neither a string nor null, is refused as `invalid_args`;
   the implicit default is not checked.
 - The layer is `<setup_from>/.claude/settings.json`, then the local settings files Claude Code
-  reads for a launch from `setup_from` (`localSettingsFiles` in `claude-runner.ts`: the MAIN
+  reads for a launch from `setup_from` (`localSettingsFiles` in `claude-settings-files.ts`: the MAIN
   checkout's `.claude/settings.local.json` when `setup_from` is a linked worktree or a
   subdirectory of a repository, then `<setup_from>/.claude/settings.local.json`), then every
   caller `--settings` value (both `--settings v` and `--settings=v`), merged in that order:
@@ -461,7 +461,7 @@ Both handovers below (`inherited-mcp.json` and `--plugin-dir`) depend on the man
 both refuse only on what a source says, never because one exists:
 
 - **`inherited-mcp.json` refuses only where Claude Code itself would, except the server-managed
-  cache** (see Known limits) (`readManagedPolicy`, once per `create_session`):
+  cache** (see Known limits) (`readManagedPolicy` in `managed-policy.ts`, once per `create_session`):
   `disableSideloadFlags: true` in a source Claude Code reads, a managed `managed-mcp.json`, or a
   Windows policy key that holds a `Settings` value or cannot be queried. A source Claude Code
   skips is skipped as absent. The cache is the exception: claudish reads a cached
