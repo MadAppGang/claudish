@@ -941,13 +941,75 @@ class ProofTests(unittest.TestCase):
             ns.run_selection = fake_run_selection
             ns.forge_token = lambda *a, **k: "fake-token"
             ns.subprocess.run = fake_subprocess_run
+            def witness(identity):
+                identity.calls += 1
+                return {"core_remaining": 101 - identity.calls, "core_reset": 1000}
             try:
-                rc = ns.main(["--repo", str(repo), "--corpus-check",
-                              "--pin", "HEAD", "--tmp-root", str(root)])
+                with mock.patch.object(ns, "bucket", side_effect=witness), contextlib.redirect_stderr(io.StringIO()) as err:
+                    rc = ns.main(["--repo", str(repo), "--corpus-check",
+                                  "--pin", "HEAD", "--tmp-root", str(root)])
+                self.assertIn("candidate corpus differs", err.getvalue())
             finally:
                 ns.run_selection, ns.forge_token, ns.subprocess.run = orig
             self.assertEqual(rc, ns.EXIT_DEFECT,
                              "a corpus mismatch must refuse even when no evidence file was requested")
+
+
+class QuotaWitness(unittest.TestCase):
+    def test_reads_charged_response_headers_not_stale_rate_limit_body(self):
+        class Identity:
+            def gh(self, args):
+                self.args = args
+                return ("HTTP/2 200 OK\nX-RateLimit-Resource: core\n"
+                        "X-RateLimit-Remaining: 4704\nX-RateLimit-Reset: 1798602241\n\n"
+                        '{"resources":{"core":{"remaining":4986}}}')
+        identity = Identity()
+        self.assertEqual(ns.bucket(identity), {"core_remaining": 4704, "core_reset": 1798602241})
+        self.assertIn("-i", identity.args)
+        self.assertNotIn("rate_limit", " ".join(identity.args))
+
+    def test_missing_or_wrong_headers_refuse(self):
+        class Identity:
+            def __init__(self, response):
+                self.response = response
+            def gh(self, args):
+                return self.response
+        for response in ("HTTP/2 200 OK\n\n{}", "HTTP/2 200 OK\nX-RateLimit-Resource: graphql\nX-RateLimit-Remaining: 4\nX-RateLimit-Reset: 5\n\n{}", "HTTP/2 200 OK\nX-RateLimit-Resource: core\nX-RateLimit-Remaining: bad\nX-RateLimit-Reset: 5\n\n{}"):
+            with self.subTest(response=response), self.assertRaises(ns.InstrumentError):
+                ns.bucket(Identity(response))
+
+
+    def test_selection_refuses_rollover_and_accepts_accounted_calls(self):
+        def selection(repo, identity, inflight, root, pin):
+            identity.calls += 10
+            return {"avail": [], "counts": {}}
+        for last_reset, last_remaining, expected in ((1000, 89, ns.EXIT_OK),
+                                                     (4600, 89, ns.EXIT_DEFECT),
+                                                     (1000, 100, ns.EXIT_DEFECT)):
+            with self.subTest(reset=last_reset, remaining=last_remaining), tempfile.TemporaryDirectory() as td:
+                def witness(identity):
+                    identity.calls += 1
+                    return {"core_remaining": 100 if identity.calls == 1 else last_remaining,
+                            "core_reset": 1000 if identity.calls == 1 else last_reset}
+                with mock.patch.object(ns, "resolve_gh", return_value="gh"), \
+                     mock.patch.object(ns, "forge_token", return_value="fake"), \
+                     mock.patch.object(ns, "run_selection", side_effect=selection), \
+                     mock.patch.object(ns, "bucket", side_effect=witness), \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = ns.main(["--repo", td, "--evidence", str(Path(td) / "evidence.json")])
+                self.assertEqual(rc, expected)
+
+    def test_missing_evidence_path_does_not_skip_quota_proof(self):
+        def witness(identity):
+            identity.calls += 1
+            return {"core_remaining": 100, "core_reset": 1000}
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(ns, "resolve_gh", return_value="gh"), \
+             mock.patch.object(ns, "forge_token", return_value="fake"), \
+             mock.patch.object(ns, "run_selection", return_value={"avail": [], "counts": {}}), \
+             mock.patch.object(ns, "bucket", side_effect=witness), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ns.main(["--repo", td]), ns.EXIT_DEFECT)
 
 
 class ChildEncodingContract(unittest.TestCase):

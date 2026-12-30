@@ -537,8 +537,29 @@ def run_preflight(repo: Path, identity: Identity, issues: list[int], lane: str,
 
 
 def bucket(identity: Identity) -> dict:
-    data = json.loads(identity.gh(["api", "rate_limit", "--jq", "{core: .resources.core, graphql: .resources.graphql}"]))
-    return {"core_remaining": data["core"]["remaining"], "graphql_remaining": data["graphql"]["remaining"]}
+    """Measure the core bucket on a charged REST response, not /rate_limit.
+
+    /rate_limit can return a stale snapshot even while charged REST response
+    headers advance. Refuse missing or malformed headers instead of guessing.
+    """
+    response = identity.gh(["api", "-i", "repos/jsboige/CoursIA/issues?state=open&per_page=1"])
+    headers = {}
+    for line in response.splitlines():
+        if not line.strip():
+            break
+        key, sep, value = line.partition(":")
+        if sep:
+            headers[key.strip().lower()] = value.strip()
+    try:
+        if headers["x-ratelimit-resource"].lower() != "core":
+            raise ValueError("unexpected resource")
+        remaining = int(headers["x-ratelimit-remaining"])
+        reset = int(headers["x-ratelimit-reset"])
+        if remaining < 0 or reset <= 0:
+            raise ValueError("invalid counter")
+    except (KeyError, ValueError) as e:
+        raise InstrumentError("missing or invalid core quota witness headers") from e
+    return {"core_remaining": remaining, "core_reset": reset}
 
 
 def dump_avail(path: str, avail: list[str]) -> None:
@@ -677,28 +698,28 @@ def main(argv: list[str] | None = None) -> int:
     evidence: dict = {"forged": True, "app_id": args.app_id, "pin": args.pin,
                       "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     try:
-        if args.evidence:
-            evidence["app_bucket_before"] = bucket(identity)
-
+        # Evidence output is optional; the identity proof itself is not.
+        evidence["app_bucket_before"] = bucket(identity)
         result = run_selection(repo, identity, args.inflight, tmp_root, args.pin)
-
-        if args.evidence:
-            evidence["app_bucket_after"] = bucket(identity)
-            evidence["app_calls"] = identity.calls
-            before, after = evidence["app_bucket_before"], evidence["app_bucket_after"]
-            evidence["app_core_consumed"] = before["core_remaining"] - after["core_remaining"]
-            # The two bucket() probes are free; observed installation-bucket accounting
-            # drifts a few units at 200+ calls, so the bound is a tolerance, not equality.
-            FREE_PROBES, TOLERANCE = 2, 5
-            evidence["proof_app_bucket_used"] = (
-                evidence["app_core_consumed"] > 0
-                and evidence["app_core_consumed"] >= evidence["app_calls"] - FREE_PROBES - TOLERANCE
-            )
-            # The installation bucket is shared by EVERY process forging this App.
-            # Consumption beyond this run's own calls is another consumer, not noise:
-            evidence["concurrent_consumption_on_installation"] = (
-                evidence["app_core_consumed"] - (evidence["app_calls"] - FREE_PROBES)
-            )
+        evidence["app_bucket_after"] = bucket(identity)
+        evidence["app_calls"] = identity.calls
+        before, after = evidence["app_bucket_before"], evidence["app_bucket_after"]
+        evidence["app_core_consumed"] = before["core_remaining"] - after["core_remaining"]
+        # The first charged witness precedes its own header, so the delta
+        # includes every call after it, including the final witness. Refuse
+        # a window rollover; reset headers can differ by one second.
+        tolerance = 5
+        expected = evidence["app_calls"] - 1
+        same_window = abs(before["core_reset"] - after["core_reset"]) <= 1
+        evidence["same_core_window"] = same_window
+        evidence["proof_app_bucket_used"] = (
+            same_window and evidence["app_core_consumed"] > 0
+            and evidence["app_core_consumed"] >= expected - tolerance
+        )
+        # This is an estimate: the documented tolerance also affects it.
+        evidence["concurrent_consumption_on_installation"] = (
+            evidence["app_core_consumed"] - expected
+        )
 
         if args.corpus_check:
             shared_dump = str(tmp_root / "avail-shared.json")
